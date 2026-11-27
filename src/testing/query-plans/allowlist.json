@@ -288,7 +288,7 @@
     },
     {
       "database": "timeline",
-      "sql": "SELECT * FROM events e WHERE 1 = 1 AND timestamp >= ? AND source = ? AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY timestamp ASC , id ASC LIMIT ?",
+      "sql": "SELECT * FROM events e WHERE 1 = 1 AND timestamp >= ? AND e . source = ? AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY timestamp ASC , id ASC LIMIT ?",
       "reason": "query_events browsing from a start_date, a page and the next by cursor. The identities scan is the hidden-contact exclusion's hiddenEventIdsSubquery, whose join from event_people.person to identities is on an expression; the web surfaces pay the same (see underReview). LIMIT bounds only the outer rows.",
       "findings": [
         "identities:table-scan"
@@ -296,7 +296,7 @@
     },
     {
       "database": "timeline",
-      "sql": "SELECT * FROM events e WHERE 1 = 1 AND timestamp >= ? AND source = ? AND ( timestamp > ? OR ( timestamp = ? AND id > ? ) ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY timestamp ASC , id ASC LIMIT ?",
+      "sql": "SELECT * FROM events e WHERE 1 = 1 AND timestamp >= ? AND e . source = ? AND ( timestamp > ? OR ( timestamp = ? AND id > ? ) ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY timestamp ASC , id ASC LIMIT ?",
       "reason": "query_events browsing from a start_date, a page and the next by cursor. The identities scan is the hidden-contact exclusion's hiddenEventIdsSubquery, whose join from event_people.person to identities is on an expression; the web surfaces pay the same (see underReview). LIMIT bounds only the outer rows.",
       "findings": [
         "identities:table-scan"
@@ -332,6 +332,14 @@
       "reason": "export_conversation's later page after a cursor, by conversation id alone, which no index leads with; the same scan as its earlier pages, bounded by LIMIT.",
       "findings": [
         "events:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT * FROM events e WHERE 1 = 1 AND timestamp >= ? AND timestamp < ? AND e . source = ? AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY timestamp ASC , id ASC LIMIT ?",
+      "reason": "getEvents for a date range of one source, from the web app's events list and query_events. The identities scan is the hidden-contact exclusion's hiddenEventIdsSubquery, whose join from event_people.person to identities is on an expression; the web surfaces pay the same (see underReview). LIMIT bounds only the outer rows.",
+      "findings": [
+        "identities:table-scan"
       ]
     }
   ],
@@ -1089,14 +1097,6 @@
       "reason": "found by the first run; under review",
       "findings": [
         "contacts:automatic-index"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT * FROM events e WHERE 1 = 1 AND timestamp >= ? AND timestamp < ? AND source = ? AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY timestamp ASC , id ASC LIMIT ?",
-      "reason": "found by the first run; under review",
-      "findings": [
-        "identities:table-scan"
       ]
     },
     {
