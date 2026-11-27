@@ -1,5 +1,6 @@
 import type { ContactWithStats } from "../db/contacts";
 import { conversationTypeClause } from "../db/conversation-types";
+import { addCursorCondition } from "../db/events";
 import type { QueryExecutor } from "../db/pool";
 import { getAliasesForContact, listContacts } from "../db/queries";
 import type { ContactAlias, TimelineEvent } from "../db/schema";
@@ -38,6 +39,11 @@ export interface ConversationExportParams {
   conversationId: string;
   startDate?: string;
   endDate?: string;
+  /**
+   * Only events before or after a cursor, in timestamp then id order: before
+   * keeps the newest of them, after the oldest.
+   */
+  page?: { cursor: string; direction: "before" | "after" };
 }
 
 export interface ConversationExportOptions extends ExportRenderOptions {
@@ -410,27 +416,33 @@ export async function exportRange(
   return { startDate, endDate, events, text, tokenCount };
 }
 
+/** The WHERE clause and its parameters for one conversation's events within the given bounds. */
+function conversationWhere(
+  { conversationId, startDate, endDate, page }: ConversationExportParams,
+  source: string | undefined,
+): { whereClause: string; params: (string | number)[] } {
+  const params: (string | number)[] = [conversationId];
+  const whereConditions = ["conversation_id = ?"];
+  for (const [condition, value] of [["source = ?", source], ["timestamp >= ?", startDate], ["timestamp <= ?", endDate]] as const) {
+    if (!value) continue;
+    whereConditions.push(condition);
+    params.push(value);
+  }
+  if (page) addCursorCondition(whereConditions, params, page.cursor, page.direction === "before" ? "DESC" : "ASC", "timestamp", "id");
+  return { whereClause: whereConditions.join(" AND "), params };
+}
+
+/** A limited export keeps the newest events, unless it reads forward from a cursor. */
+const keepsNewest = (options: ConversationExportOptions, page: ConversationExportParams["page"]) =>
+  Boolean(options.mostRecent && options.limit) && page?.direction !== "after";
+
 export async function exportConversation(
   db: QueryExecutor,
-  { conversationId, startDate, endDate }: ConversationExportParams,
+  bounds: ConversationExportParams,
   options: ConversationExportOptions,
 ): Promise<ConversationExportResult> {
-  const params: unknown[] = [conversationId];
-  const whereConditions = ["conversation_id = ?"];
-  if (options.source) {
-    whereConditions.push("source = ?");
-    params.push(options.source);
-  }
-  if (startDate) {
-    whereConditions.push("timestamp >= ?");
-    params.push(startDate);
-  }
-  if (endDate) {
-    whereConditions.push("timestamp <= ?");
-    params.push(endDate);
-  }
-
-  const whereClause = whereConditions.join(" AND ");
+  const { conversationId, startDate, endDate, page } = bounds;
+  const { whereClause, params } = conversationWhere(bounds, options.source);
 
   const totalEventCount = options.includeTotal
     ? (await db.get<{ count: number }>(
@@ -439,7 +451,7 @@ export async function exportConversation(
     ))?.count ?? 0
     : undefined;
 
-  const shouldCenterOnEvent = options.aroundEventId !== undefined && !startDate && !endDate;
+  const shouldCenterOnEvent = options.aroundEventId !== undefined && !startDate && !endDate && !page;
   if (shouldCenterOnEvent) {
     const anchor = await db.get<TimelineEvent>(
       `SELECT * FROM events WHERE ${whereClause} AND id = ?`,
@@ -500,10 +512,11 @@ export async function exportConversation(
     return renderConversationResult(db, conversationId, events, options, totalEventCount);
   }
 
+  const newestFirst = keepsNewest(options, page);
   let sql = `
     SELECT * FROM events
     WHERE ${whereClause}
-    ORDER BY timestamp ${options.mostRecent && options.limit ? "DESC" : "ASC"}
+    ORDER BY timestamp ${newestFirst ? "DESC, id DESC" : "ASC, id ASC"}
   `;
   if (options.limit) {
     sql += " LIMIT ?";
@@ -511,9 +524,7 @@ export async function exportConversation(
   }
 
   const events = await db.query<TimelineEvent>(sql, ...params);
-  if (options.mostRecent && options.limit) {
-    events.reverse();
-  }
+  if (newestFirst) events.reverse();
 
   return renderConversationResult(db, conversationId, events, options, totalEventCount);
 }
