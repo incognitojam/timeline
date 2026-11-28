@@ -1583,6 +1583,29 @@ function getAttachmentsForEvents(
 }
 
 async function addConversationReferenceTargets(events: TimelineEvent[]) {
+  if (events[0]?.source === "google-messages") {
+    const replies = await readDb.query<{
+      reply_id: number; event_id: number; conversation_id: string;
+      author_name: string | null; content: string | null; media_count: number | null;
+    }>(`
+      SELECT reply.id AS reply_id, original.id AS event_id, original.conversation_id, original.content,
+        CASE WHEN original.raw_data ->> '$.direction' = 'outgoing' THEN 'You'
+             ELSE COALESCE(original.raw_data ->> '$.sender_name',
+               (SELECT participant.value ->> '$.name' FROM json_each(original.raw_data, '$.participants') participant
+                WHERE participant.value ->> '$.participant_id' = original.raw_data ->> '$.sender_participant_id'),
+               original.raw_data ->> '$.sender_number') END AS author_name,
+        json_array_length(original.raw_data, '$.media') AS media_count
+      FROM events reply JOIN events original ON original.source = reply.source
+        AND original.source_account IS reply.source_account AND original.conversation_id = reply.conversation_id
+        AND original.source_id = reply.raw_data ->> '$.reply_to'
+      WHERE reply.id IN (${events.map(() => "?").join(",")}) AND reply.raw_data ->> '$.reply_to' <> ''
+    `, ...events.map(event => event.id));
+    const targets = new Map(replies.map(row => [row.reply_id, {
+      event_id: row.event_id, conversation_id: row.conversation_id,
+      author_name: row.author_name, content: row.content, has_attachment: Boolean(row.media_count),
+    }]));
+    return events.map(event => ({ ...event, replied_to: targets.get(event.id) }));
+  }
   const forwardTargets = await resolveDiscordForwardTargets(readDb, events);
   const withForwards = addDiscordForwardTargets(events, forwardTargets);
   const replyTargets = await resolveDiscordReplyTargets(readDb, withForwards);

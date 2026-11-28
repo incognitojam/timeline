@@ -165,7 +165,10 @@ export const googleMessagesSeed: SeedSource = {
     };
 
     const pushLines = (t: Thread, lines: ChatLine[]): void => {
-      for (const line of lines) push(t, line.at, line.from, { text: line.text });
+      for (const [index, line] of lines.entries()) {
+        const original = index === 1 && t.conversation.type === "RCS" ? t.messages.at(-1) : undefined;
+        push(t, line.at, line.from, { text: line.text, ...(original ? { reply_to: original.id } : {}) });
+      }
     };
 
     const pushPhoto = async (t: Thread, day: SeedDay, from: PersonKey): Promise<void> => {

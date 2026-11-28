@@ -573,6 +573,26 @@ describe("API Smoke Tests", () => {
       });
     });
 
+    test("Google Messages replies resolve inside their conversation and account", async () => {
+      const db = getDb();
+      const insert = db.prepare(`INSERT INTO events (source, source_id, source_account, type, timestamp, conversation_id, raw_data, content)
+        VALUES ('google-messages', ?, ?, 'rcs:received', '2026-03-01T00:00:00Z', 'synthetic-chat', ?, ?)`);
+      const original = insert.run("100", "owner", '{"direction":"incoming","sender_name":"Alice"}', "Photo from the walk");
+      insert.run("100", "other", '{}', "Different message");
+      const missing = insert.run("102", "owner", '{"reply_to":"missing"}', "Another reply");
+      const reply = insert.run("101", "owner", '{"reply_to":"100"}', "Thanks!");
+      db.close();
+      const params = new URLSearchParams({ source: "google-messages", conversationId: "synthetic-chat", sourceAccount: "owner", eventId: String(reply.lastInsertRowid) });
+      const res = await app.request(`/api/conversation/around?${params}`);
+      const json = await res.json();
+      const unresolved = json.events.find((e: { id: number }) => e.id === Number(missing.lastInsertRowid));
+      expect(unresolved).toBeDefined();
+      expect(unresolved.replied_to).toBeUndefined();
+      expect(json.events.find((e: { id: number }) => e.id === Number(reply.lastInsertRowid)).replied_to).toMatchObject({
+        event_id: Number(original.lastInsertRowid), author_name: "Alice", content: "Photo from the walk",
+      });
+    });
+
     test("GET /api/conversation/around resolves a Discord reply preview", async () => {
       const db = getDb();
       const original = db.prepare(`

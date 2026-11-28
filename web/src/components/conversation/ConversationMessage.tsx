@@ -273,7 +273,7 @@ export function ConversationMessage(props: ConversationMessageProps): JSX.Elemen
 
           <Show when={replyTarget()}>
             {(reply) => (
-              <DiscordReplyPreview reply={reply()} onJump={props.onReplyJump} />
+              <DiscordReplyPreview plainText={props.event.source !== "discord"} reply={reply()} onJump={props.onReplyJump} />
             )}
           </Show>
 
