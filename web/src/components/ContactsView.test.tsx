@@ -34,6 +34,7 @@ vi.mock("@solidjs/router", async () => {
   const { createStore } = await import("solid-js/store");
 
   return {
+    A: (props: { href: string; children?: unknown }) => props.children,
     useNavigate: () => testState.navigate,
     useLocation: () => ({ pathname: "/contacts", search: "" }),
     useIsRouting: () => () => false,
@@ -133,6 +134,15 @@ function contactDetail(contact: Contact, memoryNoteCount = 0) {
     avatarUrl: null,
     memoryNoteCount,
   };
+}
+
+function stubWidth(phone: boolean) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: phone,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
 }
 
 describe("ContactsView", () => {
@@ -303,6 +313,73 @@ describe("ContactsView", () => {
     for (const name of ["Edit", "This is me", "Hide", "Delete"]) {
       expect(getByRole("button", { name })).toBeDisabled();
     }
+  });
+
+  it.each([
+    { width: "phone", matches: true, replace: false },
+    { width: "desktop", matches: false, replace: true },
+  ])("opens a contact with replace $replace at $width width", async ({ matches, replace }) => {
+    // On a phone the detail is its own screen, so back has to return to the list.
+    stubWidth(matches);
+    testState.searchParams = {};
+    const { getByRole } = render(() => <ContactsView />);
+
+    fireEvent.click(getByRole("button", { name: /Alice Example/ }));
+
+    await waitFor(() => {
+      expect(testState.setSearchParams).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }), { replace });
+    });
+  });
+
+  it("opens Quick Link Suggestions as their own screen at phone width", async () => {
+    stubWidth(true);
+    testState.searchParams = { view: "unlinked" };
+    testState.linkSuggestionsQuery = loadedQuery({
+      suggestions: [
+        {
+          identity: {
+            identifier: "discord:example",
+            platform: "discord",
+            platformId: "example",
+            displayName: "Alice",
+            username: null,
+            eventCount: 3,
+            avatarUrl: null,
+          },
+          contact: { id: 1, displayName: "Alice Example", identityCount: 1, eventCount: 3 },
+          matchedVia: "name",
+        },
+      ],
+    });
+    const { getByRole } = render(() => <ContactsView />);
+
+    fireEvent.click(getByRole("button", { name: /Quick Link Suggestion/ }));
+
+    expect(testState.setSearchParams).toHaveBeenCalledWith(expect.objectContaining({ suggestions: "1" }), { replace: false });
+  });
+
+  it("keeps the Skipped tab when opening a skipped identity", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+    testState.searchParams = { view: "skipped" };
+    testState.skippedQuery = loadedQuery([
+      {
+        identifier: "discord:example",
+        platform: "discord",
+        platformId: "example",
+        displayName: "Skipped Person",
+        username: null,
+        eventCount: 1,
+        avatarUrl: null,
+      },
+    ]);
+    const { getByRole } = render(() => <ContactsView />);
+
+    fireEvent.click(getByRole("button", { name: "Skipped Person" }));
+
+    expect(testState.setSearchParams).toHaveBeenCalledWith(
+      expect.objectContaining({ view: "skipped", unlinked: "discord:example" }),
+      { replace: true },
+    );
   });
 
   it("shows platform labels while retaining stable selector values", () => {

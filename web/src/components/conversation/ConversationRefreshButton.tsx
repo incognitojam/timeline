@@ -59,6 +59,7 @@ export function ConversationRefreshButton(props: {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   const busy = () => phase().kind !== "idle";
+  const failed = () => result()?.success === false && !busy();
 
   const run = async () => {
     if (busy()) return;
@@ -95,20 +96,25 @@ export function ConversationRefreshButton(props: {
 
   return (
     <Show when={canRefresh()}>
-      <div class="flex items-center gap-2">
+      <div class="relative flex items-center gap-2">
         <Show when={busy() ? phaseLabel(phase()) : result()?.message}>
           {(text) => (
             <span
               role="status"
               title={text()}
-              class={`max-w-48 truncate text-xs ${result()?.success === false && !busy() ? "text-destructive" : "text-muted-foreground"}`}
+              // On a phone the spinning icon shows progress, so only a failure is shown, floating under the button.
+              class={`text-xs md:max-w-48 md:truncate ${
+                failed()
+                  ? "text-destructive max-md:absolute max-md:right-0 max-md:top-full max-md:z-30 max-md:mt-1 max-md:w-max max-md:max-w-64 max-md:rounded-md max-md:border max-md:border-border max-md:bg-popover max-md:px-2 max-md:py-1 max-md:shadow-md"
+                  : "text-muted-foreground max-md:sr-only"
+              }`}
             >
               {text()}
             </span>
           )}
         </Show>
         <button
-          class="p-2 rounded hover:bg-accent text-muted-foreground disabled:opacity-60"
+          class="inline-flex size-11 md:size-9 items-center justify-center rounded hover:bg-accent text-muted-foreground disabled:opacity-60"
           onClick={run}
           disabled={busy()}
           aria-busy={busy()}

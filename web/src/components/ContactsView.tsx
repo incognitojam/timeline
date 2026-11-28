@@ -1,4 +1,4 @@
-import { useNavigate, useSearchParams } from "@solidjs/router";
+import { A, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { clearCache, formatIdentifier, getAvatarUrl, getDisplayName, invalidateCache, isQualifiedIdentifier, resolveIdentifiers } from "../lib/identities";
@@ -26,8 +26,10 @@ import {
   useUnskipIdentity,
   useUpdateContact,
 } from "../lib/queries";
+import { backToPrevious } from "../lib/back-link";
 import { APP_NAME, buildConversationUrl } from "../lib/routes";
 import { normalizeRouteParam } from "../lib/route-params";
+import { createPhoneWidth } from "../lib/viewport";
 import { getSourceColorStyle } from "../lib/source-styles";
 import { staleContentClass } from "../lib/stale-content";
 import { sharedElementName, sharedTextStyle, useSharedElementTransition } from "../lib/view-transition";
@@ -36,7 +38,7 @@ import Avatar from "./Avatar";
 import ContactConversations from "./ContactConversations";
 import ContactSpotifySummary from "../platforms/spotify/ContactSpotifySummary";
 import Dialog from "../ui/Dialog";
-import { IconBolt, IconCheck, IconChevronRight, IconClose, IconEdit, IconProgress, IconRefresh } from "../ui/icons";
+import { IconBolt, IconCheck, IconChevronLeft, IconChevronRight, IconClose, IconEdit, IconProgress, IconRefresh } from "../ui/icons";
 
 // Virtual scrolling constants for suggestions list
 const SUGGESTION_ROW_HEIGHT = 100; // Approximate height per identity item
@@ -57,7 +59,9 @@ function YouBadge(props: { ariaHidden?: boolean }) {
 
 export default function ContactsView() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const isPhoneWidth = createPhoneWidth();
 
   // Derive contact selection directly from URL (URL is the source of truth)
   const selectedContactId = (): number | undefined => {
@@ -91,13 +95,27 @@ export default function ContactsView() {
     navigate(buildConversationUrl(source, conversationId, eventId));
   };
 
+  // On a phone the detail is its own screen, so opening one adds a history entry that back returns from.
   const openUnlinkedIdentity = (identifier: string, platform: string) => {
     setSearchParams({
-      view: "unlinked",
+      // Skipped rows open here too; keep their tab so back returns to it.
+      view: viewMode() === "skipped" ? "skipped" : "unlinked",
       id: undefined,
       unlinked: identifier,
       source: platform,
-    }, { replace: true });
+      suggestions: undefined,
+    }, { replace: !isPhoneWidth() });
+  };
+
+  // Quick Link Suggestions fill the detail panel on desktop; on a phone they are a screen of their own.
+  const showsSuggestions = () => normalizeRouteParam(searchParams.suggestions) === "1";
+  const showsDetail = () => selectedUnlinked() !== null || selectedContactId() !== undefined || showsSuggestions();
+  // The list this detail was opened from: the current URL without the selection.
+  const listUrl = () => {
+    const params = new URLSearchParams(location.search);
+    for (const key of ["id", "unlinked", "source", "suggestions"]) params.delete(key);
+    const query = params.toString();
+    return `${location.pathname}${query ? `?${query}` : ""}`;
   };
 
   // UI state - initialized from URL
@@ -303,7 +321,8 @@ export default function ContactsView() {
       id: id ?? undefined,
       unlinked: undefined,
       source: undefined,
-    }, { replace: true });
+      suggestions: undefined,
+    }, { replace: id === null || !isPhoneWidth() });
   }
 
   const contactKey = (id: number) => `contact-${id}`;
@@ -694,7 +713,8 @@ export default function ContactsView() {
   return (
     <div class="h-full flex relative">
       {/* Contact List Sidebar */}
-      <div class="w-80 border-r border-border flex flex-col">
+      {/* On a phone the list and the detail are separate screens. */}
+      <div class={`w-full md:w-80 md:border-r border-border flex flex-col ${showsDetail() ? "max-md:hidden" : ""}`}>
         <div class="p-4 border-b border-border">
           {/* View Mode Tabs */}
           <div class="flex mb-3 border border-border rounded overflow-hidden">
@@ -886,7 +906,13 @@ export default function ContactsView() {
                     class={`border-b border-border p-3 flex-shrink-0 text-left hover:bg-accent/50 transition-colors ${
                       !selectedUnlinked() && !selectedContactId() ? "bg-accent" : ""
                     }`}
-                    onClick={() => setSearchParams({ id: undefined, unlinked: undefined, source: undefined }, { replace: true })}
+                    onClick={() => {
+                      const phone = isPhoneWidth();
+                      setSearchParams(
+                        { id: undefined, unlinked: undefined, source: undefined, suggestions: phone ? "1" : undefined },
+                        { replace: !phone },
+                      );
+                    }}
                   >
                     <div class="flex items-center gap-2">
                       <IconBolt class="w-4 h-4 text-primary flex-shrink-0" />
@@ -1064,7 +1090,16 @@ export default function ContactsView() {
       </div>
 
       {/* Detail Panel */}
-      <div class="flex-1 overflow-auto">
+      <div class={`flex-1 overflow-auto ${showsDetail() ? "" : "max-md:hidden"}`}>
+        <Show when={showsDetail()}>
+          <A
+            href={listUrl()}
+            onClick={backToPrevious}
+            class="md:hidden flex min-h-11 items-center gap-1 px-4 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <IconChevronLeft class="h-4 w-4" aria-hidden /> People
+          </A>
+        </Show>
         {/* Unlinked Identity Detail */}
         <Show when={selectedUnlinked()}>
           {(unlinked) => {
@@ -1075,9 +1110,9 @@ export default function ContactsView() {
             const displayName = () => getDisplayName(unlinked().identifier);
             const avatarUrl = () => getAvatarUrl(unlinked().identifier);
             return (
-              <div class="p-6 max-w-3xl mx-auto">
+              <div class="p-4 pt-2 md:p-6 max-w-3xl mx-auto">
                 {/* Header */}
-                <div class="flex items-start justify-between mb-6">
+                <div class="flex flex-wrap items-start justify-between gap-4 mb-6">
                   <div class="flex items-center gap-3">
                     <Avatar url={avatarUrl()} name={displayName()} size="lg" />
                     <div>
@@ -1215,13 +1250,13 @@ export default function ContactsView() {
         <Show when={!selectedUnlinked() && selectedContactId() !== undefined && selectedContact()}>
           {(selected) => (
             <div
-              class={`p-6 max-w-3xl mx-auto ${staleContentClass(selectedContactIsStale())}`}
+              class={`p-4 pt-2 md:p-6 max-w-3xl mx-auto ${staleContentClass(selectedContactIsStale())}`}
               aria-busy={selectedContactIsStale()}
               // The kept contact's controls must not be reachable by keyboard either.
               inert={selectedContactIsStale()}
             >
               {/* Header */}
-              <div class="flex items-start justify-between mb-6">
+              <div class="flex flex-wrap items-start justify-between gap-4 mb-6">
                 <div class="flex items-center gap-4">
                   <Avatar
                     url={selected().avatarUrl}
@@ -1266,7 +1301,7 @@ export default function ContactsView() {
                   </Show>
                   </div>
                 </div>
-                <div class="flex gap-2">
+                <div class="flex flex-wrap gap-2">
                   <Show
                     when={editingContact()?.id === selected().contact.id}
                     fallback={

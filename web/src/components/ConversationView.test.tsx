@@ -18,6 +18,10 @@ class NoopIntersectionObserver implements IntersectionObserver {
   unobserve() {}
 }
 
+// The header's count line; " loaded" is its own span so phones can drop it.
+const loadedCount = (_: string, element: Element | null) =>
+  element?.tagName === "P" && /messages loaded/.test(element.textContent ?? "");
+
 function renderConversation(client: QueryClient) {
   const history = createMemoryHistory();
   history.set({
@@ -45,6 +49,34 @@ describe("ConversationView", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("starts with the sidebar closed at phone width", () => {
+    vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL) => new Promise<Response>(() => {})));
+    vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+
+    const view = renderConversation(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+
+    expect(view.getByRole("button", { name: "Show sidebar" })).toHaveAttribute("aria-expanded", "false");
+    expect(view.queryByRole("button", { name: "Info" })).not.toBeInTheDocument();
+
+    // Opening covers the conversation: focus moves into the panel and the rest is inert.
+    const info = view.getByRole("button", { name: "Show sidebar" });
+    fireEvent.click(info);
+    expect(view.getByRole("button", { name: "Close sidebar" })).toHaveFocus();
+    const conversation = info.closest(".relative.flex-1") as HTMLElement;
+    expect(conversation.inert).toBe(true);
+
+    fireEvent.click(view.getByRole("button", { name: "Close sidebar" }));
+    expect(view.queryByRole("button", { name: "Info" })).not.toBeInTheDocument();
+    expect(info).toHaveFocus();
+    expect(conversation.inert).toBe(false);
   });
 
   it("keeps its page chrome visible while messages and stats are pending", async () => {
@@ -162,12 +194,12 @@ describe("ConversationView", () => {
     expect(view.getByRole("heading", { name: "Study Group" })).toBeInTheDocument();
     expect(document.title).toBe("Study Group · Timeline");
     // The row's message count is the conversation's total, not what is loaded.
-    expect(view.queryByText(/messages loaded/)).not.toBeInTheDocument();
+    expect(view.queryByText(loadedCount)).not.toBeInTheDocument();
     expect(view.getByRole("status", { name: "Loading conversation" })).toBeInTheDocument();
 
     respond(Response.json({ title: "Study Group (renamed)", events: [], nextCursor: null, server: null }));
     expect(await view.findByRole("heading", { name: "Study Group (renamed)" })).toBeInTheDocument();
-    expect(view.getByText(/messages loaded/)).toHaveTextContent("0 messages loaded");
+    expect(view.getByText(loadedCount)).toHaveTextContent("0 messages loaded");
   });
 
   it("shows no message count when the first page fails to load", async () => {
@@ -184,7 +216,7 @@ describe("ConversationView", () => {
     const view = renderConversation(client);
     expect(await view.findByText(/^Error:/)).toBeInTheDocument();
     expect(view.getByRole("heading", { name: "Study Group" })).toBeInTheDocument();
-    expect(view.queryByText(/messages loaded/)).not.toBeInTheDocument();
+    expect(view.queryByText(loadedCount)).not.toBeInTheDocument();
   });
 
   it("takes the title from the most recently fetched list holding the conversation", () => {
