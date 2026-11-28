@@ -244,7 +244,7 @@ export function ConversationRangeExportControls(props: ConversationRangeExportCo
   return (
     <>
       <Show when={props.rangeMode() && !previewOpen()}>
-        <div class={`fixed inset-x-3 bottom-4 z-40 flex justify-center sm:inset-x-auto sm:bottom-6 sm:left-4 pointer-events-none ${props.sidebarOpen() ? "sm:right-72" : "sm:right-4"}`}>
+        <div class={`fixed inset-x-3 bottom-4 z-40 flex justify-center sm:inset-x-auto sm:bottom-6 sm:left-4 sm:right-4 pointer-events-none ${props.sidebarOpen() ? "md:right-72 max-md:hidden" : ""}`}>
           <div class="pointer-events-auto w-full max-w-2xl overflow-hidden rounded-lg bg-card shadow-lg">
             <div class="flex flex-wrap items-center gap-3 px-3 py-3 sm:px-4">
               <div class="flex min-w-0 flex-1 items-center gap-3">

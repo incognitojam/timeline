@@ -33,7 +33,8 @@ import { getSourceColorStyle } from "../lib/source-styles";
 import { sharedElementName, sharedTextStyle } from "../lib/view-transition";
 import type { TimelineEvent } from "../lib/types";
 import { useScrollToAnchor } from "../lib/useScrollToAnchor";
-import { IconArrowDownward, IconChevronLeft, IconInfo } from "../ui/icons";
+import { createPhoneWidth } from "../lib/viewport";
+import { IconArrowDownward, IconChevronLeft, IconClose, IconInfo } from "../ui/icons";
 import { AIEventRow } from "./conversation/AIEventRow";
 import { AISidebarPanel } from "./conversation/AISidebarPanel";
 import { ConversationMessage } from "./conversation/ConversationMessage";
@@ -184,7 +185,20 @@ export default function ConversationView() {
   // Navigation helpers
 
   const [attachments, setAttachments] = createSignal<Record<string, Attachment[]>>({});
-  const [sidebarOpen, setSidebarOpen] = createSignal(true);
+  // On a phone the sidebar covers the conversation, so it starts closed there.
+  const isPhoneWidth = createPhoneWidth();
+  const [sidebarOpen, setSidebarOpen] = createSignal(!isPhoneWidth());
+  // On a phone the open sidebar covers the conversation, so focus moves into it and back out.
+  const coversConversation = () => sidebarOpen() && isPhoneWidth();
+  let infoButton: HTMLButtonElement | undefined;
+  let closeSidebarButton: HTMLButtonElement | undefined;
+  const toggleSidebar = () => {
+    const opening = !sidebarOpen();
+    setSidebarOpen(opening);
+    if (!isPhoneWidth()) return;
+    if (opening) closeSidebarButton?.focus();
+    else infoButton?.focus();
+  };
   const [sidebarTab, setSidebarTab] = createSignal<"info" | "media" | "ai">("info");
   const [rangeMode, setRangeMode] = createSignal(false);
   const [rangeStartId, setRangeStartId] = createSignal<number | null>(null);
@@ -623,16 +637,16 @@ export default function ConversationView() {
   }));
 
   return (
-    <div class="h-full flex">
+    <div class="relative h-full flex">
       {/* Main content */}
-      <div class="relative flex-1 flex flex-col min-w-0">
+      <div class="relative flex-1 flex flex-col min-w-0" inert={coversConversation()}>
         {/* Header */}
-        <div class="border-b border-border bg-card px-4 py-3 flex items-center justify-between gap-3">
-          <div class="flex items-center gap-3 min-w-0">
+        <div class="border-b border-border bg-card px-2 py-1 md:px-4 md:py-3 flex items-center justify-between gap-1 md:gap-3">
+          <div class="flex items-center gap-1 md:gap-3 min-w-0">
             <Show when={fromCodingProject()}>
               {(name) => (
                 <button
-                  class="p-1 rounded hover:bg-accent text-muted-foreground shrink-0"
+                  class="inline-flex size-11 md:size-auto md:p-1 items-center justify-center rounded hover:bg-accent text-muted-foreground shrink-0"
                   onClick={() => navigate(-1)}
                   title={`Back to ${name()}`}
                 >
@@ -640,16 +654,16 @@ export default function ConversationView() {
                 </button>
               )}
             </Show>
-            <div class="min-w-0">
+            <div class="min-w-0 max-md:pl-2">
               <h2
                 class="font-display font-medium truncate"
                 style={sharedTextStyle(buildConversationUrl(source(), conversationId()), "conversation-title")}
               >
                 {displayTitle()}
               </h2>
-              <p class="text-sm text-muted-foreground">
+              <p class="text-sm text-muted-foreground max-md:truncate">
                 <span
-                  class="text-xs px-1.5 py-0.5 rounded source-badge"
+                  class="text-xs px-1.5 py-0.5 rounded source-badge whitespace-nowrap"
                   style={{
                     ...getSourceColorStyle(source()),
                     "view-transition-name": sharedElementName(buildConversationUrl(source(), conversationId()), "conversation-source"),
@@ -677,13 +691,13 @@ export default function ConversationView() {
                     when={!scroller.isLoading()}
                     fallback={<span class="inline-block h-3 w-24 rounded bg-accent animate-pulse align-middle" />}
                   >
-                    <span class="font-mono">{scroller.items().length}</span> messages loaded
+                    <span class="font-mono">{scroller.items().length}</span> messages<span class="max-md:hidden"> loaded</span>
                   </Show>
                 </Show>
               </p>
             </div>
           </div>
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex items-center md:gap-2 shrink-0">
             {/* Keyed so a refresh in flight stays with the conversation it was started from. */}
             <Show when={conversationKey()} keyed>
               <ConversationRefreshButton
@@ -697,7 +711,7 @@ export default function ConversationView() {
               />
             </Show>
             <button
-              class={`inline-flex items-center gap-2 rounded-md px-2.5 py-2 text-sm transition-colors ${
+              class={`inline-flex min-h-11 min-w-11 justify-center md:min-h-0 md:min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-sm transition-colors ${
                 rangeMode() ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-accent hover:text-foreground"
               }`}
               title={rangeMode() ? "Cancel export selection" : "Select messages to export"}
@@ -711,9 +725,12 @@ export default function ConversationView() {
               <span class="hidden sm:inline">Export</span>
             </button>
             <button
-              class="p-2 rounded hover:bg-accent text-muted-foreground"
-              onClick={() => setSidebarOpen(!sidebarOpen())}
+              ref={infoButton}
+              class="inline-flex size-11 md:size-9 items-center justify-center rounded hover:bg-accent text-muted-foreground"
+              onClick={toggleSidebar}
               title={sidebarOpen() ? "Hide sidebar" : "Show sidebar"}
+              aria-label={sidebarOpen() ? "Hide sidebar" : "Show sidebar"}
+              aria-expanded={sidebarOpen()}
             >
               <IconInfo class="w-5 h-5" />
             </button>
@@ -899,12 +916,13 @@ export default function ConversationView() {
 
       {/* Sidebar */}
       <Show when={sidebarOpen()}>
-        <div class="w-64 border-l border-border bg-card flex flex-col shrink-0">
+        {/* A full-width panel over the conversation on a phone, a column beside it from md up. */}
+        <div class="max-md:absolute max-md:inset-0 max-md:z-30 md:w-64 border-l border-border bg-card flex flex-col shrink-0">
           {/* Tab bar */}
           <div class="flex border-b border-border shrink-0">
             <Show when={aiAggregate()}>
               <button
-                class={`flex-1 px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
+                class={`flex-1 px-3 py-2 max-md:min-h-11 text-sm font-medium transition-colors cursor-pointer ${
                   sidebarTab() === "ai"
                     ? "text-foreground border-b-2 border-primary"
                     : "text-muted-foreground hover:text-foreground"
@@ -915,7 +933,7 @@ export default function ConversationView() {
               </button>
             </Show>
             <button
-              class={`flex-1 px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
+              class={`flex-1 px-3 py-2 max-md:min-h-11 text-sm font-medium transition-colors cursor-pointer ${
                 sidebarTab() === "info"
                   ? "text-foreground border-b-2 border-primary"
                   : "text-muted-foreground hover:text-foreground"
@@ -925,7 +943,7 @@ export default function ConversationView() {
               Info
             </button>
             <button
-              class={`flex-1 px-3 py-2 text-sm font-medium transition-colors cursor-pointer ${
+              class={`flex-1 px-3 py-2 max-md:min-h-11 text-sm font-medium transition-colors cursor-pointer ${
                 sidebarTab() === "media"
                   ? "text-foreground border-b-2 border-primary"
                   : "text-muted-foreground hover:text-foreground"
@@ -933,6 +951,14 @@ export default function ConversationView() {
               onClick={() => setSidebarTab("media")}
             >
               Media
+            </button>
+            <button
+              ref={closeSidebarButton}
+              class="md:hidden inline-flex size-11 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
+              onClick={toggleSidebar}
+              aria-label="Close sidebar"
+            >
+              <IconClose class="w-5 h-5" />
             </button>
           </div>
 
