@@ -25,7 +25,7 @@ function renderConversation(client: QueryClient) {
     replace: true,
   });
 
-  return render(() => (
+  const view = render(() => (
     <QueryClientProvider client={client}>
       <MemoryRouter history={history}>
         <Route
@@ -39,6 +39,7 @@ function renderConversation(client: QueryClient) {
       </MemoryRouter>
     </QueryClientProvider>
   ));
+  return Object.assign(view, { history });
 }
 
 describe("ConversationView", () => {
@@ -145,6 +146,31 @@ describe("ConversationView", () => {
     expect(view.getByText("deleted")).toBeInTheDocument();
     expect(view.container.querySelector("#event-9001 .flex-1")).toHaveClass("border-l-2", "opacity-70");
   });
+  it("opens a participant's contact by id, whichever identity the row shows", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (!String(input).includes("/api/conversation/stats?")) return new Promise<Response>(() => {});
+      return Promise.resolve(Response.json({
+        totalMessages: 3,
+        firstMessage: null,
+        lastMessage: null,
+        firstEventId: null,
+        lastEventId: null,
+        participants: [{ identifier: "contact:42", name: "Alice", contactId: 42, avatarUrl: null, count: 3 }],
+        attachmentCount: 0,
+        activityByMonth: [],
+        titles: [],
+        tokenUsage: null,
+      }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);
+    const view = renderConversation(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+
+    fireEvent.click(await view.findByRole("button", { name: "Alice" }));
+
+    await waitFor(() => expect(view.history.get()).toBe("/contacts?id=42"));
+  });
+
   it("takes its header and tab title from a cached list row until the messages load", async () => {
     let respond: (response: Response) => void = () => {};
     const fetchMock = vi.fn((input: RequestInfo | URL) => String(input).includes("/api/conversation?")

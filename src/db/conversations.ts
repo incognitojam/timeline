@@ -869,7 +869,7 @@ export async function getConversationStats(db: QueryExecutor, options: Conversat
     () => resolveIdentities(db, identifiers),
   );
 
-  const participants = Array.from(participantCounts.entries())
+  const identityRows = Array.from(participantCounts.entries())
     .map(([identifier, count]) => {
       const identity = resolved[identifier];
       // Use resolved name, or fall back to extracting from identifier
@@ -891,6 +891,22 @@ export async function getConversationStats(db: QueryExecutor, options: Conversat
       };
     })
     .sort((a, b) => b.count - a.count);
+
+  // One row per person: identities linked to the same contact (a phone number
+  // and an RCS id, say) share a row under the identity that sent the most.
+  const participants: ConversationStats["participants"] = [];
+  const contactRows = new Map<number, ConversationStats["participants"][number]>();
+  for (const row of identityRows) {
+    const kept = row.contactId === null ? undefined : contactRows.get(row.contactId);
+    if (kept) {
+      kept.count += row.count;
+      kept.avatarUrl ??= row.avatarUrl;
+      continue;
+    }
+    if (row.contactId !== null) contactRows.set(row.contactId, row);
+    participants.push(row);
+  }
+  participants.sort((a, b) => b.count - a.count);
 
   // Attachment count
   const attachmentStats = await withQueryTiming(
