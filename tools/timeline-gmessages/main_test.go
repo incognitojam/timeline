@@ -167,3 +167,28 @@ func TestTargetArchivedConversation(t *testing.T) {
 		t.Fatalf("unexpected metadata: %+v, %v", record, err)
 	}
 }
+
+func TestParseFolders(t *testing.T) {
+	inbox, archive, spam := gmproto.ListConversationsRequest_INBOX, gmproto.ListConversationsRequest_ARCHIVE, gmproto.ListConversationsRequest_SPAM_BLOCKED
+	cases := map[string][]gmproto.ListConversationsRequest_Folder{
+		"all":           {inbox, archive, spam},
+		"":              {inbox, archive, spam},
+		"inbox":         {inbox},
+		"inbox,archive": {inbox, archive},
+		"Spam, inbox":   {spam, inbox},
+	}
+	for arg, want := range cases {
+		got, err := parseFolders(arg)
+		if err != nil {
+			t.Fatalf("%q: %v", arg, err)
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("%q = %v, want %v", arg, got, want)
+		}
+	}
+	for _, arg := range []string{"trash", "inbox,", "inbox,all"} {
+		if _, err := parseFolders(arg); err == nil {
+			t.Fatalf("%q: expected an error", arg)
+		}
+	}
+}

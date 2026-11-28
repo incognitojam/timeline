@@ -170,6 +170,8 @@ describe("google-messages sync source", () => {
       expect(await googleMessagesRefresh.run(check.target, options())).toMatchObject({ success: true, eventsAdded: 0, metadata: { attachmentsCached: 1 } });
       expect(sentCursors()).toEqual({ "1": initial.conversations["1"] - SYNC_OVERLAP_MS });
       expect(readFileSync(argsLog, "utf8")).toContain("-conversation 1");
+      const refreshes = readFileSync(argsLog, "utf8").split("\n").filter((line) => line.includes("-conversation"));
+      expect(refreshes.some((line) => line.includes("-folder"))).toBe(false);
       expect(state()).toEqual({ ...initial, conversations: { "1": expect.any(Number) } });
       expect(state()!.conversations["1"]).toBeGreaterThan(initial.conversations["1"]);
       replay({ ...group, id: "2" }, MESSAGE("103", "2"), { ...done, id: "2" });
@@ -258,12 +260,15 @@ describe("google-messages sync source", () => {
     it("lists everything until a clean full run, then stops at the last clean run", async () => {
       await googleMessagesSyncSource.sync(options());
       expect(lastArgs()).not.toContain("-list-until");
+      expect(lastArgs()).toContain("-folder all ");
       const firstRun = state();
       if (!firstRun?.listedThrough) throw new Error("expected listedThrough");
       expect(firstRun.fullListingAt).toBe(firstRun.listedThrough);
 
       await googleMessagesSyncSource.sync(options());
       expect(lastArgs()).toEndWith(`-list-until ${firstRun.listedThrough - SYNC_OVERLAP_MS}`);
+      // Spam and blocked wait for the daily full listing; archive is listed every run.
+      expect(lastArgs()).toContain("-folder inbox,archive ");
       const secondRun = state();
       if (!secondRun?.listedThrough) throw new Error("expected listedThrough");
       expect(secondRun.listedThrough).toBeGreaterThanOrEqual(firstRun.listedThrough);
@@ -304,6 +309,7 @@ describe("google-messages sync source", () => {
       const before = Date.now();
       await googleMessagesSyncSource.sync(options());
       expect(lastArgs()).not.toContain("-list-until");
+      expect(lastArgs()).toContain("-folder all ");
       expect(state()?.fullListingAt).toBeGreaterThanOrEqual(before);
     });
   });
