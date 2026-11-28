@@ -84,6 +84,7 @@ import {
   withoutHiddenContactEvents,
   withoutHiddenWindows,
 } from "./mcp/hidden-contacts";
+import { sourceFreshness } from "./mcp/freshness";
 import { GET_UPDATES_DESCRIPTION, GET_UPDATES_SCHEMA, runGetUpdates } from "./mcp/updates";
 import { getDiscordComponentsText } from "./platforms/discord/shared/components";
 import { isConversationEventType } from "./shared/grouping";
@@ -1161,12 +1162,14 @@ Examples:
       // Source specified → raw_data JSON schema
       if (source) {
         const schema = await getRawDataSchema(db, { source, type });
+        const history = sourceFreshness(getMcpHistoryDb(), source);
+        const freshness = history ? `Last successful sync (UTC)\n${history}` : "";
 
         if (schema.sampleCount === 0) {
           return {
             content: [{
               type: "text" as const,
-              text: `No events found for source="${source}"${type ? ` type="${type}"` : ""}`,
+              text: `No events found for source="${source}"${type ? ` type="${type}"` : ""}${freshness ? `\n${freshness}` : ""}`,
             }],
           };
         }
@@ -1178,6 +1181,7 @@ Examples:
         const lines = [
           `Source: ${source}${type ? ` (type: ${type})` : ""}`,
           `Types: ${types.map((t) => `${t.type} ${t.n}`).join(", ")}`,
+          freshness,
           `Samples analyzed: ${schema.sampleCount}`,
           "",
           "JSON paths (use with json_extract):",

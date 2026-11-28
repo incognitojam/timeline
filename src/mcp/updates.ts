@@ -12,6 +12,7 @@
  * A reply from a checkpoint names where its last few moves started, so a reply
  * lost in transit, or two in a row, can be asked for again.
  */
+import { sourceFreshness } from "./freshness";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -391,6 +392,25 @@ function isShown(group: Group, requested: Set<string>): boolean {
   return requested.has(group.source) || (SOCIAL_SOURCES.has(group.source) && group.conversation_id !== null);
 }
 
+function freshnessLines(store: CheckpointStore | undefined, later: boolean, requested: Set<string>, groups: Group[], maxTokens: number): string[] {
+  if (!store || later) return [];
+  const appDb = store();
+  const sources = requested.size ? requested : new Set(groups.map(group => group.source));
+  const output: string[] = [];
+  const lines = [...sources].sort().map(source => sourceFreshness(appDb, source, requested.size > 0)).filter((line): line is string => line !== null);
+  let remaining = Math.min(400, Math.floor(maxTokens / 8));
+  if (lines.length) output.push("Last successful sync (UTC):");
+  for (const line of lines) {
+    remaining -= countTokens(line) + 1;
+    if (remaining < 0) {
+      output.push("More sources: get_schema(source) gives each sync time.");
+      break;
+    }
+    output.push(line);
+  }
+  return output;
+}
+
 export async function getUpdates(db: QueryExecutor, params: UpdatesParams, store?: CheckpointStore): Promise<string> {
   const now = params.now ?? new Date();
   const { page: request, note } = resolvePage(params, store, now);
@@ -415,6 +435,7 @@ export async function getUpdates(db: QueryExecutor, params: UpdatesParams, store
 
   const of = request.checkpoint === undefined ? "" : ` for checkpoint "${request.checkpoint}"`;
   const header = [`Updates${of} ${window.label}, up to id:${window.untilId}. Times in UTC.`, ...note];
+  header.push(...freshnessLines(store, later, requested, groups, maxTokens));
   if (window.capped) header.push(`More was added than one reply covers, so this stops at id:${window.untilId}; the next check continues from there.`);
   const healthDays = params.healthDays ?? defaultHealthDays(request);
   const health = healthSources(request);

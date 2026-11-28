@@ -447,6 +447,18 @@ describe("checkpoints", () => {
   const position = (name: string) => (appState.query("SELECT position FROM mcp_checkpoints WHERE name = ?").get(name) as { position: number } | null)?.position;
   const later = (hours: number) => new Date(NOW.getTime() + hours * 3_600_000);
 
+  test("a quiet source check reports non-skipped source-wide passes and later failures", async () => {
+    const log = appState.prepare("INSERT INTO sync_log(source,finished_at,success,skipped,metadata) VALUES (?,?,?,?,?)");
+    log.run("discord", "2026-03-10 08:00:00", 1, 0, null);
+    log.run("discord", "2026-03-10 09:00:00", 0, 0, null);
+    log.run("discord", "2026-03-10 10:00:00", 1, 1, null);
+    log.run("discord-dms", "2026-03-10 11:00:00", 1, 1, '{"skipReason":"No new DM messages"}');
+    const reply = await at(NOW, { since: "id:0", sources: ["discord", "instagram"] });
+    expect(reply).toContain("discord (full sync, including configured servers): 2026-03-10 08:00:00; failed at 2026-03-10 09:00:00");
+    expect(reply).toContain("discord-dms: unknown (no recorded success); skipped at 2026-03-10 11:00:00 (No new DM messages)");
+    expect(reply).toContain("instagram: unknown");
+  });
+
   test("a new name starts a week back, and the last page moves it", async () => {
     message("too old for a new checkpoint", "2026-03-01T09:00:00Z");
     const first = message("this week", "2026-03-08T09:00:00Z");
