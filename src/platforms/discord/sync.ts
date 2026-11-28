@@ -14,6 +14,7 @@
 
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import { getDb, initDb } from "../../db/schema";
+import { isPlainJsonObject } from "../../shared/guards";
 import type { SyncOptions, SyncResult, SyncSource } from "../../sync/types";
 import {
   type DiscordAttachmentRetryResult,
@@ -42,6 +43,7 @@ import { upsertGuildEmojis } from "./guild-emojis";
 import { upsertGuild } from "./guilds";
 import { createMessageStore, finishMessageStore } from "./message-store";
 import { captureExpiredPollVoters, type PollVoterCaptureStats } from "./poll-voters";
+import { type GuildSyncMode, isGuildSyncMode } from "./shared/sync-mode";
 import { fetchSessionContext, groupIntoSessions } from "./sparse";
 import {
   type RescanStats,
@@ -53,6 +55,7 @@ import {
 export interface GuildConfig {
   name?: string;
   mode: "full" | "sparse";
+  sync: GuildSyncMode;
   skip_discovery?: boolean;
   channels?: string[];
   exclude_channels?: string[];
@@ -568,6 +571,7 @@ export const discordSyncSource: SyncSource = {
   name: "discord",
   description: "Sync Discord messages via API",
   enabled: true,
+  mergeSettingsPatch: mergeDiscordSettingsPatch,
 
   async canSync(config?: Record<string, unknown>): Promise<string | null> {
     const token = process.env.DISCORD_TOKEN;
@@ -948,8 +952,8 @@ export const discordSyncSource: SyncSource = {
       finishDmsPhase();
 
       // ========== Phase 2: Full Guilds ==========
-      const fullGuilds = Object.entries(guilds).filter(([_, g]) => g.mode === "full");
-      const sparseGuilds = Object.entries(guilds).filter(([_, g]) => g.mode === "sparse");
+      const fullGuilds = Object.entries(guilds).filter(([_, g]) => g.mode === "full" && g.sync !== "off");
+      const sparseGuilds = Object.entries(guilds).filter(([_, g]) => g.mode === "sparse" && g.sync !== "off");
 
       // Search one parent channel for active threads and sync any with new
       // messages. Records the search only when it ran to completion, so an
@@ -1620,11 +1624,41 @@ export function migrateRescanCursors(state: DiscordApiSyncState): TierCursors {
 }
 
 /**
+ * Validate a `PATCH /api/sync/sources/discord` settings payload and merge it
+ * into the stored settings. Only a configured server's `sync` can change.
+ */
+export function mergeDiscordSettingsPatch(
+  patch: unknown,
+  existingSettings: Record<string, unknown>,
+): { settings: Record<string, unknown> } | { error: string; field: string } {
+  const guildsPatch = isPlainJsonObject(patch) ? patch.guilds : undefined;
+  if (!isPlainJsonObject(patch) || Object.keys(patch).some((key) => key !== "guilds") || !isPlainJsonObject(guildsPatch)) {
+    return { error: 'settings must be {"guilds": {"<server id>": {"sync": ...}}}', field: "settings" };
+  }
+  const existing = isPlainJsonObject(existingSettings.guilds) ? existingSettings.guilds : {};
+  const guilds: Record<string, unknown> = { ...existing };
+  for (const [guildId, guildPatch] of Object.entries(guildsPatch)) {
+    const field = `settings.guilds.${guildId}`;
+    const guild = existing[guildId];
+    if (!isPlainJsonObject(guild)) return { error: `Unknown Discord server: ${guildId}`, field };
+    if (!isPlainJsonObject(guildPatch) || Object.keys(guildPatch).join() !== "sync" || !isGuildSyncMode(guildPatch.sync)) {
+      return { error: 'Expected {"sync": "frequent" | "normal" | "off"}', field };
+    }
+    if (guild.mode === "sparse" && guildPatch.sync === "frequent") {
+      return { error: "A sparse server can't be synced frequently", field: `${field}.sync` };
+    }
+    guilds[guildId] = { ...guild, sync: guildPatch.sync };
+  }
+  return { settings: { guilds } };
+}
+
+/**
  * Parse guild configs from the source config.
  * Config format:
  *   [sync.discord.guilds.GUILD_ID]
  *   name = "Server Name"
  *   mode = "full"
+ *   sync = "frequent" | "normal" | "off"
  *   skip_discovery = false
  */
 export function parseGuildConfigs(sourceConfig?: Record<string, unknown>): Record<string, GuildConfig> {
@@ -1642,6 +1676,17 @@ export function parseGuildConfigs(sourceConfig?: Record<string, unknown>): Recor
       console.warn(`[discord] Invalid mode "${mode}" for guild ${guildId}, defaulting to "full"`);
     }
 
+    let sync: GuildSyncMode = "normal";
+    if (isGuildSyncMode(c.sync)) sync = c.sync;
+    else if (c.sync !== undefined) {
+      console.warn(`[discord] Invalid sync "${String(c.sync)}" for guild ${guildId}, defaulting to "normal"`);
+    }
+    // The server pass reads every new message, which a sparse server must not collect.
+    if (sync === "frequent" && mode === "sparse") {
+      console.warn(`[discord] Sparse guild ${guildId} can't sync frequently, using "normal"`);
+      sync = "normal";
+    }
+
     const channels = Array.isArray(c.channels)
       ? (c.channels as unknown[]).map(String)
       : undefined;
@@ -1653,6 +1698,7 @@ export function parseGuildConfigs(sourceConfig?: Record<string, unknown>): Recor
     guilds[guildId] = {
       name: c.name as string | undefined,
       mode: mode === "sparse" ? "sparse" : "full",
+      sync,
       skip_discovery: (c.skip_discovery as boolean) || false,
       channels,
       exclude_channels,

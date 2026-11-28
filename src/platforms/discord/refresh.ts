@@ -80,6 +80,7 @@ async function scopeOf(
   if (!guildId) return refuse("Only Discord DMs, group DMs and server channels can be refreshed");
   const guild = parseGuildConfigs(settings)[guildId];
   if (!guild) return refuse("The Discord sync no longer follows this server");
+  if (guild.sync === "off") return refuse("Sync is turned off for this server");
   if (guild.mode === "sparse") {
     return refuse("This server is synced sparsely, so its channels can't be refreshed one at a time");
   }

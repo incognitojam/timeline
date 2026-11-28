@@ -86,11 +86,15 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
    [sync.discord.guilds.GUILD_ID]
    name = "Friend Server"
    mode = "full"          # sync all messages
+   sync = "frequent"      # also check every couple of minutes (see Server pass)
 
    [sync.discord.guilds.GUILD_ID_2]
    name = "Large Community"
    mode = "sparse"        # only your messages + context
    ```
+   Once imported into `app-state.db`, later edits to `config.toml` are ignored. Change a
+   configured server's `sync` afterwards with
+   `PATCH /api/sync/sources/discord` and `{"settings":{"guilds":{"GUILD_ID":{"sync":"frequent"}}}}`.
 4. Bootstrap sync state from existing data (optional, for migration):
    ```bash
    bun run src/platforms/discord/scripts/bootstrap-state.ts
@@ -100,9 +104,13 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
    bun run src/platforms/discord/scripts/generate-config.ts
    ```
 
-**Guild modes:**
-- `full` - Fetches all messages in all channels and threads. Best for small friend servers.
-- `sparse` - Only fetches your messages + surrounding context. Best for large community servers.
+**Guild settings:**
+- `mode = "full"` - Fetches all messages in all channels and threads. Best for small friend servers.
+- `mode = "sparse"` - Only fetches your messages + surrounding context. Best for large community servers.
+- `sync` - How often to sync a server:
+  - `normal` (the default) - With the full Discord sync.
+  - `frequent` - Also checked every couple of minutes by the server pass below. `full` servers only.
+  - `off` - Not synced and no Refresh button; everything already synced stays. Reactions on messages synced before it was turned off keep updating for up to a week, as they age past the rescan tiers. Turning it back on catches up on the messages sent meanwhile.
 - `skip_discovery = true` - Skip thread discovery for guilds where you don't care about threads.
 
 **Data synced:**
@@ -114,7 +122,9 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
 
 **DM pass (`discord-dms`):** Off until you open **Discord DMs** on the Sync page, turn on automatic sync and save. Every 2 minutes by default (edit its interval there), it lists your DMs and fetches only the DMs and group DMs with messages past their cursor, so a quiet pass is one request. It runs beside other syncs rather than queuing behind them, but waits for the current one to finish before storing what it fetched. It starts after the first full Discord sync, skips its turn while a full Discord sync runs, and after an error or a rate limit waits twice its interval, doubling up to 30 minutes. Everything else, including servers, hidden DMs and reaction updates, stays with the full sync. Quiet passes fold into one row an hour in the sync history, shown as "No changes" with how many times it checked.
 
-**Refreshing one conversation:** A DM, a group DM, or a channel or thread in a `full` server that the full sync has already collected has a Refresh button in its header. It fetches that conversation's new messages, up to 500 a click (the result says when more remain), with their attachments, and moves only that conversation's cursor. A quiet refresh is one request (two after a restart). It waits behind a sync that is already running, such as a full Discord sync (the button says "Queued"), and does not count as a full sync. New messages only: edits and reactions on older messages arrive with the full sync. Conversations the full sync hasn't collected yet, excluded channels, threads in servers with `skip_discovery`, channels in `sparse` servers (reading every new message there would collect the whole channel), and conversations only in exports have no Refresh button.
+**Server pass (`discord-servers`):** The DM pass for servers set to `frequent`: off until you turn on automatic sync on **Discord Servers**, every 2 minutes by default, and it waits, skips and backs off the same way. It lists each frequent server's channels and fetches only the channels the full sync already collects that have new messages, so a quiet pass is one request per frequent server. Threads, new channels, reaction updates and edits on older messages arrive with the full sync.
+
+**Refreshing one conversation:** A DM, a group DM, or a channel or thread in a `full` server that the full sync has already collected has a Refresh button in its header. It fetches that conversation's new messages, up to 500 a click (the result says when more remain), with their attachments, and moves only that conversation's cursor. A quiet refresh is one request (two after a restart). It waits behind a sync that is already running, such as a full Discord sync (the button says "Queued"), and does not count as a full sync. New messages only: edits and reactions on older messages arrive with the full sync. Conversations the full sync hasn't collected yet, excluded channels, servers with `sync = "off"`, threads in servers with `skip_discovery`, channels in `sparse` servers (reading every new message there would collect the whole channel), and conversations only in exports have no Refresh button.
 
 **Account name:** Auto-detected from the Discord API on first sync (uses your Discord username). No manual configuration needed.
 

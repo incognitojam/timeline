@@ -119,7 +119,7 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
           verbose: options.verbose,
         });
         const channels = moved(state);
-        await storeChannels(client, db, store, state, channels, appDb, pass);
+        await storeChannels(client, db, store, state, channels, appDb, pass, options.signal);
         if (store.totals.added + store.totals.edited + store.totals.tombstonesCleared === 0) {
           return skipped(pass.quietReason);
         }
@@ -167,6 +167,7 @@ async function storeChannels(
   channels: ListedChannel[],
   appDb: Database,
   pass: FastPass,
+  signal: AbortSignal | undefined,
 ): Promise<void> {
   const forbidden: Record<string, string> = {};
   const onForbidden = (channelId: string) => {
@@ -178,15 +179,19 @@ async function storeChannels(
       for await (const batch of client.fetchMessages(channel.id, state.channelCursors[channel.id], { onForbidden })) {
         await checkPage(client, channel.id, state.channelCursors[channel.id], batch, `${pass.source}: Discord paged channel`);
         await store.storeBatch(batch, context);
+        // storeBatch can finish after an abort; a cancelled pass must not report success.
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
         pages++;
         // A short page is the last one; stopping saves the empty page after it.
         if (batch.length < MESSAGE_PAGE_SIZE || pages >= MAX_PAGES_PER_CHANNEL) break;
       }
-      // Nothing after the cursor although the listing says otherwise: the
-      // newest message was deleted. No message lies between the two (a later
-      // one would have a higher id and been returned), so move the cursor up
-      // to the listed id rather than fetch this channel again on every pass.
-      if (pages === 0 && !forbidden[channel.id] && channel.last_message_id) {
+      // Nothing after the cursor in a DM although the listing says otherwise:
+      // the newest message was deleted. No message lies between the two (a
+      // later one would have a higher id and been returned), so move the
+      // cursor up to the listed id rather than fetch this DM on every pass. A
+      // server channel also answers [] when read history is denied, so its
+      // cursor stays put rather than skip messages that access would reveal.
+      if (pages === 0 && !channel.guild_id && !forbidden[channel.id] && channel.last_message_id) {
         state.channelCursors[channel.id] = channel.last_message_id;
       }
     }

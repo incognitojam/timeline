@@ -75,6 +75,15 @@ export interface SyncSource {
   /** Editable per-source settings exposed by the API and web UI. */
   configSchema?: SyncSourceConfigField[];
 
+  /**
+   * Validates a `settings` PATCH and merges it into the stored settings, for a
+   * source whose settings are nested rather than `configSchema` fields.
+   */
+  mergeSettingsPatch?: (
+    patch: unknown,
+    existingSettings: Record<string, unknown>,
+  ) => { settings: Record<string, unknown> } | { error: string; field: string };
+
   /** Local-only OAuth credential status for the sync dashboard, when applicable. */
   authStatus?: () => import("../lib/oauth-tokens").OAuthAuthStatus;
 

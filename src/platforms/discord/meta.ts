@@ -34,6 +34,11 @@ export const discordMeta = {
       id: "discord-dms",
       label: "Discord DMs",
     },
+    {
+      // A sync source only: its events are stored under `discord`.
+      id: "discord-servers",
+      label: "Discord Servers",
+    },
   ],
   identityPlatforms: ["discord"],
 } as const satisfies PlatformMeta;
