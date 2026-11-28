@@ -28,7 +28,7 @@ import {
   populateCacheFromParticipants,
 } from "../lib/identities";
 import { cachedConversationRow, newestConversationPage, queryKeys, queryOptions, useConversationStats } from "../lib/queries";
-import { APP_NAME, buildCodingProjectUrl, buildConversationUrl, safeDecode } from "../lib/routes";
+import { APP_NAME, buildCodingProjectUrl, buildContactsUrl, buildConversationUrl, safeDecode } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import { sharedElementName, sharedTextStyle } from "../lib/view-transition";
 import type { TimelineEvent } from "../lib/types";
@@ -1131,7 +1131,11 @@ export default function ConversationView() {
                                   <button
                                     class="truncate text-left hover:text-primary hover:underline cursor-pointer"
                                     title={`View contact for ${p.name}`}
-                                    onClick={(e) => handlePersonClick(p.identifier, e)}
+                                    // A row can stand for several of a contact's identities; open the contact itself.
+                                    onClick={(e) => {
+                                      if (p.contactId === null) return handlePersonClick(p.identifier, e);
+                                      navigate(buildContactsUrl({ id: p.contactId }));
+                                    }}
                                   >
                                     {p.name}
                                   </button>

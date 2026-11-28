@@ -21,7 +21,8 @@ import {
   getConversationStats,
   exportConversationRange,
 } from "./conversations";
-import { upsertIdentity } from "./identities";
+import { createContact } from "./contacts";
+import { linkIdentityToContact, upsertIdentity } from "./identities";
 import { isConversationEventType } from "../shared/grouping";
 
 let db: Database;
@@ -344,6 +345,44 @@ describe("conversation linking by conversation_id", () => {
     expect(stats.totalMessages).toBe(2);
     expect(stats.firstMessage).toBe("2026-01-01T00:00:00Z");
     expect(stats.lastMessage).toBe("2026-02-01T00:00:00Z");
+  });
+
+  test("getConversationStats counts a contact's identities as one participant", async () => {
+    const channelId = "9100000000000000000";
+    const alice = createContact(db, "Alice");
+    for (const platformId of ["1000000000000000001", "1000000000000000002"]) {
+      upsertIdentity(db, { platform: "discord", platformId, displayName: "Alice" });
+      linkIdentityToContact(db, "discord", platformId, alice);
+    }
+    upsertIdentity(db, { platform: "discord", platformId: "2000000000000000000", displayName: "Bob" });
+    const senders = [
+      "discord:1000000000000000001",
+      "discord:2000000000000000000",
+      "discord:2000000000000000000",
+      "discord:1000000000000000002",
+      "discord:1000000000000000002",
+    ];
+    senders.forEach((sender, i) => {
+      insertDiscordMessage({
+        sourceId: `m${i}`,
+        sourceAccount: "alice",
+        title: "Example channel",
+        conversationId: channelId,
+        content: "x",
+        timestamp: `2026-01-0${i + 1}T00:00:00Z`,
+        people: [sender],
+      });
+    });
+
+    const stats = await getConversationStats(wrapDatabase(db), {
+      conversationId: channelId,
+      source: "discord",
+    });
+
+    expect(stats.participants.map((p) => [p.identifier, p.contactId, p.count])).toEqual([
+      ["discord:1000000000000000002", alice, 3],
+      ["discord:2000000000000000000", null, 2],
+    ]);
   });
 
   test("getConversationStats fills zero-count months between active ones", async () => {
