@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 import subprocess
@@ -5,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from edge_build import Refusal, check_appcast, edge_version, feed_build, offered_build, prune_plan, publish_action
+from edge_build import Refusal, check_appcast, edge_version, feed_build, manifest_archive, offered_build, payload_action, prune_plan, publish_action
 
 
 SCRIPT = Path(__file__).with_name("edge_build.py")
@@ -18,6 +19,10 @@ def dmg(build, version="0.21.1"):
 
 def build_assets(*builds):
     return [name for build in builds for name in (dmg(build), dmg(build) + ".sha256")]
+
+
+def payload(build, version="0.21.1"):
+    return f"timeline-service-{version}-edge.{build}.tar.gz"
 
 
 def release(names, **overrides):
@@ -106,6 +111,45 @@ class PrunePlanTests(unittest.TestCase):
             with self.subTest(name), self.assertRaises(Refusal):
                 prune_plan(value, TAG, current.get(name, 1346))
 
+    def test_keeps_the_newest_three_service_payloads_and_the_live_one(self):
+        names = ["appcast.xml", "service-payload.json", *build_assets(1346), *map(payload, (1352, 1348, 1350, 1347, 1351))]
+        self.assertEqual(prune_plan(release(names), TAG, 1346, payload(1352)), [payload(1347), payload(1348)])
+        # Newer archives whose manifest upload failed never push out the one Macs are offered.
+        self.assertEqual(prune_plan(release(names), TAG, 1346, payload(1347)), [payload(1348)])
+        few = ["appcast.xml", "service-payload.json", *build_assets(1345, 1346), payload(1347)]
+        self.assertEqual(prune_plan(release(few), TAG, 1346, payload(1347)), build_assets(1345))
+        without_manifest = ["appcast.xml", *build_assets(1346), *map(payload, (1347, 1348, 1349, 1350))]
+        self.assertEqual(prune_plan(release(without_manifest), TAG, 1346), [payload(1347)])
+
+    def test_refuses_a_live_payload_it_cannot_place(self):
+        names = ["appcast.xml", "service-payload.json", *build_assets(1346), payload(1347)]
+        for live in (None, payload(1348)):
+            with self.subTest(live=live), self.assertRaises(Refusal):
+                prune_plan(release(names), TAG, 1346, live)
+        with self.assertRaises(Refusal):
+            prune_plan(release(["appcast.xml", *build_assets(1346), payload(1347)]), TAG, 1346, payload(1347))
+
+    def test_reads_the_archive_the_published_manifest_names(self):
+        def published(manifest):
+            return json.dumps({"manifest": base64.b64encode(json.dumps(manifest).encode()).decode(), "signature": "c2ln"})
+        self.assertEqual(manifest_archive(published({"archive": {"name": payload(1347)}})), payload(1347))
+        for bad in (published({"archive": {"name": "../x.tar.gz"}}), published({}), '{"manifest": "%%%"}', "not json"):
+            with self.subTest(bad=bad), self.assertRaises(Refusal):
+                manifest_archive(bad)
+
+    def test_refuses_unexpected_payload_assets(self):
+        for name in [
+            "timeline-service-0.21.1-edge.1347.tar.gz.bak",
+            "timeline-service-0.21.1.tar.gz",
+            "timeline-service-0.21.1-edge.01347.tar.gz",
+            "service-payload.json.old",
+            "service-payload.json.sha256",
+        ]:
+            with self.subTest(name=name), self.assertRaises(Refusal):
+                prune_plan(release(["appcast.xml", name, *build_assets(1346)]), TAG, 1346)
+        with self.assertRaises(Refusal):
+            prune_plan(release(["appcast.xml", *build_assets(1346), payload(1347), payload(1347, "0.22.1")]), TAG, 1346)
+
     def test_refuses_more_deletions_than_a_normal_build(self):
         names = ["appcast.xml", *build_assets(*range(1300, 1311))]
         with self.assertRaises(Refusal):
@@ -160,6 +204,18 @@ class PublishActionTests(unittest.TestCase):
         for name, (value, current) in cases.items():
             with self.subTest(name), self.assertRaises(Refusal):
                 publish_action(value, TAG, current, 1347)
+
+
+class PayloadActionTests(unittest.TestCase):
+    def test_uploads_a_payload_newer_than_any_on_the_release(self):
+        self.assertEqual(payload_action(release(["appcast.xml", *build_assets(1346)]), TAG, 1347), "upload")
+        self.assertEqual(payload_action(release(["service-payload.json", payload(1346)]), TAG, 1347), "upload")
+        self.assertEqual(payload_action(release([payload(1346), *build_assets(1350)]), TAG, 1347), "upload")
+
+    def test_never_replaces_or_goes_back(self):
+        for value in (release([payload(1347)]), release([payload(1348)]), release([payload(1346), payload(1348)]), release([], prerelease=False)):
+            with self.subTest(value=value), self.assertRaises(Refusal):
+                payload_action(value, TAG, 1347)
 
 
 APPCAST = """<?xml version="1.0" standalone="yes"?>

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Name edge builds, check their update feed, and choose old DMGs to remove.
+"""Name edge builds, check their update feed, and choose old DMGs and service payloads to remove.
 
 Every edge build lives in one rolling prerelease: its `appcast.xml` and the
-DMG and checksum of the current build. Removing old DMGs is the only deletion; the plan
+DMG and checksum of the current build, beside the newest service payload
+archives and their signed `service-payload.json`. Removing old DMGs and
+payloads is the only deletion; the plan
 reads that one release and refuses the whole plan (raising Refusal, so the
 caller deletes nothing) on anything it does not fully recognise.
 """
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -21,6 +25,11 @@ EDGE_VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-edge\.(
 BUILD_DMG = re.compile(rf"Timeline-{EDGE_VERSION}-macos-arm64\.dmg")
 DELTA = re.compile(r"Timeline([1-9][0-9]*)-([1-9][0-9]*)\.delta")
 CHECKSUM = ".sha256"
+# What the Service payload workflow uploads (tools/timeline-app/service-payload.ts).
+PAYLOAD_ARCHIVE = re.compile(rf"timeline-service-{EDGE_VERSION}\.tar\.gz")
+PAYLOAD_MANIFEST = "service-payload.json"
+# The manifest names the newest; older ones only serve a manifest fetched just before it changed.
+KEPT_PAYLOADS = 3
 FEED_FILE = "appcast.xml"
 # A normal build removes one DMG and its checksum; far more means something is wrong.
 MAX_EXPIRED_BUILDS = 5
@@ -141,6 +150,41 @@ def _dmg_builds(names: list[str]) -> dict[str, int]:
     return builds
 
 
+def _payload_builds(names: list[str]) -> dict[str, int]:
+    builds = {name: int(match.group(1)) for name in names if (match := PAYLOAD_ARCHIVE.fullmatch(name))}
+    if len(set(builds.values())) != len(builds):
+        raise Refusal("more than one service payload has the same build number")
+    return builds
+
+
+def payload_action(release: object, release_tag: str, build: int) -> str:
+    """Return "upload" if service payload `build` may replace the published one.
+
+    Newest wins, and a published archive never changes: refuse when this or a
+    newer build's archive is already on the release, so a rebuilt archive can
+    never make the live manifest's hash wrong.
+    """
+    taken = [other for other in _payload_builds(_asset_names(release, release_tag)).values() if other >= build]
+    if taken:
+        raise Refusal(f"service payload {max(taken)} is already on {release_tag}; build {build} would replace or follow it")
+    return "upload"
+
+
+def manifest_archive(published: str) -> str:
+    """The archive name the published service-payload.json names.
+
+    Read without checking the signature: pruning only uses it to keep an asset.
+    """
+    try:
+        manifest = json.loads(base64.b64decode(json.loads(published)["manifest"], validate=True))
+        name = manifest["archive"]["name"]
+    except (ValueError, KeyError, TypeError, binascii.Error) as error:
+        raise Refusal(f"service-payload.json is unreadable: {error}") from error
+    if not isinstance(name, str) or not PAYLOAD_ARCHIVE.fullmatch(name):
+        raise Refusal(f"service-payload.json names an unexpected archive: {name!r}")
+    return name
+
+
 def offered_build(release: object, release_tag: str, feed: str | None) -> int:
     """The build the rolling release offers: the feed's, or without a feed its newest DMG's (0 for none).
 
@@ -169,23 +213,32 @@ def publish_action(release: object, release_tag: str, feed: str | None, build: i
     return "upload"
 
 
-def prune_plan(release: object, release_tag: str, current: int) -> list[str]:
+def prune_plan(release: object, release_tag: str, current: int, live_payload: str | None = None) -> list[str]:
     """Return the asset names to delete from the rolling release, oldest build first.
 
     `release` is the GitHub release object for `release_tag`, read after the
     feed was switched to build `current`. It must be that published
     prerelease and hold the feed plus edge DMGs, each with its checksum, the
-    newest being `current`. Only the offered DMG and checksum stay.
+    newest being `current`, and may hold service payloads. Only the offered
+    DMG and checksum, the newest service payloads and `live_payload`, the
+    archive the published manifest names, stay.
     """
     names = _asset_names(release, release_tag)
     if FEED_FILE not in names:
         raise Refusal(f"the release has no {FEED_FILE}")
     builds = _dmg_builds(names)
+    payloads = _payload_builds(names)
+    if (PAYLOAD_MANIFEST in names) != (live_payload is not None):
+        raise Refusal(f"pass the published {PAYLOAD_MANIFEST} exactly when the release has one")
+    if live_payload is not None and live_payload not in payloads:
+        raise Refusal(f"{PAYLOAD_MANIFEST} names {live_payload}, which the release does not hold")
     for name in names:
         patch = DELTA.fullmatch(name)
         if patch and int(patch[2]) < int(patch[1]) <= current:  # Legacy assets can still serve cached feeds.
             continue
-        if name != FEED_FILE and name not in builds and name.removesuffix(CHECKSUM) not in builds:
+        if name in (FEED_FILE, PAYLOAD_MANIFEST) or name in payloads:
+            continue
+        if name not in builds and name.removesuffix(CHECKSUM) not in builds:
             raise Refusal(f"unexpected asset {name!r}")
     for dmg in builds:
         if dmg + CHECKSUM not in names:
@@ -198,7 +251,8 @@ def prune_plan(release: object, release_tag: str, current: int) -> list[str]:
             doomed += [dmg, dmg + CHECKSUM]
     if len(builds) - 1 > MAX_EXPIRED_BUILDS:
         raise Refusal("cleanup exceeds five expired builds")
-    return doomed
+    expired = sorted((build, name) for name, build in payloads.items())[:-KEPT_PAYLOADS]
+    return doomed + [name for _, name in expired if name != live_payload]
 
 
 def _read(path: str) -> str:
@@ -228,10 +282,15 @@ def main(argv: list[str]) -> int:
     action_command.add_argument("--tag", required=True, help="the rolling release's tag")
     action_command.add_argument("--feed", help="its current appcast.xml, if it has one")
     action_command.add_argument("--build", required=True, type=int)
+    payload_command = commands.add_parser("payload-action", help="print upload for a service payload build, or refuse")
+    payload_command.add_argument("release", help=release_help)
+    payload_command.add_argument("--tag", required=True, help="the rolling release's tag")
+    payload_command.add_argument("--build", required=True, type=int)
     prune_command = commands.add_parser("prune-plan", help="print asset names to delete, one per line")
     prune_command.add_argument("release", help=release_help)
     prune_command.add_argument("--tag", required=True, help="the rolling release's tag")
     prune_command.add_argument("--current", required=True, type=int, help="the build the feed now offers")
+    prune_command.add_argument("--payload-manifest", help=f"its current {PAYLOAD_MANIFEST}, if it has one")
     args = parser.parse_args(argv)
     try:
         if args.command == "version":
@@ -242,10 +301,13 @@ def main(argv: list[str]) -> int:
             release = json.loads(_read(args.release))
             if args.command == "offered-build":
                 print(offered_build(release, args.tag, _read(args.feed) if args.feed else None))
+            elif args.command == "payload-action":
+                print(payload_action(release, args.tag, args.build))
             elif args.command == "publish-action":
                 print(publish_action(release, args.tag, _read(args.feed) if args.feed else None, args.build))
             else:
-                for name in prune_plan(release, args.tag, args.current):
+                live = manifest_archive(_read(args.payload_manifest)) if args.payload_manifest else None
+                for name in prune_plan(release, args.tag, args.current, live):
                     print(name)
     except (Refusal, OSError, json.JSONDecodeError) as error:
         print(f"edge_build: {error}", file=sys.stderr)

@@ -6,6 +6,7 @@ struct UpdateMaintenance: Sendable {
     let directory: URL
     private var hold: URL { serviceMaintenanceHoldURL(directory: directory) }
     private var marker: URL { directory.appendingPathComponent("update.hold") }
+    var holding: Bool { FileManager.default.fileExists(atPath: marker.path) }
 
     func prepare(stopService: () throws -> Void) throws {
         let files = FileManager.default

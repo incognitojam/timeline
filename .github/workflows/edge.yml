@@ -118,7 +118,13 @@ jobs:
             dmg="Timeline-$version-macos-arm64.dmg"
             jq --arg dmg "$dmg" '.assets = (.assets + [{name: "appcast.xml"}, {name: $dmg}, {name: ($dmg + ".sha256")}] | unique_by(.name))' \
               "$release" > "$RUNNER_TEMP/release-after.json"
-            if ! remove="$(python3 -B scripts/ci/edge_build.py prune-plan "$RUNNER_TEMP/release-after.json" --tag "$FEED_TAG" --current "$build" 2>&1)"; then
+            # Pruning keeps the service payload archive the published manifest names.
+            payload=()
+            if jq -e '.assets | any(.name == "service-payload.json")' "$release" > /dev/null; then
+              gh release download "$FEED_TAG" --pattern service-payload.json --dir "$RUNNER_TEMP/payload" --clobber
+              payload=(--payload-manifest "$RUNNER_TEMP/payload/service-payload.json")
+            fi
+            if ! remove="$(python3 -B scripts/ci/edge_build.py prune-plan "$RUNNER_TEMP/release-after.json" --tag "$FEED_TAG" --current "$build" "${payload[@]}" 2>&1)"; then
               remove="nothing; the removal step would refuse: $remove"
             fi
             {
@@ -239,7 +245,13 @@ jobs:
 
           # The plan is computed in full before anything is deleted; any doubt fails here.
           gh api "repos/$GH_REPO/releases/tags/$FEED_TAG" > "$release"
-          remove="$(python3 -B scripts/ci/edge_build.py prune-plan "$release" --tag "$FEED_TAG" --current "$BUILD")"
+          # Pruning keeps the service payload archive the published manifest names.
+          payload=()
+          if jq -e '.assets | any(.name == "service-payload.json")' "$release" > /dev/null; then
+            gh release download "$FEED_TAG" --pattern service-payload.json --dir "$RUNNER_TEMP/payload" --clobber
+            payload=(--payload-manifest "$RUNNER_TEMP/payload/service-payload.json")
+          fi
+          remove="$(python3 -B scripts/ci/edge_build.py prune-plan "$release" --tag "$FEED_TAG" --current "$BUILD" "${payload[@]}")"
           while read -r name; do
             [ -n "$name" ] || continue
             echo "Removing $name"

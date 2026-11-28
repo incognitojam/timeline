@@ -31,8 +31,14 @@ otool -L "$APP/Contents/MacOS/Timeline" | grep -q '@rpath/Sparkle.framework'
 
 swiftc -target "$(uname -m)-apple-macos14.0" -parse-as-library RecallTests.swift RecallCapture.swift RecallOCR.swift OCRWorker.swift RecallPipeline.swift RecallMigration.swift RecallLog.swift RecallAgeMenu.swift Subprocess.swift -o "$TMP/recall-tests"
 "$TMP/recall-tests" "$TMP" "$(command -v cwebp)"
+# test-portable.sh runs these on Linux with stand-in crypto; here they use CryptoKit.
+swiftc -target "$(uname -m)-apple-macos14.0" -parse-as-library LaunchAgentConfig.swift ServicePayload.swift ServicePayloadInstall.swift ServicePayloadCrypto.swift ServicePayloadInstallTests.swift -o "$TMP/service-payload-install-tests"
+"$TMP/service-payload-install-tests" "$TMP"
 
 plutil -lint "$INFO_PLIST" >/dev/null
+# Install Service Update… verifies with the app's copy of the key.
+test "$(/usr/libexec/PlistBuddy -c 'Print :TimelineServicePayloadPublicKey' "$INFO_PLIST")" = \
+  "$(/usr/libexec/PlistBuddy -c 'Print :TimelineServicePayloadPublicKey' "$ROOT/tools/timeline-app/Info.plist")"
 
 SIDECAR="$RESOURCES/timeline-service/bin/timeline-gmessages"
 codesign --verify --strict "$SIDECAR"
