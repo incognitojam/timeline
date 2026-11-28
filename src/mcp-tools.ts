@@ -5,14 +5,14 @@
  * Tools: get_updates, search_mcp_tool_calls, query_events,
  *        export_conversation, get_context, get_schema, run_sql, list_contacts,
  *        get_contact_info, semantic_search, list_memory, get_memory_note,
- *        save_memory_note, delete_memory_note
+ *        save_memory_note, delete_memory_note, send_feedback
  */
 
 import type { Database } from "bun:sqlite";
 import type { McpServer, ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
-import type { CallToolResult, RequestId, ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, RequestId, ServerNotification, ServerRequest, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { getAppStateDb } from "./db/app-state";
 import {
@@ -84,6 +84,7 @@ import {
   withoutHiddenContactEvents,
   withoutHiddenWindows,
 } from "./mcp/hidden-contacts";
+import { MCP_FEEDBACK_LIMITS, recordMcpFeedback } from "./mcp/feedback";
 import { sourceFreshness } from "./mcp/freshness";
 import { GET_UPDATES_DESCRIPTION, GET_UPDATES_SCHEMA, runGetUpdates } from "./mcp/updates";
 import { getDiscordComponentsText } from "./platforms/discord/shared/components";
@@ -614,7 +615,7 @@ export function mcpInstructions(
   const open = url
     ? `${url}/event/<id> opens it in the timeline, scrolled to and highlighting the event (for a chat message, with its conversation open).`
     : "<your-host>/event/<id> opens it in the timeline web app.";
-  return `Timeline tools list events with \`#<id>\`, the stable timeline event id (events.id in run_sql). Pass it to get_context or export_conversation as event_id. ${open} ${HIDDEN_CONTACTS_NOTE} A 502 or Bad Gateway from this server comes from the network relay in front of it: the call did not reach Timeline, so repeat it once before telling the user.
+  return `Timeline tools list events with \`#<id>\`, the stable timeline event id (events.id in run_sql). Pass it to get_context or export_conversation as event_id. ${open} ${HIDDEN_CONTACTS_NOTE} A 502 or Bad Gateway from this server comes from the network relay in front of it: the call did not reach Timeline, so repeat it once before telling the user. When a tool gets in your way (a dead end, a reply you could not use, a workaround for a missing tool), report it once with send_feedback and carry on with the task.
 
 ${memoryInstructions(appStateDb, { readOnly: options.readOnly, hiddenContactIds: options.hiddenContactIds })}`;
 }
@@ -684,7 +685,7 @@ export interface RegisterToolsOptions {
   defaultSessionId?: () => string | undefined;
   /** Embedding model and index for semantic_search; unset leaves the tool returning a setup message. */
   semanticSearch?: SemanticSearch;
-  /** Leave out every tool that can change anything (a read-only MCP token); get_updates still writes checkpoints. */
+  /** Leave out every tool that can change the user's data or notes (a read-only MCP token); get_updates still writes checkpoints, and send_feedback feedback. */
   readOnly?: boolean;
 }
 
@@ -717,16 +718,18 @@ export function registerTools(
   const getCallerSessionId = (extra?: ToolCallExtra): string | undefined =>
     extra?.sessionId ?? options.defaultSessionId?.();
   // Every tool declares whether it can change anything. A read-only session is
-  // not offered the tools that can, and the SDK refuses a call to one.
+  // not offered the tools that can, and the SDK refuses a call to one, unless
+  // the tool writes only what is not the user's data (offeredReadOnly).
   function tool<Args extends ZodRawShapeCompat>(
     name: string,
     description: string,
     schema: Args,
-    annotations: { readOnlyHint: boolean },
+    annotations: ToolAnnotations & { readOnlyHint: boolean },
     cb: ToolCallback<Args>,
+    access: { offeredReadOnly?: boolean } = {},
   ): void {
     const registered = server.tool(name, description, schema, annotations, cb);
-    if (options.readOnly && !annotations.readOnlyHint) registered.disable();
+    if (options.readOnly && !annotations.readOnlyHint && !access.offeredReadOnly) registered.disable();
   }
   const mcpTranscriptExcerptHint = `Arguments are excerpted to ${DEFAULT_MCP_ARGS_EXCERPT_CHARS} chars and results to ${DEFAULT_MCP_RESULT_EXCERPT_CHARS} chars.`;
 
@@ -1638,5 +1641,53 @@ Requires embeddings to be configured and an index to be built (see docs/user/emb
     READS,
     async (params, extra) => instrumentToolCall("get_updates", params, extra,
       () => runGetUpdates(db, params, getMcpHistoryDb)),
+  );
+
+  // Offered to read-only connections too: an agent on one has as much to
+  // report, and the row is about the tools, not the user's data or notes.
+  // The reply never echoes the text, so it shows nothing a hidden contact could be in.
+  const feedbackError = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text" as const, text: `Error: ${text}` }] });
+  tool(
+    "send_feedback",
+    "Tell Timeline's owner about a problem with these tools so it can be fixed: a dead end, a reply you could not use, a tool you had to work around or that is missing, or a description that misled you. Send it once per problem, when it happens; not for calls that worked or for anything the user should hear from you instead. It is kept with this session's calls and changes nothing else.",
+    {
+      goal: z.string().describe(`What you were trying to do (up to ${MCP_FEEDBACK_LIMITS.goal} characters)`),
+      problem: z.string().describe(`What got in the way, and what you expected (up to ${MCP_FEEDBACK_LIMITS.problem.toLocaleString("en-US")} characters)`),
+      tool_name: z.string().optional().describe("The tool it is about, if one"),
+    },
+    { title: "Send feedback", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    async (params, extra) => instrumentToolCall("send_feedback", params, extra, () => {
+      const goal = params.goal.trim();
+      const problem = params.problem.trim();
+      const toolName = params.tool_name?.trim() || undefined;
+      if (!goal || !problem) return feedbackError("goal and problem must both say something.");
+      for (const [field, value, limit] of [
+        ["goal", goal, MCP_FEEDBACK_LIMITS.goal],
+        ["problem", problem, MCP_FEEDBACK_LIMITS.problem],
+        ["tool_name", toolName ?? "", MCP_FEEDBACK_LIMITS.toolName],
+      ] as const) {
+        if (value.length > limit) {
+          return feedbackError(`${field} is ${value.length.toLocaleString("en-US")} characters; the limit is ${limit.toLocaleString("en-US")}. Shorten it and send again; nothing was recorded.`);
+        }
+      }
+      const sessionId = getCallerSessionId(extra);
+      if (!sessionId) return feedbackError("this connection has no MCP session, so feedback cannot be recorded.");
+      let result: ReturnType<typeof recordMcpFeedback>;
+      try {
+        result = recordMcpFeedback(getMcpHistoryDb(), { sessionId, goal, problem, toolName });
+      } catch {
+        return feedbackError("feedback could not be stored; nothing was recorded.");
+      }
+      if (result.status === "capped") {
+        return feedbackError(`this session has sent ${MCP_FEEDBACK_LIMITS.perSession} items of feedback, the most one session can; this one was not recorded.`);
+      }
+      return {
+        content: [{
+          type: "text" as const,
+          text: result.status === "recorded" ? `Recorded feedback #${result.id}.` : `Already recorded as feedback #${result.id}.`,
+        }],
+      };
+    }),
+    { offeredReadOnly: true },
   );
 }
