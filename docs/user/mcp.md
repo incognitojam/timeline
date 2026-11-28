@@ -4,6 +4,8 @@ Timeline exposes its data to AI assistants over the [Model Context Protocol](htt
 
 Source-specific `get_schema` and `get_updates` show when each relevant sync job last succeeded without skipping, and any subsequent failure. Discord jobs have different coverage. Export-only sources show unknown.
 
+For chat analysis, query the `messages` view with `run_sql`. The `get_schema` overview gives its columns and worked queries.
+
 Hiding a contact keeps them out of your day-to-day view, not away from agents. The tools leave hidden contacts out of what an agent is shown without asking, as on the web app's timeline pages: catch-ups, searches and lists leave out a DM with a hidden contact and, in a group chat, their own messages, and `list_contacts` says how many contacts it left out. What a visible message says, quotes or forwards is shown as it is, with real names. Once a hidden contact is named, by name, id or identifier, or one of their events or one conversation is opened by id, the tools include them like anyone else, and `get_contact_info` says they are hidden. A conversation opened with `export_conversation`, `get_context`'s `same_conversation` or `get_updates`' `conversation_id` shows everyone's messages. Memory notes linked to a hidden contact are likewise left out of `list_memory` and the memory an agent is given when it connects, which say how many; they can be read, saved and deleted by name, and `get_contact_info` lists them. `run_sql` reads every row, and `search_mcp_tool_calls` replays what earlier calls returned, hidden contacts included.
 
 ## Local (stdio)

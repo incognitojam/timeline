@@ -6,6 +6,7 @@ import { PLATFORM_METAS } from "../platforms/metas";
 import type { PlatformMeta } from "../platforms/types";
 import type { AttachmentStatus } from "../shared/attachments";
 import { applyConnectionPragmas } from "./connection";
+import { SOCIAL_SOURCES } from "../shared/grouping";
 import { CODING_AGENT_SOURCES_SQL, codingAgentProjectSql } from "./coding-agent-conversations";
 import { conversationEventEligibilityClause, conversationTypeClause } from "./conversation-types";
 import { assertNoLocalDbMarker, getDbPathInfo, getTimelineDbPath } from "./paths";
@@ -715,6 +716,36 @@ function createSchema(db: Database) {
   // event_people triggers - drop and recreate to ensure latest definitions
   // (IF NOT EXISTS would skip updates to existing triggers)
   ensureEventPeopleTriggers(db);
+
+  const messagesView = `CREATE VIEW messages AS
+WITH m AS (
+ SELECT e.*, CASE
+  WHEN source='phone' AND type NOT IN ('sms:sent','sms:received','mms:sent','mms:received') THEN NULL
+  WHEN source='linkedin' AND NOT coalesce(length(raw_data->>'$.FROM'),0) THEN NULL
+  WHEN source='reddit' AND coalesce(trim(replace(raw_data->>'$.from','reddit:',''), char(9)||char(10)||char(13)||' '),'') IN ('','u/','/u/','r/','/r/') THEN NULL
+  ELSE people->>'$[0]' END AS sender
+ FROM events e WHERE source IN (${[...SOCIAL_SOURCES, "reddit"].map((id) => `'${id}'`).join(", ")})
+ AND (type LIKE '%message%' OR substr(type,1,4) IN ('sms:','mms:','rcs:')) AND type NOT LIKE '%:call'
+)
+SELECT m.id,m.source,m.source_account,m.source_id,m.type,m.timestamp,m.conversation_id,m.title,m.content,
+ sender AS sender_key,coalesce(c.display_name,i.display_name,i.username,sender) AS sender_name,
+ c.is_self,CASE WHEN source='discord' AND json_type(raw_data,'$.author.id') IS NOT NULL
+ THEN coalesce(raw_data->>'$.author.bot',0) END AS is_bot,
+ CASE WHEN type LIKE 'message:guild%' THEN 'server_channel' WHEN type LIKE 'message:dm%' THEN 'dm'
+ WHEN type LIKE 'message:group%' THEN 'group' WHEN source='facebook' THEN CASE raw_data->>'$.conversation.thread_type'
+ WHEN 'RegularGroup' THEN 'group' WHEN 'Regular' THEN 'dm' END
+ WHEN source='google-chat' AND raw_data->>'$.group' IS NOT NULL THEN 'group'
+ WHEN source='google-chat' AND raw_data->>'$.dm_with' IS NOT NULL THEN 'dm' END AS kind,
+ CASE WHEN source='discord' THEN raw_data->>'$._channel.guild_id' END AS server_id,
+ CASE WHEN source='discord' THEN raw_data->>'$._channel.guild_name' END AS server,
+ CASE WHEN source='discord' THEN raw_data->>'$._channel.name' END AS channel
+FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
+ AND i.platform_id=substr(sender,instr(sender,':')+1) LEFT JOIN contacts c ON c.id=i.contact_id`;
+  const view = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='messages'").get() as { sql: string } | null;
+  if (!view || normalizeSql(view.sql) !== normalizeSql(messagesView)) {
+    db.exec("DROP VIEW IF EXISTS messages");
+    db.exec(messagesView);
+  }
 
   // Attachments table - for media files associated with events
   db.exec(`
