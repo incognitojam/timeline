@@ -9,6 +9,8 @@ trap 'rm -rf "$work"' EXIT
 # Keep assertions enabled; these drivers use precondition as well as fatalError.
 swiftc -Onone LaunchAgentIdentity.swift LaunchAgentIdentityTests.swift -o "$work/identity"
 "$work/identity"
+swiftc -Onone EdgeFeedPoll.swift EdgeFeedPollTests.swift -o "$work/edge-feed"
+"$work/edge-feed"
 swiftc -Onone UpdateInstallation.swift UpdateInstallationTests.swift -o "$work/installation"
 "$work/installation"
 swiftc -Onone LaunchAgentConfig.swift UpdateMaintenance.swift UpdateMaintenanceTests.swift -o "$work/maintenance"

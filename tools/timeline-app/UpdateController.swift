@@ -44,9 +44,39 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
             updater.publisher(for: \.automaticallyChecksForUpdates).assign(to: &$automaticallyChecks)
             updater.publisher(for: \.automaticallyDownloadsUpdates).assign(to: &$automaticallyDownloads)
             updater.publisher(for: \.allowsAutomaticUpdates).assign(to: &$allowsAutomaticDownloads)
+            if updater.feedURL?.absoluteString == "https://github.com/incognitojam/timeline/releases/download/nightly/appcast.xml" {
+                Task { await pollEdgeFeed(updater) }
+            }
             settingsAvailable = true
         } else {
             issue = "Install Timeline in Applications to enable updates."
+        }
+    }
+
+    private func pollEdgeFeed(_ updater: SPUUpdater) async {
+        guard let feed = updater.feedURL else { return }
+        var poll = EdgeFeedPoll()
+        func enabled() -> Bool {
+            updater.automaticallyChecksForUpdates && updater.automaticallyDownloadsUpdates &&
+                updater.feedURL == feed && !updater.sessionInProgress && !installation.staged
+        }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(poll.delay), clock: .suspending)
+            guard enabled(), !Task.isCancelled else { continue }
+            var request = URLRequest(url: feed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.httpMethod = "HEAD"
+            poll.validate(&request)
+            do {
+                let (_, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                guard enabled() else { continue }
+                if try poll.changed(http) {
+                    updater.checkForUpdatesInBackground()
+                }
+            } catch {
+                poll.failed()
+                NSLog("Edge feed check failed: %@", error.localizedDescription)
+            }
         }
     }
 
