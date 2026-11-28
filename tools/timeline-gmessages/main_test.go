@@ -284,11 +284,73 @@ func TestSessionEventsLoggedOut(t *testing.T) {
 	}
 }
 
-func TestSessionEventsLogsIncomingMessage(t *testing.T) {
+// logRecords feeds events to a sessionEvents logging at level and returns
+// each JSON log record.
+func logRecords(t *testing.T, level zerolog.Level, evts ...any) []map[string]any {
+	t.Helper()
+	// The sidecar logs message ids under "message", zerolog's default key for
+	// the log text; the console writer shows both, JSON would collide.
+	defer func(name string) { zerolog.MessageFieldName = name }(zerolog.MessageFieldName)
+	zerolog.MessageFieldName = "msg"
 	var buf strings.Builder
-	evts := newSessionEvents(zerolog.New(&buf))
-	evts.handle(&libgm.WrappedMessage{Message: &gmproto.Message{ConversationID: "c1", MessageID: "m1"}})
-	if !strings.Contains(buf.String(), "Incoming message event") || !strings.Contains(buf.String(), `"message":"m1"`) {
-		t.Fatalf("log = %q", buf.String())
+	s := newSessionEvents(zerolog.New(&buf).Level(level))
+	for _, evt := range evts {
+		s.handle(evt)
+	}
+	var records []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		records = append(records, rec)
+	}
+	return records
+}
+
+func pushedMessage(participantID string, status gmproto.MessageStatusType) *libgm.WrappedMessage {
+	return &libgm.WrappedMessage{Message: &gmproto.Message{
+		ConversationID: "c1",
+		MessageID:      "m1",
+		ParticipantID:  participantID,
+		MessageStatus:  &gmproto.MessageStatus{Status: status},
+		MessageInfo:    []*gmproto.MessageInfo{{Data: &gmproto.MessageInfo_MessageContent{MessageContent: &gmproto.MessageContent{Content: "secret text"}}}},
+	}}
+}
+
+func TestSessionEventsInfoLogging(t *testing.T) {
+	got := logRecords(t, zerolog.InfoLevel,
+		&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_MOBILE_BATTERY_RESTORED},
+		&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_ACTIVE},
+		pushedMessage("7", gmproto.MessageStatusType_INCOMING_COMPLETE),
+	)
+	want := []map[string]any{
+		{"level": "info", "msg": "Browser active — session is live"},
+		{"level": "info", "msg": "Incoming message event", "conversation": "c1", "message": "m1"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("records = %v, want %v", got, want)
+	}
+}
+
+func TestSessionEventsDebugLogsEnumsOnly(t *testing.T) {
+	got := logRecords(t, zerolog.DebugLevel,
+		&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_MOBILE_BATTERY_RESTORED},
+		pushedMessage("1", gmproto.MessageStatusType_INCOMING_COMPLETE),
+		pushedMessage("1", gmproto.MessageStatusType_OUTGOING_COMPLETE),
+	)
+	msg := func(status, direction string) []map[string]any {
+		return []map[string]any{
+			{"level": "info", "msg": "Incoming message event", "conversation": "c1", "message": "m1"},
+			{"level": "debug", "msg": "Message event", "conversation": "c1", "message": "m1", "status": status, "direction": direction},
+		}
+	}
+	want := append([]map[string]any{{"level": "debug", "msg": "User alert", "alert": "MOBILE_BATTERY_RESTORED"}},
+		append(msg("INCOMING_COMPLETE", "incoming"), msg("OUTGOING_COMPLETE", "outgoing")...)...)
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("records = %v, want %v", got, want)
 	}
 }
