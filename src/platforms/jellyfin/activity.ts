@@ -81,7 +81,7 @@ function pair(observations: Observation[]) {
       active.push({ start: obs, ambiguous: matches.length > 0 });
     } else if (matches.length === 1) {
       const p = matches[0];
-      if (!p.ambiguous && obs.iso > p.start.iso) stops.set(p.start.row.Id, obs);
+      if (!p.ambiguous && obs.iso >= p.start.iso) stops.set(p.start.row.Id, obs);
       active.splice(active.indexOf(p), 1);
     } else if (matches.length > 1) {
       for (const p of matches) p.ambiguous = true;
@@ -119,9 +119,9 @@ export function reconcileActivity(db: Database, account: string, zone: string, f
   const stops = pair(observations);
   const sessions = db
     .query<
-      { id: number; timestamp: string | null; local: string; item: string; device: string | null },
+      { id: number; duration_ms: number | null; timestamp: string | null; local: string; item: string; device: string | null },
       [string]
-    >(`SELECT id,timestamp,json_extract(raw_data,'$.session.DateCreated') AS local,
+    >(`SELECT id,duration_ms,timestamp,json_extract(raw_data,'$.session.DateCreated') AS local,
     json_extract(raw_data,'$.session.ItemId') AS item,json_extract(raw_data,'$.session.DeviceName') AS device FROM events
     WHERE source='jellyfin' AND source_account=? COLLATE NOCASE AND source_id LIKE 'session/%'`)
     .all(account);
@@ -167,6 +167,22 @@ export function reconcileActivity(db: Database, account: string, zone: string, f
         break;
       }
       if (latest) choices.add(latest.row.Id);
+    }
+    if (!choices.size && session.duration_ms === 0 && session.device && session.instants.length === 1) {
+      const instant = session.instants[0];
+      // The plugin writes around 20s after startup. Allow modest timing jitter
+      // for an abort lasting at most 2s. Only use this exception if there
+      // was no competing start on this device within the normal match window.
+      const nearby = candidates.filter((start) =>
+        start.ms <= instant && instant - start.ms <= 90000 && compatible(start.device, session.device)
+      );
+      const start = nearby[0];
+      if (nearby.length === 1 && start.device === session.device && !matched.has(start.row.Id)) {
+        const stop = stops.get(start.row.Id);
+        const delay = instant - start.ms;
+        if (stop && stop.device === start.device && stop.ms - start.ms <= 2000 && delay >= 18000 && delay <= 24000)
+          choices.add(start.row.Id);
+      }
     }
     if (choices.size === 1) for (const id of choices) matched.add(id);
   }
