@@ -47,7 +47,7 @@ jobs:
       - run: brew install webp
       - name: Smoke-test the Timeline app bundle
         timeout-minutes: 15
-        run: (cd tools/timeline-app && ./smoke.sh --native-only)
+        run: (cd tools/timeline-app && ./smoke.sh)
 
   source-service:
     name: source service boot

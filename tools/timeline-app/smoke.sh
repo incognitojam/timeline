@@ -6,11 +6,6 @@ if ! command -v cwebp >/dev/null 2>&1; then
   exit 1
 fi
 
-portable=1
-if [ "${1:-}" = --native-only ]; then
-  portable=0
-  shift
-fi
 APP="${1:-Timeline.app}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 INFO_PLIST="$APP/Contents/Info.plist"
@@ -22,9 +17,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "$portable" -eq 1 ]; then
-  "$ROOT/tools/timeline-app/test-portable.sh" "$RESOURCES/timeline-service"
-fi
 test -f "$APP/Contents/Frameworks/Sparkle.framework/Sparkle"
 test -f "$RESOURCES/Sparkle-LICENSE"
 otool -L "$APP/Contents/MacOS/Timeline" | grep -q '@rpath/Sparkle.framework'

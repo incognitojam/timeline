@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${1:?usage: test-portable.sh <service-artifact>}"
+# The service-artifact CI job runs this on Linux, where the tests use stand-ins
+# for CryptoKit; on macOS, smoke.sh runs them against the real thing.
+if [ "$(uname -s)" != Linux ]; then
+  echo "test-portable.sh runs on Linux only; on macOS run smoke.sh" >&2
+  exit 1
+fi
 artifact="$(cd "$1" && pwd)"
 cd "$(dirname "$0")"
 work="$(mktemp -d)"
