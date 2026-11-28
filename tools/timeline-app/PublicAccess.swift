@@ -2,10 +2,10 @@ import Foundation
 
 // Timed public access (Tailscale Funnel) for Remote Access. Funnel may be on
 // only while a record on disk says so. The record is "<start> <end>" in Unix
-// seconds, written when the user turns public access on. Anything else means
-// tailnet only: no record, an unreadable one, one that has ended, one that
-// starts in the future (the clock moved back), or one longer than the longest
-// duration offered.
+// seconds, written when the user turns public access on and moved later while
+// it is in use (see extended). Anything else means tailnet only: no record,
+// an unreadable one, one that has ended, one that starts in the future (the
+// clock moved back), or one longer than the longest duration offered.
 //
 // An update relaunch is the one exception to public access ending when the
 // app quits: the quit turns Funnel off and leaves a paused record, which the
@@ -21,15 +21,49 @@ enum PublicAccess {
         "\(Int(start.timeIntervalSince1970)) \(Int(start.addingTimeInterval(duration).timeIntervalSince1970))"
     }
 
+    static let longest = durations.map(\.seconds).max() ?? 0
+
     // When public access ends, if the record allows it at `now`; nil otherwise.
     static func end(of record: String?, now: Date) -> Date? {
+        window(of: record, now: now)?.end
+    }
+
+    private static func window(of record: String?, now: Date) -> (start: Date, end: Date)? {
+        guard let share = parse(record), share.start <= now, now < share.end else { return nil }
+        return share
+    }
+
+    private static func parse(_ record: String?) -> (start: Date, end: Date)? {
         guard let parts = record?.split(separator: " "), parts.count == 2,
               let start = Int(parts[0]).map({ Date(timeIntervalSince1970: TimeInterval($0)) }),
               let end = Int(parts[1]).map({ Date(timeIntervalSince1970: TimeInterval($0)) }),
-              let longest = durations.map(\.seconds).max(),
-              start <= now, now < end, end.timeIntervalSince(start) <= longest
+              start < end, end.timeIntervalSince(start) <= longest
         else { return nil }
-        return end
+        return (start, end)
+    }
+
+    // How long public access stays open after the last authenticated MCP
+    // request over Funnel, when that is later than the chosen end.
+    static let quietPeriod: TimeInterval = 20 * 60
+
+    // Whether the record could still be extended: well formed and short of
+    // `longest`. Spares a health request once nothing it says could count.
+    static func mayExtend(_ record: String?) -> Bool {
+        guard let share = parse(record) else { return false }
+        return share.end.timeIntervalSince(share.start) < longest
+    }
+
+    // The record with its end moved to quietPeriod after `lastCall`, never
+    // past `longest` from its start, if that is later than its end now and
+    // than `now`; nil otherwise. Only a call made before this share's end
+    // counts, so a call just before the end still moves it even when the
+    // app first sees it after the end.
+    static func extended(_ record: String?, lastCall: Date?, now: Date) -> String? {
+        guard let share = parse(record), share.start <= now, let lastCall,
+              share.start <= lastCall, lastCall < share.end, lastCall <= now else { return nil }
+        let moved = min(lastCall.addingTimeInterval(quietPeriod), share.start.addingTimeInterval(longest))
+        guard Int(moved.timeIntervalSince1970) > Int(share.end.timeIntervalSince1970), now < moved else { return nil }
+        return Self.record(start: share.start, duration: moved.timeIntervalSince(share.start))
     }
 
     // How long after an update quit the relaunched app may resume.

@@ -159,8 +159,9 @@ final class RemoteAccessController: ObservableObject {
     // only qualifies .publicAccess; what is exposed is still decided by the
     // config. nil whenever the state is not .publicAccess.
     @Published private(set) var reachability: PublicReachability?
-    // The share the running checks belong to (its name and end), so a share
-    // that ends and comes back is checked again from the start.
+    // The node name the running checks belong to. It clears whenever public
+    // access is off, so a share that ends and comes back is checked again
+    // from the start, while one whose end moves out is not.
     private var reachabilityShare: String?
     private var reachabilityChecks: Task<Void, Never>?
     // Latched at logIn() and cleared only when the backend reaches Running (or
@@ -369,6 +370,26 @@ final class RemoteAccessController: ObservableObject {
         return PublicAccess.resumable(paused, boot: bootSession(), uptime: uptime(), now: Date())
     }
 
+    // Moves the end of public access out while it is in use (see
+    // PublicAccess.extended). On the main actor, as the app's other changes
+    // to the record are, so it never brings back a record Stop Public Access
+    // removed. It rewrites the file in place and never creates it, so if
+    // tailscaled's start removes the record meanwhile, the write goes to the
+    // removed file and the share still ends.
+    private func extendPublicAccess(lastCall: Date?) {
+        let record = try? String(contentsOf: publicAccessRecordURL(), encoding: .utf8)
+        guard let extended = PublicAccess.extended(record, lastCall: lastCall, now: Date()),
+              let file = try? FileHandle(forWritingTo: publicAccessRecordURL()) else { return }
+        defer { try? file.close() }
+        do {
+            let data = Data(extended.utf8)
+            try file.write(contentsOf: data)
+            try file.truncate(atOffset: UInt64(data.count))
+        } catch {
+            writeError("Timeline remote access: could not extend public access: \(error)\n")
+        }
+    }
+
     // Returns whether there was a record to remove.
     @discardableResult
     private func removePublicAccessRecord() -> Bool {
@@ -404,6 +425,10 @@ final class RemoteAccessController: ObservableObject {
         let resumeReady = agent?.settled == true
 
         Task.detached(priority: .utility) {
+            if enabled, PublicAccess.mayExtend(try? String(contentsOf: publicAccessRecordURL(), encoding: .utf8)) {
+                let lastCall = await Self.lastPublicCall(port: port)
+                await MainActor.run { self.extendPublicAccess(lastCall: lastCall) }
+            }
             // Fail closed: any record that doesn't allow public access now is
             // removed, and the node goes back to tailnet only.
             let record = try? String(contentsOf: publicAccessRecordURL(), encoding: .utf8)
@@ -515,14 +540,14 @@ final class RemoteAccessController: ObservableObject {
     // Starts a short run of checks each time public access comes on, then
     // stops: at the first answer, or after the last check with why not.
     private func trackReachability() {
-        guard case .publicAccess(let dnsName, let until) = state else {
+        guard case .publicAccess(let dnsName, _) = state else {
             reachabilityChecks?.cancel()
             reachabilityChecks = nil
             reachabilityShare = nil
             if reachability != nil { reachability = nil }
             return
         }
-        let share = "\(dnsName) \(until.timeIntervalSince1970)"
+        let share = dnsName
         guard reachabilityShare != share else { return }
         reachabilityChecks?.cancel()
         reachabilityShare = share
@@ -754,6 +779,18 @@ final class RemoteAccessController: ObservableObject {
         return trimmed.isEmpty || trimmed == "000"
             ? "its public address did not answer over HTTPS."
             : "its public address answered HTTP \(trimmed)."
+    }
+
+    // When the service last accepted an MCP request over Funnel, from its
+    // health check; nil if it is not answering or has had none.
+    nonisolated private static func lastPublicCall(port: Int) async -> Date? {
+        guard let url = URL(string: proxyTarget(port) + "/api/health") else { return nil }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        guard let data = try? await URLSession.shared.data(for: request).0,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let mcp = json["mcp"] as? [String: Any],
+              let seconds = mcp["lastPublicCallAt"] as? NSNumber else { return nil }
+        return Date(timeIntervalSince1970: seconds.doubleValue)
     }
 
     nonisolated private static func proxyTarget(_ port: Int) -> String {

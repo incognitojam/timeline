@@ -19,6 +19,25 @@ struct PublicAccessTests {
         let tooLong = PublicAccess.record(start: now, duration: 24 * 3600 + 1)
         precondition(PublicAccess.end(of: tooLong, now: now) == nil, "longer than a day")
 
+        // In use: the end slides to 20 quiet minutes after the last call, up to a day from the start.
+        let fiveMinutes = PublicAccess.record(start: now, duration: 300)
+        let later = now.addingTimeInterval(240)
+        precondition(PublicAccess.extended(fiveMinutes, lastCall: later, now: later) == PublicAccess.record(start: now, duration: 240 + 1200), "a call moves the end out")
+        precondition(PublicAccess.extended(hour, lastCall: later, now: later) == nil, "the chosen end is later")
+        precondition(PublicAccess.extended(fiveMinutes, lastCall: nil, now: later) == nil, "no calls")
+        precondition(PublicAccess.extended(fiveMinutes, lastCall: now.addingTimeInterval(-1), now: later) == nil, "a call before this share")
+        precondition(PublicAccess.extended(fiveMinutes, lastCall: later.addingTimeInterval(1), now: later) == nil, "a call in the future")
+        precondition(PublicAccess.extended(fiveMinutes, lastCall: later, now: now.addingTimeInterval(300)) == PublicAccess.record(start: now, duration: 240 + 1200), "a call before the end, first seen at the end")
+        precondition(PublicAccess.extended(fiveMinutes, lastCall: now.addingTimeInterval(300), now: now.addingTimeInterval(301)) == nil, "a call after the end")
+        precondition(PublicAccess.extended(fiveMinutes, lastCall: later, now: later.addingTimeInterval(1200)) == nil, "the moved end has passed too")
+        precondition(PublicAccess.mayExtend(fiveMinutes) && !PublicAccess.mayExtend("garbage") && !PublicAccess.mayExtend(nil), "may extend")
+        let nearlyDay = PublicAccess.record(start: now, duration: 24 * 3600 - 60)
+        let lastMinutes = now.addingTimeInterval(24 * 3600 - 120)
+        let capped = PublicAccess.extended(nearlyDay, lastCall: lastMinutes, now: lastMinutes)
+        precondition(capped == PublicAccess.record(start: now, duration: 24 * 3600), "never past a day from the start")
+        precondition(PublicAccess.extended(capped, lastCall: lastMinutes, now: lastMinutes) == nil, "already at the cap")
+        precondition(!PublicAccess.mayExtend(capped), "nothing to ask the service at the cap")
+
         // Quit for an update, then relaunch. Uptime is in seconds.
         let boot = "11111111-2222-3333-4444-555555555555"
         let quit = 5000
