@@ -165,7 +165,7 @@ describe("Discord DM pass", () => {
     const run = await runSourceOnce("discord-dms", { state: { "discord-api": discordState({ [QUIET]: id(0), [BUSY]: id(2) }) } });
 
     expect(run.result?.success).toBe(false);
-    expect(run.result?.error).toStartWith(`discord-dms: Discord paged DM channel ${BUSY} after ${id(2)} out of order: `);
+    expect(run.result?.error).toStartWith(`discord-dms: Discord paged channel ${BUSY} after ${id(2)} out of order: `);
     expect(run.result?.error).toEndWith(problem);
     // QUIET came first in the listing and paged correctly, so it was stored.
     expect(storedIds()).toEqual([id(1)]);
@@ -183,7 +183,7 @@ describe("Discord DM pass", () => {
     expect(run.result).toMatchObject({
       success: false,
       eventsAdded: 100,
-      error: `discord-dms: Discord paged DM channel ${BUSY} after ${ids[99]} out of order: expected the oldest messages after ${ids[99]} first, saw a page starting at ${ids[150]} with ${ids[149]} skipped`,
+      error: `discord-dms: Discord paged channel ${BUSY} after ${ids[99]} out of order: expected the oldest messages after ${ids[99]} first, saw a page starting at ${ids[150]} with ${ids[149]} skipped`,
     });
     expect(storedIds()).toEqual(ids.slice(0, 100));
     expect(cursors()?.[BUSY]).toBe(ids[99]);
