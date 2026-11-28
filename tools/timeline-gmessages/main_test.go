@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 )
 
@@ -165,5 +169,126 @@ func TestTargetArchivedConversation(t *testing.T) {
 	record, err := targetConversationRecord(&gmproto.Conversation{ConversationID: "123", Status: gmproto.ConversationStatus_KEEP_ARCHIVED, IsGroupChat: true})
 	if err != nil || record.ID != "123" || record.Folder != "ARCHIVE" || !record.IsGroup {
 		t.Fatalf("unexpected metadata: %+v, %v", record, err)
+	}
+}
+
+func TestWriteJSONFileReplacesAtomically(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.json")
+	if err := os.WriteFile(path, []byte(`{"old":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil { // not subject to the umask
+		t.Fatal(err)
+	}
+	if err := writeJSONFile(path, map[string]bool{"new": true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != `{"new":true}` {
+		t.Fatalf("content = %q", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %v, want 0640", info.Mode().Perm())
+	}
+	assertOnlyFile(t, dir, "session.json")
+}
+
+func TestWriteJSONFileCreatesPrivateFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	if err := writeJSONFile(path, map[string]bool{"new": true}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestWriteJSONFileFailureKeepsOriginal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.json")
+	if err := os.WriteFile(path, []byte(`{"old":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A channel cannot be encoded, so the write fails after the temp file exists.
+	if err := writeJSONFile(path, map[string]any{"bad": make(chan int)}); err == nil {
+		t.Fatal("expected an encoding error")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"old":true}` {
+		t.Fatalf("original changed: %q", got)
+	}
+	assertOnlyFile(t, dir, "session.json")
+}
+
+func assertOnlyFile(t *testing.T, dir, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != name {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("directory holds %v, want only %s", names, name)
+	}
+}
+
+func TestSessionEventsReadyOnBrowserActive(t *testing.T) {
+	evts := newSessionEvents(zerolog.Nop())
+	evts.handle(&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_INACTIVE})
+	evts.handle(&libgm.WrappedMessage{Message: &gmproto.Message{}})
+	select {
+	case <-evts.ready:
+		t.Fatal("ready before BROWSER_ACTIVE")
+	default:
+	}
+	evts.handle(&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_ACTIVE})
+	evts.handle(&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_ACTIVE})
+	select {
+	case <-evts.ready:
+	default:
+		t.Fatal("not ready after BROWSER_ACTIVE")
+	}
+	select {
+	case <-evts.loggedOut:
+		t.Fatal("logged out without GaiaLoggedOut")
+	default:
+	}
+}
+
+func TestSessionEventsLoggedOut(t *testing.T) {
+	evts := newSessionEvents(zerolog.Nop())
+	evts.handle(&events.GaiaLoggedOut{})
+	evts.handle(&events.GaiaLoggedOut{})
+	select {
+	case <-evts.loggedOut:
+	default:
+		t.Fatal("not logged out after GaiaLoggedOut")
+	}
+}
+
+func TestSessionEventsLogsIncomingMessage(t *testing.T) {
+	var buf strings.Builder
+	evts := newSessionEvents(zerolog.New(&buf))
+	evts.handle(&libgm.WrappedMessage{Message: &gmproto.Message{ConversationID: "c1", MessageID: "m1"}})
+	if !strings.Contains(buf.String(), "Incoming message event") || !strings.Contains(buf.String(), `"message":"m1"`) {
+		t.Fatalf("log = %q", buf.String())
 	}
 }
