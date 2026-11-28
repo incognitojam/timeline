@@ -42,22 +42,22 @@ describe("get_schema recipes", () => {
       ["message:dm", undefined, null],
     ] as const) {
       raw.run(type, JSON.stringify({ type: 19, message_reference: reference, referenced_message: { id: "123" } }));
-      expect(db.query("SELECT reply_to_source_id FROM messages WHERE id=1").values()).toEqual([[expected]]);
+      expect(db.query("SELECT reply_to_source_id FROM messages WHERE id=1").get()).toEqual({ reply_to_source_id: expected });
     }
     for (const source of ["discord","facebook","google-messages"]) {
       const raw_data = JSON.stringify({ reactions: [null, false, "ok", {}, { emoji: { name: "ok" }, count: "2" },
         { emoji: { name: "ok" }, count: 3, participant_ids: ["a","b"] }] });
       db.prepare("UPDATE events SET source=?,raw_data=? WHERE id=1").run(source, raw_data);
       const expected = normalizeReactions({source, raw_data})?.reduce((total,r) => total+r.count,0);
-      expect(db.query("SELECT reaction_count FROM messages WHERE id=1").values()).toEqual([[expected]]);
+      expect(db.query("SELECT reaction_count FROM messages WHERE id=1").get()).toEqual({ reaction_count: expected });
     }
     db.exec("UPDATE events SET source='discord' WHERE id=1");
     raw.run("message:dm", '{"type":6,"message_reference":{"message_id":"123"}}');
-    expect(db.query("SELECT reply_to_source_id FROM messages WHERE id=1").values()).toEqual([[null]]);
+    expect(db.query("SELECT reply_to_source_id FROM messages WHERE id=1").get()).toEqual({ reply_to_source_id: null });
     db.exec("UPDATE events SET source='instagram' WHERE id=1");
     for (const [payload, count] of [['{"reactions":[]}', 0], ['{"reactions":[{},false]}', 1]] as const) {
       raw.run("message:dm", payload);
-      expect(db.query("SELECT reaction_count FROM messages WHERE id=1").values()).toEqual([[count]]);
+      expect(db.query("SELECT reaction_count FROM messages WHERE id=1").get()).toEqual({ reaction_count: count });
     }
     db.close();
   });
