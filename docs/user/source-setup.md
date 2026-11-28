@@ -77,8 +77,7 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
 1. Get your Discord user token (from browser DevTools or Discord client)
 2. Set the `DISCORD_TOKEN` environment variable in `~/.config/timeline/env`
 3. Before the first service startup, bootstrap guild settings in `config.toml`.
-   Discord's nested guild settings are not exposed by the generic Sync settings
-   editor:
+   The Sync page can change only each server's `sync` later:
    ```toml
    [sync.discord]
    interval = "30m"
@@ -92,9 +91,8 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
    name = "Large Community"
    mode = "sparse"        # only your messages + context
    ```
-   Once imported into `app-state.db`, later edits to `config.toml` are ignored. Change a
-   configured server's `sync` afterwards with
-   `PATCH /api/sync/sources/discord` and `{"settings":{"guilds":{"GUILD_ID":{"sync":"frequent"}}}}`.
+   Once imported into `app-state.db`, later edits to `config.toml` are ignored. Choose a
+   server's `sync` under **Servers** on the Discord source's Sync page.
 4. Bootstrap sync state from existing data (optional, for migration):
    ```bash
    bun run src/platforms/discord/scripts/bootstrap-state.ts

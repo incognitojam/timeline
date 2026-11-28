@@ -1,6 +1,8 @@
-import { useBeforeLeave } from "@solidjs/router";
+import { UNKNOWN_SERVER_NAME } from "@platforms/discord/shared/server-name";
+import { GUILD_SYNC_MODES, type GuildSyncMode } from "@platforms/discord/shared/sync-mode";
+import { A, useBeforeLeave } from "@solidjs/router";
 import { createForm } from "@tanstack/solid-form";
-import { createEffect, createSignal, For, type JSX, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, type JSX, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import {
   type SyncSourceConfigField,
   SyncSourceConfigurationError,
@@ -10,6 +12,8 @@ import {
   buildConfigurationPatch,
   canRemoveSettingOverride,
   type ConfigurationDraftValue,
+  discordServerSettings,
+  serverFieldPath,
   type ConfigurationFieldPath,
   draftFromSource,
   effectiveDraftValue,
@@ -24,7 +28,7 @@ import {
   sourceFingerprint,
   stringDraft,
 } from "../lib/sync-source-draft";
-import { useUpdateSyncSourceConfiguration } from "../lib/queries";
+import { useDiscordServers, useUpdateSyncSourceConfiguration } from "../lib/queries";
 import { getSourceColorStyle } from "../lib/source-styles";
 import SegmentedControl from "../ui/SegmentedControl";
 
@@ -57,6 +61,8 @@ function settingDescription(
     </>
   );
 }
+
+const SERVER_SYNC_LABELS: Record<GuildSyncMode, string> = { frequent: "Frequent", normal: "Normal", off: "Off" };
 
 function changeError(error: unknown): string | null {
   return typeof error === "string" ? error : null;
@@ -190,6 +196,7 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
     "enabled",
     "interval",
     ...source().settingsSchema.map((field) => settingsFieldPath(field.key)),
+    ...discordServerSettings(source()).map((server) => serverFieldPath(server.id)),
   ]);
 
   const form = createForm(() => ({
@@ -210,12 +217,12 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
         reseed(updated);
       } catch (error) {
         if (epoch !== sourceEpoch()) return;
-        if (
-          error instanceof SyncSourceConfigurationError &&
-          error.field !== null &&
-          validFieldPaths().has(error.field as ConfigurationFieldPath)
-        ) {
-          setFieldError(error.field as ConfigurationFieldPath, error.message);
+        // A server's error comes for settings.guilds.<id> or its .sync; show it on that row.
+        const field = error instanceof SyncSourceConfigurationError
+          ? error.field?.replace(/^(settings\.guilds\.[^.]+)\.sync$/, "$1")
+          : undefined;
+        if (field && validFieldPaths().has(field as ConfigurationFieldPath)) {
+          setFieldError(field as ConfigurationFieldPath, (error as Error).message);
         } else {
           setSubmitError(error instanceof Error ? error.message : "Failed to save configuration");
         }
@@ -224,9 +231,31 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
   }));
   const isDefaultValue = form.useSelector((state) => state.isDefaultValue);
   const isSubmitting = form.useSelector((state) => state.isSubmitting);
+  // Each server changed counts as a change, though all of them are one field.
   const dirtyCount = form.useSelector((state) =>
-    Object.values(state.fieldMeta).filter((meta) => meta && !meta.isDefaultValue).length
+    Object.entries(state.fieldMeta).filter(([name, meta]) => name !== "servers" && meta && !meta.isDefaultValue).length +
+    discordServerSettings(source()).filter((server) => state.values.servers[server.id] !== server.sync).length
   );
+  // Names the app already knows from synced messages, else the name in the
+  // settings. Rows render from the settings while the names load.
+  const knownServers = useDiscordServers(() => discordServerSettings(source()).length > 0);
+  const servers = createMemo(() => {
+    const names = new Map(
+      (knownServers.isSuccess ? knownServers.data.servers : [])
+        .filter((server) => server.name !== UNKNOWN_SERVER_NAME)
+        .map((server) => [server.guildId, server.name]),
+    );
+    return new Map(
+      discordServerSettings(source())
+        .map((server) => ({ ...server, label: names.get(server.id) ?? server.name ?? server.id }))
+        .sort((a, b) => a.label.localeCompare(b.label))
+        .map((server) => [server.id, server]),
+    );
+  });
+  // Rows keyed by id, so a name arriving later doesn't replace a focused control.
+  const serverIds = createMemo(() => [...servers().keys()], undefined, {
+    equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]),
+  });
   const canUseSourceDefaults = form.useSelector((state) =>
     state.values.interval !== "" ||
     source().settingsSchema.some(
@@ -630,6 +659,60 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
             );
           }}
         </For>
+
+        <Show when={serverIds().length > 0}>
+          <form.Field name="servers">
+            {(field) => (
+              <>
+                <div class="px-4 py-3">
+                  <div class="text-sm font-medium">Servers</div>
+                  <div class="mt-0.5 text-xs text-muted-foreground">
+                    Normal servers sync on the schedule above. Frequent ones are also checked every couple of minutes
+                    by <A class="underline underline-offset-2 hover:text-foreground" href="/sync/discord-servers">Discord Servers</A>,
+                    once its automatic sync is on. Off stops syncing a server and keeps what it has.
+                  </div>
+                </div>
+                <For each={serverIds()}>
+                  {(id) => {
+                    const server = () => servers().get(id);
+                    const path = serverFieldPath(id);
+                    return (
+                      <Show when={server()}>
+                        {(server) => (
+                          <ConfigurationRow changed={field().state.value[id] !== server().sync} source={source().name}>
+                            <SettingRowLabel
+                              label={server().label}
+                              description={server().sparse ? "Synced sparsely, so it can't be checked frequently" : undefined}
+                              showRequired={false}
+                              error={serverFieldErrors()[path] ?? null}
+                              errorId={`sync-error-server-${id}`}
+                            />
+                            <div class="sm:justify-self-end">
+                              <SegmentedControl
+                                options={GUILD_SYNC_MODES
+                                  .filter((mode) => !(server().sparse && mode === "frequent"))
+                                  .map((mode) => ({ value: mode, label: SERVER_SYNC_LABELS[mode] }))}
+                                value={field().state.value[id] ?? server().sync}
+                                disabled={isCurrentBusy()}
+                                label={`Sync for ${server().label}`}
+                                invalid={serverFieldErrors()[path] !== undefined}
+                                describedBy={serverFieldErrors()[path] === undefined ? undefined : `sync-error-server-${id}`}
+                                onChange={(mode) => {
+                                  field().handleChange({ ...field().state.value, [id]: mode });
+                                  clearServerError(path);
+                                }}
+                              />
+                            </div>
+                          </ConfigurationRow>
+                        )}
+                      </Show>
+                    );
+                  }}
+                </For>
+              </>
+            )}
+          </form.Field>
+        </Show>
       </div>
 
       <div class="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-sm">

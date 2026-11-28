@@ -1,3 +1,4 @@
+import { type GuildSyncMode, isGuildSyncMode } from "@platforms/discord/shared/sync-mode";
 import type {
   SyncSourceConfigField,
   SyncSourceConfigurationPatch,
@@ -19,6 +20,28 @@ export interface ConfigurationDraft {
   enabled: boolean;
   interval: string;
   settings: Record<string, ConfigurationDraftValue>;
+  /** The Discord source's servers: server id to its sync. */
+  servers: Record<string, GuildSyncMode>;
+}
+
+export interface DiscordServerSetting {
+  id: string;
+  /** The name written in its settings, if any. */
+  name: string | null;
+  sparse: boolean;
+  sync: GuildSyncMode;
+}
+
+/** The servers configured in the Discord source's nested `guilds` setting. */
+export function discordServerSettings(source: SyncSourceInfo): DiscordServerSetting[] {
+  const guilds = source.name === "discord" ? source.settings.guilds : undefined;
+  if (!guilds || typeof guilds !== "object") return [];
+  return Object.entries(guilds as Record<string, Record<string, unknown> | null>).map(([id, guild]) => ({
+    id,
+    name: typeof guild?.name === "string" ? guild.name : null,
+    sparse: guild?.mode === "sparse",
+    sync: isGuildSyncMode(guild?.sync) ? guild.sync : "normal",
+  }));
 }
 
 export type ConfigurationFieldPath = "enabled" | "interval" | `settings.${string}`;
@@ -27,6 +50,11 @@ const DECIMAL_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 
 export function settingsFieldPath(key: string): `settings.${string}` {
   return `settings.${key}`;
+}
+
+/** Where the API reports an error in one Discord server's settings. */
+export function serverFieldPath(id: string): `settings.${string}` {
+  return `settings.guilds.${id}`;
 }
 
 function draftValueFromSettings(
@@ -100,6 +128,7 @@ export function draftFromSource(source: SyncSourceInfo): ConfigurationDraft {
     enabled: source.enabled,
     interval: source.interval ?? "",
     settings,
+    servers: Object.fromEntries(discordServerSettings(source).map((server) => [server.id, server.sync])),
   };
 }
 
@@ -211,6 +240,12 @@ export function buildConfigurationPatch(
       settings[field.key] = value;
     }
   }
+  const guilds: Record<string, { sync: GuildSyncMode }> = {};
+  for (const server of discordServerSettings(source)) {
+    const sync = values.servers[server.id];
+    if (sync && sync !== server.sync) guilds[server.id] = { sync };
+  }
+  if (Object.keys(guilds).length > 0) settings.guilds = guilds;
   if (Object.keys(settings).length > 0) patch.settings = settings;
   return patch;
 }

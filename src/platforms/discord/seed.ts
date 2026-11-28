@@ -1,4 +1,6 @@
 import { Database } from "../../db/sqlite";
+import type { Database as AppStateDatabase } from "bun:sqlite";
+import { upsertSyncSourcePatch } from "../../sync/config";
 import { join } from "node:path";
 import { storeAndInsertAttachment } from "../../media/attachments";
 import { storeFile } from "../../media/storage";
@@ -225,6 +227,24 @@ export const discordSeed: SeedSource = {
     }
   },
 };
+
+/**
+ * The Discord source's server settings, so /sync/discord lists servers to
+ * choose a sync for. Only Trailhead Collective has seeded messages.
+ */
+export function seedDiscordServerSettings(db: AppStateDatabase): void {
+  upsertSyncSourcePatch("discord", {
+    settings: {
+      guilds: {
+        [TRAIL_ALERTS.guildId]: { name: TRAIL_ALERTS.guildName, mode: "full", sync: "frequent" },
+        "720000000000000101": { name: "Board Game Night", mode: "full" },
+        "720000000000000201": { name: "Riverside Climbing", mode: "full", channels: ["720000000000000202"] },
+        "720000000000000301": { name: "Open Source Commons", mode: "sparse" },
+        "720000000000000401": { name: "Old Flatmates", mode: "full", sync: "off" },
+      },
+    },
+  }, db);
+}
 
 const IS_COMPONENTS_V2 = 1 << 15;
 const TRAIL_ALERTS = {

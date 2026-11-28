@@ -3,6 +3,7 @@ import { saveDaySummary } from "../db/app-state";
 import { SYNC_SOURCES } from "../sync/sources";
 import { upsertSyncSourcePatch } from "../sync/config";
 import { parseInterval } from "../config/types";
+import { seedDiscordServerSettings } from "../platforms/discord/seed";
 import { seedSpotifyResources } from "../platforms/spotify/seed";
 import type { SeedContext, SeedSource } from "./context";
 import { seedMemory } from "./memory";
@@ -136,6 +137,7 @@ export function seedAppState(
     seedDaySummaries(ctx, db);
     seedMcpTokens(ctx, db, now);
     if (seededNames.has("spotify")) seedSpotifyResources(db);
+    if (seededNames.has("discord")) seedDiscordServerSettings(db);
   })();
   seedMemory(ctx, db);
 }

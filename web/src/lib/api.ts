@@ -1,3 +1,4 @@
+import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
 import type { ConversationRangeExportFormat } from "@shared/conversation-export";
 import type {
   MusicExclusion,
@@ -1924,7 +1925,11 @@ export type SyncSourceConfigField =
     })
   | (SyncSourceConfigFieldBase & { type: "select"; options: string[]; default?: string });
 
-export type SyncSourceSettingsPatch = Record<string, string | number | boolean | string[] | null>;
+export type SyncSourceSettingsPatch = Record<
+  string,
+  // The object form is the Discord source's per-server `guilds` patch.
+  string | number | boolean | string[] | null | Record<string, { sync: GuildSyncMode }>
+>;
 
 export interface SyncSourceConfigurationPatch {
   enabled?: boolean;

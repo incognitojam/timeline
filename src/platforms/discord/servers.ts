@@ -1,6 +1,7 @@
 import { conversationTypeClause, fillMonthGaps } from "../../db/conversations";
 import { formatIdentifier, parseIdentifier, type ResolvedIdentity, resolveIdentities } from "../../db/identities";
 import type { QueryExecutor } from "../../db/pool";
+import { UNKNOWN_SERVER_NAME } from "./shared/server-name";
 
 /**
  * Discord "server" (guild) views.
@@ -210,7 +211,7 @@ function latestGuildName(channels: DiscordChannelMeta[]): string {
     if (!c.guildName) continue;
     if (!best || (c.lastMessage ?? "") > (best.lastMessage ?? "")) best = c;
   }
-  return best?.guildName ?? channels[0]?.guildName ?? "Unknown server";
+  return best?.guildName ?? channels[0]?.guildName ?? UNKNOWN_SERVER_NAME;
 }
 
 function minDate(a: string | null, b: string | null): string | null {
