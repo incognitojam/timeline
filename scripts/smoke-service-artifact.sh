@@ -336,5 +336,21 @@ if [ -e "$PAYLOAD/.starts" ]; then
   echo "FAIL: a healthy service payload did not clear its start count" >&2
   exit 1
 fi
+if payload_monzo_output="$(
+  HOME="$TMP/home" \
+  TIMELINE_DB_PATH="$TMP/monzo.db" \
+  TIMELINE_ENV_FILE="$TMP/missing.env" \
+  TIMELINE_SERVICE_PAYLOAD="$PAYLOAD" \
+    "$ARTIFACT/bin/timeline-service" monzo --headless 2>&1
+)"; then
+  echo "FAIL: unconfigured payload Monzo parser unexpectedly succeeded" >&2
+  exit 1
+fi
+expected_payload_auth="TIMELINE_SERVICE_PAYLOAD='$PAYLOAD' '$ARTIFACT/bin/timeline-service' monzo auth"
+if [[ "$payload_monzo_output" != *"$expected_payload_auth"* ]]; then
+  echo "FAIL: payload Monzo parser did not report an auth command that runs the payload" >&2
+  echo "$payload_monzo_output" >&2
+  exit 1
+fi
 
 echo "OK: relocatable service artifact passed runtime and service probes."

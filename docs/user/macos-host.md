@@ -659,22 +659,28 @@ Sparkle replaces the whole app while preserving configuration, databases, media,
 
 ### Updating only the service
 
-A service payload is the service's JavaScript and web app without its native parts, which keep running from the installed app. Use one only when nothing native changed since the installed app was built: `tools/timeline-app/`, `scripts/artifact/`, the Bun pin, or the sharp and sqlite-vec packages. From an updated checkout with `VITE_MAPTILER_API_KEY` in `web/.env`:
+A service payload is the service's JavaScript and web app without its native parts, which keep running from the installed app. Use one only when nothing native changed since the installed app was built: `tools/timeline-app/`, `tools/timeline-gmessages/`, `scripts/artifact/`, the Bun pin, or the sharp and sqlite-vec packages. From an updated checkout with `VITE_MAPTILER_API_KEY` in `web/.env`:
 
 ```bash
-app_build="$(defaults read ~/Applications/Timeline.app/Contents/Info CFBundleVersion)"
-bun run build:service --payload --requires-app-build "$app_build"
-build="$(./scripts/print-build-number.sh)"
-payloads="$HOME/.local/share/timeline/service-payloads"
-mkdir -p "$payloads"
-cp -R dist/timeline-service-payload "$payloads/$build"
-if [ -L "$payloads/current" ]; then ln -sfn "$(readlink "$payloads/current")" "$payloads/previous"; fi
-ln -sfn "$build" "$payloads/current"
-launchctl kickstart -k "gui/$(id -u)/dev.incognitojam.timeline-service"
-curl -s http://127.0.0.1:3001/api/health   # version.build is $build
+(
+  set -euo pipefail
+  app_build="$(defaults read ~/Applications/Timeline.app/Contents/Info CFBundleVersion)"
+  bun run build:service --payload --requires-app-build "$app_build"
+  build="$(./scripts/print-build-number.sh)"
+  payloads="$HOME/.local/share/timeline/service-payloads"
+  mkdir -p "$payloads"
+  rm -rf "$payloads/$build"
+  cp -R dist/timeline-service-payload "$payloads/$build"
+  old="$(readlink "$payloads/current" || true)"
+  if [ -n "$old" ] && [ "$old" != "$build" ]; then ln -sfn "$old" "$payloads/previous"; fi
+  ln -sfn "$build" "$payloads/current"
+  launchctl kickstart -k "gui/$(id -u)/dev.incognitojam.timeline-service"
+  for _ in $(seq 120); do curl -fsS http://127.0.0.1:3001/api/health && break; sleep 1; done
+  echo; echo "expected build $build"
+)
 ```
 
-At every start the service runs `current` if its build is newer than the app's and the app is at least the build it requires, and otherwise the bundled copy; `~/Library/Logs/timeline/service.error.log` records the choice. The menu's **Settings** submenu shows the service build while it differs from the app's. A payload that is started three times without becoming healthy is marked with a `.rejected` file, and the service falls back to `previous`, then to the bundled copy. An app update that reaches the payload's build retires it. To go back to the bundled service:
+The health reply's `version.build` should match the expected build. At every start the service runs `current` if its build is newer than the app's and the app is at least the build it requires, and otherwise the bundled copy; `~/Library/Logs/timeline/service.error.log` records the choice. The menu's **Settings** submenu shows the service build while it differs from the app's. A payload that is started three times without becoming healthy is marked with a `.rejected` file, and the service falls back to `previous`, then to the bundled copy. Falling back runs older JavaScript against a database the newer one may already have migrated. An app update that reaches the payload's build retires it. To go back to the bundled service:
 
 ```bash
 rm -f "$HOME/.local/share/timeline/service-payloads/"{current,previous}

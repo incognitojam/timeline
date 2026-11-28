@@ -34,9 +34,13 @@ function getPackagedBinDir(): string | null {
 // TimelineAgent counts a service payload's starts in this file and rejects the
 // payload when too many pass without reaching this point (ServicePayload.swift).
 export function markPackagedServiceHealthy(): void {
+  const payload = getServicePayloadRoot();
+  if (payload) rmSync(join(payload, ".starts"), { force: true });
+}
+
+function getServicePayloadRoot(): string | null {
   const resourceRoot = getPackagedResourceRoot();
-  if (!resourceRoot || !existsSync(join(resourceRoot, "payload.json"))) return;
-  rmSync(join(resourceRoot, ".starts"), { force: true });
+  return resourceRoot && existsSync(join(resourceRoot, "payload.json")) ? resourceRoot : null;
 }
 
 function requirePackagedPath(path: string, label: string): string {
@@ -86,8 +90,12 @@ function quoteShellArgument(value: string): string {
 export function getMonzoAuthCommand(): string {
   const binDir = getPackagedBinDir();
   if (binDir) {
-    const launcher = join(binDir, "timeline-service");
-    return `${quoteShellArgument(launcher)} monzo auth`;
+    const launcher = quoteShellArgument(join(binDir, "timeline-service"));
+    // Authenticate with the payload's parser, not the bundle's.
+    const payload = getServicePayloadRoot();
+    return payload
+      ? `TIMELINE_SERVICE_PAYLOAD=${quoteShellArgument(payload)} ${launcher} monzo auth`
+      : `${launcher} monzo auth`;
   }
   return "bun run src/platforms/monzo/parser.ts auth";
 }
