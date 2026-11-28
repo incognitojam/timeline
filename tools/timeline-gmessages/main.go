@@ -587,11 +587,10 @@ func (s *sessionEvents) handle(rawEvt any) {
 		// libgm delivers alerts as the raw proto (event_handler.go), never as
 		// events.BrowserActive. BROWSER_ACTIVE answers the SetActiveSession
 		// request postConnect sends once the long poll is open.
+		log.Debug().Str("alert", evt.GetAlertType().String()).Msg("User alert")
 		if evt.GetAlertType() == gmproto.AlertType_BROWSER_ACTIVE {
 			log.Info().Msg("Browser active — session is live")
 			s.readyOnce.Do(func() { close(s.ready) })
-		} else {
-			log.Debug().Str("alert", evt.GetAlertType().String()).Msg("User alert")
 		}
 	case *events.AuthTokenRefreshed:
 		log.Debug().Msg("Auth token refreshed")
@@ -608,6 +607,12 @@ func (s *sessionEvents) handle(rawEvt any) {
 		log.Warn().Err(evt.Error).Msg("Temporary listen error")
 	case *libgm.WrappedMessage:
 		log.Info().Str("conversation", evt.GetConversationID()).Str("message", evt.GetMessageID()).Msg("Incoming message event")
+		log.Debug().
+			Str("conversation", evt.GetConversationID()).
+			Str("message", evt.GetMessageID()).
+			Str("status", evt.GetMessageStatus().GetStatus().String()).
+			Str("direction", statusDirection(evt.GetMessageStatus().GetStatus())).
+			Msg("Message event")
 	case *gmproto.Conversation:
 		log.Debug().Str("conversation", evt.GetConversationID()).Msg("Conversation event")
 	default:
@@ -878,7 +883,12 @@ func direction(m *gmproto.Message) string {
 	if m.GetParticipantID() == "1" {
 		return "outgoing"
 	}
-	status := m.GetMessageStatus().GetStatus()
+	return statusDirection(m.GetMessageStatus().GetStatus())
+}
+
+// statusDirection classifies a message by its status alone, as the bridge's
+// getEventSenderFromMessage does.
+func statusDirection(status gmproto.MessageStatusType) string {
 	switch {
 	case status == gmproto.MessageStatusType_STATUS_UNKNOWN:
 		return "unknown"
