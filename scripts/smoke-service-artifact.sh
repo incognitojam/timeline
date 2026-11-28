@@ -302,4 +302,55 @@ PATH="/usr/bin:/bin" \
   TIMELINE_SMOKE_EXPECT_WEB=1 \
   "$ROOT/scripts/smoke-service.sh"
 
+echo "Smoke-testing a service payload run by the artifact..."
+# The same JavaScript under a newer build, laid out as build:service --payload
+# lays it out, so the launcher must take only its native parts from the artifact.
+artifact_build="$(
+  "$ARTIFACT/bin/bun" --no-env-file -e \
+    'process.stdout.write((await Bun.file(process.argv[1]).json()).build)' \
+    "$ARTIFACT/Resources/version.json"
+)"
+payload_build=$((artifact_build + 1))
+PAYLOAD="$TMP/service-payloads/$payload_build"
+mkdir -p "$PAYLOAD"
+cp -R "$ARTIFACT/Resources/runtime" "$ARTIFACT/Resources/web" "$PAYLOAD/"
+rm -rf "$PAYLOAD/runtime/node_modules"
+# shellcheck disable=SC2016 # the TypeScript is for bun, not the shell
+"$ARTIFACT/bin/bun" --no-env-file -e '
+  const [source, payload, build, requiresAppBuild] = process.argv.slice(1);
+  const version = await Bun.file(source).json();
+  await Bun.write(`${payload}/version.json`, JSON.stringify({ ...version, build }));
+  await Bun.write(`${payload}/payload.json`, JSON.stringify({ build: Number(build), requiresAppBuild: Number(requiresAppBuild) }));
+' "$ARTIFACT/Resources/version.json" "$PAYLOAD" "$payload_build" "$artifact_build"
+echo 1 > "$PAYLOAD/.starts"
+PATH="/usr/bin:/bin" \
+  PORT=3019 \
+  TIMELINE_SERVICE_EXECUTABLE="$ARTIFACT/bin/timeline-service" \
+  TIMELINE_SERVICE_CWD="$RUN_CWD" \
+  TIMELINE_SERVICE_PAYLOAD="$PAYLOAD" \
+  TIMELINE_SMOKE_EXPECT_BUILD="$payload_build" \
+  TIMELINE_SMOKE_EXPECT_WEB=1 \
+  "$ROOT/scripts/smoke-service.sh"
+test "$(readlink "$PAYLOAD/runtime/node_modules")" = "$ARTIFACT/Resources/runtime/node_modules"
+if [ -e "$PAYLOAD/.starts" ]; then
+  echo "FAIL: a healthy service payload did not clear its start count" >&2
+  exit 1
+fi
+if payload_monzo_output="$(
+  HOME="$TMP/home" \
+  TIMELINE_DB_PATH="$TMP/monzo.db" \
+  TIMELINE_ENV_FILE="$TMP/missing.env" \
+  TIMELINE_SERVICE_PAYLOAD="$PAYLOAD" \
+    "$ARTIFACT/bin/timeline-service" monzo --headless 2>&1
+)"; then
+  echo "FAIL: unconfigured payload Monzo parser unexpectedly succeeded" >&2
+  exit 1
+fi
+expected_payload_auth="TIMELINE_SERVICE_PAYLOAD='$PAYLOAD' '$ARTIFACT/bin/timeline-service' monzo auth"
+if [[ "$payload_monzo_output" != *"$expected_payload_auth"* ]]; then
+  echo "FAIL: payload Monzo parser did not report an auth command that runs the payload" >&2
+  echo "$payload_monzo_output" >&2
+  exit 1
+fi
+
 echo "OK: relocatable service artifact passed runtime and service probes."

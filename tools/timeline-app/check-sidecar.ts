@@ -4,6 +4,7 @@ import { resolveGoogleMessagesConfig } from "../../src/platforms/google-messages
 const artifact = process.argv[2];
 if (!artifact) throw new Error("usage: bun check-sidecar.ts <service-artifact>");
 process.env.TIMELINE_RESOURCE_ROOT = resolve(artifact, "Resources");
+process.env.TIMELINE_BIN_DIR = resolve(artifact, "bin");
 const config = resolveGoogleMessagesConfig({ account: "Bundle smoke test" });
 if (typeof config === "string") throw new Error(config);
 const expected = resolve(artifact, "bin", "timeline-gmessages");

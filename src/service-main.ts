@@ -17,7 +17,7 @@ import { getAppStateDb } from "./db/app-state";
 import { getDb, initDb } from "./db/schema";
 import { failAllRunningJobs, reclaimExpiredLeases } from "./jobs/store";
 import { buildMediaStore } from "./media/storage";
-import { getPackagedResourceRoot, getSchedulerWorkerPath } from "./runtime-paths";
+import { getPackagedResourceRoot, getSchedulerWorkerPath, markPackagedServiceHealthy } from "./runtime-paths";
 import { gracefullyStopWorker } from "./scheduler/worker-control";
 import { importTomlSyncSourcesIfEmpty } from "./sync/config";
 import { cleanupOrphanedSyncLogs } from "./sync/log";
@@ -303,6 +303,7 @@ export async function runService(
 
   // Import API module - this starts the server (also triggers initProviders)
   const { shutdownApi } = await import("./api/index");
+  markPackagedServiceHealthy();
 
   console.log("\nTimeline service is running");
   console.log(`API: http://${config.server.host}:${config.server.port}`);

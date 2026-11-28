@@ -45,6 +45,19 @@ struct AgentLauncher {
             guard dup2(fd, target) >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
             if fd != target { close(fd) }
         }
+        if CommandLine.arguments[1] == "service" {
+            // Chosen here rather than in the launcher script, so that only
+            // launchd starts count towards a payload's trial.
+            let appBuild = try bundleBuild(infoPlist: resources.deletingLastPathComponent().appendingPathComponent("Info.plist"))
+            let payload = selectServicePayload(in: servicePayloadsDirectory(), appBuild: appBuild) { message in
+                FileHandle.standardError.write(Data("TimelineAgent: \(message)\n".utf8))
+            }
+            if let payload {
+                setenv("TIMELINE_SERVICE_PAYLOAD", payload.path, 1)
+            } else {
+                unsetenv("TIMELINE_SERVICE_PAYLOAD")
+            }
+        }
         let args = ["/bin/bash", script.path].map { argument in
             argument.withCString { strdup($0) }
         }

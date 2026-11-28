@@ -57,7 +57,8 @@ fi
 cp ../../deploy/macos/run-tailscale.sh "$APP/Contents/Resources/run-tailscale.sh"
 chmod 755 "$APP/Contents/Resources/run-tailscale.sh"
 mv Timeline "$APP/Contents/MacOS/Timeline"
-swiftc -target "$(uname -m)-apple-macos14.0" -O -parse-as-library AgentLauncher.swift -o "$APP/Contents/MacOS/TimelineAgent"
+swiftc -target "$(uname -m)-apple-macos14.0" -O -parse-as-library \
+  AgentLauncher.swift ServicePayload.swift LaunchAgentConfig.swift -o "$APP/Contents/MacOS/TimelineAgent"
 
 SERVICE_ARTIFACT="$APP/Contents/Resources/timeline-service"
 TIMELINE_BUILD_NUMBER="$BUNDLE_BUILD" bun run "$REPO_ROOT/scripts/build-service-artifact.ts" --output "$SERVICE_ARTIFACT"

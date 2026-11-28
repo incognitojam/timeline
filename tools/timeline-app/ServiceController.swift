@@ -10,8 +10,9 @@ enum ServiceStatus: Equatable {
     case notResponding
 }
 
-// Build identity from /api/health. Packaged services report the app's release
-// version/build plus the source commit recorded when the bundle was built.
+// Build identity from /api/health. Packaged services report the release
+// version/build and source commit of the JavaScript they run: the app
+// bundle's, or a service payload's (ServicePayload.swift).
 struct ServiceVersion: Equatable {
     let version: String?
     let build: String?

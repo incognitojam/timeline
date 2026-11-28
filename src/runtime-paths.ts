@@ -1,8 +1,11 @@
-import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { existsSync, rmSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const RESOURCE_ROOT_ENV = "TIMELINE_RESOURCE_ROOT";
+// The bundle's bin directory. It differs from the resource root's sibling
+// when the resource root is a service payload outside the app.
+const BIN_DIR_ENV = "TIMELINE_BIN_DIR";
 
 export function getPackagedResourceRoot(): string | null {
   const root = process.env[RESOURCE_ROOT_ENV];
@@ -17,6 +20,27 @@ export function getPackagedResourceRoot(): string | null {
     throw new Error(`${RESOURCE_ROOT_ENV} does not exist: ${root}`);
   }
   return root;
+}
+
+function getPackagedBinDir(): string | null {
+  if (!getPackagedResourceRoot()) return null;
+  const binDir = process.env[BIN_DIR_ENV];
+  if (!binDir || !isAbsolute(binDir)) {
+    throw new Error(`${BIN_DIR_ENV} must be an absolute path when ${RESOURCE_ROOT_ENV} is set: ${binDir ?? "unset"}`);
+  }
+  return binDir;
+}
+
+// TimelineAgent counts a service payload's starts in this file and rejects the
+// payload when too many pass without reaching this point (ServicePayload.swift).
+export function markPackagedServiceHealthy(): void {
+  const payload = getServicePayloadRoot();
+  if (payload) rmSync(join(payload, ".starts"), { force: true });
+}
+
+function getServicePayloadRoot(): string | null {
+  const resourceRoot = getPackagedResourceRoot();
+  return resourceRoot && existsSync(join(resourceRoot, "payload.json")) ? resourceRoot : null;
 }
 
 function requirePackagedPath(path: string, label: string): string {
@@ -64,10 +88,14 @@ function quoteShellArgument(value: string): string {
 }
 
 export function getMonzoAuthCommand(): string {
-  const resourceRoot = getPackagedResourceRoot();
-  if (resourceRoot) {
-    const launcher = join(dirname(resourceRoot), "bin", "timeline-service");
-    return `${quoteShellArgument(launcher)} monzo auth`;
+  const binDir = getPackagedBinDir();
+  if (binDir) {
+    const launcher = quoteShellArgument(join(binDir, "timeline-service"));
+    // Authenticate with the payload's parser, not the bundle's.
+    const payload = getServicePayloadRoot();
+    return payload
+      ? `TIMELINE_SERVICE_PAYLOAD=${quoteShellArgument(payload)} ${launcher} monzo auth`
+      : `${launcher} monzo auth`;
   }
   return "bun run src/platforms/monzo/parser.ts auth";
 }
@@ -99,10 +127,10 @@ export function getPackagedVersionPath(): string | null {
 export const GOOGLE_MESSAGES_STATE_DIR = "~/.local/share/timeline-gmessages";
 
 export function getGoogleMessagesBinaryPath(): string {
-  const resourceRoot = getPackagedResourceRoot();
-  if (resourceRoot) {
+  const binDir = getPackagedBinDir();
+  if (binDir) {
     return requirePackagedPath(
-      join(dirname(resourceRoot), "bin", "timeline-gmessages"),
+      join(binDir, "timeline-gmessages"),
       "Google Messages sidecar",
     );
   }

@@ -128,6 +128,12 @@ struct TimelineApp: App {
                 Divider()
                 Text("Version \(version)")
             }
+            // A service payload runs newer JavaScript than the app bundle's.
+            if let build = service.runningVersion?.build,
+               let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String,
+               build != appBuild {
+                Text("Service build \(build), app build \(appBuild)")
+            }
         }
 
         Button("Quit Timeline", systemImage: "xmark.rectangle") {

@@ -374,16 +374,20 @@ describe("google-messages sync source", () => {
 
 describe("Google Messages binary defaults", () => {
   const previousRoot = process.env.TIMELINE_RESOURCE_ROOT;
+  const previousBinDir = process.env.TIMELINE_BIN_DIR;
   let root: string;
   beforeEach(() => {
     root = join(tmpdir(), `gmessages-bundle-${randomUUID()}`);
     mkdirSync(join(root, "Resources"), { recursive: true });
     mkdirSync(join(root, "bin"));
     delete process.env.TIMELINE_RESOURCE_ROOT;
+    process.env.TIMELINE_BIN_DIR = join(root, "bin");
   });
   afterEach(() => {
     if (previousRoot === undefined) delete process.env.TIMELINE_RESOURCE_ROOT;
     else process.env.TIMELINE_RESOURCE_ROOT = previousRoot;
+    if (previousBinDir === undefined) delete process.env.TIMELINE_BIN_DIR;
+    else process.env.TIMELINE_BIN_DIR = previousBinDir;
     rmSync(root, { recursive: true, force: true });
   });
   it("uses the documented standalone path outside the bundle", () => {
