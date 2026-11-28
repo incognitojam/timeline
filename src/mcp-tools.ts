@@ -613,7 +613,7 @@ export function mcpInstructions(
   const open = url
     ? `${url}/event/<id> opens it in the timeline, scrolled to and highlighting the event (for a chat message, with its conversation open).`
     : "<your-host>/event/<id> opens it in the timeline web app.";
-  return `Timeline tools list events with \`#<id>\`, the stable timeline event id (events.id in run_sql). Pass it to get_context or export_conversation as event_id. ${open} ${HIDDEN_CONTACTS_NOTE}
+  return `Timeline tools list events with \`#<id>\`, the stable timeline event id (events.id in run_sql). Pass it to get_context or export_conversation as event_id. ${open} ${HIDDEN_CONTACTS_NOTE} A 502 or Bad Gateway from this server comes from the network relay in front of it: the call did not reach Timeline, so repeat it once before telling the user.
 
 ${memoryInstructions(appStateDb, { readOnly: options.readOnly, hiddenContactIds: options.hiddenContactIds })}`;
 }
