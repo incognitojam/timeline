@@ -234,7 +234,7 @@ const semanticSearch: SemanticSearch | undefined = apiConfig.embeddings && {
     return embeddingsDbPool;
   }),
 };
-const { handleMcpRequest, isMcpHttpEnabled, getMcpSessionCount } = createMcpHandler(readDb, {
+const { handleMcpRequest, isMcpHttpEnabled, getMcpSessionCount, getLastPublicCallAt } = createMcpHandler(readDb, {
   publicUrl: apiConfig.server.public_url,
   semanticSearch,
 });
@@ -460,7 +460,9 @@ app.get("/api/health", async (c) => {
     status: "healthy",
     uptime: Math.floor((Date.now() - startTime) / 1000),
     database: "connected",
-    mcp: isMcpHttpEnabled() ? { enabled: true, sessions: getMcpSessionCount() } : { enabled: false },
+    mcp: isMcpHttpEnabled()
+      ? { enabled: true, sessions: getMcpSessionCount(), lastPublicCallAt: getLastPublicCallAt() }
+      : { enabled: false },
     version: runningVersionInfo,
   });
 });

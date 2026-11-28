@@ -100,6 +100,9 @@ export function createMcpHandler(
   const failureWindow = 15 * 60 * 1000;
   const requests = new Map<string, number[]>();
   const failures = new Map<string, number[]>();
+  // When an MCP request over Funnel last passed token authentication; the
+  // menu bar app keeps public access open while these keep arriving.
+  let lastPublicCallAt: number | null = null;
 
   function limited(until: number, now: number) {
     return new Response("Too many requests", {
@@ -290,6 +293,7 @@ export function createMcpHandler(
         if (recent.length >= 600) return refuse(limited(recent[0] + hour, now));
         recent.push(now);
         requests.set(access.hash, recent);
+        lastPublicCallAt = now;
       }
       if (access.id !== null) {
         try {
@@ -333,6 +337,11 @@ export function createMcpHandler(
 
     getMcpSessionCount(): number {
       return sessions.size;
+    },
+
+    /** Unix seconds, or null if none since the service started. */
+    getLastPublicCallAt(): number | null {
+      return lastPublicCallAt === null ? null : Math.floor(lastPublicCallAt / 1000);
     },
   };
 }

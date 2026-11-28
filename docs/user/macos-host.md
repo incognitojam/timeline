@@ -227,7 +227,13 @@ the Internet** in the **Remote Access** submenu and a duration: 5 minutes,
 1 hour or 1 day. Public requests reach only MCP, with the limits described
 there. The app turns on [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
 at the same address, the menu shows "Remote Access: public until" the time it
-ends, and the menu bar icon becomes a globe. It goes back to tailnet only when
+ends, and the menu bar icon becomes a globe. The duration is the least it stays
+public: while it is in use, the end moves out to 20 minutes after the latest
+MCP request that arrived over Funnel with a valid token, but never past a day
+from when it started. Requests without a valid token, and requests from the
+tailnet, never move it. The app learns of that use from the service's
+`/api/health` (`mcp.lastPublicCallAt`, Unix seconds) each time it checks the
+node, and the menu shows the new end. It goes back to tailnet only when
 that time comes, when you choose **Stop Public Access**, when you turn Remote
 Access off, when you quit Timeline, and whenever `tailscaled` starts, such as
 after the Mac restarts. An update that relaunches Timeline pauses it instead:

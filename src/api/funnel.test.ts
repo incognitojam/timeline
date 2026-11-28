@@ -126,3 +126,22 @@ test("refused-request logging is capped per minute and reports what it dropped",
   expect(events.filter(e => e.event === "mcp.refused")).toHaveLength(61);
   expect(events.filter(e => e.event === "mcp.refused.suppressed")).toEqual([expect.objectContaining({ count: 10 })]);
 });
+
+test("health reports only authenticated MCP requests over Funnel as public use", async () => {
+  const lastPublicCallAt = async () => (await (await app.request("/api/health")).json()).mcp.lastPublicCallAt;
+  const call = (headers: Record<string, string>) =>
+    app.request("/mcp", { method: "POST", headers: { ...MCP, "X-Forwarded-For": "192.0.2.40", ...headers }, body: initialize });
+  const now = spyOn(Date, "now");
+  try {
+    now.mockReturnValue(Date.UTC(2031, 0, 1));
+    expect((await call({ ...FUNNEL, Authorization: "Bearer example-token" })).status).toBe(200);
+    expect(await lastPublicCallAt()).toBe(Date.UTC(2031, 0, 1) / 1000);
+    now.mockReturnValue(Date.UTC(2031, 0, 2));
+    expect((await call(FUNNEL)).status).toBe(401);
+    expect((await call({ ...FUNNEL, Authorization: "Bearer wrong-token" })).status).toBe(401);
+    expect((await call({ Authorization: "Bearer example-token" })).status).toBe(200);
+    expect(await lastPublicCallAt()).toBe(Date.UTC(2031, 0, 1) / 1000);
+  } finally {
+    now.mockRestore();
+  }
+});
