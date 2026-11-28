@@ -72,6 +72,29 @@ describe("attachmentDescriptionsSyncSource", () => {
     timeBudgetMs: 300_000,
   };
 
+  it("counts and selects hashes with at least one eligible image", () => {
+    const event = db.prepare(`INSERT INTO events (source, source_id, type, raw_data)
+      VALUES (?, ?, 'message:dm', ?)`);
+    const image = db.prepare(`INSERT INTO attachments
+      (event_id, source, source_id, content_hash, mime_type, storage_path, status)
+      VALUES (?, ?, ?, ?, 'image/png', 'fixture.png', 'stored')`);
+    const human = event.run("discord", "human", '{"author":{"id":"1"}}').lastInsertRowid;
+    const bot = event.run("discord", "bot", '{"author":{"id":"2","bot":true}}').lastInsertRowid;
+    image.run(human, "discord", "one", "shared");
+    image.run(bot, "discord", "two", "shared");
+    image.run(bot, "discord", "three", "bot-only");
+    const thumbnail = '{"media":[{"status":"thumbnail"}]}';
+    const paired = event.run("google-messages", "paired", thumbnail).lastInsertRowid;
+    const lone = event.run("google-messages", "lone", thumbnail).lastInsertRowid;
+    image.run(paired, "google-messages", "part:0", "paired-thumb");
+    image.run(lone, "google-messages", "part:0", "lone-thumb");
+    image.run(paired, "google-messages", "full-media", "full");
+
+    expect(selectAttachmentsForDescriptionRun(db, settings).map(row => row.content_hash))
+      .toEqual(["full", "lone-thumb", "shared"]);
+    expect(countNeedingDescriptions(db)).toBe(3);
+  });
+
   for (const scenario of ["normal", "initial-wait", "cancel-after-progress"] as const) {
     it(`guards source phases and preserves progress: ${scenario}`, async () => {
       seedCandidates(3);
