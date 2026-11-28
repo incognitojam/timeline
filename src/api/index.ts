@@ -1,3 +1,4 @@
+import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { timing, setMetric, startTime as timingStart, endTime as timingEnd } from "hono/timing";
@@ -596,7 +597,7 @@ app.get("/api/events/:id/attachments", (c) => {
     .prepare(`
       SELECT a.*, ${descriptionSelect.sql} AS description
       FROM attachments a
-      WHERE a.event_id = ?
+      WHERE a.event_id = ? AND ${visibleMessageAttachment}
       ORDER BY a.id
     `)
     .all(...descriptionSelect.params, parseInt(id)) as Array<Attachment & { description: string | null }>;
@@ -1565,7 +1566,7 @@ function getAttachmentsForEvents(
     .prepare(`
       SELECT a.*, ${descriptionSelect.sql} AS description
       FROM attachments a
-      WHERE a.event_id IN (${placeholders})
+      WHERE a.event_id IN (${placeholders}) AND ${visibleMessageAttachment}
       ORDER BY a.event_id, a.id
     `)
     .all(...descriptionSelect.params, ...eventIds) as Array<Attachment & { description: string | null }>;

@@ -1,3 +1,4 @@
+import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
 import {
   latestAttachmentDescriptionSelect,
   loadAttachmentDescriptionsForEvents,
@@ -1095,6 +1096,7 @@ export async function getConversationMedia(db: QueryExecutor, options: Conversat
     "e.type NOT LIKE '%sticker%'",
     "a.status = 'stored'",
     "a.storage_path IS NOT NULL",
+    visibleMessageAttachment,
   ];
   const params: (string | number)[] = [filter.param, source];
   addSourceAccountCondition(conditions, params, key.sourceAccount, "e.");

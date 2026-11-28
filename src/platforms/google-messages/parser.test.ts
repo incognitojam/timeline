@@ -1,3 +1,4 @@
+import { visibleMessageAttachment } from "./shared/visible-media";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "../../db/sqlite";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -434,6 +435,19 @@ describe("google-messages parser", () => {
 
       // The original's dimensions survive in raw_data, so the copy is identifiable as degraded.
       expect(rawDataOf("304").media[0]).toMatchObject({ status: "thumbnail", width: 1600, height: 1200 });
+    });
+
+    it("shows the later full copy of a single positional thumbnail", async () => {
+      const part = { name: "shot.png", mime_type: "image/png", path: "thumb.png" };
+      writeFileSync(join(staging, part.path), PNG_1X1);
+      const record = message({ id: "310", media: [{ ...part, status: "thumbnail", media_id: "" }] });
+      const visible = () => db.query(`SELECT a.source_id FROM attachments a WHERE ${visibleMessageAttachment}`).values();
+      await importWithMedia(jsonl(conversation(), record, done()));
+      expect(visible()).toEqual([["part:0"]]);
+      writeFileSync(join(staging, "full.png"), Buffer.concat([PNG_1X1, Buffer.from("full")]));
+      await importWithMedia(jsonl(conversation(), { ...record, media: [{ ...part, path: "full.png", status: "stored", media_id: "original" }] }, done()));
+      expect(attachments()).toHaveLength(2);
+      expect(visible()).toEqual([["original"]]);
     });
 
     it("upgrades a withheld part in place once a copy can be fetched", async () => {
