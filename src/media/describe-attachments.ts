@@ -4,6 +4,7 @@ import { generateText, type LanguageModel, RetryError } from "ai";
 import sharp from "sharp";
 import type { QueryExecutor } from "../db/pool";
 import { type LocalWorkGate, runLocalWork } from "../jobs/local-work";
+import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
 import { isAttachmentDescriptionImageDimension, MAX_ATTACHMENT_DESCRIPTION_IMAGE_DIMENSION } from "../shared/attachments";
 import { NOISY_MACHINE_SOURCES } from "../shared/noisy-sources";
 import type { getMediaStore } from "./storage";
@@ -81,45 +82,44 @@ export function attachmentDescriptionEligibilityFilters(tableAlias = "attachment
 }
 
 /** Conditions that define the default scheduled image-description corpus. */
-export function scheduledAttachmentDescriptionEligibilityFilters(tableAlias = "attachments"): string[] {
+function scheduledAttachmentDescriptionEligibilityFilters(): string[] {
   const excludedSources = NOISY_MACHINE_SOURCES.map((source) => `'${source}'`).join(", ");
   return [
-    ...attachmentDescriptionEligibilityFilters(tableAlias),
-    `${attachmentColumn(tableAlias, "source")} NOT IN (${excludedSources})`,
+    ...attachmentDescriptionEligibilityFilters("a"),
+    `a.source NOT IN (${excludedSources})`,
+    `(a.source <> 'discord' OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = a.event_id AND m.is_bot = 1))`,
+    visibleMessageAttachment,
   ];
 }
 
-export function attachmentDescriptionFilters(
+function attachmentDescriptionFilters(
   options: AttachmentDescriptionSelection,
-  tableAlias = "attachments",
 ): {
   filters: string[];
   params: Array<string | number>;
 } {
-  const contentHash = attachmentColumn(tableAlias, "content_hash");
-  const source = attachmentColumn(tableAlias, "source");
   const filters = options.source
-    ? attachmentDescriptionEligibilityFilters(tableAlias)
-    : scheduledAttachmentDescriptionEligibilityFilters(tableAlias);
+    ? attachmentDescriptionEligibilityFilters("a")
+    : scheduledAttachmentDescriptionEligibilityFilters();
   const params: Array<string | number> = [];
   if (options.excludeDescribedBy === "any") {
     filters.push(`NOT EXISTS (
       SELECT 1
       FROM attachment_descriptions ad
-      WHERE ad.content_hash = ${contentHash}
+      WHERE ad.content_hash = a.content_hash
     )`);
   } else {
     if (!options.model) throw new Error("model is required when excluding descriptions by model");
     filters.push(`NOT EXISTS (
       SELECT 1
       FROM attachment_descriptions ad
-      WHERE ad.content_hash = ${contentHash}
+      WHERE ad.content_hash = a.content_hash
         AND ad.model = ?
     )`);
     params.push(options.model);
   }
   if (options.source) {
-    filters.push(`${source} = ?`);
+    filters.push("a.source = ?");
     params.push(options.source);
   }
   return { filters, params };
@@ -130,7 +130,7 @@ function needingDescriptionsQuery(): { sql: string; params: Array<string | numbe
   return {
     sql: `
     SELECT COUNT(DISTINCT content_hash) AS count
-    FROM attachments
+    FROM attachments a
     WHERE ${filters.join(" AND ")}
   `,
     params,
@@ -140,7 +140,7 @@ function needingDescriptionsQuery(): { sql: string; params: Array<string | numbe
 function descriptionEligibleHashesQuery(): string {
   return `
     SELECT COUNT(DISTINCT content_hash) AS count
-    FROM attachments
+    FROM attachments a
     WHERE ${scheduledAttachmentDescriptionEligibilityFilters().join(" AND ")}
   `;
 }
@@ -197,7 +197,7 @@ export function selectAttachmentsToDescribe(
       a.mime_type
     FROM (
       SELECT ${aggregate}(id) AS id
-      FROM attachments
+      FROM attachments a
       WHERE ${filters.join(" AND ")}
       GROUP BY content_hash
       ORDER BY ${aggregate}(id) ${direction}
