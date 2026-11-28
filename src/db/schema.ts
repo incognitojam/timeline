@@ -738,7 +738,31 @@ SELECT m.id,m.source,m.source_account,m.source_id,m.type,m.timestamp,m.conversat
  WHEN source='google-chat' AND raw_data->>'$.dm_with' IS NOT NULL THEN 'dm' END AS kind,
  CASE WHEN source='discord' THEN raw_data->>'$._channel.guild_id' END AS server_id,
  CASE WHEN source='discord' THEN raw_data->>'$._channel.guild_name' END AS server,
- CASE WHEN source='discord' THEN raw_data->>'$._channel.name' END AS channel
+ CASE WHEN source='discord' THEN raw_data->>'$._channel.name' END AS channel,
+ CASE WHEN json_type(raw_data,'$.reactions')='array' THEN CASE
+   WHEN source='discord' THEN (
+     SELECT coalesce(sum(j.value->>'$.count'),0) FROM json_each(raw_data,'$.reactions') j
+     WHERE j.type='object' AND json_type(j.value,'$.emoji.name')='text'
+       AND json_type(j.value,'$.count') IN ('integer','real') AND j.value->>'$.count' > 0
+       AND j.value->>'$.count' <= 1.7976931348623157e308
+   )
+   WHEN source IN ('facebook','instagram') THEN (
+     SELECT count(*) FROM json_each(raw_data,'$.reactions') WHERE type='object'
+   )
+   WHEN source='google-messages' THEN (
+     SELECT coalesce(sum(CASE j.type WHEN 'text' THEN 1 WHEN 'object'
+       THEN max(1,coalesce(json_array_length(j.value,'$.participant_ids'),0)) END),0)
+     FROM json_each(raw_data,'$.reactions') j
+   )
+ END END AS reaction_count,
+ CASE WHEN source='discord' AND raw_data->>'$.type'=19 AND type NOT LIKE '%:forward'
+   AND (json_type(raw_data,'$.message_reference.type') IS NULL OR
+     (json_type(raw_data,'$.message_reference.type') IN ('integer','real') AND raw_data->>'$.message_reference.type'=0))
+   AND json_type(raw_data,'$.message_reference.message_id')='text'
+   AND length(CAST(raw_data->>'$.message_reference.message_id' AS BLOB))=length(raw_data->>'$.message_reference.message_id')
+   AND raw_data->>'$.message_reference.message_id' <> ''
+   AND raw_data->>'$.message_reference.message_id' NOT GLOB '*[^0-9]*'
+ THEN raw_data->>'$.message_reference.message_id' END AS reply_to_source_id
 FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
  AND i.platform_id=substr(sender,instr(sender,':')+1) LEFT JOIN contacts c ON c.id=i.contact_id`;
   const view = db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='messages'").get() as { sql: string } | null;
