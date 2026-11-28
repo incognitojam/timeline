@@ -1368,8 +1368,8 @@ export function useCodingProjectConversations(name: () => string) {
   return createInfiniteQuery(() => queryOptions.codingProjectConversations(name()));
 }
 
-export function useDiscordServers() {
-  return createQuery(() => queryOptions.discordServers());
+export function useDiscordServers(enabled: () => boolean = () => true) {
+  return createQuery(() => ({ ...queryOptions.discordServers(), enabled: enabled() }));
 }
 
 export function useMcpSessions(params: () => { limit?: number; offset?: number }) {

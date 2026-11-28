@@ -64,6 +64,10 @@ vi.mock("../lib/queries", async () => {
     useSyncHistory: () => testState.historyQuery,
     useTriggerSyncSource: () => ({ mutateAsync: testState.triggerSync, isPending: false }),
     useUpdateSyncSourceConfiguration: () => ({ mutateAsync: testState.updateConfiguration }),
+    useDiscordServers: () => ({
+      isSuccess: true,
+      data: { servers: [{ guildId: "1", name: "Trailhead Collective" }, { guildId: "2", name: "Unknown server" }] },
+    }),
   };
 });
 
@@ -360,6 +364,66 @@ describe("SyncSourceDetailView configuration form", () => {
         },
       });
     });
+  });
+
+  it("stages each Discord server's sync and saves only the servers that changed", async () => {
+    testState.setRouteSource("discord");
+    const { getByRole, queryByRole } = renderWith({
+      ...backupSource(),
+      name: "discord",
+      settingsSchema: [],
+      settings: {
+        guilds: {
+          "1": { name: "Old name", mode: "full", sync: "frequent" },
+          "2": { name: "Board Game Night", mode: "full" },
+          "3": { name: "Open Source Commons", mode: "sparse", sync: "off" },
+        },
+      },
+    });
+    const form = configurationForm();
+
+    // The name from synced messages wins over the one in the settings, unless it has none.
+    const trailhead = getByRole("radiogroup", { name: "Sync for Trailhead Collective" });
+    expect(within(trailhead).getByRole("radio", { name: "Frequent" })).toBeChecked();
+    const sparse = getByRole("radiogroup", { name: "Sync for Open Source Commons" });
+    expect(within(sparse).queryByRole("radio", { name: "Frequent" })).toBeNull();
+    expect(queryByRole("radiogroup", { name: "Sync for Old name" })).toBeNull();
+
+    fireEvent.click(within(getByRole("radiogroup", { name: "Sync for Board Game Night" })).getByRole("radio", { name: "Frequent" }));
+    fireEvent.click(within(sparse).getByRole("radio", { name: "Normal" }));
+    expect(within(form).getByRole("status")).toHaveTextContent("2 unsaved changes");
+
+    fireEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(testState.updateConfiguration).toHaveBeenCalledWith({
+        source: "discord",
+        patch: { settings: { guilds: { "2": { sync: "frequent" }, "3": { sync: "normal" } } } },
+      });
+    });
+  });
+
+  it("shows a server's save error on that server's row", async () => {
+    testState.setRouteSource("discord");
+    testState.updateConfiguration.mockRejectedValue(
+      new SyncSourceConfigurationError("A sparse server can't be synced frequently", "settings.guilds.2.sync")
+    );
+    const { getByRole } = renderWith({
+      ...backupSource(),
+      name: "discord",
+      settingsSchema: [],
+      settings: { guilds: { "2": { name: "Board Game Night", mode: "full" } } },
+    });
+    const group = getByRole("radiogroup", { name: "Sync for Board Game Night" });
+
+    fireEvent.click(within(group).getByRole("radio", { name: "Frequent" }));
+    fireEvent.click(within(configurationForm()).getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(group).toHaveAccessibleDescription("A sparse server can't be synced frequently");
+    });
+    await waitFor(() => expect(within(group).getByRole("radio", { name: "Normal" })).toBeEnabled());
+    fireEvent.click(within(group).getByRole("radio", { name: "Normal" }));
+    expect(group).not.toHaveAccessibleDescription();
   });
 
   it("returns to a clean state when a draft is manually restored exactly", () => {
