@@ -15,6 +15,8 @@ swiftc -Onone UpdateInstallation.swift UpdateInstallationTests.swift -o "$work/i
 "$work/installation"
 swiftc -Onone LaunchAgentConfig.swift UpdateMaintenance.swift UpdateMaintenanceTests.swift -o "$work/maintenance"
 "$work/maintenance" "$work"
+swiftc -Onone LaunchAgentConfig.swift ServicePayload.swift ServicePayloadTests.swift -o "$work/service-payload"
+"$work/service-payload" "$work"
 swiftc -Onone PublicAccess.swift PublicAccessTests.swift -o "$work/public-access"
 "$work/public-access"
 swiftc -Onone TimelineServiceConfig.swift Subprocess.swift ServiceConfigurationCheckTests.swift -o "$work/configuration"

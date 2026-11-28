@@ -17,16 +17,41 @@ import { PRODUCT_VERSION } from "../src/product-version";
 
 const repoRoot = resolve(import.meta.dir, "..");
 const ARTIFACT_MARKER = ".timeline-service-artifact";
+const ARTIFACT_DIRECTORY_NAME = "timeline-service";
+const PAYLOAD_DIRECTORY_NAME = "timeline-service-payload";
 
-function parseOutputPath(args: string[]): string {
-  if (args.length === 0) return join(repoRoot, "dist", "timeline-service");
-  if (args.length !== 2 || args[0] !== "--output" || !args[1]) {
-    throw new Error("usage: bun run build:service [--output <directory>]");
-  }
-  return resolve(args[1]);
+const USAGE =
+  "usage: bun run build:service [--payload --requires-app-build <build>] [--output <directory>]";
+
+// A payload is the service's JavaScript and web app without the native parts,
+// which stay in the app bundle; TimelineAgent runs it from service-payloads/.
+interface PayloadOptions {
+  requiresAppBuild: number;
 }
 
-function assertSafeOutputPath(outputPath: string): void {
+function parseArgs(args: string[]): { outputPath: string; payload: PayloadOptions | null } {
+  let output: string | undefined;
+  let payload = false;
+  let requiresAppBuild: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--payload") payload = true;
+    else if (arg === "--output" && args[i + 1]) output = args[++i];
+    else if (arg === "--requires-app-build" && args[i + 1]) requiresAppBuild = args[++i];
+    else throw new Error(USAGE);
+  }
+  if (payload !== (requiresAppBuild !== undefined)) throw new Error(USAGE);
+  if (requiresAppBuild !== undefined && !/^\d+$/.test(requiresAppBuild)) {
+    throw new Error(`--requires-app-build must be a build number: ${requiresAppBuild}`);
+  }
+  const name = payload ? PAYLOAD_DIRECTORY_NAME : ARTIFACT_DIRECTORY_NAME;
+  return {
+    outputPath: output ? resolve(output) : join(repoRoot, "dist", name),
+    payload: requiresAppBuild === undefined ? null : { requiresAppBuild: Number(requiresAppBuild) },
+  };
+}
+
+function assertSafeOutputPath(outputPath: string, directoryName: string): void {
   if (
     outputPath === parse(outputPath).root ||
     outputPath === repoRoot ||
@@ -34,8 +59,8 @@ function assertSafeOutputPath(outputPath: string): void {
   ) {
     throw new Error(`refusing unsafe artifact output path: ${outputPath}`);
   }
-  if (basename(outputPath) !== "timeline-service") {
-    throw new Error(`artifact output directory must be named timeline-service: ${outputPath}`);
+  if (basename(outputPath) !== directoryName) {
+    throw new Error(`artifact output directory must be named ${directoryName}: ${outputPath}`);
   }
   if (existsSync(outputPath) && !existsSync(join(outputPath, ARTIFACT_MARKER))) {
     throw new Error(`refusing to replace a directory without ${ARTIFACT_MARKER}: ${outputPath}`);
@@ -97,7 +122,7 @@ function copyRuntimePackage(packageName: string, modulesRoot: string): void {
   cpSync(source, destination, { recursive: true });
 }
 
-async function buildArtifact(outputPath: string): Promise<void> {
+async function buildArtifact(outputPath: string, payload: PayloadOptions | null): Promise<void> {
   if (!["darwin", "linux"].includes(process.platform) || !["arm64", "x64"].includes(process.arch)) {
     throw new Error(`service artifacts support macOS and glibc Linux arm64/x64, not ${process.platform}-${process.arch}`);
   }
@@ -127,6 +152,11 @@ async function buildArtifact(outputPath: string): Promise<void> {
   if (!/^\d+$/.test(buildNumber)) {
     throw new Error(`Timeline build number must contain only digits: ${buildNumber}`);
   }
+  if (payload && payload.requiresAppBuild >= Number(buildNumber)) {
+    throw new Error(
+      `a payload must require an app build older than its own build ${buildNumber}: ${payload.requiresAppBuild}`,
+    );
+  }
 
   await run([process.execPath, "run", "build"], join(repoRoot, "web"));
 
@@ -134,10 +164,8 @@ async function buildArtifact(outputPath: string): Promise<void> {
   mkdirSync(outputParent, { recursive: true });
   const stage = mkdtempSync(join(outputParent, `.${basename(outputPath)}-build.`));
   try {
-    const binDir = join(stage, "bin");
-    const resourcesDir = join(stage, "Resources");
+    const resourcesDir = payload ? stage : join(stage, "Resources");
     const runtimeDir = join(resourcesDir, "runtime");
-    mkdirSync(binDir, { recursive: true });
     mkdirSync(runtimeDir, { recursive: true });
     writeFileSync(join(stage, ARTIFACT_MARKER), "Timeline relocatable service artifact\n");
 
@@ -166,32 +194,36 @@ async function buildArtifact(outputPath: string): Promise<void> {
       throw new Error("service bundle failed");
     }
 
-    const modulesRoot = join(runtimeDir, "node_modules");
-    const platform = `${process.platform}-${process.arch}`;
-    for (const packageName of [
-      "sharp",
-      "detect-libc",
-      "semver",
-      "@img/colour",
-      `@img/sharp-${platform}`,
-      `@img/sharp-libvips-${platform}`,
-      "sqlite-vec",
-      `sqlite-vec-${platform}`,
-    ]) {
-      copyRuntimePackage(packageName, modulesRoot);
+    if (!payload) {
+      const modulesRoot = join(runtimeDir, "node_modules");
+      const platform = `${process.platform}-${process.arch}`;
+      for (const packageName of [
+        "sharp",
+        "detect-libc",
+        "semver",
+        "@img/colour",
+        `@img/sharp-${platform}`,
+        `@img/sharp-libvips-${platform}`,
+        "sqlite-vec",
+        `sqlite-vec-${platform}`,
+      ]) {
+        copyRuntimePackage(packageName, modulesRoot);
+      }
+
+      const binDir = join(stage, "bin");
+      mkdirSync(binDir, { recursive: true });
+      const bunExecutable = realpathSync(process.execPath);
+      cpSync(bunExecutable, join(binDir, "bun"));
+      chmodSync(join(binDir, "bun"), 0o755);
+      cpSync(
+        join(repoRoot, "scripts", "artifact", "timeline-environment"),
+        join(binDir, "timeline-environment"),
+      );
+      cpSync(join(repoRoot, "scripts", "artifact", "timeline-service"), join(binDir, "timeline-service"));
+      chmodSync(join(binDir, "timeline-service"), 0o755);
+
+      await run(["bash", join(repoRoot, "tools", "timeline-gmessages", "build-bundled.sh"), stage]);
     }
-
-    const bunExecutable = realpathSync(process.execPath);
-    cpSync(bunExecutable, join(binDir, "bun"));
-    chmodSync(join(binDir, "bun"), 0o755);
-    cpSync(
-      join(repoRoot, "scripts", "artifact", "timeline-environment"),
-      join(binDir, "timeline-environment"),
-    );
-    cpSync(join(repoRoot, "scripts", "artifact", "timeline-service"), join(binDir, "timeline-service"));
-    chmodSync(join(binDir, "timeline-service"), 0o755);
-
-    await run(["bash", join(repoRoot, "tools", "timeline-gmessages", "build-bundled.sh"), stage]);
 
     cpSync(join(repoRoot, "web", "dist"), join(resourcesDir, "web"), { recursive: true });
 
@@ -210,16 +242,20 @@ async function buildArtifact(outputPath: string): Promise<void> {
       dirty: gitOutput(["status", "--porcelain"]) !== "",
     };
     writeFileSync(join(resourcesDir, "version.json"), `${JSON.stringify(versionInfo, null, 2)}\n`);
+    if (payload) {
+      const payloadInfo = { build: Number(buildNumber), requiresAppBuild: payload.requiresAppBuild };
+      writeFileSync(join(stage, "payload.json"), `${JSON.stringify(payloadInfo, null, 2)}\n`);
+    }
 
     rmSync(outputPath, { recursive: true, force: true });
     renameSync(stage, outputPath);
-    console.log(`Built relocatable service artifact: ${outputPath}`);
+    console.log(`Built ${payload ? "service payload" : "relocatable service artifact"}: ${outputPath}`);
   } catch (error) {
     rmSync(stage, { recursive: true, force: true });
     throw error;
   }
 }
 
-const outputPath = parseOutputPath(process.argv.slice(2));
-assertSafeOutputPath(outputPath);
-await buildArtifact(outputPath);
+const { outputPath, payload } = parseArgs(process.argv.slice(2));
+assertSafeOutputPath(outputPath, payload ? PAYLOAD_DIRECTORY_NAME : ARTIFACT_DIRECTORY_NAME);
+await buildArtifact(outputPath, payload);

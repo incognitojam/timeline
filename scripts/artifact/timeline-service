@@ -3,10 +3,24 @@ set -euo pipefail
 
 bin_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 resource_root=$(cd -- "$bin_dir/../Resources" && pwd)
+# TimelineAgent names a service payload to run instead of the bundled
+# JavaScript (ServicePayload.swift); the native parts always come from here.
+payload="${TIMELINE_SERVICE_PAYLOAD:-}"
+unset TIMELINE_SERVICE_PAYLOAD
 
 # shellcheck disable=SC1091
 source "$bin_dir/timeline-environment"
+if [ -n "$payload" ]; then
+  modules="$payload/runtime/node_modules"
+  if [ -e "$modules" ] && [ ! -L "$modules" ]; then
+    echo "Service payload must not contain its own node_modules: $modules" >&2
+    exit 1
+  fi
+  ln -sfn "$resource_root/runtime/node_modules" "$modules"
+  resource_root="$payload"
+fi
 export TIMELINE_RESOURCE_ROOT="$resource_root"
+export TIMELINE_BIN_DIR="$bin_dir"
 
 runtime_dir="$HOME/.local/share/timeline"
 mkdir -p "$runtime_dir"
@@ -17,4 +31,6 @@ if [ "${1:-}" = "monzo" ]; then
   set -- --monzo -- "$@"
 fi
 
-exec "$bin_dir/bun" --no-env-file "$resource_root/runtime/service.js" "$@"
+# --no-install: a missing node_modules must fail, not resolve from Bun's
+# global cache or the network.
+exec "$bin_dir/bun" --no-env-file --no-install "$resource_root/runtime/service.js" "$@"

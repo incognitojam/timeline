@@ -148,7 +148,10 @@ bun run build:service
 ```
 
 `tools/timeline-app/build.sh` embeds this artifact in `Timeline.app`; the
-installed LaunchAgent runs that copy rather than the checkout. Exercise the
+installed LaunchAgent runs that copy rather than the checkout. `bun run build:service --payload --requires-app-build <build>`
+builds only its JavaScript, web app and version metadata into
+`dist/timeline-service-payload`, for running on an installed app without
+reinstalling it; see [Updating only the service](../user/macos-host.md#updating-only-the-service). Exercise the
 standalone packaged boundary from a temporary working directory with:
 
 ```bash

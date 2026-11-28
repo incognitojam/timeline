@@ -32,5 +32,17 @@ jobs:
         run: bun run build:service --output "$RUNNER_TEMP/timeline-service"
       - name: Smoke-test the relocatable service
         run: ./scripts/smoke-service-artifact.sh "$RUNNER_TEMP/timeline-service"
+      - name: Build a service payload and compare it with the artifact
+        run: |
+          payload="$RUNNER_TEMP/timeline-service-payload"
+          bun run build:service --payload --requires-app-build 1 --output "$payload"
+          test -f "$payload/payload.json"
+          test ! -e "$payload/bin"
+          diff -r --exclude=node_modules "$RUNNER_TEMP/timeline-service/Resources/runtime" "$payload/runtime"
+          diff -r "$RUNNER_TEMP/timeline-service/Resources/web" "$payload/web"
+          if find "$payload" -name node_modules -o -name '*.node' -o -name '*.dylib' -o -name '*.so*' | grep .; then
+            echo "FAIL: the service payload contains native files" >&2
+            exit 1
+          fi
       - name: Test portable app logic and generated plists
         run: ./tools/timeline-app/test-portable.sh "$RUNNER_TEMP/timeline-service"

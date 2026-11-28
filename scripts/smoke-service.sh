@@ -92,6 +92,9 @@ service_env=(
   AUTH_PASSWORD=smoke-test-password
   NODE_ENV=production
 )
+if [ -n "${TIMELINE_SERVICE_PAYLOAD:-}" ]; then
+  service_env+=(TIMELINE_SERVICE_PAYLOAD="$TIMELINE_SERVICE_PAYLOAD")
+fi
 
 # Resolve the database path as the service will, and refuse one outside this run's directory.
 # shellcheck disable=SC2016 # the TypeScript is for bun, not the shell
@@ -141,6 +144,13 @@ fi
 if [ -n "${TIMELINE_SMOKE_EXPECT_COMMIT:-}" ] &&
   ! printf '%s' "$body" | grep -q "\"commit\":\"${TIMELINE_SMOKE_EXPECT_COMMIT}\""; then
   echo "FAIL: /api/health did not report commit ${TIMELINE_SMOKE_EXPECT_COMMIT}"
+  echo "$body"
+  exit 1
+fi
+
+if [ -n "${TIMELINE_SMOKE_EXPECT_BUILD:-}" ] &&
+  ! printf '%s' "$body" | grep -q "\"build\":\"${TIMELINE_SMOKE_EXPECT_BUILD}\""; then
+  echo "FAIL: /api/health did not report build ${TIMELINE_SMOKE_EXPECT_BUILD}"
   echo "$body"
   exit 1
 fi

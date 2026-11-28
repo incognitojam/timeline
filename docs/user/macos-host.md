@@ -657,6 +657,30 @@ release, build, and source commit without contacting a git remote.
 
 Sparkle replaces the whole app while preserving configuration, databases, media, and capture preferences. If automatic downloads are opted in, Timeline installs and relaunches as soon as the update is ready. If relaunch fails, the service remains held until Timeline is opened again. Sparkle does not retain `Timeline.app.previous` and does not offer downgrades: rollback requires manually installing an older DMG under the maintenance-hold procedure, then reopening Timeline to recover its update hold. Moving from a self-signed source build to Developer ID may require approving Screen Recording and Login Items again.
 
+### Updating only the service
+
+A service payload is the service's JavaScript and web app without its native parts, which keep running from the installed app. Use one only when nothing native changed since the installed app was built: `tools/timeline-app/`, `scripts/artifact/`, the Bun pin, or the sharp and sqlite-vec packages. From an updated checkout with `VITE_MAPTILER_API_KEY` in `web/.env`:
+
+```bash
+app_build="$(defaults read ~/Applications/Timeline.app/Contents/Info CFBundleVersion)"
+bun run build:service --payload --requires-app-build "$app_build"
+build="$(./scripts/print-build-number.sh)"
+payloads="$HOME/.local/share/timeline/service-payloads"
+mkdir -p "$payloads"
+cp -R dist/timeline-service-payload "$payloads/$build"
+if [ -L "$payloads/current" ]; then ln -sfn "$(readlink "$payloads/current")" "$payloads/previous"; fi
+ln -sfn "$build" "$payloads/current"
+launchctl kickstart -k "gui/$(id -u)/dev.incognitojam.timeline-service"
+curl -s http://127.0.0.1:3001/api/health   # version.build is $build
+```
+
+At every start the service runs `current` if its build is newer than the app's and the app is at least the build it requires, and otherwise the bundled copy; `~/Library/Logs/timeline/service.error.log` records the choice. The menu's **Settings** submenu shows the service build while it differs from the app's. A payload that is started three times without becoming healthy is marked with a `.rejected` file, and the service falls back to `previous`, then to the bundled copy. An app update that reaches the payload's build retires it. To go back to the bundled service:
+
+```bash
+rm -f "$HOME/.local/share/timeline/service-payloads/"{current,previous}
+launchctl kickstart -k "gui/$(id -u)/dev.incognitojam.timeline-service"
+```
+
 ## Troubleshooting
 
 If a newly installed bundle cannot start, stop the service under a maintenance
