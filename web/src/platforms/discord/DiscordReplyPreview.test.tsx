@@ -24,6 +24,11 @@ describe("DiscordReplyPreview", () => {
     expect(link).toHaveTextContent("The original message");
   });
 
+  it("keeps Google Messages quotes literal", () => {
+    render(() => <DiscordReplyPreview plainText reply={{ ...resolvedReply, content: "Hello <@123>" }} />);
+    expect(screen.getByRole("link")).toHaveTextContent("Hello <@123>");
+  });
+
   it("renders custom emoji tokens as inline images inside the truncated line", () => {
     render(() => (
       <DiscordReplyPreview

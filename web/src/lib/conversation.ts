@@ -84,13 +84,13 @@ export interface ReplyTarget {
 }
 
 /**
- * The message a Discord reply points at, derived from the API's `replied_to`
+ * The message a reply points at, derived from the API's `replied_to`
  * field. Returns null for non-reply events. A resolved target carries a `url`
  * and `eventId` for navigation/scroll; an unresolved fallback preview has both
  * null and renders non-clickable.
  */
 export function getReplyTarget(event: TimelineEvent): ReplyTarget | null {
-  if (event.source !== "discord" || event.replied_to === undefined) return null;
+  if (event.replied_to === undefined) return null;
   const reply = event.replied_to;
   const eventId = reply.event_id ?? null;
   const conversationId = reply.conversation_id ?? null;

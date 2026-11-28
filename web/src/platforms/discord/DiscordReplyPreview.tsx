@@ -8,6 +8,7 @@ import { DiscordEmoji } from "./DiscordEmoji";
 
 interface Props {
   reply: ReplyTarget;
+  plainText?: boolean;
   /**
    * Jump to the replied-to message: scroll it into view when loaded, or load
    * a window around it. Returns true when the jump was handled, in which case
@@ -76,7 +77,7 @@ export function DiscordReplyPreview(props: Props) {
       <Show when={previewText()}>
         {(text) => (
           <span class="truncate">
-            <PreviewText content={text()} />
+            <Show when={!props.plainText} fallback={text()}><PreviewText content={text()} /></Show>
           </span>
         )}
       </Show>
