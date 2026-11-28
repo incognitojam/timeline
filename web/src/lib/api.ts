@@ -2315,6 +2315,39 @@ export async function deleteMcpCheckpoint(name: string): Promise<void> {
   await parseApiJson<{ ok: true }>(res, "Failed to delete checkpoint");
 }
 
+export interface McpFeedback {
+  id: number;
+  session_id: string;
+  goal: string;
+  problem: string;
+  tool_name: string | null;
+  created_at: string;
+  dealt_with_at: string | null;
+  client_name: string | null;
+  token_label: string | null;
+  transport: McpTransport;
+}
+
+export async function fetchMcpFeedback(
+  options: { includeDealtWith: boolean; beforeId: number | null },
+  signal: AbortSignal,
+): Promise<{ feedback: McpFeedback[]; limit: number }> {
+  const params = new URLSearchParams();
+  if (options.includeDealtWith) params.set("all", "1");
+  if (options.beforeId !== null) params.set("before", String(options.beforeId));
+  const res = await apiFetch(`${API_BASE}/api/mcp/feedback?${params}`, { signal });
+  return parseApiJson(res, "Failed to load feedback");
+}
+
+export async function setMcpFeedbackDealtWith(id: number, dealtWith: boolean): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/mcp/feedback/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dealt_with: dealtWith }),
+  });
+  await parseApiJson<{ ok: true }>(res, "Failed to update feedback");
+}
+
 export async function fetchMcpSessions(options: {
   limit?: number;
   offset?: number;

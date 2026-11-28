@@ -98,6 +98,8 @@ import {
   fetchMcpTokens,
   fetchMcpCheckpoints,
   deleteMcpCheckpoint,
+  fetchMcpFeedback,
+  setMcpFeedbackDealtWith,
   revokeMcpToken,
   fetchPlaylistDetail,
   type PlaylistDetail,
@@ -255,6 +257,8 @@ export const queryKeys = {
   mcpTokens: () => ["mcpTokens"] as const,
   mcpConnect: () => ["mcpConnect"] as const,
   mcpCheckpoints: () => ["mcpCheckpoints"] as const,
+  mcpFeedbackRoot: () => ["mcpFeedback"] as const,
+  mcpFeedback: (params: { includeDealtWith: boolean; beforeId: number | null }) => ["mcpFeedback", params] as const,
   evalCasesRoot: () => ["evalCases"] as const,
   evalCases: () => ["evalCases", "list"] as const,
   evalCase: (id: number | undefined) => ["evalCases", "detail", id] as const,
@@ -1414,6 +1418,22 @@ export function useDeleteMcpCheckpoint() {
   return createMutation(() => ({
     mutationFn: (name: string) => deleteMcpCheckpoint(name),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.mcpCheckpoints() }),
+  }));
+}
+
+export function useMcpFeedback(params: () => { includeDealtWith: boolean; beforeId: number | null }) {
+  return createQuery(() => ({
+    queryKey: queryKeys.mcpFeedback(params()),
+    queryFn: ({ signal }) => fetchMcpFeedback(params(), signal),
+    placeholderData: keepPreviousData,
+  }));
+}
+
+export function useSetMcpFeedbackDealtWith() {
+  const queryClient = useQueryClient();
+  return createMutation(() => ({
+    mutationFn: (input: { id: number; dealtWith: boolean }) => setMcpFeedbackDealtWith(input.id, input.dealtWith),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.mcpFeedbackRoot() }),
   }));
 }
 
