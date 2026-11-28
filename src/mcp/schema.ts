@@ -6,9 +6,6 @@
 import { conversationTypeClause } from "../db/conversation-types";
 import type { SourceStats } from "../db/queries";
 
-// A message's sender is people[0]; split it to look identities up by their key.
-const SENDER = `json_extract(e.people, '$[0]')`;
-
 /** Worked queries shown in the overview, each run by schema.test.ts. */
 export const SCHEMA_RECIPES = [
   {
@@ -20,8 +17,8 @@ export const SCHEMA_RECIPES = [
     sql: `SELECT e.id, e.timestamp, e.source, e.content FROM events e WHERE e.timestamp >= '2026-10-01' AND e.timestamp < '2026-11-01' AND ${conversationTypeClause("e.")} AND EXISTS (SELECT 1 FROM json_each(e.people) p JOIN identities i ON p.value = i.platform||':'||i.platform_id WHERE i.contact_id = 2) ORDER BY e.timestamp LIMIT 100`,
   },
   {
-    label: "Who sent each message, and whether it was the user (the phone importer lists the other person first on texts not yet sent, such as sms:failed)",
-    sql: `SELECT e.id, e.timestamp, e.title AS chat, coalesce(c.display_name, i.display_name, ${SENDER}) AS sender, coalesce(c.is_self, 0) AS is_self, e.content FROM events e LEFT JOIN identities i ON i.platform = substr(${SENDER}, 1, instr(${SENDER}, ':') - 1) AND i.platform_id = substr(${SENDER}, instr(${SENDER}, ':') + 1) LEFT JOIN contacts c ON c.id = i.contact_id WHERE e.source = 'discord' AND e.timestamp >= '2026-10-01' AND e.type LIKE 'message%' ORDER BY e.timestamp LIMIT 50`,
+    label: "Who spoke in this Discord server this UTC month? Substitute the server ID",
+    sql: `SELECT sender_key, sender_name, count(*) AS posts FROM messages WHERE source='discord' AND kind='server_channel' AND server_id='720000000000000001' AND timestamp >= date('now','start of month') AND timestamp < date('now','start of month','+1 month') GROUP BY sender_key, sender_name ORDER BY posts DESC, sender_key`,
   },
   {
     label: "Top Spotify artists",
@@ -45,6 +42,11 @@ export function renderSchemaOverview(sources: SourceStats[], latest: Map<string,
     "- (source, source_account, conversation_id) is one chat; conversation_id is set only on chat events, and title usually names the chat (for a DM, the other person).",
     "- people: JSON array of \"platform:id\"; a message lists its sender first. tags: JSON array; Spotify adds \"artist:<name>\" and \"album:<name>\".",
     "- Full text on title, content, location_name: events_fts (words as written, \"phrases\", prefix*) and events_fts_stemmed (English stems, single words; what query_events uses).",
+    "",
+    "messages(id, source, source_account, source_id, type, timestamp, conversation_id, title, content, sender_key, sender_name, is_self, is_bot, kind, server_id, server, channel): human chat services, including bot posts. kind is dm/group/server_channel when known. server_id identifies a Discord guild; names can change. is_bot is a Discord author flag; older rows can undercount bots. Phone, Google Messages, Reddit and LinkedIn have NULL kind. is_self is NULL for unlinked senders; sender_name falls back to sender_key. Join events USING(id) for people.",
+    "conversation_summaries: one row per source, source_account and conversation_id (join nullable source_account with IS) with title, message_count, first_message and last_message.",
+    "Probe the 150-row cap with ORDER BY timestamp, id LIMIT 151; Showing 150 of 151 rows means another row exists. Continue after the last returned timestamp/id.",
+    "Display attachment-only messages with CASE WHEN coalesce(content,'')='' AND type LIKE '%:attachment' THEN '[attachment]' ELSE content END.",
     "",
     "contacts(id, display_name, notes, hidden, date_of_birth, is_self); identities(contact_id, platform, platform_id, display_name, username) map people's \"platform:id\" to contacts. A name LIKE on people also matches that person's Spotify listens (spotify:<user>) and misses ids such as phone numbers: join identities.",
     "event_people(event_id, person, timestamp, is_sender) indexes events by person (\"platform:id\"); a group message is filed under its sender only. Fast for what a contact sent.",

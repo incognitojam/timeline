@@ -16,6 +16,16 @@ describe("get_schema recipes", () => {
     insert.run("discord", "m1", "message:dm", "Alice", "up for mount si?", '["discord:111"]', null, "dm-1");
     insert.run("spotify", "s1", "listen:track", "Dreams", "Dreams by Fleetwood Mac", '["spotify:me"]', '["artist:Fleetwood Mac"]', null);
 
+    insert.run("discord", "guild", "message:guild", "Example server", "hello", '["discord:111"]', null, "channel");
+    db.exec(`UPDATE events SET timestamp=date('now'), raw_data='{"_channel":{"guild_id":"720000000000000001"}}' WHERE source_id='guild'`);
+    insert.run("phone", "failed", "sms:failed", "Bob", "", '["phone:bob","phone:self"]', null, "phone");
+    insert.run("phone", "sent", "sms:sent", "Bob", "", '["phone:self","phone:bob"]', null, "phone");
+    insert.run("linkedin", "missing", "message", "Subject", "", '["linkedin:recipient"]', null, "thread");
+    insert.run("chatgpt", "assistant", "chatgpt:message:assistant", "Session", "", '["chatgpt:owner"]', null, "session");
+    expect(db.query("SELECT source_id,sender_name,is_self FROM messages WHERE source!='discord' ORDER BY source_id").values()).toEqual([
+      ["failed", null, null], ["missing", null, null], ["sent", "phone:self", null],
+    ]);
+
     for (const recipe of SCHEMA_RECIPES) {
       expect(db.query(recipe.sql).all().length, recipe.label).toBeGreaterThan(0);
     }
