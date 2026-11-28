@@ -2489,3 +2489,65 @@ describe("active-thread search rotation", () => {
     expect(searches.filter((s) => !guildA.has(s.channelId)).length).toBe(1);
   });
 });
+
+describe("guild sync setting", () => {
+  const originalFetch = globalThis.fetch;
+  const originalToken = process.env.DISCORD_TOKEN;
+
+  beforeEach(() => {
+    process.env.DISCORD_TOKEN = `token-${randomUUID()}`;
+    deleteSyncState(getAppStateDb(), "discord-api");
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.DISCORD_TOKEN;
+    else process.env.DISCORD_TOKEN = originalToken;
+  });
+
+  test("the full sync makes no requests for servers set to off and keeps their cursors", async () => {
+    const offFullGuild = "800000000000000001";
+    const offSparseGuild = "800000000000000002";
+    const onGuild = "800000000000000003";
+    const offChannel = "810000000000000001";
+    const onChannel = "810000000000000002";
+    const cursor = "820000000000000001";
+    const appDb = getAppStateDb();
+    setSyncState(appDb, "discord-api", baseState({
+      channelCursors: { [offChannel]: cursor, [onChannel]: cursor },
+      guildMetaAt: { [onGuild]: { name: "Board Games", at: new Date().toISOString() } },
+    }));
+
+    const calls: string[] = [];
+    globalThis.fetch = mockFetch(async (input) => {
+      const url = requestUrl(input);
+      calls.push(url.pathname);
+      if (url.pathname.endsWith("/users/@me")) return responseJson({ id: "user-1", username: "alice" });
+      if (url.pathname.endsWith("/users/@me/channels")) return responseJson([]);
+      if (url.pathname.endsWith(`/guilds/${onGuild}/channels`)) {
+        return responseJson([{ id: onChannel, type: CHANNEL_TYPE.GUILD_TEXT, name: "general", guild_id: onGuild, last_message_id: cursor }]);
+      }
+      return responseJson({}, 404);
+    });
+
+    const result = await discordSyncSource.sync({
+      verbose: false,
+      intervalMs: 30 * 60 * 1000,
+      config: {
+        sources: {
+          discord: {
+            guilds: {
+              [offFullGuild]: { name: "Archived Club", mode: "full", sync: "off" },
+              [offSparseGuild]: { name: "Muted Community", mode: "sparse", sync: "off" },
+              [onGuild]: { name: "Board Games", mode: "full", skip_discovery: true },
+            },
+          },
+        },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    expect(calls).toEqual(["/api/v10/users/@me", "/api/v10/users/@me/channels", `/api/v10/guilds/${onGuild}/channels`]);
+    expect(getSyncState<DiscordApiSyncState>(appDb, "discord-api")?.channelCursors[offChannel]).toBe(cursor);
+  });
+});

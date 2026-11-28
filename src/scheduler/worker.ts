@@ -32,6 +32,7 @@ import type { Job, JobKind } from "../jobs/types";
 import { syncJobResult } from "./job-result";
 import { attachmentDescriptionsSyncSource } from "../sync/sources/attachment-descriptions";
 import { discordDmsSyncSource } from "../platforms/discord/dm-pass";
+import { discordServersSyncSource } from "../platforms/discord/server-pass";
 import { refreshTargetOf, runRefreshJob } from "../sync/refresh";
 import { lowerThreadToBackground } from "../lib/background-priority";
 
@@ -129,7 +130,11 @@ async function startComponents(config: ServiceConfig, verbose: boolean): Promise
       runner = new JobRunner({
         verbose,
         handlers: buildHandlers(scheduler, watcher),
-        overlapSyncSources: [attachmentDescriptionsSyncSource.name, discordDmsSyncSource.name],
+        overlapSyncSources: [
+          attachmentDescriptionsSyncSource.name,
+          discordDmsSyncSource.name,
+          discordServersSyncSource.name,
+        ],
       });
       runner.start();
       console.log("[Worker] Job runner started");

@@ -38,6 +38,7 @@ function platformDirs(root: string): string[] {
 const EXPECTED_SYNC_ORDER = [
   "discord",
   "discord-dms",
+  "discord-servers",
   "google-messages",
   "monzo",
   "trakt",
@@ -157,6 +158,7 @@ const EXPECTED_SOURCES = [
   ["conductor", "Conductor", "#a4847f"],
   ["discord", "Discord", "#5865F2"],
   ["discord-dms", "Discord DMs", "#5865F2"],
+  ["discord-servers", "Discord Servers", "#5865F2"],
   ["embeddings", "Embeddings", "#2dd4bf"],
   ["facebook", "Facebook", "#1877F2"],
   ["fitbit", "Fitbit", "#00B0B9"],

@@ -1056,6 +1056,8 @@ export class DiscordClient {
 
   async fetchGuildChannels(guildId: string): Promise<DiscordChannel[]> {
     const res = await this.fetchWithRetry(`${API_BASE}/guilds/${guildId}/channels`);
+    // A revoked token fails the whole sync; a server that can't be listed is skipped.
+    if (res.status === 401) throw new Error("Discord rejected the token (401) listing a server's channels");
     if (!res.ok) return [];
     return res.json() as Promise<DiscordChannel[]>;
   }

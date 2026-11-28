@@ -19,8 +19,8 @@ import { type QueryExecutor, wrapDatabase } from "../../db/pool";
 import { getDb, initDb } from "../../db/schema";
 import type { ConversationRefresh, RefreshCheck, RefreshTarget, SyncOptions, SyncResult } from "../../sync/types";
 import { CHANNEL_TYPE, type DiscordChannel, DiscordClient, isThreadType, MESSAGE_PAGE_SIZE } from "./client";
-import { checkPage, saveChannelProgress, verifyDiscordAccount } from "./dm-pass";
 import { buildChannelContext, type ChannelContext } from "./event-converter";
+import { checkPage, saveChannelProgress, verifyDiscordAccount } from "./fast-pass";
 import { createMessageStore, finishMessageStore, type MessageStore } from "./message-store";
 import {
   type DiscordApiSyncState,
@@ -80,6 +80,7 @@ async function scopeOf(
   if (!guildId) return refuse("Only Discord DMs, group DMs and server channels can be refreshed");
   const guild = parseGuildConfigs(settings)[guildId];
   if (!guild) return refuse("The Discord sync no longer follows this server");
+  if (guild.sync === "off") return refuse("Sync is turned off for this server");
   if (guild.mode === "sparse") {
     return refuse("This server is synced sparsely, so its channels can't be refreshed one at a time");
   }

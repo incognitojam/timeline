@@ -531,8 +531,14 @@ describe("Discord conversation refresh", () => {
       expect(calls).toEqual([]);
     });
 
-    test("refuses excluded channels and servers the sync no longer follows", async () => {
+    test("refuses excluded channels, servers with sync turned off, and servers the sync no longer follows", async () => {
       expect((await check(EXCLUDED)).reason).toBe("This channel is excluded from the Discord sync");
+      upsertSyncSourcePatch(
+        "discord",
+        { settings: { guilds: { ...GUILDS, [FULL_GUILD]: { ...GUILDS[FULL_GUILD], sync: "off" } } } },
+        getAppStateDb(),
+      );
+      expect((await check(CHANNEL)).reason).toBe("Sync is turned off for this server");
       upsertSyncSourcePatch("discord", { settings: { guilds: { [SPARSE_GUILD]: GUILDS[SPARSE_GUILD] } } }, getAppStateDb());
       expect((await check(CHANNEL)).reason).toBe("The Discord sync no longer follows this server");
     });

@@ -131,8 +131,13 @@ export function createSyncSourceRoutes(schedulerDefaultInterval: string) {
         patch.interval = bodyRecord.interval;
       }
 
-      if ("settings" in bodyRecord) {
-        const registered = SYNC_SOURCES.find((candidate) => candidate.name === source);
+      const registered = SYNC_SOURCES.find((candidate) => candidate.name === source);
+      if ("settings" in bodyRecord && registered?.mergeSettingsPatch) {
+        const row = getSyncSourceRow(source, getAppStateDb());
+        const merged = registered.mergeSettingsPatch(bodyRecord.settings, row ? parseSyncSourceSettings(row) : {});
+        if ("error" in merged) return c.json(merged, 400);
+        patch.settings = merged.settings;
+      } else if ("settings" in bodyRecord) {
         if (!registered?.configSchema) {
           return c.json(
             { error: "settings are not editable for this source", field: "settings" },

@@ -47,6 +47,7 @@ import { getMusicRankings, getTopListFilter } from "../platforms/spotify/music";
 import { cancelJob, enqueueJob } from "../jobs/store";
 import { getDefaultModel } from "../llm";
 import { parseInterval } from "../config";
+import { upsertSyncSourcePatch } from "../sync/config";
 import { SYNC_SOURCES } from "../sync/sources";
 import { app, fetchApiRequest } from "./index";
 import { setSyncConfigChangedNotifier } from "./service-control";
@@ -2977,7 +2978,7 @@ describe("API Smoke Tests", () => {
           "settings.mode",
         ],
         [
-          "discord",
+          "discord-dms",
           { settings: {} },
           "settings are not editable for this source",
           "settings",
@@ -2992,6 +2993,73 @@ describe("API Smoke Tests", () => {
         });
         expect(res.status).toBe(400);
         expect(await res.json()).toEqual({ error, field });
+      }
+    });
+
+    test("PATCH /api/sync/sources/discord updates per-server sync while preserving other server fields", async () => {
+      const appDb = getAppStateDb();
+      upsertSyncSourcePatch(
+        "discord",
+        {
+          enabled: true,
+          settings: {
+            guilds: {
+              "111": {
+                name: "Board Games",
+                mode: "full",
+                channels: ["ch-1"],
+                exclude_channels: ["ch-2"],
+                skip_discovery: true,
+              },
+              "222": { name: "Large Community", mode: "sparse" },
+            },
+          },
+        },
+        appDb,
+      );
+
+      const okRes = await app.request("/api/sync/sources/discord", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          settings: {
+            guilds: {
+              "111": { sync: "frequent" },
+              "222": { sync: "off" },
+            },
+          },
+        }),
+      });
+      expect(okRes.status).toBe(200);
+      const updated = (await okRes.json()) as { settings: { guilds: Record<string, Record<string, unknown>> } };
+      expect(updated.settings.guilds["111"]).toEqual({
+        name: "Board Games",
+        mode: "full",
+        channels: ["ch-1"],
+        exclude_channels: ["ch-2"],
+        skip_discovery: true,
+        sync: "frequent",
+      });
+      expect(updated.settings.guilds["222"]).toEqual({
+        name: "Large Community",
+        mode: "sparse",
+        sync: "off",
+      });
+
+      const invalidCases: Array<[Record<string, unknown>, string, string]> = [
+        [{ settings: { guilds: { "999": { sync: "frequent" } } } }, "Unknown Discord server: 999", "settings.guilds.999"],
+        [{ settings: { guilds: { "111": { mode: "sparse" } } } }, 'Expected {"sync": "frequent" | "normal" | "off"}', "settings.guilds.111"],
+        [{ settings: { guilds: { "111": { sync: "hourly" } } } }, 'Expected {"sync": "frequent" | "normal" | "off"}', "settings.guilds.111"],
+        [{ settings: { guilds: { "222": { sync: "frequent" } } } }, "A sparse server can't be synced frequently", "settings.guilds.222.sync"],
+      ];
+      for (const [body, error, field] of invalidCases) {
+        const badRes = await app.request("/api/sync/sources/discord", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        expect(badRes.status).toBe(400);
+        expect(await badRes.json()).toEqual({ error, field });
       }
     });
 
