@@ -58,6 +58,7 @@ export function renderSchemaOverview(sources: SourceStats[], latest: Map<string,
     "contact_memories(contact_id, content, created_at): facts saved about contacts.",
     "",
     ...SCHEMA_RECIPES.flatMap((r) => [`${r.label}:`, `  ${r.sql}`]),
+    "If you wrote SQL because no tool did what you needed, tell the owner with send_feedback.",
     "",
     `Sources (event count, latest date): ${catalog}`,
   ].join("\n");

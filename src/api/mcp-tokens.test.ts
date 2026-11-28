@@ -146,7 +146,8 @@ describe("managed MCP tokens", () => {
     for (const name of ["save_memory_note", "delete_memory_note"]) {
       expect(names).not.toContain(name);
     }
-    expect(tools.every(t => t.annotations.readOnlyHint)).toBe(true);
+    // send_feedback writes only feedback about the tools, so read-only tokens get it too.
+    expect(tools.filter(t => !t.annotations.readOnlyHint).map(t => t.name)).toEqual(["send_feedback"]);
 
     const save = data(await (await session.call("tools/call", {
       name: "save_memory_note", arguments: { name: "probe", title: "Probe", summary: "x", details: "x", kind: "topic" },
@@ -156,7 +157,7 @@ describe("managed MCP tokens", () => {
     expect(getAppStateDb().query("SELECT COUNT(*) AS n FROM memory_notes").get()).toEqual({ n: 0 });
   });
 
-  test("a read-only token creates and moves a checkpoint, the one thing it writes", async () => {
+  test("a read-only token creates and moves a checkpoint", async () => {
     const session = await open(create("bookmarker", "--read-only"));
     const catchUp = async () => data(await (await session.call("tools/call", { name: "get_updates", arguments: { checkpoint: "reader" } })).text()).result.content[0].text as string;
     const position = () => (getAppStateDb().query("SELECT position FROM mcp_checkpoints WHERE name = 'reader'").get() as { position: number } | null)?.position;
@@ -177,7 +178,40 @@ describe("managed MCP tokens", () => {
       data(await (await session.call("tools/list")).text()).result.tools;
     expect(tools.filter(t => typeof t.annotations?.readOnlyHint !== "boolean")).toEqual([]);
     expect(tools.filter(t => !t.annotations?.readOnlyHint).map(t => t.name).sort())
-      .toEqual(["delete_memory_note", "save_memory_note"]);
+      .toEqual(["delete_memory_note", "save_memory_note", "send_feedback"]);
+  });
+
+  test("feedback is stored with the session that sent it, from a read-only token too", async () => {
+    const feedback = async (session: Awaited<ReturnType<typeof open>>, args: Record<string, unknown>) =>
+      data(await (await session.call("tools/call", { name: "send_feedback", arguments: args })).text()).result;
+    const session = await open(create("critic", "--read-only"));
+    await (await session.call("tools/call", { name: "get_schema", arguments: {} })).text();
+    const sent = await feedback(session, { goal: "Find Alice's last DM", problem: "query_events has no person filter", tool_name: "query_events" });
+    expect(sent.isError).toBeUndefined();
+    expect(sent.content[0].text).toMatch(/^Recorded feedback #\d+\.$/);
+    expect(getAppStateDb().query(`
+      SELECT f.goal, f.tool_name, s.token_label, s.client_name,
+        (SELECT group_concat(tool_name) FROM (SELECT tool_name FROM mcp_tool_calls c WHERE c.session_id = s.id ORDER BY c.id)) AS calls
+      FROM mcp_feedback f JOIN mcp_sessions s ON s.id = f.session_id WHERE s.id = ?
+    `).get(session.id)).toEqual({
+      goal: "Find Alice's last DM", tool_name: "query_events", token_label: "critic", client_name: "example-client", calls: "get_schema,send_feedback",
+    });
+
+    const tooLong = await feedback(session, { goal: "g", problem: "x".repeat(2001) });
+    expect(tooLong.isError).toBe(true);
+    expect(tooLong.content[0].text).toBe("Error: problem is 2,001 characters; the limit is 2,000. Shorten it and send again; nothing was recorded.");
+    for (let i = 1; i < 10; i++) expect((await feedback(session, { goal: "g", problem: `p${i}` })).isError).toBeUndefined();
+    const capped = await feedback(session, { goal: "g", problem: "p10" });
+    expect(capped.content[0].text).toContain("this session has sent 10 items of feedback");
+    expect(getAppStateDb().query("SELECT COUNT(*) AS n FROM mcp_feedback WHERE session_id = ?").get(session.id)).toEqual({ n: 10 });
+    // The feedback text reaches only the table: not the log, and not the call
+    // record another agent can replay, even for a call the SDK rejects.
+    await (await session.call("tools/call", { name: "send_feedback", arguments: { goal: "no person filter", problem: 7 } })).text();
+    expect(logged.some(line => line.includes("no person filter"))).toBe(false);
+    const other = await open(create("other-agent"));
+    const replay = data(await (await other.call("tools/call", { name: "search_mcp_tool_calls", arguments: { tool_name: "send_feedback" } })).text()).result.content[0].text as string;
+    expect(replay).toContain("goal_chars");
+    expect(replay).not.toContain("no person filter");
   });
 
   test("a session belongs to the token that opened it", async () => {

@@ -155,11 +155,21 @@ export function upsertMcpSession(
   );
 }
 
+/**
+ * send_feedback's text stays in mcp_feedback, out of the call log that
+ * search_mcp_tool_calls replays to other agents: record only each field's length.
+ */
+function feedbackArgsShape(args: unknown): Record<string, number | string> {
+  if (!args || typeof args !== "object") return { args: typeof args };
+  return Object.fromEntries(Object.entries(args).map(([key, value]) =>
+    [`${key}_chars`, typeof value === "string" ? value.length : typeof value]));
+}
+
 export function recordMcpToolCall(
   input: RecordToolCallInput,
   db: Database = getAppStateDb(),
 ): void {
-  const args = truncateBody(stringifyArgs(input.args));
+  const args = truncateBody(stringifyArgs(input.toolName === "send_feedback" ? feedbackArgsShape(input.args) : input.args));
   const result = truncateBody(input.resultText);
   const truncated = args.truncated || result.truncated;
 
@@ -305,6 +315,9 @@ export function pruneMcpRecords(
       WHERE last_activity_at < datetime('now', ?)
         AND NOT EXISTS (
           SELECT 1 FROM mcp_tool_calls c WHERE c.session_id = mcp_sessions.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM mcp_feedback f WHERE f.session_id = mcp_sessions.id
         )
     `)
     .run(modifier);

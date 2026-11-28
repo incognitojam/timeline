@@ -1,6 +1,6 @@
 # MCP server
 
-Timeline exposes its data to AI assistants over the [Model Context Protocol](https://modelcontextprotocol.io). Tools include `get_updates` (what was added since the agent last checked: new messages by conversation, daily health lines and counts of everything else), `query_events`, `get_context`, `get_schema`, `export_conversation`, `list_contacts`, `get_contact_info`, `run_sql`, and `semantic_search` (which needs [embeddings](embeddings.md)), plus the shared [memory](#memory) tools.
+Timeline exposes its data to AI assistants over the [Model Context Protocol](https://modelcontextprotocol.io). Tools include `get_updates` (what was added since the agent last checked: new messages by conversation, daily health lines and counts of everything else), `query_events`, `get_context`, `get_schema`, `export_conversation`, `list_contacts`, `get_contact_info`, `run_sql`, and `semantic_search` (which needs [embeddings](embeddings.md)), plus the shared [memory](#memory) tools and [`send_feedback`](#feedback).
 
 Source-specific `get_schema` and `get_updates` show when each relevant sync job last succeeded without skipping, and any subsequent failure. Discord jobs have different coverage. Export-only sources show unknown.
 
@@ -22,7 +22,7 @@ timeline-service mcp-token list
 timeline-service mcp-token revoke claude-ai
 ```
 
-- `--read-only`: the client is not offered the tools that change anything (`save_memory_note`, `delete_memory_note`), and a call to one is refused. Read-only means it cannot change your data or notes; [checkpoints](#checkpoints) are the exception. Its calls are still recorded with their arguments, like every client's, and other agents can read them with `search_mcp_tool_calls`, so treat what a read-only client sends as untrusted text. Every tool declares whether it writes, so a new writing tool is never offered to a read-only token by mistake. The connect-time instructions tell the agent it cannot save.
+- `--read-only`: the client is not offered the tools that change anything (`save_memory_note`, `delete_memory_note`), and a call to one is refused. Read-only means it cannot change your data or notes; [checkpoints](#checkpoints) and [feedback](#feedback) are the exceptions. Its calls are still recorded with their arguments, like every client's, and other agents can read them with `search_mcp_tool_calls`, so treat what a read-only client sends as untrusted text. Every tool declares whether it writes, so a new writing tool is never offered to a read-only token by mistake. The connect-time instructions tell the agent it cannot save.
 - `--tailnet-only`: the token is refused over Funnel ([public access](macos-host.md#public-access)), with the same answer as an unknown token; it works from the Mac and the tailnet.
 
 A token's flags are fixed when it is created; to change them, create a new token and revoke the old one. The page and `list` show each token's label, flags, creation time, when it was last used and the last client name it connected with, never the token; the page also counts the `MCP_TOKENS` values without showing them. Revoke from the page, or with `revoke` and the label or the id from `list`; revoking takes effect on the next request, including requests in sessions the token already opened. The MCP sessions page shows the label of the token each session used.
@@ -51,6 +51,12 @@ Each MCP request refused before it reaches a session (401, 403, 429, and 404 on 
 ## Checkpoints
 
 `get_updates` can keep an agent's place under a name: put a line such as "Catch me up with `get_updates` and checkpoint `morning-brief`" in the agent's standing instructions, and each catch-up starts where that name last finished. Names are shared by every token, so give each agent its own; two agents on one name see each other's catch-ups as already read. A checkpoint moves on the last page of a catch-up with no `sources` or `conversation_id`, and only when the catch-up started at or before it. Read-only connections, such as a claude.ai connector made with `--read-only`, create and move checkpoints like any other, since a checkpoint is a bookmark, not your data; so a read-only client can move any checkpoint it names, another agent's included. A reply from a checkpoint lists where its last three moves started, so an agent can catch up again from before a move it didn't make. A checkpoint no call has used for 90 days is deleted the next time any checkpoint is created or moved.
+
+## Feedback
+
+`send_feedback` lets an agent tell you when the tools got in its way: what it was trying to do, what stopped it, and optionally which tool. Its description, the connect-time instructions and `get_schema` ask agents to send it at a dead end, after a reply they could not use, when they had to work around a missing or awkward tool, or when a description misled them, and not for calls that worked. Read-only connections are offered it too, since feedback is about the tools, not your data.
+
+Each item is stored in the `mcp_feedback` table of `app-state.db` with the session that sent it, so the session's client, token label and earlier calls in `mcp_tool_calls` show what led to it. The goal can be up to 500 characters and the problem up to 2,000; longer text is refused with the limit, not cut. A session stores at most 10 items, and the same item sent twice in a session is stored once. Feedback is the agent's own words and can quote your timeline, so it stays in that table: the tool-call log records the call with only the length of each argument, so `search_mcp_tool_calls` does not show the text to other agents. A session with feedback is kept when its calls are pruned.
 
 ## Memory
 

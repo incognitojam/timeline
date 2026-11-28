@@ -337,6 +337,20 @@ export function initAppStateDb(db: Database) {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_mcp_calls_session ON mcp_tool_calls(session_id, created_at DESC)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_mcp_calls_created ON mcp_tool_calls(created_at)`);
 
+  // What agents report about the MCP tools (src/mcp/feedback.ts), beside the
+  // session whose calls led to it.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS mcp_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT NOT NULL REFERENCES mcp_sessions(id) ON DELETE CASCADE,
+      goal TEXT NOT NULL,
+      problem TEXT NOT NULL,
+      tool_name TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_mcp_feedback_session ON mcp_feedback(session_id)`);
+
   // get_updates checkpoints (src/mcp/updates.ts): where each named catch-up
   // last finished, a JSON list of where its last few moves started, and when
   // a call last used it.
