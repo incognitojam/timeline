@@ -205,7 +205,7 @@ func runDump(log zerolog.Logger, args []string) error {
 	}
 
 	ctx := context.Background()
-	cli, sess, err := connectFromSession(ctx, log)
+	cli, sess, contacts, err := connectFromSession(ctx, log)
 	if err != nil {
 		return err
 	}
@@ -245,9 +245,14 @@ func runDump(log zerolog.Logger, args []string) error {
 	}
 
 	// Contacts first — cheap, and useful for mapping participant IDs to names.
-	if contacts, err := cli.ListContacts(ctx); err != nil {
-		log.Warn().Err(err).Msg("ListContacts failed")
-	} else {
+	// The readiness probe may already have listed them.
+	if contacts == nil {
+		if contacts, err = cli.ListContacts(ctx); err != nil {
+			log.Warn().Err(err).Msg("ListContacts failed")
+			contacts = nil
+		}
+	}
+	if contacts != nil {
 		for _, c := range contacts.GetContacts() {
 			_ = enc.Encode(contactRecord(c))
 		}
@@ -532,7 +537,7 @@ func downloadMediaFile(ctx context.Context, download func(context.Context, strin
 // ---- watch ----------------------------------------------------------------
 
 func runWatch(log zerolog.Logger) error {
-	cli, sess, err := connectFromSession(context.Background(), log)
+	cli, sess, _, err := connectFromSession(context.Background(), log)
 	if err != nil {
 		return err
 	}
@@ -563,71 +568,104 @@ func runWatch(log zerolog.Logger) error {
 
 // ---- shared connect + event handling --------------------------------------
 
+// sessionEvents turns libgm events into the two signals connectFromSession
+// waits for, and logs the rest.
+type sessionEvents struct {
+	log                   zerolog.Logger
+	ready, loggedOut      chan struct{}
+	readyOnce, logoutOnce sync.Once
+}
+
+func newSessionEvents(log zerolog.Logger) *sessionEvents {
+	return &sessionEvents{log: log, ready: make(chan struct{}), loggedOut: make(chan struct{})}
+}
+
+func (s *sessionEvents) handle(rawEvt any) {
+	log := s.log
+	switch evt := rawEvt.(type) {
+	case *gmproto.UserAlertEvent:
+		// libgm delivers alerts as the raw proto (event_handler.go), never as
+		// events.BrowserActive. BROWSER_ACTIVE answers the SetActiveSession
+		// request postConnect sends once the long poll is open.
+		if evt.GetAlertType() == gmproto.AlertType_BROWSER_ACTIVE {
+			log.Info().Msg("Browser active — session is live")
+			s.readyOnce.Do(func() { close(s.ready) })
+		} else {
+			log.Debug().Str("alert", evt.GetAlertType().String()).Msg("User alert")
+		}
+	case *events.AuthTokenRefreshed:
+		log.Debug().Msg("Auth token refreshed")
+	case *events.GaiaLoggedOut:
+		log.Error().Msg("Session logged out — re-pair required")
+		s.logoutOnce.Do(func() { close(s.loggedOut) })
+	case *events.PhoneNotResponding:
+		log.Warn().Msg("Phone not responding (is it online?)")
+	case *events.PhoneRespondingAgain:
+		log.Info().Msg("Phone responding again")
+	case *events.ListenFatalError:
+		log.Error().Err(evt.Error).Msg("Fatal listen error")
+	case *events.ListenTemporaryError:
+		log.Warn().Err(evt.Error).Msg("Temporary listen error")
+	case *libgm.WrappedMessage:
+		log.Info().Str("conversation", evt.GetConversationID()).Str("message", evt.GetMessageID()).Msg("Incoming message event")
+	case *gmproto.Conversation:
+		log.Debug().Str("conversation", evt.GetConversationID()).Msg("Conversation event")
+	default:
+		log.Debug().Type("event", evt).Msg("event")
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 // connectFromSession loads session.json, connects, and blocks until the client
 // is usable (or logs out / times out). The returned AuthData is the live
 // session and should be re-persisted on exit to keep refreshed tokens.
 //
-// Readiness: libgm never emits ClientReady (stale event type); the working
-// signal is the BROWSER_ACTIVE alert (events.BrowserActive). If it doesn't
-// arrive, retry SetActiveSession like the bridge's hackyResetActive, then fall
-// back to probing with a real request.
-func connectFromSession(ctx context.Context, log zerolog.Logger) (*libgm.Client, *libgm.AuthData, error) {
+// Readiness is the BROWSER_ACTIVE alert. If it doesn't arrive, confirm the
+// session with a real request (ListContacts), re-setting the active session
+// between attempts like the bridge's hackyResetActive. The probe's contacts
+// are returned so dump need not list them again; they are nil when the
+// alert arrived.
+func connectFromSession(ctx context.Context, log zerolog.Logger) (*libgm.Client, *libgm.AuthData, *gmproto.ListContactsResponse, error) {
 	sess, err := readSession(sessionFile)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	cli := libgm.NewClient(sess, nil, log, exhttp.SensibleClientSettings)
-
-	ready := make(chan struct{})
-	loggedOut := make(chan struct{})
-	var readyOnce, logoutOnce sync.Once
-	cli.SetEventHandler(func(rawEvt any) {
-		switch evt := rawEvt.(type) {
-		case *events.BrowserActive:
-			log.Info().Msg("Browser active — session is live")
-			readyOnce.Do(func() { close(ready) })
-		case *events.AuthTokenRefreshed:
-			log.Debug().Msg("Auth token refreshed")
-		case *events.GaiaLoggedOut:
-			log.Error().Msg("Session logged out — re-pair required")
-			logoutOnce.Do(func() { close(loggedOut) })
-		case *events.PhoneNotResponding:
-			log.Warn().Msg("Phone not responding (is it online?)")
-		case *events.PhoneRespondingAgain:
-			log.Info().Msg("Phone responding again")
-		case *events.ListenFatalError:
-			log.Error().Err(evt.Error).Msg("Fatal listen error")
-		case *events.ListenTemporaryError:
-			log.Warn().Err(evt.Error).Msg("Temporary listen error")
-		case *gmproto.Message:
-			log.Info().Str("conversation", evt.GetConversationID()).Str("message", evt.GetMessageID()).Msg("Incoming message event")
-		case *gmproto.Conversation:
-			log.Debug().Str("conversation", evt.GetConversationID()).Msg("Conversation event")
-		default:
-			log.Debug().Type("event", evt).Msg("event")
-		}
-	})
+	evts := newSessionEvents(log)
+	cli.SetEventHandler(evts.handle)
 
 	if err := cli.Connect(ctx); err != nil {
-		return nil, nil, fmt.Errorf("connect: %w", err)
+		return nil, nil, nil, fmt.Errorf("connect: %w", err)
 	}
 
-	// BrowserActive usually never arrives for a fresh connection, so give it a
-	// short grace period and then confirm the session with a real request,
-	// re-setting the active session between attempts like the bridge does.
+	errLoggedOut := errors.New("session logged out — delete session.json and re-pair")
 	var probeErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		select {
-		case <-ready:
-			return cli, sess, nil
-		case <-loggedOut:
-			cli.Disconnect()
-			return nil, nil, errors.New("session logged out — delete session.json and re-pair")
+		case <-evts.ready:
+		case <-evts.loggedOut:
 		case <-time.After(5 * time.Second):
 		}
-		if _, probeErr = cli.ListContacts(ctx); probeErr == nil {
+		// Check logout first: a select picks at random when both are closed.
+		if isClosed(evts.loggedOut) {
+			cli.Disconnect()
+			return nil, nil, nil, errLoggedOut
+		}
+		if isClosed(evts.ready) {
+			return cli, sess, nil, nil
+		}
+		var contacts *gmproto.ListContactsResponse
+		if contacts, probeErr = cli.ListContacts(ctx); probeErr == nil {
 			log.Info().Int("attempt", attempt).Msg("Session probe succeeded")
-			return cli, sess, nil
+			return cli, sess, contacts, nil
 		}
 		log.Warn().Err(probeErr).Int("attempt", attempt).Msg("Session probe failed, re-setting active session")
 		if err := cli.SetActiveSession(ctx); err != nil {
@@ -635,7 +673,7 @@ func connectFromSession(ctx context.Context, log zerolog.Logger) (*libgm.Client,
 		}
 	}
 	cli.Disconnect()
-	return nil, nil, fmt.Errorf("session unusable (is the phone online?): %w", probeErr)
+	return nil, nil, nil, fmt.Errorf("session unusable (is the phone online?): %w", probeErr)
 }
 
 // ---- JSONL record shapes --------------------------------------------------
@@ -967,10 +1005,41 @@ func readSession(path string) (*libgm.AuthData, error) {
 }
 
 func writeSession(sess *libgm.AuthData) error {
-	f, err := os.OpenFile(sessionFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	return writeJSONFile(sessionFile, sess)
+}
+
+// writeJSONFile replaces path with v's JSON by writing a temporary file in the
+// same directory and renaming it over path, so a crash mid-write leaves the
+// previous file intact. The new file keeps the old one's permissions (0600 if
+// there was none).
+func writeJSONFile(path string, v any) (err error) {
+	mode := os.FileMode(0o600)
+	if info, statErr := os.Stat(path); statErr == nil {
+		mode = info.Mode().Perm()
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return json.NewEncoder(f).Encode(sess)
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(f.Name())
+		}
+	}()
+	if err = f.Chmod(mode); err != nil {
+		return err
+	}
+	if err = json.NewEncoder(f).Encode(v); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
