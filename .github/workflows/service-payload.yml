@@ -1,0 +1,148 @@
+name: Service payload
+
+# Builds main's service JavaScript as a service payload and publishes it,
+# signed, on the rolling edge release for Install Service Update… to fetch.
+# See docs/operations/releases.md.
+on:
+  workflow_dispatch:
+    inputs:
+      requires_app_build:
+        description: Oldest app build that may run it; no older than the last native change
+        required: true
+        type: string
+      dry_run:
+        description: Build and describe the payload without signing or uploading it
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ${{ inputs.dry_run && 'service-payload-dry-run' || 'service-payload' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NO_COLOR: "1"
+  FEED_TAG: nightly
+  REQUIRES_APP_BUILD: ${{ inputs.requires_app_build }}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: bun
+      - name: Stamp the edge version
+        run: |
+          build="$(scripts/print-build-number.sh)"
+          version="$(python3 -B scripts/ci/edge_build.py version "$(jq -er .version package.json)" "$build")"
+          jq --arg version "$version" '.version = $version' package.json > "$RUNNER_TEMP/package.json"
+          mv "$RUNNER_TEMP/package.json" package.json
+          # Keep the runner-only stamp out of version.json's dirty flag.
+          git update-index --skip-worktree package.json
+          { echo "VERSION=$version"; echo "TIMELINE_BUILD_NUMBER=$build"; } >> "$GITHUB_ENV"
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - name: Build and archive the payload
+        env:
+          VITE_MAPTILER_API_KEY: ${{ secrets.VITE_MAPTILER_API_KEY }}
+        run: |
+          payload="$RUNNER_TEMP/timeline-service-payload"
+          bun run build:service --payload --requires-app-build "$REQUIRES_APP_BUILD" --output "$payload"
+          if find "$payload" ! -type f ! -type d | grep .; then
+            echo "FAIL: the payload holds something other than files and directories" >&2
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/out"
+          cd "$payload"
+          find . -type f -printf '%P\n' | LC_ALL=C sort > "$RUNNER_TEMP/files"
+          tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --no-recursion -cf - -T "$RUNNER_TEMP/files" |
+            gzip -9n > "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz"
+      - name: Describe the payload
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          {
+            echo '```json'
+            bun tools/timeline-app/service-payload.ts describe "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz" \
+              --version "$VERSION" --build "$TIMELINE_BUILD_NUMBER" --requires-app-build "$REQUIRES_APP_BUILD" --commit "$GITHUB_SHA"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" = true ]; then echo "**Dry run:** nothing was signed or uploaded." >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: service-payload
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7
+
+  # The signing key only reaches this job, which never runs bun install or
+  # the build: it checks and signs the archive the build job made.
+  sign:
+    needs: build
+    if: ${{ !inputs.dry_run }}
+    environment: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: bun
+          # Restore no cached binaries into a job holding write or signing credentials.
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: service-payload
+          path: ${{ runner.temp }}/out
+      - name: Name the payload from this checkout, not the build job's output
+        run: |
+          build="$(scripts/print-build-number.sh)"
+          version="$(python3 -B scripts/ci/edge_build.py version "$(jq -er .version package.json)" "$build")"
+          { echo "VERSION=$version"; echo "BUILD=$build"; } >> "$GITHUB_ENV"
+      - name: Sign the manifest
+        env:
+          SERVICE_PAYLOAD_ED_PRIVATE_KEY: ${{ secrets.SERVICE_PAYLOAD_ED_PRIVATE_KEY }}
+        run: |
+          public_key="$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["TimelineServicePayloadPublicKey"])' tools/timeline-app/Info.plist)"
+          bun tools/timeline-app/service-payload.ts sign "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz" \
+            --version "$VERSION" --build "$BUILD" --requires-app-build "$REQUIRES_APP_BUILD" --commit "$GITHUB_SHA" \
+            --public-key "$public_key" --output "$RUNNER_TEMP/out/service-payload.json"
+      - name: Upload the archive, then the manifest that names it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          release="$RUNNER_TEMP/release.json"
+          gh api "repos/$GH_REPO/releases/tags/$FEED_TAG" > "$release"
+          python3 -B scripts/ci/edge_build.py payload-action "$release" --tag "$FEED_TAG" --build "$BUILD"
+          # --clobber deletes an existing asset before uploading, so retry rather than leave it missing.
+          upload() {
+            local attempt
+            for attempt in 1 2 3; do
+              if gh release upload "$FEED_TAG" "$1" --clobber; then return 0; fi
+              echo "Upload attempt $attempt failed." >&2
+              sleep $(( attempt * 15 ))
+            done
+            return 1
+          }
+          upload "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz"
+          upload "$RUNNER_TEMP/out/service-payload.json"
+          echo "Published service payload $VERSION, requiring app build $REQUIRES_APP_BUILD." | tee -a "$GITHUB_STEP_SUMMARY"

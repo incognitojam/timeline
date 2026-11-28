@@ -36,7 +36,8 @@ swiftc -target "$(uname -m)-apple-macos14.0" -O -parse-as-library \
   ServiceController.swift RecallNotifier.swift RemoteAccess.swift PublicAccess.swift \
   RecallLog.swift RecallAgeMenu.swift RecallCapture.swift RecallOCR.swift OCRWorker.swift RecallPipeline.swift RecallMigration.swift \
   TimelineServiceConfig.swift LaunchAgentIdentity.swift Subprocess.swift \
-  EdgeFeedPoll.swift UpdateController.swift UpdateMaintenance.swift UpdateInstallation.swift -o Timeline
+  EdgeFeedPoll.swift UpdateController.swift UpdateMaintenance.swift UpdateInstallation.swift \
+  ServicePayload.swift ServicePayloadInstall.swift ServicePayloadCrypto.swift ServicePayloadInstaller.swift -o Timeline
 
 # Assemble a minimal .app bundle.
 rm -rf "$APP"

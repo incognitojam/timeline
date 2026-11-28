@@ -40,7 +40,7 @@ If a run fails:
 
 - **Before or during the macOS build:** nothing Macs see has changed. The next green push builds again; to build this commit now, re-run the failed jobs.
 - **Uploading the DMG or the feed:** uploads retry three times. If they still fail, the release may hold the new DMG without a feed pointing at it, or have no `appcast.xml` at all, and Macs following it get a failed check. Re-run the failed jobs: publishing restores the feed from the run's own build. It refuses only if a newer build's DMG is already there, in which case re-run that build's run instead. A later run also restores the feed when it publishes. For manual recovery, first verify and upload the exact DMG and checksum referenced by the build. Only then restore the feed: `gh run download <run-id> -n edge-<version> -D out && gh release upload nightly out/appcast.xml --clobber`.
-- **Removing old DMGs:** the feed has already moved, so Macs are unaffected. The step refuses the whole removal when the release holds anything it does not recognise, such as a file that is not `appcast.xml` or an edge DMG with its checksum or a recognised Sparkle patch, a DMG without a checksum, or a newest DMG other than the build the feed offers. Remove the stray file with `gh release delete-asset nightly <name> --yes`, then re-run the failed jobs; publishing sees that the feed already offers the build and only removes. A run removes at most five expired DMG/checksum pairs. Cleanup leaves legacy deltas available to cached feeds. To reclaim that space after switching to the full-image feed, remove individual obsolete assets with the same command.
+- **Removing old DMGs:** the feed has already moved, so Macs are unaffected. The step refuses the whole removal when the release holds anything it does not recognise, such as a file that is not `appcast.xml`, an edge DMG with its checksum, a recognised Sparkle patch or a [service payload](#service-payloads), a DMG without a checksum, or a newest DMG other than the build the feed offers. Remove the stray file with `gh release delete-asset nightly <name> --yes`, then re-run the failed jobs; publishing sees that the feed already offers the build and only removes. A run removes at most five expired DMG/checksum pairs. Cleanup leaves legacy deltas available to cached feeds. To reclaim that space after switching to the full-image feed, remove individual obsolete assets with the same command.
 
 To follow edge builds on a Mac, point Sparkle at the edge feed, then quit and reopen Timeline:
 
@@ -51,6 +51,27 @@ defaults write com.incognitojam.timeline SUFeedURL https://github.com/incognitoj
 Sparkle reads `SUFeedURL` from user defaults before `Info.plist`, and logs a warning that it can ignore. To go back, run `defaults delete com.incognitojam.timeline SUFeedURL` and reopen Timeline. Sparkle never downgrades, so the Mac keeps its edge build until a stable release with a higher build number appears.
 
 With both automatic checks and automatic installation enabled, an awake Mac following the edge feed checks for a changed feed about once a minute. It backs off after errors. Sparkle downloads and installs the newest applicable build and relaunches Timeline, restarting the service and app-owned tailscaled, possibly mid-sync. Builds published between checks are picked up together. With automatic installation off, edge builds use their usual hourly Sparkle schedule. Stable builds default to daily checks. Older edge builds may still check daily. Clear an explicit interval override with `defaults delete com.incognitojam.timeline SUScheduledCheckInterval`. Clear the automatic installation override with `defaults delete com.incognitojam.timeline SUAutomaticallyUpdate`. Use **Settings → Download and Install Updates Automatically** to change the installation preference.
+
+## Service payloads
+
+A service payload is the service's JavaScript and web app for **Install Service Update…** on an edge Mac ([Updating only the service](../user/macos-host.md#updating-only-the-service)). Nothing builds one automatically. The **Service payload** workflow builds `main` as it stands:
+
+```sh
+gh workflow run service-payload.yml --ref main -f requires_app_build=<build>
+gh workflow run service-payload.yml --ref main -f requires_app_build=<build> -f dry_run=false
+```
+
+The first is a dry run: it builds the payload and prints its manifest in the run summary without signing or uploading anything. `requires_app_build` is the oldest app build that may run the payload. It must be at or after the last change to a native part (`tools/timeline-app/`, `tools/timeline-gmessages/`, `scripts/artifact/`, the Bun pin, or the sharp and sqlite-vec packages); the app refuses a payload that needs a newer app than it is.
+
+The build job builds the payload as the edge version `<next patch>-edge.<build number>` and archives it as `timeline-service-<version>.tar.gz`. A second job, the only one given the key, never runs `bun install` or the build. It reads the archive in memory and refuses links, unsafe paths and native code. It checks that the archive's `payload.json` and `version.json` name this commit, build and required app build, then writes `service-payload.json`. That file holds a manifest (kind, arch, version, build, required app build, commit, the archive's size and SHA-256, and every file with its size and SHA-256) and an Ed25519 signature over `timeline-service-payload\n` followed by the manifest's bytes (`tools/timeline-app/service-payload.ts`). It uploads the archive, then the manifest, to the `nightly` release. It refuses if this build's archive or a newer one is already there, so a published archive never changes under a manifest. If a run fails after uploading the archive, remove it (`gh release delete-asset nightly timeline-service-<version>.tar.gz --yes`) and run the workflow again. Each edge publish keeps the three newest payload archives and the one the published manifest names. To read a published manifest: `gh release download nightly -p service-payload.json -O - | jq -r .manifest | base64 -d`.
+
+The key is used for nothing else, so a leak of the Sparkle key cannot ship a payload, nor this key an app. Unlike a Sparkle update, a payload has no Apple code signature as a second check. Keeping the key out of the build job protects the key, not the code: the signing job signs whatever JavaScript the build job produced, so the build job, its dependencies included, is trusted as the DMG build is. Its seed is the `release` environment secret `SERVICE_PAYLOAD_ED_PRIVATE_KEY`, and its public key is `TimelineServicePayloadPublicKey` in `tools/timeline-app/Info.plist`. The signing job refuses a seed that does not match that key. To make a new pair, run this from a checkout on a trusted machine with `gh` signed in. It runs `gh secret set SERVICE_PAYLOAD_ED_PRIVATE_KEY --env release --repo incognitojam/timeline` with the seed on its standard input, so the seed is never shown or written to a file, then prints the public key:
+
+```sh
+bun tools/timeline-app/service-payload-key.ts
+```
+
+Put the printed public key in `Info.plist` and merge it. Macs accept payloads signed with the new key only once they run an app build that embeds it.
 
 ## Release information in Settings
 

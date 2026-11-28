@@ -21,6 +21,7 @@ struct TimelineApp: App {
     @NSApplicationDelegateAdaptor(UpdateController.self) private var updates
     @StateObject private var serviceAgent = ServiceAgentController(config: serviceLaunchAgentConfig)
     @StateObject private var remoteAccess = RemoteAccessController()
+    @StateObject private var servicePayloads = ServicePayloadInstaller()
 
     var body: some Scene {
         MenuBarExtra {
@@ -101,6 +102,7 @@ struct TimelineApp: App {
                 .disabled(!updates.canInstallStagedUpdate)
         }
         if let issue = updates.issue { Text(issue) }
+        if let status = servicePayloads.status { Text(status) }
 
         Menu("Settings", systemImage: "gearshape") {
             Toggle("Launch at Login", isOn: Binding(
@@ -114,6 +116,10 @@ struct TimelineApp: App {
                 updates.checkForUpdates()
             }
             .disabled(!updates.canCheck)
+            Button("Install Service Update…", systemImage: "shippingbox") {
+                servicePayloads.install(service: service) { updates.updateStaged }
+            }
+            .disabled(servicePayloads.installing)
             Toggle("Check for Updates Automatically", isOn: Binding(
                 get: { updates.automaticallyChecks },
                 set: { updates.setAutomaticallyChecks($0) }

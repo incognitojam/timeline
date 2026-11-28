@@ -112,7 +112,7 @@ final class ServiceController: ObservableObject {
     // stop on the first healthy answer — nil when a newer request superseded
     // this one, so a discarded response can't end the restart loop either.
     @discardableResult
-    private func checkHealthAndApply() async -> ServiceVersion? {
+    func checkHealthAndApply() async -> ServiceVersion? {
         healthRequestID += 1
         let requestID = healthRequestID
         let health = await Self.checkHealth(url: healthURL)
@@ -184,7 +184,7 @@ final class ServiceController: ObservableObject {
         }
     }
 
-    nonisolated private static func kickstartLaunchAgent() throws {
+    nonisolated static func kickstartLaunchAgent() throws {
         let target = serviceLaunchAgentConfig.launchdTarget
         guard let result = runCommand("/bin/launchctl", ["kickstart", "-k", target], captureStderr: false) else {
             throw NSError(

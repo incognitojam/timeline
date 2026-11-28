@@ -18,6 +18,8 @@
     <string>https://github.com/incognitojam/timeline/releases/latest/download/appcast.xml</string>
     <key>SUPublicEDKey</key>
     <string>Wa9DBYtPNrdwBWEmVTqnS64PBCFkdqBpPz42Iq1FWTA=</string>
+    <key>TimelineServicePayloadPublicKey</key>
+    <string>o+mgz/MrLRk4hhDvaL6p4SHkWOq6/TVHlEk6NDA4DVc=</string>
     <key>SUEnableAutomaticChecks</key>
     <true/>
     <key>SUAutomaticallyUpdate</key>
