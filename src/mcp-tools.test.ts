@@ -312,6 +312,11 @@ describe("get_schema", () => {
   beforeEach(setup);
   afterEach(teardown);
 
+  test("shows sync coverage even when a source has no events", async () => {
+    const result = await captureHandlers(db).get("get_schema")!({ source: "discord" });
+    expect(result.content[0].text).toContain("discord-dms: unknown (no recorded success)");
+  });
+
   test("documents the self contact column", async () => {
     const handlers = captureHandlers(db);
     const result = await handlers.get("get_schema")!({});
