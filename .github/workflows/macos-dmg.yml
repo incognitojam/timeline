@@ -127,15 +127,14 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag }}
         run: ./generate-appcast.sh
       - name: Generate verified update deltas
+        if: inputs.edge-version == ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.tag }}
-          VERSION: ${{ inputs.edge-version }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
-          if [[ -n "$VERSION" ]]; then cp dist/macos/appcast.xml dist/macos/full-appcast.xml; fi
-          python3 -B scripts/ci/sparkle_deltas.py "${VERSION:-${RELEASE_TAG#v}}" "$(scripts/print-build-number.sh)" ||
+          python3 -B scripts/ci/sparkle_deltas.py "${RELEASE_TAG#v}" "$(scripts/print-build-number.sh)" ||
             echo "::warning::Delta generation failed; publishing the full update."
       - name: Save the signed edge build
         if: inputs.edge-version != ''
@@ -145,8 +144,7 @@ jobs:
           path: |
             dist/macos/*.dmg
             dist/macos/*.sha256
-            dist/macos/*.delta
-            dist/macos/*.xml
+            dist/macos/appcast.xml
           if-no-files-found: error
           retention-days: 7
       - name: Attach assets to draft release

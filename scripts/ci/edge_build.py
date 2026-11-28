@@ -2,7 +2,7 @@
 """Name edge builds, check their update feed, and choose old DMGs to remove.
 
 Every edge build lives in one rolling prerelease: its `appcast.xml` and the
-DMGs of the newest builds. Removing old DMGs is the only deletion; the plan
+DMG and checksum of the current build. Removing old DMGs is the only deletion; the plan
 reads that one release and refuses the whole plan (raising Refusal, so the
 caller deletes nothing) on anything it does not fully recognise.
 """
@@ -11,7 +11,6 @@ import argparse
 import json
 import os
 import re
-from pathlib import Path
 import sys
 import xml.etree.ElementTree as ElementTree
 
@@ -23,7 +22,6 @@ BUILD_DMG = re.compile(rf"Timeline-{EDGE_VERSION}-macos-arm64\.dmg")
 DELTA = re.compile(r"Timeline([1-9][0-9]*)-([1-9][0-9]*)\.delta")
 CHECKSUM = ".sha256"
 FEED_FILE = "appcast.xml"
-KEEP_BUILDS = 5
 # A normal build removes one DMG and its checksum; far more means something is wrong.
 MAX_EXPIRED_BUILDS = 5
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
@@ -177,18 +175,15 @@ def prune_plan(release: object, release_tag: str, current: int) -> list[str]:
     `release` is the GitHub release object for `release_tag`, read after the
     feed was switched to build `current`. It must be that published
     prerelease and hold the feed plus edge DMGs, each with its checksum, the
-    newest being `current`. The newest `KEEP_BUILDS` DMGs and their checksums stay.
+    newest being `current`. Only the offered DMG and checksum stay.
     """
     names = _asset_names(release, release_tag)
     if FEED_FILE not in names:
         raise Refusal(f"the release has no {FEED_FILE}")
     builds = _dmg_builds(names)
-    old_patches = []
     for name in names:
         patch = DELTA.fullmatch(name)
-        if patch and int(patch[1]) in builds.values() and int(patch[2]) < int(patch[1]):
-            if int(patch[1]) != current:
-                old_patches.append(name)
+        if patch and int(patch[2]) < int(patch[1]) <= current:  # Legacy assets can still serve cached feeds.
             continue
         if name != FEED_FILE and name not in builds and name.removesuffix(CHECKSUM) not in builds:
             raise Refusal(f"unexpected asset {name!r}")
@@ -197,13 +192,12 @@ def prune_plan(release: object, release_tag: str, current: int) -> list[str]:
             raise Refusal(f"{dmg} has no checksum")
     if max(builds.values(), default=None) != current:
         raise Refusal(f"the newest DMG on {release_tag} is not build {current}")
-    kept = sorted(builds.values(), reverse=True)[:KEEP_BUILDS]
-    doomed = sorted(old_patches)
+    doomed = []
     for build, dmg in sorted((build, dmg) for dmg, build in builds.items()):
-        if build not in kept:
+        if build != current:
             doomed += [dmg, dmg + CHECKSUM]
-    if len(builds) - len(kept) > MAX_EXPIRED_BUILDS or len(old_patches) > MAX_EXPIRED_BUILDS * KEEP_BUILDS:
-        raise Refusal("cleanup exceeds five builds of expired images or superseded patches")
+    if len(builds) - 1 > MAX_EXPIRED_BUILDS:
+        raise Refusal("cleanup exceeds five expired builds")
     return doomed
 
 
@@ -224,7 +218,6 @@ def main(argv: list[str]) -> int:
     feed_command.add_argument("--tag", required=True, help="the rolling release's tag")
     feed_command.add_argument("--version", required=True)
     feed_command.add_argument("--dmg", required=True, help="the DMG the feed must describe")
-    feed_command.add_argument("--build-sources", nargs="*", type=int, default=[])
     release_help = "gh api output for the rolling release"
     offered_command = commands.add_parser("offered-build", help="print the build the rolling release offers")
     offered_command.add_argument("release", help=release_help)
@@ -244,9 +237,7 @@ def main(argv: list[str]) -> int:
         if args.command == "version":
             print(edge_version(args.stable_version, args.build))
         elif args.command == "check-appcast":
-            patches = check_appcast(_read(args.appcast), args.repository, args.tag, args.version, os.path.getsize(args.dmg), Path(args.dmg).parent, args.build_sources)
-            for name in patches:
-                print(name)
+            check_appcast(_read(args.appcast), args.repository, args.tag, args.version, os.path.getsize(args.dmg))
         else:
             release = json.loads(_read(args.release))
             if args.command == "offered-build":

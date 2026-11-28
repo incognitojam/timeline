@@ -27,7 +27,7 @@ defaults:
 
 env:
   NO_COLOR: "1"
-  # The one rolling prerelease that holds the feed and the newest builds' DMGs.
+  # The one rolling prerelease that holds the feed and the current build's DMG.
   # Its tag keeps an old name because Macs follow its download URL.
   FEED_TAG: nightly
 
@@ -229,36 +229,10 @@ jobs:
             return 1
           }
           if [ "$action" = upload ]; then
+            python3 -B scripts/ci/edge_build.py check-appcast "$files/appcast.xml" \
+              --repository "$GH_REPO" --tag "$FEED_TAG" --version "$VERSION" --dmg "$files/$dmg"
             upload "$files/$dmg" "$files/$dmg.sha256"
-            feed_path="$files/appcast.xml"
-            check_feed() {
-              python3 -B scripts/ci/edge_build.py check-appcast "$feed_path" \
-                --repository "$GH_REPO" --tag "$FEED_TAG" --version "$VERSION" --dmg "$files/$dmg" --build-sources "$@"
-            }
-            if compgen -G "$files/*.delta" > /dev/null; then
-              if python3 -B scripts/ci/sparkle_deltas.py sources "$FEED_TAG" "$BUILD" > "$RUNNER_TEMP/sources" &&
-                 mapfile -t sources < "$RUNNER_TEMP/sources" &&
-                 patches="$(check_feed "${sources[@]}")"; then
-                while read -r patch; do
-                  [ -n "$patch" ] || continue
-                  if ! upload "$files/$patch"; then
-                    feed_path="$files/full-appcast.xml"
-                    break
-                  fi
-                done <<< "$patches"
-              else
-                feed_path="$files/full-appcast.xml"
-              fi
-              if [[ "$feed_path" == */full-appcast.xml ]]; then
-                echo "::warning::Using the full-only feed after a delta validation or upload failure."
-                cp "$feed_path" "$files/appcast.xml"
-                feed_path="$files/appcast.xml"
-                check_feed
-              fi
-            else
-              check_feed
-            fi
-            upload "$feed_path"
+            upload "$files/appcast.xml"
           else
             echo "The feed already offers build $BUILD."
           fi
@@ -282,5 +256,5 @@ jobs:
           mkdir -p "$RUNNER_TEMP/notes"
           notes="$RUNNER_TEMP/notes/notes.md"
           [ -s "$notes" ] || printf '## Timeline %s\n\nNotes unavailable.\n' "$VERSION" > "$notes"
-          printf '\n---\n\nThis release holds the edge update feed and the newest edge builds. Do not delete it; see docs/operations/releases.md.\n' >> "$notes"
+          printf '\n---\n\nThis release holds the edge update feed and the current edge build. Do not delete it; see docs/operations/releases.md.\n' >> "$notes"
           gh release edit "$FEED_TAG" --notes-file "$notes"

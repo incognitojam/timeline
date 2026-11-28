@@ -36,35 +36,14 @@ class EdgeVersionTests(unittest.TestCase):
 
 
 class PrunePlanTests(unittest.TestCase):
-    def test_keeps_the_newest_five_builds_and_the_feed(self):
-        names = ["appcast.xml", *build_assets(1340, 1341, 1342, 1343, 1344, 1345, 1346)]
-        self.assertEqual(
-            prune_plan(release(names), TAG, 1346),
-            [dmg(1340), dmg(1340) + ".sha256", dmg(1341), dmg(1341) + ".sha256"],
-        )
-
-    def test_removes_superseded_patches_before_images(self):
-        old = "Timeline1345-1340.delta"
-        kept = "Timeline1346-1345.delta"
-        names = ["appcast.xml", old, kept, *build_assets(*range(1340, 1347))]
-        self.assertEqual(prune_plan(release(names), TAG, 1346), [
-            old, dmg(1340), dmg(1340) + ".sha256", dmg(1341), dmg(1341) + ".sha256",
-        ])
-        for stray in ("Timeline9999-1340.delta", "Timeline1345-1346.delta", kept + ".bak"):
-            with self.subTest(stray=stray), self.assertRaises(Refusal):
-                prune_plan(release(names + [stray]), TAG, 1346)
-
-    def test_catches_up_after_one_missed_cleanup(self):
-        patches = [f"Timeline{target}-{old}.delta" for target in (1344, 1345)
-                   for old in range(target - 5, target)]
-        names = ["appcast.xml", *patches, *build_assets(*range(1340, 1347))]
-        plan = prune_plan(release(names), TAG, 1346)
-        self.assertEqual(plan[:10], sorted(patches))
-        self.assertEqual(plan[10:], build_assets(1340, 1341))
+    def test_first_full_update_expires_five_images_and_ignores_legacy_deltas(self):
+        names = ["appcast.xml", "Timeline1345-1344.delta", *build_assets(*range(1341, 1347))]
+        self.assertEqual(prune_plan(release(names), TAG, 1346), build_assets(*range(1341, 1346)))
+        self.assertEqual(prune_plan(release(["appcast.xml", "Timeline1345-1344.delta", *build_assets(1346)]), TAG, 1346), [])
 
     def test_orders_builds_numerically(self):
-        names = ["appcast.xml", *build_assets(999, 1000, 1001, 1002, 1003, 1004)]
-        self.assertEqual(prune_plan(release(names), TAG, 1004), [dmg(999), dmg(999) + ".sha256"])
+        names = ["appcast.xml", *build_assets(1000, 999, 1001)]
+        self.assertEqual(prune_plan(release(names), TAG, 1001), build_assets(999, 1000))
 
     def test_deletes_nothing_with_few_builds(self):
         self.assertEqual(prune_plan(release(["appcast.xml", *build_assets(1347)]), TAG, 1347), [])
@@ -72,10 +51,11 @@ class PrunePlanTests(unittest.TestCase):
     def test_a_version_bump_does_not_reorder_builds(self):
         names = ["appcast.xml", dmg(1340, "0.21.1"), dmg(1340, "0.21.1") + ".sha256"]
         names += [name for build in range(1341, 1346) for name in (dmg(build, "0.22.1"), dmg(build, "0.22.1") + ".sha256")]
-        self.assertEqual(prune_plan(release(names), TAG, 1345), [dmg(1340, "0.21.1"), dmg(1340, "0.21.1") + ".sha256"])
+        self.assertEqual(prune_plan(release(names), TAG, 1345), names[1:-2])
 
     def test_refuses_anything_but_the_published_rolling_prerelease(self):
-        names = ["appcast.xml", *build_assets(1340, 1341, 1342, 1343, 1344, 1345, 1346)]
+        names = ["appcast.xml", *build_assets(1346)]
+        self.assertEqual(prune_plan(release(names), TAG, 1346), [])
         for name, value in {
             "stable release": release(names, prerelease=False),
             "draft": release(names, draft=True),
@@ -96,6 +76,8 @@ class PrunePlanTests(unittest.TestCase):
             "Timeline-0.21.0-macos-arm64.dmg",
             "timeline-0.21.1-edge.1340-macos-arm64.dmg",
             "Timeline-0.21.1-edge.1340-macos-arm64.dmg.bak",
+            "Timeline1345-1346.delta",
+            "Timeline9999-1340.delta",
             "appcast.xml.old",
             "notes.md",
             "",
@@ -199,15 +181,15 @@ VERSION = "0.21.1-edge.1347"
 class AppcastTests(unittest.TestCase):
     def test_delta_must_match_retained_source_and_local_file(self):
         name = "Timeline1347-1346.delta"
-        enclosure = f'<enclosure url="https://github.com/example/timeline/releases/download/nightly/{name}" length="3" sparkle:deltaFrom="1346" sparkle:edSignature="sig"/>'
+        enclosure = f'<enclosure url="https://github.com/example/timeline/releases/download/v0.21.1/{name}" length="3" sparkle:deltaFrom="1346" sparkle:edSignature="sig"/>'
         def check(element, directory, sources=(1346,)):
-            xml = APPCAST.replace("</item>", f"<sparkle:deltas>{element}</sparkle:deltas></item>")
-            return check_appcast(xml, "example/timeline", TAG, VERSION, 1, directory, sources)
+            xml = APPCAST.replace(VERSION, "0.21.1").replace("/nightly/", "/v0.21.1/").replace("</item>", f"<sparkle:deltas>{element}</sparkle:deltas></item>")
+            return check_appcast(xml, "example/timeline", "v0.21.1", "0.21.1", 1, directory, sources, 1347)
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             (directory / name).write_bytes(b"abc")
             self.assertEqual(check(enclosure, directory), [name])
-            for invalid in (enclosure.replace("/nightly/", "/other/"), enclosure.replace('length="3"', 'length="1"'),
+            for invalid in (enclosure.replace("/v0.21.1/", "/other/"), enclosure.replace('length="3"', 'length="1"'),
                             enclosure.replace('="sig"', '=""'), enclosure * 2):
                 with self.subTest(invalid=invalid), self.assertRaises(Refusal):
                     check(invalid, directory)
@@ -234,6 +216,7 @@ class AppcastTests(unittest.TestCase):
             "other repository": (APPCAST.replace("example/timeline", "other/timeline"), VERSION),
             "unsigned": (APPCAST.replace(' sparkle:edSignature="c2lnbmF0dXJl"', ""), VERSION),
             "two items": (APPCAST.replace("</channel>", "<item/></channel>"), VERSION),
+            "edge delta": (APPCAST.replace("</item>", '<sparkle:deltas><enclosure sparkle:deltaFrom="1346"/></sparkle:deltas></item>'), VERSION),
             "not a DMG": (APPCAST.replace("arm64.dmg", "arm64.zip"), VERSION),
             "stable version": (APPCAST, "0.21.0"),
             "not XML": ("<rss", VERSION),
@@ -267,7 +250,7 @@ class CommandLineTests(unittest.TestCase):
     def test_prune_plan_prints_one_name_per_line(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "release.json")
-            path.write_text(json.dumps(release(["appcast.xml", *build_assets(*range(1340, 1346))])))
+            path.write_text(json.dumps(release(["appcast.xml", *build_assets(1340, 1345)])))
             result = self.run_script("prune-plan", str(path), "--tag", TAG, "--current", "1345")
             self.assertEqual((result.returncode, result.stdout), (0, f"{dmg(1340)}\n{dmg(1340)}.sha256\n"))
 

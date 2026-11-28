@@ -1,6 +1,5 @@
 """Stage published source DMGs for Sparkle, then promote only a validated feed."""
 
-import json
 import os
 from pathlib import Path
 import shutil
@@ -8,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from edge_build import BUILD_DMG, KEEP_BUILDS, STABLE_VERSION, check_appcast
+from edge_build import STABLE_VERSION, check_appcast
 
 
 def read(*args):
@@ -16,33 +15,22 @@ def read(*args):
 
 
 def sources(tag, current):
-    """The edge DMGs retained after upload and the last stable DMG."""
+    """The previous published stable DMG."""
     repo = os.environ["GH_REPO"]
-    if tag.startswith("v"):
-        if not STABLE_VERSION.fullmatch(tag[1:]):
-            return
-        tags = read("gh", "api", "--paginate", f"repos/{repo}/releases", "--jq",
-                    '.[] | select(.draft == false and .prerelease == false) | .tag_name').splitlines()
-        versions = [tuple(map(int, candidate[1:].split("."))) for candidate in tags
-                    if candidate.startswith("v") and STABLE_VERSION.fullmatch(candidate[1:])]
-        target = tuple(map(int, tag[1:].split(".")))
-        previous = max((v for v in versions if v < target), default=None)
-        if previous is None:
-            return
-        stable = "v" + ".".join(map(str, previous))
-    else:
-        release = json.loads(read("gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{tag}"))
-        edges = []
-        for asset in release["assets"]:
-            match = BUILD_DMG.fullmatch(asset["name"])
-            if match and asset["state"] == "uploaded" and int(match[1]) < current:
-                edges.append((int(match[1]), tag, asset["name"]))
-        yield from sorted(edges, reverse=True)[:KEEP_BUILDS - 1]
-        stable = read("gh", "api", f"repos/{os.environ['GH_REPO']}/releases/latest", "--jq", ".tag_name")
-    if stable.startswith("v") and STABLE_VERSION.fullmatch(stable[1:]):
-        build = int(read("scripts/print-build-number.sh", stable))
-        if build < current:
-            yield build, stable, f"Timeline-{stable[1:]}-macos-arm64.dmg"
+    if not tag.startswith("v") or not STABLE_VERSION.fullmatch(tag[1:]):
+        return
+    tags = read("gh", "api", "--paginate", f"repos/{repo}/releases", "--jq",
+                '.[] | select(.draft == false and .prerelease == false) | .tag_name').splitlines()
+    versions = [tuple(map(int, candidate[1:].split("."))) for candidate in tags
+                if candidate.startswith("v") and STABLE_VERSION.fullmatch(candidate[1:])]
+    target = tuple(map(int, tag[1:].split(".")))
+    previous = max((v for v in versions if v < target), default=None)
+    if previous is None:
+        return
+    stable = "v" + ".".join(map(str, previous))
+    build = int(read("scripts/print-build-number.sh", stable))
+    if build < current:
+        yield build, stable, f"Timeline-{stable[1:]}-macos-arm64.dmg"
 
 
 def generate(output, stage, version, build):
@@ -77,9 +65,5 @@ def generate(output, stage, version, build):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "sources":
-        for build, _, _ in sources(sys.argv[2], int(sys.argv[3])):
-            print(build)
-        sys.exit(0)
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         generate(Path("dist/macos"), Path(directory), sys.argv[1], int(sys.argv[2]))
