@@ -22,8 +22,8 @@ describe("get_schema recipes", () => {
     insert.run("phone", "sent", "sms:sent", "Bob", "", '["phone:self","phone:bob"]', null, "phone");
     insert.run("linkedin", "missing", "message", "Subject", "", '["linkedin:recipient"]', null, "thread");
     insert.run("chatgpt", "assistant", "chatgpt:message:assistant", "Session", "", '["chatgpt:owner"]', null, "session");
-    expect(db.query("SELECT source_id,sender_name,is_self FROM messages WHERE source!='discord' ORDER BY source_id").values()).toEqual([
-      ["failed", null, null], ["missing", null, null], ["sent", "phone:self", null],
+    expect(db.query("SELECT source_id,sender_name,is_self FROM messages WHERE source!='discord' ORDER BY source_id").all()).toEqual([
+      { source_id: "failed", sender_name: null, is_self: null }, { source_id: "missing", sender_name: null, is_self: null }, { source_id: "sent", sender_name: "phone:self", is_self: null },
     ]);
 
     for (const recipe of SCHEMA_RECIPES) {
