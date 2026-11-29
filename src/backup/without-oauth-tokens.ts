@@ -38,32 +38,34 @@ export function snapshotWithoutOAuthTokens(liveDbPath: string): Uint8Array {
     copy.prepare(`DELETE FROM sync_state WHERE source IN (${placeholders})`).run(...STRIPPED_SYNC_STATE_KEYS);
     // Rewrites the database, so no free page keeps a deleted row.
     copy.exec("VACUUM");
+    // A copy elsewhere, such as quoted in an error message, read back as SQLite decodes it.
+    if (needles.length > 0 && holdsAny(copy, needles)) throw new Error(STILL_PRESENT);
     out = copy.serialize();
   } finally {
     copy.close();
   }
+  // And the file itself, for anything the delete left behind.
   const file = Buffer.from(out);
-  if (needles.flatMap(searchForms).some((form) => file.includes(form))) {
-    // Most likely a token quoted in another table, such as an error message.
-    throw new Error("An OAuth token is still in the app-state backup copy outside sync_state; no backup was written");
-  }
+  if (needles.some((needle) => file.includes(needle))) throw new Error(STILL_PRESENT);
   return out;
 }
 
-/**
- * What to search the file for: the token, its JSON-escaped form, and
- * overlapping 24-character pieces of each. SQLite splits a long value across
- * overflow pages; one part of a split copy keeps at least half of it, or a
- * whole page, and from 62 characters on that part holds a whole piece.
- */
-function searchForms(token: string): string[] {
-  const forms = new Set<string>();
-  for (const form of new Set([token, JSON.stringify(token).slice(1, -1)])) {
-    forms.add(form);
-    if (form.length < 62) continue;
-    for (let start = 0; start + 24 <= form.length; start += 8) forms.add(form.slice(start, start + 24));
+const STILL_PRESENT = "An OAuth token is still in the app-state backup copy outside sync_state; no backup was written";
+
+/** Whether any value in any table holds a needle, as stored or JSON-escaped. */
+function holdsAny(db: Database, needles: string[]): boolean {
+  const forms = [...new Set(needles.flatMap((needle) => [needle, JSON.stringify(needle).slice(1, -1)]))];
+  const tables = db.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
+  for (const { name } of tables) {
+    for (const row of db.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`).iterate() as Iterable<Record<string, unknown>>) {
+      for (const value of Object.values(row)) {
+        if (typeof value !== "string" && !(value instanceof Uint8Array)) continue;
+        const bytes = Buffer.from(value);
+        if (forms.some((form) => bytes.includes(form))) return true;
+      }
+    }
   }
-  return [...forms];
+  return false;
 }
 
 /**

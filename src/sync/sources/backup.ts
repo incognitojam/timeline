@@ -5,9 +5,9 @@
  * See backup-app-state.ts for app-state.db backups.
  */
 
-import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Database } from "../../db/sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import type { SyncSourceConfig } from "../config";
@@ -109,6 +109,11 @@ export async function backupDatabase(opts: {
       mkdirSync(opts.destination, { recursive: true });
     }
 
+    // Pruning deletes old backups there, which would include the database itself.
+    if (dirname(realpathSync(opts.dbPath)) === realpathSync(opts.destination)) {
+      throw new Error(`Backup directory ${opts.destination} holds the database being backed up`);
+    }
+
     const backupPath = join(opts.destination, getBackupFilename(opts.prefix));
     if (opts.verbose) console.log(`Backing up to: ${backupPath}`);
 
@@ -121,7 +126,7 @@ export async function backupDatabase(opts: {
         writeFileSync(partialPath, bytes, { flag: "wx" });
         renameSync(partialPath, backupPath);
       } catch (err) {
-        rmSync(partialPath, { force: true });
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") rmSync(partialPath, { force: true });
         throw err;
       }
     } else {

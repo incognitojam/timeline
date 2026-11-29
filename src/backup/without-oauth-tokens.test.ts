@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAppStateDb, getSyncState, initAppStateDb, setSyncState } from "../db/app-state";
 import { Database } from "../db/sqlite";
+import { backupDatabase } from "../sync/sources/backup";
 import { backupAppStateSyncSource } from "../sync/sources/backup-app-state";
 import { snapshotWithoutOAuthTokens } from "./without-oauth-tokens";
 
@@ -105,6 +106,41 @@ describe("snapshotWithoutOAuthTokens", () => {
     });
   }
 
+  test("a short token split across pages is found, and a shared JWT header alone isn't a match", () => {
+    const { path, db } = liveDatabase();
+    try {
+      const header = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+      const jwt = `${header}.eyJzdWIiOiJ0ZXN0LXRocml2YSJ9.test-signature-abc`;
+      const short = "test-access-35-chars-abcdefghijklmn";
+      setSyncState(db, "thriva", { access_token: jwt, expires_at: 0 });
+      setSyncState(db, "trakt", { access_token: short, refresh_token: "test-refresh-trakt", expires_at: 0 });
+      db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('thriva', 0, ?)").run(`bad token ${header}`);
+      expect(() => snapshotWithoutOAuthTokens(path)).not.toThrow();
+
+      // A row whose copy of the token SQLite splits across two pages.
+      const insert = db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('trakt', 0, ?)");
+      // A row over a page keeps only its first ~489 bytes on the leaf page, so the split falls near there.
+      const split = Array.from({ length: 200 }, (_, i) => `${"e".repeat(380 + i)}${short}${"f".repeat(4_000)}`).find((error) => {
+        const bytes = db.serialize();
+        bytes[18] = bytes[19] = 1;
+        const probe = Database.deserialize(bytes);
+        try {
+          probe.prepare("DELETE FROM sync_state").run();
+          probe.prepare("INSERT INTO sync_log (source, success, error) VALUES ('trakt', 0, ?)").run(error);
+          probe.exec("VACUUM");
+          return !Buffer.from(probe.serialize()).includes(short);
+        } finally {
+          probe.close();
+        }
+      });
+      expect(split).toBeDefined();
+      insert.run(split!);
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(STILL_PRESENT);
+    } finally {
+      db.close();
+    }
+  }, 30_000);
+
   test("finds tokens nested in a row, and checks a row that isn't JSON verbatim", () => {
     const { path, db } = liveDatabase();
     try {
@@ -153,6 +189,22 @@ describe("backup-app-state", () => {
     expect(readFileSync(target, "utf8")).toBe("untouched");
     expect(readdirSync(destination).some((name) => name.endsWith(".partial"))).toBe(false);
     for (const key of TOKEN_ROWS) expect(getSyncState(getAppStateDb(), key)).not.toBeNull();
+  });
+
+  test("refuses a database that resolves into the backup directory, deleting nothing", async () => {
+    const { path, db } = liveDatabase();
+    db.close();
+    mkdirSync(destination);
+    const inDestination = join(destination, "app-state-2020-01-01T00-00-00.db");
+    renameSync(path, inDestination);
+    rmSync(`${path}-wal`, { force: true });
+    rmSync(`${path}-shm`, { force: true });
+    symlinkSync(inDestination, path);
+
+    const result = await backupDatabase({ dbPath: path, destination, prefix: "app-state", keepCount: 1, withoutOAuthTokens: true });
+
+    expect(result.error).toBe(`Backup directory ${destination} holds the database being backed up`);
+    expect(readdirSync(destination)).toEqual(["app-state-2020-01-01T00-00-00.db"]);
   });
 
   test("fails, writing nothing, while a token is left elsewhere", async () => {
