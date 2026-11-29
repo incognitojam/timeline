@@ -34,11 +34,10 @@ export function withoutOAuthTokens(serialized: Uint8Array): Uint8Array {
     needles = rows.flatMap((row) => tokenValues(row.state).map((value) => ({ source: row.source, value })));
     copy.prepare(`DELETE FROM sync_state WHERE source IN (${placeholders})`).run(...STRIPPED_SYNC_STATE_KEYS);
     const remaining = copy.query("SELECT source, CAST(state AS TEXT) AS state FROM sync_state ORDER BY source").all() as { source: string; state: string }[];
-    const unlisted = remaining
-      .filter((row) => holdsTokenFields(row.state))
-      .map((row) => label(row.source, tokenValues(row.state), "an unnamed row"));
-    if (unlisted.length > 0) {
-      throw new Error(`OAuth tokens are in sync_state rows the backup doesn't remove (${unlisted.join(", ")}); no backup was written`);
+    // Counted, not named: an unlisted row's name could itself be a token.
+    const unlisted = remaining.filter((row) => holdsTokenFields(row.state)).length;
+    if (unlisted > 0) {
+      throw new Error(`OAuth tokens are in ${unlisted} sync_state row(s) the backup doesn't remove; no backup was written`);
     }
     // Rewrites the database, so no free page keeps a deleted row.
     copy.exec("VACUUM");

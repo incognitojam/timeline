@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { getAppStateDb, getSyncState, initAppStateDb, setSyncState } from "../db/app-state";
@@ -116,7 +116,7 @@ describe("snapshotWithoutOAuthTokens", () => {
       const token = "test-access-as-a-name";
       setSyncState(db, token, { access_token: token });
       expect(() => snapshotWithoutOAuthTokens(path)).toThrow(
-        "OAuth tokens are in sync_state rows the backup doesn't remove (an unnamed row); no backup was written",
+        "OAuth tokens are in 1 sync_state row(s) the backup doesn't remove; no backup was written",
       );
     } finally {
       db.close();
@@ -143,7 +143,7 @@ describe("snapshotWithoutOAuthTokens", () => {
       setSyncState(db, "cursor", { fields: ["access_token", "refresh_token"], note: 'the "access_token" field' });
       setSyncState(db, "nested", { auth: { refresh_token: "test-refresh-nested" } });
       expect(() => snapshotWithoutOAuthTokens(path)).toThrow(
-        "OAuth tokens are in sync_state rows the backup doesn't remove (nested, strava); no backup was written",
+        "OAuth tokens are in 2 sync_state row(s) the backup doesn't remove; no backup was written",
       );
       db.exec("DELETE FROM sync_state WHERE source IN ('nested', 'strava')");
       expect(() => snapshotWithoutOAuthTokens(path)).not.toThrow();
@@ -266,24 +266,42 @@ describe("backup-app-state", () => {
   });
   const run = () => backupAppStateSyncSource.sync({ config: { sources: { "backup-app-state": { destination } } } } as never);
 
-  test("writes only the stripped copy, and replaces rather than follows a link in the destination", async () => {
+  test("writes only the stripped copy, and never replaces or follows a link at its name", async () => {
     mkdirSync(destination);
     const target = join(root, "elsewhere.db");
     writeFileSync(target, "untouched");
     // Links at the names this run could pick.
+    const links: string[] = [];
     for (let second = 0; second < 3; second++) {
       const stamp = new Date(Date.now() + second * 1000).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-      symlinkSync(target, join(destination, `app-state-${stamp}.db`));
+      links.push(join(destination, `app-state-${stamp}.db`));
+      symlinkSync(target, links.at(-1)!);
     }
 
+    const refused = await run();
+
+    expect(refused.error).toEndWith("already exists");
+    expect(readFileSync(target, "utf8")).toBe("untouched");
+    expect(readdirSync(destination).sort()).toEqual(links.map((link) => basename(link)).sort());
+
+    for (const link of links) rmSync(link);
     const result = await run();
 
     expect(result.error).toBeUndefined();
     const backup = readFileSync(result.metadata?.backupPath as string);
     for (const token of tokens) expect(backup.includes(token)).toBe(false);
-    expect(readFileSync(target, "utf8")).toBe("untouched");
     expect(readdirSync(destination).some((name) => name.endsWith(".partial"))).toBe(false);
     for (const key of TOKEN_ROWS) expect(getSyncState(getAppStateDb(), key)).not.toBeNull();
+  });
+
+  test("an app-state backup of a database without app-state's schema fails rather than copy it", async () => {
+    const other = join(root, "other.db");
+    const otherDb = new Database(other);
+    otherDb.exec("CREATE TABLE events (id INTEGER PRIMARY KEY)");
+    otherDb.close();
+    const result = await backupDatabase({ dbPath: other, destination, prefix: "app-state", keepCount: 1 });
+    expect(result.error).toBe(`${other} doesn't have app-state's schema`);
+    expect(readdirSync(destination)).toEqual([]);
   });
 
   test("any backup of an app-state.db leaves the tokens out, whoever asks for it", async () => {
@@ -329,7 +347,9 @@ describe("backup-app-state", () => {
     symlinkSync(real, managed);
     symlinkSync(managed, path);
     symlinkSync(root, join(destination, "app-state-2020-01-02T00-00-00.db"));
-    symlinkSync(real, join(destination, "app-state-2020-01-03T00-00-00.db"));
+    // A real old backup, pruned, whose journal is a link that must stay.
+    writeFileSync(join(destination, "app-state-2020-01-03T00-00-00.db"), "old");
+    utimesSync(join(destination, "app-state-2020-01-03T00-00-00.db"), new Date(2020, 0, 3), new Date(2020, 0, 3));
     symlinkSync(real, join(destination, "app-state-2020-01-03T00-00-00.db-journal"));
 
     const result = await backupDatabase({ dbPath: path, destination, prefix: "app-state", keepCount: 1 });
@@ -338,7 +358,6 @@ describe("backup-app-state", () => {
     expect(readdirSync(destination).sort()).toEqual([
       "app-state-2020-01-01T00-00-00.db",
       "app-state-2020-01-02T00-00-00.db",
-      "app-state-2020-01-03T00-00-00.db",
       "app-state-2020-01-03T00-00-00.db-journal",
       basename(result.backupPath!),
     ].sort());

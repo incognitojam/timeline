@@ -81,9 +81,9 @@ function prunable(path: string, dir: string, prefix: string): boolean {
 }
 
 /**
- * Write bytes to backupPath through a name of this run's own, created
- * exclusively, so the write can't follow a link left in the destination or
- * meet another run.
+ * Write bytes to a new file at backupPath through a name of this run's own,
+ * created exclusively, so the write can't follow a link left in the
+ * destination or meet another run.
  */
 function writeExclusively(destination: string, backupPath: string, bytes: Uint8Array): void {
   const partialPath = join(destination, `.${basename(backupPath)}.${randomUUID()}.partial`);
@@ -95,6 +95,8 @@ function writeExclusively(destination: string, backupPath: string, bytes: Uint8A
     } finally {
       closeSync(fd);
     }
+    // Rename would replace whatever is there, such as a link something else depends on.
+    if (lstatSync(backupPath, { throwIfNoEntry: false })) throw new Error(`${backupPath} already exists`);
     renameSync(partialPath, backupPath);
   } catch (err) {
     rmSync(partialPath, { force: true });
@@ -150,6 +152,8 @@ export async function backupDatabase(opts: {
     let appState: boolean;
     try {
       appState = hasAppStateSchema(live);
+      // An app-state job never falls through to a plain copy.
+      if (!appState && opts.prefix === "app-state") throw new Error(`${opts.dbPath} doesn't have app-state's schema`);
       if (appState) {
         // Serialize includes pages still in the WAL.
         writeExclusively(opts.destination, backupPath, withoutOAuthTokens(live.serialize()));
@@ -160,10 +164,11 @@ export async function backupDatabase(opts: {
       live.close();
     }
     if (!appState) {
-      // As before, the timeline backup is what shrinks timeline.db's WAL back to nothing.
+      // As before, the timeline backup is what shrinks timeline.db's WAL back to
+      // nothing. Checked again on this connection, so it never runs on app-state.
       const db = new Database(opts.dbPath);
       try {
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        if (!hasAppStateSchema(db)) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       } finally {
         db.close();
       }
