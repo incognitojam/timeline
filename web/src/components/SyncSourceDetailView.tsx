@@ -28,6 +28,7 @@ import { getSourceColorStyle } from "../lib/source-styles";
 import { summarizeSyncJob } from "../lib/sync-jobs";
 import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-status";
 import { IconChevronLeft } from "../ui/icons";
+import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
 import RemoteAgentsSshPanel from "./RemoteAgentsSshPanel";
 import SyncSourceConfigurationForm from "./SyncSourceConfigurationForm";
@@ -415,6 +416,7 @@ export default function SyncSourceDetailView() {
                       )}
                     </Show>
                   </p>
+                  <LiveStatusLine status={sourceStatus()?.live} class="mt-1" />
                   <Show when={syncMessage()}>
                     {(msg) => (
                       <span class={`text-sm ${msg().success ? "text-green-400" : "text-red-400"}`}>

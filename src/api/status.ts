@@ -24,6 +24,7 @@ import { loadSyncSourcesConfig } from "../sync/config";
 import { getRecentSyncLogs } from "../sync/log";
 import type { SyncLogEntry } from "../sync/types";
 import { foundNothingNew } from "../shared/sync-outcome";
+import type { LiveStatus } from "../shared/live-status";
 import { runningVersionInfo } from "../version";
 import { getSourceFreshness } from "./source-freshness";
 import { getStorageStatus } from "./storage-status";
@@ -107,6 +108,8 @@ export interface SchedulerSourceStatus {
   intervalMs: number;
   lastRun: LastSyncRun | null;
   nextRunAt: string | null;
+  /** Set for a source holding a live connection (see SyncSource.liveStatus). */
+  live: LiveStatus | null;
 }
 
 export interface InboxSourceStatus {
@@ -182,6 +185,7 @@ export async function getSchedulerSourceStatuses(): Promise<SchedulerSourceStatu
       intervalMs,
       lastRun: getLastSyncForSource(source),
       nextRunAt: enabled && state?.next_run_at ? state.next_run_at + "Z" : null,
+      live: syncSource?.liveStatus?.(appDb) ?? null,
     };
   });
 }

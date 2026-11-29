@@ -87,6 +87,9 @@ export interface SyncSource {
   /** Local-only OAuth credential status for the sync dashboard, when applicable. */
   authStatus?: () => import("../lib/oauth-tokens").OAuthAuthStatus;
 
+  /** The connection of a source that stores what is pushed to it; null while it is not connected. */
+  liveStatus?: (appDb: import("bun:sqlite").Database) => import("../shared/live-status").LiveStatus | null;
+
   /**
    * Check if sync can run (e.g., credentials exist, DB accessible, path configured).
    * Returns a message if sync cannot run, null if it can.
