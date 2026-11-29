@@ -5,6 +5,7 @@
  * on a shorter cadence than the main timeline.db backup.
  */
 
+import { oauthRowsBlockingBackup } from "../../lib/oauth-tokens";
 import { existsSync, mkdirSync } from "node:fs";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import { getTimelineDbPath, getAppStateDbPath } from "../../db/paths";
@@ -82,6 +83,7 @@ export const backupAppStateSyncSource: SyncSource = {
       dbPath: APP_STATE_DB_PATH,
       destination: sourceConfig.destination,
       prefix: "app-state",
+      refuse: oauthRowsBlockingBackup,
       keepCount: sourceConfig.keep_count ?? DEFAULT_BACKUP_KEEP_COUNT,
       verbose: options.verbose,
     });

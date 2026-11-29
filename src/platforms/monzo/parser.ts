@@ -110,7 +110,7 @@ export function extractCounterpartyIdentity(
   };
 }
 
-// Token data stored in app-state.db sync_state table
+// Token data kept by the token manager (src/lib/oauth-tokens.ts)
 interface MonzoTokens extends OAuthTokens {
   refresh_token?: string;
 }
@@ -647,7 +647,7 @@ if (import.meta.main) {
 
   if (command === "reset") {
     createTokenManager("monzo").clear();
-    console.log("Tokens cleared from database.");
+    console.log("Tokens cleared.");
 
     // Also delete config file if it exists
     if (existsSync(CONFIG_PATH)) {

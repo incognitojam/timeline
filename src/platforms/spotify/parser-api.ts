@@ -645,9 +645,7 @@ async function ensureAccountName(tokens: SpotifyTokens): Promise<string> {
     ? sanitizeAccountName(profile.display_name)
     : profile.id;
 
-  // Update stored tokens with account name
-  const updatedTokens: SpotifyTokens = { ...tokens, account_name: accountName };
-  tokenManager.save(updatedTokens);
+  tokenManager.annotate(tokens, { account_name: accountName });
 
   return accountName;
 }
@@ -925,10 +923,9 @@ if (import.meta.main) {
   } else if (command === "status") {
     showStatus();
   } else if (command === "reset") {
-    const appDb = getAppStateDb();
-    deleteSyncState(appDb, "spotify");
-    deleteSyncState(appDb, SYNC_STATE_KEY);
-    console.log("Spotify tokens cleared from database.");
+    tokenManager.clear();
+    deleteSyncState(getAppStateDb(), SYNC_STATE_KEY);
+    console.log("Spotify tokens cleared.");
   } else if (command === "help" || command === "-h" || command === "--help") {
     console.log(`Spotify API Parser
 

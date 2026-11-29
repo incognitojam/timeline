@@ -18,7 +18,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getDb, initDb } from "../../db/schema";
-import { deleteSyncState, getAppStateDb } from "../../db/app-state";
 import { createTokenManager, type OAuthTokens } from "../../lib/oauth-tokens";
 import { getBiomarkerInfo } from "./biomarkers";
 
@@ -100,7 +99,7 @@ interface ThrivaOrderResponse {
   }>;
 }
 
-// Token stored in app-state.db
+// Token kept by the token manager (src/lib/oauth-tokens.ts)
 interface ThrivaTokens extends OAuthTokens {
   // Just access_token and expires_at from base
 }
@@ -125,7 +124,6 @@ function loadCredentials(): ThrivaCredentials | null {
   }
 }
 
-// Token manager for storing JWT in app-state.db
 const tokenManager = createTokenManager<ThrivaTokens>("thriva");
 
 // API helper - sends JWT as cookie
@@ -160,10 +158,8 @@ async function authenticate(creds: ThrivaCredentials): Promise<ThrivaTokens> {
     }),
   });
 
-  if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`Auth failed (${response.status}): ${error}`);
-  }
+  // The status only: the body of a failed login can echo what was sent.
+  if (!response.ok) throw new Error(`Auth failed (HTTP ${response.status})`);
 
   // Extract JWT from Set-Cookie header
   const setCookie = response.headers.get("set-cookie") || "";
@@ -447,9 +443,8 @@ function showStatus(): void {
 
 // Clear tokens
 function reset(): void {
-  const appDb = getAppStateDb();
-  deleteSyncState(appDb, "thriva");
-  console.log("Token cleared from database.");
+  tokenManager.clear();
+  console.log("Token cleared.");
 }
 
 // Auth-only function

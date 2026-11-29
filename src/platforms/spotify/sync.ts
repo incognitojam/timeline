@@ -1,6 +1,5 @@
 import type { SyncSource, SyncOptions, SyncResult } from "../../sync/types";
-import { getAppStateDb, getSyncState } from "../../db/app-state";
-import { deriveOAuthAuthStatus } from "../../lib/oauth-tokens";
+import { createTokenManager, deriveOAuthAuthStatus } from "../../lib/oauth-tokens";
 import {
   loadSpotifyConfig,
   type SpotifyTokens,
@@ -16,7 +15,7 @@ export const spotifySyncSource: SyncSource = {
 
   authStatus() {
     const config = loadSpotifyConfig();
-    const tokens = getSyncState<SpotifyTokens>(getAppStateDb(), "spotify");
+    const tokens = createTokenManager<SpotifyTokens>("spotify").load();
     return deriveOAuthAuthStatus(config !== null, tokens);
   },
 
@@ -30,8 +29,7 @@ export const spotifySyncSource: SyncSource = {
       );
     }
 
-    const appDb = getAppStateDb();
-    const tokens = getSyncState<SpotifyTokens>(appDb, "spotify");
+    const tokens = createTokenManager<SpotifyTokens>("spotify").load();
 
     if (!tokens) {
       return "Spotify not authenticated. Run: bun run src/platforms/spotify/parser-api.ts auth";

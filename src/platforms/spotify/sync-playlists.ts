@@ -18,6 +18,7 @@ import type { Database } from "bun:sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../../sync/types";
 import { httpRetry, type HttpRetryConfig } from "../../lib/http-retry";
 import { getDb, initDb } from "../../db/schema";
+import { createTokenManager } from "../../lib/oauth-tokens";
 import {
   loadSpotifyConfig,
   SPOTIFY_CONFIG_PATH,
@@ -31,7 +32,6 @@ import {
 } from "./parser-api";
 import {
   getAppStateDb,
-  getSyncState,
   setSpotifyResource,
 } from "../../db/app-state";
 import {
@@ -249,8 +249,7 @@ export const spotifyPlaylistsSyncSource: SyncSource = {
       );
     }
 
-    const appDb = getAppStateDb();
-    const tokens = getSyncState<SpotifyTokens>(appDb, "spotify");
+    const tokens = createTokenManager<SpotifyTokens>("spotify").load();
     if (!tokens) {
       return "Spotify not authenticated. Run: bun run src/platforms/spotify/parser-api.ts auth";
     }

@@ -20,6 +20,7 @@ import { buildMediaStore } from "./media/storage";
 import { getPackagedResourceRoot, getSchedulerWorkerPath, markPackagedServiceHealthy } from "./runtime-paths";
 import { gracefullyStopWorker } from "./scheduler/worker-control";
 import { importTomlSyncSourcesIfEmpty } from "./sync/config";
+import { migrateOAuthTokens } from "./lib/oauth-tokens";
 import { cleanupOrphanedSyncLogs } from "./sync/log";
 import { SYNC_SOURCES } from "./sync/sources";
 
@@ -50,6 +51,13 @@ export async function runService(
     console,
     new Set(SYNC_SOURCES.map((source) => source.name)),
   );
+  // Before the worker starts, so no sync refreshes a token while it moves. A
+  // token that can't move stays in app-state.db, and its source reports why.
+  try {
+    migrateOAuthTokens(appDb);
+  } catch (error) {
+    console.error(`[secrets] ${error instanceof Error ? error.message : String(error)}`);
+  }
   if (getPackagedResourceRoot()) {
     const normalizedCount = normalizeStoredPackagedSyncPaths(appDb, SYNC_SOURCES);
     if (normalizedCount > 0) {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "../../db/sqlite";
-import { deleteSyncState, getAppStateDb, getSyncState } from "../../db/app-state";
+import { createTokenManager } from "../../lib/oauth-tokens";
 import { getDb, initDb } from "../../db/schema";
 import { seed } from "../../testing/seed";
 import { insertSwarmEvent, SWARM_PAGE_LIMIT, syncSwarmCheckins, type SwarmCheckin } from "./parser";
@@ -127,7 +127,6 @@ describe("syncSwarmCheckins", () => {
   it("resumes an incomplete backfill past an all-duplicate page", async () => {
     const sourceAccount = "swarm-resume-test";
     const db = getDb();
-    const appDb = getAppStateDb();
     const firstPage = Array.from({ length: SWARM_PAGE_LIMIT }, (_, index) => ({
       id: `existing-${index}`,
       createdAt: 1_704_067_200 - index,
@@ -137,7 +136,7 @@ describe("syncSwarmCheckins", () => {
     try {
       initDb(db);
       db.prepare("DELETE FROM events WHERE source = 'swarm' AND source_account = ?").run(sourceAccount);
-      deleteSyncState(appDb, "swarm");
+      createTokenManager("swarm").clear();
       seed(db, () => {
         for (const item of firstPage) {
           expect(insertSwarmEvent(db, item, sourceAccount, "existing-backfill")).toBe(true);
@@ -145,10 +144,14 @@ describe("syncSwarmCheckins", () => {
       });
 
       const requestedOffsets: number[] = [];
+      createTokenManager("swarm").save({ access_token: "test-token", expires_at: 0, non_expiring: true });
+      // As a sync gets them: from the store, with their grant.
+      const tokens = createTokenManager("swarm").load();
+      if (!tokens) throw new Error("expected stored tokens");
       const stats = await syncSwarmCheckins({
         db,
         sourceAccount,
-        tokens: { access_token: "test-token", expires_at: 0, non_expiring: true },
+        tokens,
         fetchPage: async (offset) => {
           requestedOffsets.push(offset);
           if (offset === 0) return firstPage;
@@ -159,7 +162,7 @@ describe("syncSwarmCheckins", () => {
 
       expect(requestedOffsets).toEqual([0, SWARM_PAGE_LIMIT]);
       expect(stats).toEqual({ imported: 1, skipped: SWARM_PAGE_LIMIT });
-      expect(getSyncState<{ backfill_complete?: boolean }>(appDb, "swarm")).toMatchObject({
+      expect(createTokenManager<{ access_token: string; expires_at: number; backfill_complete?: boolean }>("swarm").load()).toMatchObject({
         backfill_complete: true,
       });
       expect(db.query("SELECT source_id FROM events WHERE source_id = 'older-unfetched'").get()).toEqual({
@@ -167,7 +170,7 @@ describe("syncSwarmCheckins", () => {
       });
     } finally {
       db.prepare("DELETE FROM events WHERE source = 'swarm' AND source_account = ?").run(sourceAccount);
-      deleteSyncState(appDb, "swarm");
+      createTokenManager("swarm").clear();
       db.close();
     }
   });

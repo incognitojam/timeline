@@ -266,3 +266,19 @@ describe("google-health sync writes", () => {
     expect(snapshot()).toEqual(before);
   });
 });
+
+test("a token moved from app-state.db is connected and lets the sync run", async () => {
+  const { getAppStateDb, setSyncState } = await import("../../../db/app-state");
+  const { migrateOAuthTokens } = await import("../../../lib/oauth-tokens");
+  mkdirSync(join(homedir(), ".config/timeline"), { recursive: true });
+  writeFileSync(configPath, JSON.stringify({ client_id: "test-client", client_secret: "test-secret" }));
+  try {
+    setSyncState(getAppStateDb(), "google-health", { access_token: "test-access", refresh_token: "test-refresh", expires_at: Date.now() + 3_600_000 });
+    migrateOAuthTokens(getAppStateDb(), { log: () => {}, warn: () => {} });
+    expect(googleHealthSyncSource.authStatus?.()).toBe("connected");
+    expect(await googleHealthSyncSource.canSync()).toBeNull();
+  } finally {
+    tokens.clear();
+    rmSync(configPath, { force: true });
+  }
+});

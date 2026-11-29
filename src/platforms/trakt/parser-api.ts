@@ -57,7 +57,7 @@ interface TraktHistoryItem {
   show?: TraktShow;
 }
 
-// Token data stored in app-state.db sync_state table
+// Token data kept by the token manager (src/lib/oauth-tokens.ts)
 interface TraktTokens extends OAuthTokens {
   refresh_token: string;
   created_at: number;
@@ -634,7 +634,7 @@ if (import.meta.main) {
     showStatus();
   } else if (command === "reset") {
     createTokenManager("trakt").clear();
-    console.log("Tokens cleared from database.");
+    console.log("Tokens cleared.");
 
     // Also delete config file if it exists
     if (existsSync(CONFIG_PATH)) {

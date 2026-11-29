@@ -2,7 +2,6 @@ import { Database } from "../../db/sqlite";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { getAppStateDb, setSyncState } from "../../db/app-state";
 import { getDb, initDb } from "../../db/schema";
 import { httpRetry } from "../../lib/http-retry";
 import {
@@ -65,7 +64,7 @@ interface UserResponse {
 
 const CONFIG_PATH = join(homedir(), ".config", "timeline", "swarm.json");
 const SWARM_API_URL = "https://api.foursquare.com/v2";
-const STATE_KEY = "swarm";
+const STATE_KEY = "swarm" as const;
 export const SWARM_PAGE_LIMIT = 250;
 
 function loadConfig(): SwarmConfig {
@@ -174,9 +173,14 @@ async function swarmGet<T>(
             "Foursquare returned 402 Payment Required for your own check-ins. This is a known Foursquare-side issue; contact Foursquare support before retrying.",
           );
         }
-        throw new SwarmApiError(response.status, `Foursquare API error ${response.status}: ${body}`, errorType);
+        // The status and error type only: the token is in the request URL, which a body may echo.
+        throw new SwarmApiError(response.status, `Foursquare API error ${response.status}${errorType && /^[a-z_]{1,40}$/.test(errorType) ? ` (${errorType})` : ""}`, errorType);
       }
-      return (await response.json()) as T;
+      try {
+        return (await response.json()) as T;
+      } catch {
+        throw new Error("Foursquare sent a response that is not JSON");
+      }
     },
     {
       isTransient: (error) =>
@@ -292,7 +296,7 @@ export async function syncSwarmCheckins({
 
       if (items.length < SWARM_PAGE_LIMIT) {
         if (full) {
-          setSyncState(getAppStateDb(), STATE_KEY, { ...tokens, backfill_complete: true });
+          createTokenManager<SwarmTokens>(STATE_KEY).annotate(tokens, { backfill_complete: true });
         }
         break;
       }

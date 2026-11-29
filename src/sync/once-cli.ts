@@ -9,20 +9,9 @@
  * caller passes.
  */
 
-import {
-  constants,
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { Database } from "../db/sqlite";
+import { OAUTH_TOKEN_KEYS } from "../shared/oauth-token-keys";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
@@ -148,22 +137,53 @@ function readStateFile(path: string): Record<string, unknown> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new UsageError(`Cannot read --state-json ${path}: ${error instanceof Error ? error.message : error}`);
+  } catch {
+    // Not the parse error: it quotes the text it stopped at, which may be a credential.
+    throw new UsageError(`Cannot read --state-json ${path} as JSON`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new UsageError(`--state-json ${path} must hold a JSON object keyed by sync_state.source`);
   }
+  const tokenKeys = Object.keys(parsed).filter((key) => (OAUTH_TOKEN_KEYS as readonly string[]).includes(key));
+  if (tokenKeys.length > 0) {
+    throw new UsageError(`--state-json can't set OAuth tokens (${tokenKeys.join(", ")}); they live in the secret store, not sync_state`);
+  }
   return parsed as Record<string, unknown>;
 }
 
+/**
+ * Refuses a caller's own database that still holds OAuth tokens in sync_state:
+ * the run would move them into its sandbox's secret store, which is removed
+ * afterwards, taking the only copy with it. A dry run works on a copy.
+ */
+function refuseLegacyOAuthRows(dbPath: string): void {
+  const appStatePath = join(dirname(dbPath), APP_STATE_DB_FILE);
+  if (!existsSync(appStatePath)) return;
+  const db = new Database(appStatePath, { readonly: true });
+  try {
+    const hasTable = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'").get();
+    if (!hasTable) return;
+    const placeholders = OAUTH_TOKEN_KEYS.map(() => "?").join(", ");
+    const rows = db.query(`SELECT source FROM sync_state WHERE source IN (${placeholders}) AND state != 'null'`).all(...OAUTH_TOKEN_KEYS) as { source: string }[];
+    if (rows.length > 0) {
+      throw new UsageError(
+        `${appStatePath} still holds OAuth tokens in sync_state (${rows.map((row) => row.source).join(", ")}); ` +
+          "use --dry-run, which works on a copy, or start the service on it once to move them into its secret store",
+      );
+    }
+  } finally {
+    db.close();
+  }
+}
+
 /** The child's whole environment: sandbox paths, harmless passthrough, and explicit --env values. */
-function buildChildEnv(sandbox: string, dbPath: string, envFile: string | undefined, assignments: string[]) {
+function buildChildEnv(sandbox: string, dbPath: string, assignments: string[]) {
   const sandboxEnv: Record<string, string> = {
     HOME: join(sandbox, "home"),
     TMPDIR: join(sandbox, "tmp"),
     TIMELINE_CONFIG: join(sandbox, "config.toml"),
-    TIMELINE_ENV_FILE: envFile ?? join(sandbox, "env"),
+    // A copy, so the secret store beside it (src/config/secrets.ts) is the sandbox's own.
+    TIMELINE_ENV_FILE: join(sandbox, "env"),
     TIMELINE_DB_PATH: dbPath,
     TIMELINE_EMBEDDINGS_DB_PATH: join(dirname(dbPath), EMBEDDINGS_DB_FILE),
     TIMELINE_MEDIA_PATH: join(sandbox, "media"),
@@ -251,7 +271,7 @@ export function prepareRun(args: string[]) {
   // canSync() may write, so a dry run on a caller's database works on copies of it.
   const dbPath = values["dry-run"] && values.db ? join(sandbox, "dry-run", basename(requestedDb)) : requestedDb;
 
-  const { sandboxEnv, env } = buildChildEnv(sandbox, dbPath, envFile, values.env);
+  const { sandboxEnv, env } = buildChildEnv(sandbox, dbPath, values.env);
   return { help: false as const, values, sourceName, state, configFile, envFile, homeFiles, sandbox, requestedDb, dbPath, sandboxEnv, env };
 }
 
@@ -273,9 +293,12 @@ async function main(): Promise<number> {
   try {
     for (const dir of ["home", "tmp", "media", "inbox"]) mkdirSync(join(sandbox, dir));
     if (dbPath !== requestedDb) copyDatabases(requestedDb, dbPath);
+    else refuseLegacyOAuthRows(dbPath);
     if (configFile) copyFileSync(configFile, sandboxEnv.TIMELINE_CONFIG);
     else writeFileSync(sandboxEnv.TIMELINE_CONFIG, "");
-    if (!envFile) writeFileSync(sandboxEnv.TIMELINE_ENV_FILE, "");
+    // Created owner-only before any byte of it is written.
+    if (envFile) writeFileSync(sandboxEnv.TIMELINE_ENV_FILE, readFileSync(envFile), { mode: 0o600, flag: "wx" });
+    else writeFileSync(sandboxEnv.TIMELINE_ENV_FILE, "");
     for (const { target, from } of homeFiles) {
       const to = join(sandboxEnv.HOME, target);
       mkdirSync(dirname(to), { recursive: true });
@@ -301,16 +324,27 @@ async function main(): Promise<number> {
   // Bun loads .env from a process's working directory. The sandbox has none, which
   // covers every Bun process the source starts; --no-env-file states it for this one.
   const childArgs = [process.execPath, "--no-env-file", join(import.meta.dir, "once-main.ts"), JSON.stringify(request)];
-  const child = Bun.spawn(childArgs, {
-    cwd: sandbox,
-    env,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const exitCode = await child.exited;
-  // A rejected request leaves nothing behind.
-  if (exitCode === EXIT_USAGE) removeSandbox();
+  let exitCode: number | undefined;
+  try {
+    const child = Bun.spawn(childArgs, {
+      cwd: sandbox,
+      env,
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    exitCode = await child.exited;
+  } finally {
+    // A rejected request leaves nothing behind. Otherwise the sandbox stays for
+    // inspection, without its credentials: the env file copy and the secret
+    // store beside it, with its lock files (src/config/secrets.ts).
+    if (exitCode === EXIT_USAGE) removeSandbox();
+    else {
+      for (const name of readdirSync(sandbox)) {
+        if (name === "env" || name.startsWith("secrets.json")) rmSync(join(sandbox, name), { force: true });
+      }
+    }
+  }
   return exitCode;
 }
 

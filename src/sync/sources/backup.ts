@@ -5,8 +5,8 @@
  * See backup-app-state.ts for app-state.db backups.
  */
 
-import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { Database } from "../../db/sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import type { SyncSourceConfig } from "../config";
@@ -93,6 +93,12 @@ export async function backupDatabase(opts: {
   prefix: string;
   keepCount: number;
   verbose?: boolean;
+  /**
+   * Says why the database must not be backed up, if it mustn't. Asked of the
+   * database before the snapshot is written, and of the snapshot after, which
+   * is then deleted.
+   */
+  refuse?: (db: Database) => string | null;
 }): Promise<BackupResult> {
   const startTime = Date.now();
 
@@ -108,12 +114,46 @@ export async function backupDatabase(opts: {
     const backupPath = join(opts.destination, getBackupFilename(opts.prefix));
     if (opts.verbose) console.log(`Backing up to: ${backupPath}`);
 
-    const db = new Database(opts.dbPath);
+    // A snapshot that has to be checked is written beside the database first,
+    // so one that fails never reaches the destination. Anything already there
+    // was left by a run that died; it may hold what the check refuses.
+    const checkDir = join(dirname(opts.dbPath), ".backup-check");
+    const snapshotPath = opts.refuse ? join(checkDir, basename(backupPath)) : backupPath;
+    if (opts.refuse) {
+      mkdirSync(checkDir, { recursive: true, mode: 0o700 });
+      chmodSync(checkDir, 0o700);
+      for (const entry of readdirSync(checkDir)) rmSync(join(checkDir, entry), { force: true });
+    }
+
+    const partial = `${backupPath}.partial`;
     try {
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      db.exec(`VACUUM INTO '${backupPath}'`);
+      const db = new Database(opts.dbPath);
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        const reason = opts.refuse?.(db);
+        if (reason) throw new Error(reason);
+        db.exec(`VACUUM INTO '${snapshotPath}'`);
+      } finally {
+        db.close();
+      }
+      if (opts.refuse) {
+        verifySqliteHeader(snapshotPath);
+        const snapshot = new Database(snapshotPath, { readonly: true });
+        let reason: string | null;
+        try {
+          reason = opts.refuse(snapshot);
+        } finally {
+          snapshot.close();
+        }
+        if (reason) throw new Error(reason);
+        copyFileSync(snapshotPath, partial);
+        renameSync(partial, backupPath);
+      }
     } finally {
-      db.close();
+      if (opts.refuse) {
+        rmSync(snapshotPath, { force: true });
+        rmSync(partial, { force: true });
+      }
     }
     verifySqliteHeader(backupPath);
 

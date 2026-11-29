@@ -213,7 +213,7 @@ async function ensureAccountName(tokens: GoogleHealthTokens): Promise<string> {
   }
   if (!name) throw new Error("Could not derive a Google Health account name");
 
-  createTokenManager<GoogleHealthTokens>(STATE_KEY).save({ ...tokens, account_name: name });
+  createTokenManager<GoogleHealthTokens>(STATE_KEY).annotate(tokens, { account_name: name });
   return name;
 }
 

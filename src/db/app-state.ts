@@ -198,7 +198,7 @@ export function initAppStateDb(db: Database) {
     )
   `);
 
-  // Sync state - stores runtime state for sync sources (etags, timestamps, OAuth tokens)
+  // Sync state - stores runtime state for sync sources (etags, timestamps); OAuth tokens are in the secret store
   // This allows sources to persist state without writing to read-only config files
   db.exec(`
     CREATE TABLE IF NOT EXISTS sync_state (

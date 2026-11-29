@@ -89,3 +89,35 @@ describe("backupDatabase", () => {
     rmSync(cleanDir, { recursive: true, force: true });
   });
 });
+
+test("an app-state backup is refused, and nothing written, while an OAuth token row remains", async () => {
+  const { initAppStateDb, setSyncState } = await import("../../db/app-state");
+  const { oauthRowsBlockingBackup } = await import("../../lib/oauth-tokens");
+  const dir = join(tmpdir(), `backup-refuse-${Date.now()}`);
+  mkdirSync(join(dir, "dest"), { recursive: true });
+  const dbPath = join(dir, "app-state.db");
+  const db = new Database(dbPath);
+  initAppStateDb(db);
+  setSyncState(db, "trakt", { access_token: "test-access", expires_at: 0 });
+  db.close();
+  try {
+    // Left by a run that died mid-check.
+    mkdirSync(join(dir, ".backup-check"), { recursive: true });
+    writeFileSync(join(dir, ".backup-check", "app-state-left-behind.db"), "test-left-behind");
+    const refused = await backupDatabase({ dbPath, destination: join(dir, "dest"), prefix: "app-state", keepCount: 3, refuse: oauthRowsBlockingBackup });
+    expect(refused.success).toBe(false);
+    expect(refused.error).toContain("(trakt)");
+    expect(readdirSync(join(dir, "dest"))).toEqual([]);
+    // Checked beside the database, and gone once checked.
+    expect(readdirSync(join(dir, ".backup-check"))).toEqual([]);
+
+    const cleared = new Database(dbPath);
+    cleared.run("DELETE FROM sync_state");
+    cleared.close();
+    expect((await backupDatabase({ dbPath, destination: join(dir, "dest"), prefix: "app-state", keepCount: 3, refuse: oauthRowsBlockingBackup })).success).toBe(true);
+    expect(readdirSync(join(dir, "dest"))).toEqual([expect.stringMatching(/^app-state-.*\.db$/)]);
+    expect(readdirSync(join(dir, ".backup-check"))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

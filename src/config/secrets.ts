@@ -1,12 +1,14 @@
 /**
- * Secrets entered in the web app, kept in secrets.json beside the env file:
- * outside the data directory the backup jobs copy, owner-only, and never read
- * back through the API. A variable still set in the environment wins.
+ * Secrets entered in the web app, and OAuth tokens, kept in secrets.json
+ * beside the env file: outside the data directory the backup jobs copy,
+ * owner-only, and never read back through the API. For a secret a source
+ * declares, a variable still set in the environment wins.
  */
 
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Database } from "../db/sqlite";
 import { isPlainJsonObject } from "../shared/guards";
 import { resolveEnvFilePath } from "./index";
 
@@ -78,10 +80,54 @@ function readStore(): SecretStore {
   return secrets as SecretStore;
 }
 
+// Holders keep the lock for one read-modify-write; waiting a minute leaves a
+// writer holding a just-rotated refresh token time to save it.
+const LOCK_WAIT_MS = 60_000;
+let lockDepth = 0;
+
+/**
+ * Runs a read-modify-write of the store holding an exclusive SQLite lock on a
+ * file beside it, so the API, the scheduler worker and command-line processes
+ * don't lose each other's writes. The operating system releases the lock if
+ * its holder dies. Nested calls in one thread run inside the outer lock.
+ */
+export function withStoreLock<T>(update: () => T): T {
+  if (lockDepth > 0) {
+    lockDepth++;
+    try {
+      return update();
+    } finally {
+      lockDepth--;
+    }
+  }
+  const path = `${secretsFilePath()}.lock`;
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  // The file holds no data; it only carries the lock.
+  const lock = new Database(path, { create: true });
+  try {
+    lock.exec(`PRAGMA busy_timeout = ${LOCK_WAIT_MS}`);
+    lock.exec("BEGIN EXCLUSIVE");
+    lockDepth = 1;
+    try {
+      return update();
+    } finally {
+      lockDepth = 0;
+      lock.exec("COMMIT");
+    }
+  } finally {
+    lock.close();
+  }
+}
+
 function writeStore(store: SecretStore): void {
   const path = secretsFilePath();
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   assertPrivateDirectory(dirname(path));
+  // Writes happen under the lock, so any temporary file here was left by a
+  // writer that died; it holds every secret, so don't leave it lying around.
+  for (const entry of readdirSync(dirname(path))) {
+    if (/^\.secrets\.json\..+\.tmp$/.test(entry)) rmSync(join(dirname(path), entry), { force: true });
+  }
   const temporary = join(dirname(path), `.secrets.json.${randomUUID()}.tmp`);
   try {
     const fd = openSync(temporary, "wx", 0o600);
@@ -92,6 +138,14 @@ function writeStore(store: SecretStore): void {
       closeSync(fd);
     }
     renameSync(temporary, path);
+    // The rename is durable only once the directory is synced; callers delete
+    // other copies of what they write once this returns.
+    const directory = openSync(dirname(path), "r");
+    try {
+      fsyncSync(directory);
+    } finally {
+      closeSync(directory);
+    }
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
@@ -121,14 +175,31 @@ export function isSecretFromEnvironment(name: string): boolean {
   return environmentValue(name) !== undefined;
 }
 
-export function setSecret(name: string, value: string, options: { origin?: string } = {}): void {
-  const store = readStore();
-  store[name] = {
-    value,
-    updatedAt: new Date().toISOString(),
-    ...(options.origin === undefined ? {} : { origin: options.origin }),
-  };
-  writeStore(store);
+export function setSecret(name: string, value: string, options: { origin?: string; updatedAt?: string } = {}): void {
+  // readStore refuses a file with an unreadable date, so never write one.
+  if (options.updatedAt !== undefined && Number.isNaN(Date.parse(options.updatedAt))) {
+    throw new Error(`Refusing to store ${name} with an invalid time`);
+  }
+  withStoreLock(() => {
+    const store = readStore();
+    store[name] = {
+      value,
+      updatedAt: options.updatedAt ?? new Date().toISOString(),
+      ...(options.origin === undefined ? {} : { origin: options.origin }),
+    };
+    writeStore(store);
+  });
+}
+
+/** The stored value and when it was written, ignoring the environment: for secrets no variable supplies, such as OAuth tokens. */
+export function getStoredSecret(name: string): { value: string; updatedAt: string } | undefined {
+  const stored = readStore()[name];
+  return stored && { value: stored.value, updatedAt: stored.updatedAt };
+}
+
+/** Stored names starting with `prefix`. */
+export function storedSecretNames(prefix: string): string[] {
+  return Object.keys(readStore()).filter((name) => name.startsWith(prefix));
 }
 
 /** The origin a stored secret was entered for; undefined when none is stored. */
@@ -138,8 +209,10 @@ export function storedSecretOrigin(name: string): string | null | undefined {
 }
 
 export function deleteSecret(name: string): void {
-  const store = readStore();
-  if (!(name in store)) return;
-  delete store[name];
-  writeStore(store);
+  withStoreLock(() => {
+    const store = readStore();
+    if (!(name in store)) return;
+    delete store[name];
+    writeStore(store);
+  });
 }

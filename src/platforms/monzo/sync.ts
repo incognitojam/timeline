@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { getAppStateDb, getSyncState } from "../../db/app-state";
-import { deriveOAuthAuthStatus } from "../../lib/oauth-tokens";
+import { createTokenManager, deriveOAuthAuthStatus } from "../../lib/oauth-tokens";
 import { getMonzoAuthCommand, getMonzoParserPath } from "../../runtime-paths";
 import type { SyncSource, SyncOptions, SyncResult } from "../../sync/types";
 import { backgroundCommand } from "../../lib/background-priority";
@@ -31,8 +30,7 @@ function loadConfig(): MonzoConfig | null {
 }
 
 function loadTokens(): MonzoTokens | null {
-  const appDb = getAppStateDb();
-  return getSyncState<MonzoTokens>(appDb, "monzo");
+  return createTokenManager<MonzoTokens>("monzo").load();
 }
 
 export const monzoSyncSource: SyncSource = {

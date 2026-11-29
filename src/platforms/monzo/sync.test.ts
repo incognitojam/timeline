@@ -193,3 +193,13 @@ test("interactive sync waits for app approval and proceeds without refreshing", 
     db.close();
   }
 });
+
+test("a token moved from app-state.db is connected and lets the sync run", async () => {
+  const { getAppStateDb, setSyncState } = await import("../../db/app-state");
+  const { migrateOAuthTokens } = await import("../../lib/oauth-tokens");
+  configure();
+  setSyncState(getAppStateDb(), "monzo", { access_token: "test-access", refresh_token: "test-refresh", expires_at: Date.now() + 3600000 });
+  migrateOAuthTokens(getAppStateDb(), { log: () => {}, warn: () => {} });
+  expect(monzoSyncSource.authStatus?.()).toBe("connected");
+  expect(await monzoSyncSource.canSync()).toBeNull();
+});

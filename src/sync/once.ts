@@ -5,6 +5,7 @@
  * scratch sandbox; tests call it directly under the test preload's isolation.
  */
 
+import { OAUTH_TOKEN_KEYS } from "../lib/oauth-tokens";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -221,12 +222,14 @@ function describeChanges(db: Database, where: string, sampleLimit: number): Even
   return { count, byType, samples };
 }
 
+/** Every sync_state row but an earlier build's OAuth tokens, which are credentials, not state. */
 function readSyncState(appDb: Database): Record<string, unknown> {
+  const tokenKeys = new Set<string>(OAUTH_TOKEN_KEYS);
   const rows = appDb.prepare("SELECT source, state FROM sync_state ORDER BY source").all() as Array<{
     source: string;
     state: string;
   }>;
-  return Object.fromEntries(rows.map((row) => [row.source, JSON.parse(row.state)]));
+  return Object.fromEntries(rows.filter((row) => !tokenKeys.has(row.source)).map((row) => [row.source, JSON.parse(row.state)]));
 }
 
 const NO_CHANGES: EventChanges = { count: 0, byType: {}, samples: [] };

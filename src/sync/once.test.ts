@@ -2,7 +2,7 @@ import { Database } from "../db/sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getAppStateDb, getSyncState } from "../db/app-state";
 import { getDb, initDb } from "../db/schema";
 import { runSourceOnce, SourceRunError } from "./once";
@@ -408,11 +408,15 @@ parser = "cube-acr"
     writeFileSync(stateFile, JSON.stringify({ "example-key": { cursor: 7 } }));
     const fixture = join(dir, "github.json");
     writeFileSync(fixture, JSON.stringify({ token: "synthetic", username: "alice" }));
+    const envFile = join(dir, "host.env");
+    writeFileSync(envFile, "EXAMPLE_KEY=test-value\n");
     const second = await cli([
       "github",
       "--db",
       db,
       "--dry-run",
+      "--env-file",
+      envFile,
       "--sandbox",
       join(dir, "s2"),
       "--state-json",
@@ -425,9 +429,35 @@ parser = "cube-acr"
     expect(existsSync(db)).toBe(false);
     expect(existsSync(join(dir, "scratch"))).toBe(false);
     expect(JSON.parse(second.stdout)).toMatchObject({ cannotSync: null, state: { "example-key": { cursor: 7 } } });
+    // The sandbox stays for inspection, but not its credentials.
+    expect(existsSync(join(dir, "s2"))).toBe(true);
+    expect(existsSync(join(dir, "s2", "env"))).toBe(false);
 
     const escape = await cli(["github", "--sandbox", join(dir, "s3"), "--home-file", `../outside=${fixture}`]);
     expect(escape.exitCode).toBe(2);
+
+    // OAuth tokens belong in the secret store, never in a sandbox's sync_state.
+    writeFileSync(stateFile, JSON.stringify({ trakt: { access_token: "test-access", expires_at: 0 } }));
+    const tokens = await cli(["github", "--dry-run", "--sandbox", join(dir, "s4"), "--state-json", stateFile]);
+    expect(tokens.exitCode).toBe(2);
+    expect(tokens.stderr).toContain("can't set OAuth tokens (trakt)");
+
+    // A malformed file is reported without quoting it.
+    writeFileSync(stateFile, '{"trakt": test-unquoted-secret}');
+    const malformed = await cli(["github", "--dry-run", "--sandbox", join(dir, "s5"), "--state-json", stateFile]);
+    expect(malformed.exitCode).toBe(2);
+    expect(malformed.stderr).not.toContain("test-unquoted-secret");
+
+    // A caller's own database still holding OAuth tokens is refused; its rows would leave with the sandbox.
+    const owned = join(dir, "owned", "timeline.db");
+    mkdirSync(dirname(owned), { recursive: true });
+    const ownedState = new Database(join(dir, "owned", "app-state.db"));
+    ownedState.run("CREATE TABLE sync_state (source TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at TEXT)");
+    ownedState.run(`INSERT INTO sync_state (source, state) VALUES ('spotify', '{"access_token":"test-access","expires_at":0}')`);
+    ownedState.close();
+    const refused = await cli(["github", "--db", owned, "--sandbox", join(dir, "s6")]);
+    expect(refused.exitCode).toBe(2);
+    expect(refused.stderr).toContain("still holds OAuth tokens in sync_state (spotify)");
   });
 
   it("copies --config into the sandbox without letting it move the database", async () => {

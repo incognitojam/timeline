@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { getAppStateDb, getSyncState } from "../../../db/app-state";
-import { deriveOAuthAuthStatus } from "../../../lib/oauth-tokens";
+import { createTokenManager, deriveOAuthAuthStatus } from "../../../lib/oauth-tokens";
 import { syncGoogleHealth } from "./parser";
 import type { SyncOptions, SyncResult, SyncSource } from "../../../sync/types";
 
@@ -15,7 +14,7 @@ interface GoogleHealthTokens {
 }
 
 function loadTokens(): GoogleHealthTokens | null {
-  return getSyncState<GoogleHealthTokens>(getAppStateDb(), "google-health");
+  return createTokenManager<GoogleHealthTokens>("google-health").load();
 }
 
 function hasCredentials(): boolean {

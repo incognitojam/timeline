@@ -5,7 +5,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { waitForOAuthCallback, OAUTH_REDIRECT_URI } from "./oauth-callback";
-import { createTokenManager, type OAuthTokens } from "./oauth-tokens";
+import { createTokenManager, type OAuthTokenKey, type OAuthTokens } from "./oauth-tokens";
 
 export class OAuth2HttpError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -46,7 +46,7 @@ export interface OAuth2ClientOptions<T extends OAuthTokens> {
   provider: OAuth2ProviderConfig;
   /** clientSecret is optional when provider.pkce is true. */
   credentials: { clientId: string; clientSecret?: string };
-  stateKey: string;
+  stateKey: OAuthTokenKey;
   tokenExtractor?: TokenExtractor<T>;
   /** Buffer before expiry to trigger refresh (default: 5 min) */
   expiryBufferMs?: number;
@@ -60,6 +60,49 @@ export interface OAuth2Client<T extends OAuthTokens> {
   ensureValidToken(options?: { headless?: boolean }): Promise<T>;
   clearTokens(): void;
   getTokens(): T | null;
+}
+
+// RFC 6749 section 5.2 error codes; nothing else from a provider is repeated.
+const OAUTH_ERROR_CODES = new Set([
+  "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
+  "unsupported_grant_type", "invalid_scope", "access_denied", "server_error", "temporarily_unavailable",
+]);
+
+/**
+ * The OAuth error code from a failed token response, such as ": invalid_grant".
+ * Only a standard code: these errors reach sync history, and a body may echo
+ * the credentials that were sent.
+ */
+async function providerErrorCode(response: Response): Promise<string> {
+  try {
+    const body: unknown = JSON.parse(await response.text());
+    const code = typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+    return typeof code === "string" && OAUTH_ERROR_CODES.has(code) ? `: ${code}` : "";
+  } catch {
+    return "";
+  }
+}
+
+/** A Retry-After header as whole seconds, or null when it isn't a delay or a date. */
+function retryAfterSeconds(header: string | null): number | null {
+  if (header === null) return null;
+  if (/^\d{1,9}$/.test(header)) return Number(header);
+  const at = Date.parse(header);
+  return Number.isNaN(at) ? null : Math.max(0, Math.ceil((at - Date.now()) / 1000));
+}
+
+/** A successful token response's body, which must carry an access token; parse errors would quote it. */
+async function readTokenResponse(response: Response, providerName: string): Promise<OAuth2TokenResponse> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error(`${providerName} sent a token response that is not JSON`);
+  }
+  if (typeof body !== "object" || body === null || typeof (body as { access_token?: unknown }).access_token !== "string" || !(body as { access_token: string }).access_token) {
+    throw new Error(`${providerName} sent a token response without an access token`);
+  }
+  return body as OAuth2TokenResponse;
 }
 
 // ============================================================================
@@ -193,12 +236,11 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
     });
 
     if (!response.ok) {
-      throw new Error(`Token exchange failed: ${await response.text()}`);
+      throw new Error(`Token exchange failed (HTTP ${response.status})${await providerErrorCode(response)}`);
     }
 
-    const tokenResponse: OAuth2TokenResponse = await response.json();
-    const tokens = tokenExtractor(tokenResponse);
-    tokenManager.save(tokens);
+    const tokenResponse = await readTokenResponse(response, provider.name);
+    const tokens = tokenManager.save(tokenExtractor(tokenResponse));
     console.log(`${provider.name} authenticated\n`);
 
     return tokens;
@@ -213,26 +255,31 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
       throw new Error("No refresh token available");
     }
 
-    console.log("Refreshing access token...");
-
     try {
-      const response = await fetch(provider.tokenUrl, {
-        method: "POST",
-        ...buildTokenRequest(provider, credentials, { grant_type: "refresh_token", refresh_token: currentTokens.refresh_token }, redirectUri),
+      // One refresh per grant across processes; a grant refreshed meanwhile comes back as it is.
+      return await tokenManager.refreshing(currentTokens, async (current) => {
+        if (!current.refresh_token) throw new Error("No refresh token available");
+        console.log("Refreshing access token...");
+        const response = await fetch(provider.tokenUrl, {
+          method: "POST",
+          ...buildTokenRequest(provider, credentials, { grant_type: "refresh_token", refresh_token: current.refresh_token }, redirectUri),
+        });
+
+        if (!response.ok) {
+          const retryAfter = retryAfterSeconds(response.headers.get("Retry-After"));
+          const retryHint = response.status === 429 && retryAfter !== null ? ` (Retry-After: ${retryAfter})` : "";
+          throw new OAuth2HttpError(response.status, `Token refresh failed (HTTP ${response.status})${await providerErrorCode(response)}${retryHint}`);
+        }
+
+        const tokenResponse = await readTokenResponse(response, provider.name);
+        const stored = tokenManager.replace(current, tokenExtractor(tokenResponse, current));
+        if (!stored) {
+          // Cleared or authorized again meanwhile: that wins, and this run doesn't carry on with the old grant.
+          throw new Error(`${provider.name} was cleared or authorized again during the refresh; run again to use that`);
+        }
+        console.log("Token refreshed\n");
+        return stored;
       });
-
-      if (!response.ok) {
-        const retryAfter = response.headers.get("Retry-After");
-        const retryHint = response.status === 429 && retryAfter ? ` (Retry-After: ${retryAfter})` : "";
-        throw new OAuth2HttpError(response.status, `Token refresh failed (HTTP ${response.status}): ${await response.text()}${retryHint}`);
-      }
-
-      const tokenResponse: OAuth2TokenResponse = await response.json();
-      const newTokens = tokenExtractor(tokenResponse, currentTokens);
-      tokenManager.save(newTokens);
-      console.log("Token refreshed\n");
-
-      return newTokens;
     } catch (e) {
       if (opts.silent) {
         console.log(`Token refresh failed: ${e instanceof Error ? e.message : e}`);
