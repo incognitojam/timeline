@@ -45,6 +45,7 @@ import { evalRoutes } from "./eval";
 import { createSettingsRoutes } from "./settings";
 import { createRemoteAgentsRoutes } from "./remote-agents";
 import { createSyncSourceRoutes } from "./sync-sources";
+import { createSecretRoutes } from "./secrets";
 import { isDatabaseInitializedByService } from "./service-control";
 import { AsyncTtlCache } from "./async-ttl-cache";
 import {
@@ -450,6 +451,7 @@ app.route("/", createMemoryRoutes(readDb));
 app.route("/", createConversationRefreshRoutes(readDb));
 app.route("/", evalRoutes);
 app.route("/", createSyncSourceRoutes(apiConfig.scheduler.default_interval));
+app.route("/", createSecretRoutes());
 app.route("/", createRemoteAgentsRoutes());
 app.route("/", createSettingsRoutes());
 app.route("/", createReleaseRoutes({

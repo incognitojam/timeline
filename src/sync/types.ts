@@ -59,6 +59,19 @@ export type SyncSourceConfigField =
     })
   | (SyncSourceConfigFieldBase & { type: "select"; options: string[]; default?: string });
 
+/**
+ * A credential the source reads with getSecret (src/config/secrets.ts), set
+ * on its Sync page and never returned by the API.
+ */
+export interface SyncSourceSecret {
+  /** The environment variable that also supplies it, and its name in secrets.json. */
+  name: string;
+  label: string;
+  description?: string;
+  /** A URL setting the secret is sent to: it is kept only while that setting's origin is unchanged. */
+  boundTo?: string;
+}
+
 export interface SyncSource {
   /** Unique identifier for the sync source (e.g., "monzo", "discord") */
   name: string;
@@ -74,6 +87,9 @@ export interface SyncSource {
 
   /** Editable per-source settings exposed by the API and web UI. */
   configSchema?: SyncSourceConfigField[];
+
+  /** Credentials entered on the Sync page. */
+  secrets?: SyncSourceSecret[];
 
   /**
    * Validates a `settings` PATCH and merges it into the stored settings, for a

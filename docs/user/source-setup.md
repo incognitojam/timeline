@@ -206,7 +206,7 @@ Google Health replaces the Fitbit Web API sync for current health metrics. Exist
 
 ## Jellyfin Setup
 
-Install Playback Reporting on Jellyfin and create a dedicated dashboard API key. Add `JELLYFIN_TOKEN` to the Timeline service secrets environment and restart the service. In sync settings, enable Jellyfin, enter the reachable server URL (including its base path), the Jellyfin server’s IANA time zone, and the IDs of the users to import. The key has administrator privileges. Timeline requests sessions only for the selected users.
+Install Playback Reporting on Jellyfin and create a dedicated dashboard API key. In sync settings, enable Jellyfin, enter the reachable server URL (including its base path), the Jellyfin server’s IANA time zone, and the IDs of the users to import, and save. Then choose **Set server token** and paste the key. The key has administrator privileges. Timeline sends it only to the server it was entered for: saving a URL on another scheme, host or port removes it. Timeline requests sessions only for the selected users. `JELLYFIN_TOKEN` in the env file still works and takes precedence (see [Secrets](macos-host.md#secrets)).
 
 Optionally restrict imports to library IDs; sessions whose library cannot be established are then skipped. Changing the selection applies to future syncs and retains previously imported history. Played seconds come from the plugin. Missing library items retain their recorded session title. Offsetless local times that fall in a daylight-saving gap or repeated hour are preserved in the raw session with an unknown timeline timestamp.
 

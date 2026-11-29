@@ -1947,6 +1947,19 @@ export class SyncSourceConfigurationError extends Error {
   }
 }
 
+/** A credential a source reads, as the API reports it: never its value. Mirrors `SourceSecretInfo` in src/api/secrets.ts. */
+export interface SyncSourceSecretInfo {
+  name: string;
+  label: string;
+  description?: string;
+  /** The URL setting it is kept for. */
+  boundTo?: string;
+  source: "environment" | "store" | null;
+  updatedAt: string | null;
+  origin: string | null;
+  canSet: boolean;
+}
+
 export interface SyncSourceInfo {
   name: string;
   description: string;
@@ -1958,6 +1971,7 @@ export interface SyncSourceInfo {
   defaultInterval: string;
   settings: Record<string, unknown>;
   settingsSchema: SyncSourceConfigField[];
+  secrets: SyncSourceSecretInfo[];
   authStatus?: "connected" | "needs-reauth" | "not-configured";
 }
 
@@ -2033,6 +2047,17 @@ export async function trustRemoteAgentsHost(fingerprint: string): Promise<Remote
     body: JSON.stringify({ fingerprint }),
   });
   return parseApiJson<RemoteAgentsConnectionTest>(res, "Failed to trust host");
+}
+
+/**
+ * Saves a secret for the server at `origin`, or removes it when value is null.
+ * The reply never carries a value.
+ */
+export async function saveSyncSourceSecret(name: string, value: string | null, origin: string | null): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/secrets/${encodeURIComponent(name)}`, value === null
+    ? { method: "DELETE" }
+    : { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value, origin }) });
+  await parseApiJson<unknown>(res, value === null ? "Failed to remove" : "Failed to save");
 }
 
 const syncSourceConfigurationQueue = new Map<string, Promise<void>>();

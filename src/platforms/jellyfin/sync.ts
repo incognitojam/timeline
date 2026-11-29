@@ -1,3 +1,4 @@
+import { getSecret } from "../../config/secrets";
 import { getDb } from "../../db/schema";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import type { SyncSource } from "../../sync/types";
@@ -15,8 +16,8 @@ function settings(config: Record<string, unknown> = {}) {
   const url = new URL(String(config.url));
   if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
     throw new Error("Invalid Jellyfin server URL");
-  const token = process.env.JELLYFIN_TOKEN;
-  if (!token) throw new Error("Set JELLYFIN_TOKEN in the service secrets");
+  const token = getSecret("JELLYFIN_TOKEN", { origin: url.origin });
+  if (!token) throw new Error("Set the Jellyfin server token on its Sync page");
   return { users, libraries, zone, base: url.href.replace(/\/$/, ""), token };
 }
 
@@ -72,6 +73,14 @@ export const jellyfinSyncSource: SyncSource = {
     { key: "timezone", type: "string", label: "Server time zone", required: true, placeholder: "Europe/London" },
     { key: "libraries", type: "string-list", label: "Library IDs (optional)" },
   ],
+  secrets: [
+    {
+      name: "JELLYFIN_TOKEN",
+      label: "Server token",
+      description: "An API key from the Jellyfin dashboard. It has administrator rights.",
+      boundTo: "url",
+    },
+  ],
   async canSync(config) {
     try {
       settings(config);
@@ -115,7 +124,10 @@ export const jellyfinSyncSource: SyncSource = {
           }
         }
         if (!response.ok) throw new Error("Jellyfin HTTP " + response.status);
-        return response.json();
+        // Parse errors quote the body, which a misconfigured server may fill with the request's token.
+        return response.json().catch(() => {
+          throw new Error("Jellyfin sent a response that is not JSON");
+        });
       }
       const { Id: server } = await request("/System/Info/Public");
       if (typeof server !== "string" || !server) throw new Error("Missing Jellyfin server ID");

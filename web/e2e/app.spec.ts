@@ -644,6 +644,7 @@ const apiResponses = {
         defaultInterval: "30m",
         settings: {},
         settingsSchema: [],
+        secrets: [],
       },
     ],
   },
@@ -1380,6 +1381,7 @@ test("renders sync action states", async ({ page }) => {
             defaultInterval: "1h",
             settings: {},
             settingsSchema: [],
+            secrets: [],
           })),
         },
       });
@@ -1581,6 +1583,7 @@ const backupSyncSource: SyncSourceInfo = {
   effectiveIntervalMs: 1_800_000,
   defaultInterval: "30m",
   settings: { destination: "/mnt/backups", keep_count: 24, compress: true, mode: "full" },
+  secrets: [],
   settingsSchema: [
     {
       key: "destination",
@@ -1631,6 +1634,7 @@ const backupOffsiteSyncSource = {
     require_unmetered: true,
     on_unknown: "skip",
   },
+  secrets: [],
   settingsSchema: [
     {
       key: "keep_count",

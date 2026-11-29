@@ -68,6 +68,7 @@ function source(overrides?: Partial<SchedulerSourceStatus>): SchedulerSourceStat
 
 function syncSource(overrides?: Partial<SyncSourceInfo>): SyncSourceInfo {
   return {
+    secrets: [],
     name: "backup",
     description: "Backup timeline database",
     configured: true,

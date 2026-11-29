@@ -4,15 +4,16 @@ import { preparePackagedSyncSettings } from "../config/packaged-paths";
 import { getAppStateDb } from "../db/app-state";
 import { getPackagedResourceRoot } from "../runtime-paths";
 import { SYNC_SOURCES } from "../sync/sources";
+import type { SyncSource } from "../sync/types";
 import {
   getSyncSourceRow,
-  listSyncSourceRows,
   parseSyncSourceSettings,
   type SyncSourceRow,
   upsertSyncSourcePatch,
   validateSettingsPatch,
 } from "../sync/config";
 import { isPlainJsonObject } from "../shared/guards";
+import { forgetRebasedSecrets, sourceSecrets } from "./secrets";
 import { notifySyncConfigChanged } from "./service-control";
 
 function isEffectivelyEnabled(
@@ -20,6 +21,26 @@ function isEffectivelyEnabled(
   row: Pick<SyncSourceRow, "enabled"> | undefined | null
 ): boolean {
   return registered.enabled && row !== undefined && row !== null && row.enabled !== 0;
+}
+
+/**
+ * The source's credential status. A store that can't be read (a damaged
+ * secrets.json, say) is logged and reported as missing credentials for this
+ * source, rather than failing the whole list; its syncs report the error.
+ */
+function credentialStatus(registered: SyncSource, settings: Record<string, unknown>) {
+  try {
+    return {
+      secrets: sourceSecrets(registered, settings),
+      ...(registered.authStatus ? { authStatus: registered.authStatus() } : {}),
+    };
+  } catch (error) {
+    console.warn(`[sync-sources] ${registered.name}: ${error instanceof Error ? error.message : String(error)}`);
+    return {
+      secrets: (registered.secrets ?? []).map((secret) => ({ ...secret, source: null, updatedAt: null, origin: null, canSet: false })),
+      ...(registered.authStatus ? { authStatus: "needs-reauth" as const } : {}),
+    };
+  }
 }
 
 function serializeSource(source: string, schedulerDefaultInterval: string) {
@@ -30,6 +51,7 @@ function serializeSource(source: string, schedulerDefaultInterval: string) {
   const row = getSyncSourceRow(source, appDb);
   const defaultInterval = registered.defaultInterval ?? schedulerDefaultInterval;
   const effectiveInterval = row?.interval ?? defaultInterval;
+  const settings = row ? parseSyncSourceSettings(row) : {};
   return {
     name: registered.name,
     description: registered.description,
@@ -39,34 +61,16 @@ function serializeSource(source: string, schedulerDefaultInterval: string) {
     effectiveInterval,
     effectiveIntervalMs: parseInterval(effectiveInterval),
     defaultInterval,
-    settings: row ? parseSyncSourceSettings(row) : {},
+    settings,
     settingsSchema: registered.configSchema ?? [],
-    ...(registered.authStatus ? { authStatus: registered.authStatus() } : {}),
+    ...credentialStatus(registered, settings),
   };
 }
 
 export function createSyncSourceRoutes(schedulerDefaultInterval: string) {
   return new Hono()
     .get("/api/sync/sources", (c) => {
-      const rows = new Map(listSyncSourceRows(getAppStateDb()).map((row) => [row.source, row]));
-      const sources = SYNC_SOURCES.map((source) => {
-        const row = rows.get(source.name);
-        const defaultInterval = source.defaultInterval ?? schedulerDefaultInterval;
-        const effectiveInterval = row?.interval ?? defaultInterval;
-        return {
-          name: source.name,
-          description: source.description,
-          configured: row !== undefined,
-          enabled: isEffectivelyEnabled(source, row),
-          interval: row?.interval ?? null,
-          effectiveInterval,
-          effectiveIntervalMs: parseInterval(effectiveInterval),
-          defaultInterval,
-          settings: row ? parseSyncSourceSettings(row) : {},
-          settingsSchema: source.configSchema ?? [],
-          ...(source.authStatus ? { authStatus: source.authStatus() } : {}),
-        };
-      });
+      const sources = SYNC_SOURCES.map((source) => serializeSource(source.name, schedulerDefaultInterval));
       return c.json({ sources });
     })
 
@@ -161,7 +165,8 @@ export function createSyncSourceRoutes(schedulerDefaultInterval: string) {
         patch.settings = validated.settings;
       }
 
-      upsertSyncSourcePatch(source, patch, getAppStateDb());
+      const updated = upsertSyncSourcePatch(source, patch, getAppStateDb());
+      if (registered && patch.settings) forgetRebasedSecrets(registered, parseSyncSourceSettings(updated));
       notifySyncConfigChanged();
 
       const serialized = serializeSource(source, schedulerDefaultInterval);

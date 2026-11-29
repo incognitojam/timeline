@@ -7,6 +7,7 @@ import {
   type SyncSourceConfigField,
   SyncSourceConfigurationError,
   type SyncSourceInfo,
+  type SyncSourceSecretInfo,
 } from "../lib/api";
 import {
   buildConfigurationPatch,
@@ -28,7 +29,7 @@ import {
   sourceFingerprint,
   stringDraft,
 } from "../lib/sync-source-draft";
-import { useDiscordServers, useUpdateSyncSourceConfiguration } from "../lib/queries";
+import { useDiscordServers, useSyncSourceSecretSaver, useUpdateSyncSourceConfiguration } from "../lib/queries";
 import { getSourceColorStyle } from "../lib/source-styles";
 import SegmentedControl from "../ui/SegmentedControl";
 
@@ -179,6 +180,153 @@ function RemoveOverrideButton(props: {
   );
 }
 
+const secondaryButtonClass =
+  "rounded-sm border border-border px-2.5 py-1 text-sm transition-colors enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+
+function boundOrigin(source: SyncSourceInfo, secret: SyncSourceSecretInfo): string | null {
+  const value = secret.boundTo === undefined ? undefined : source.settings[secret.boundTo];
+  if (typeof value !== "string") return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+function secretDescription(secret: SyncSourceSecretInfo, boundLabel: string | undefined, boundEdited: boolean): JSX.Element {
+  const detail = () => {
+    if (secret.source === "environment") {
+      return <>Set in the environment file. Remove <span class="font-mono">{secret.name}</span> there to change it here.</>;
+    }
+    if (boundEdited) return <>Save the {boundLabel ?? "server"} change first.</>;
+    if (secret.source === "store") {
+      return (
+        <>
+          Set {new Date(secret.updatedAt ?? "").toLocaleDateString()}
+          <Show when={secret.origin}>{(origin) => <> for <span class="font-mono">{origin()}</span></>}</Show>
+          <Show when={boundLabel}>{(label) => <>. Saving another server in {label()} removes it.</>}</Show>
+        </>
+      );
+    }
+    return secret.canSet ? "Not set." : <>Save {boundLabel ?? "the server"} first.</>;
+  };
+  return <>{secret.description}{secret.description ? " " : ""}{detail()}</>;
+}
+
+/**
+ * A credential row: write-only, saved on its own rather than with the form,
+ * since the API never returns the value to stage. It is sent with the origin
+ * of the saved URL it is for, so the server refuses it if that has changed.
+ */
+function SecretRow(props: {
+  source: SyncSourceInfo;
+  secret: SyncSourceSecretInfo;
+  disabled: boolean;
+  /** The URL setting it is bound to has an unsaved edit in the form. */
+  boundEdited: boolean;
+}) {
+  const save = useSyncSourceSecretSaver();
+  const [editing, setEditing] = createSignal(false);
+  const [value, setValue] = createSignal("");
+  const [pending, setPending] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  const id = () => `sync-secret-${props.secret.name}`;
+  const boundLabel = () => props.source.settingsSchema.find((field) => field.key === props.secret.boundTo)?.label;
+  const blocked = () => props.disabled || pending() || props.boundEdited;
+
+  function close() {
+    setEditing(false);
+    setValue("");
+    setError(null);
+  }
+
+  async function submit(next: string | null) {
+    setError(null);
+    setPending(true);
+    try {
+      await save(props.secret.name, next, boundOrigin(props.source, props.secret));
+      close();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Failed to save");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <ConfigurationRow changed={false} source={props.source.name}>
+      <SettingRowLabel
+        for={editing() ? id() : undefined}
+        label={props.secret.label}
+        description={secretDescription(props.secret, boundLabel(), props.boundEdited)}
+        showRequired={false}
+        error={error()}
+        errorId={`${id()}-error`}
+      />
+      <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-self-end">
+        <Switch>
+          <Match when={editing()}>
+            <input
+              id={id()}
+              type="password"
+              autocomplete="off"
+              class="w-full rounded-sm border border-border bg-background px-2 py-1.5 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 sm:w-64"
+              value={value()}
+              disabled={pending()}
+              aria-invalid={error() !== null || undefined}
+              aria-describedby={error() === null ? undefined : `${id()}-error`}
+              ref={(element) => queueMicrotask(() => element.focus())}
+              onInput={(event) => setValue(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                // Enter saves this secret, not the surrounding form.
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  if (value().trim() !== "" && !blocked()) void submit(value());
+                } else if (event.key === "Escape") {
+                  close();
+                }
+              }}
+            />
+            <button
+              type="button"
+              class="rounded-sm bg-primary px-2.5 py-1 text-sm font-medium text-primary-foreground transition-colors enabled:hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              disabled={value().trim() === "" || blocked()}
+              onClick={() => void submit(value())}
+            >
+              Save {props.secret.label.toLowerCase()}
+            </button>
+            <button type="button" class={secondaryButtonClass} disabled={pending()} onClick={close}>
+              Cancel
+            </button>
+          </Match>
+          <Match when={props.secret.source === "environment"}>
+            <span class="text-sm text-muted-foreground">Set</span>
+          </Match>
+          <Match when={props.secret.source === "store"}>
+            <span aria-hidden="true" class="font-mono text-sm tracking-widest text-muted-foreground">••••••••</span>
+            <button type="button" class={secondaryButtonClass} disabled={blocked()} onClick={() => setEditing(true)}>
+              Replace
+            </button>
+            <button type="button" class={secondaryButtonClass} disabled={props.disabled || pending()} onClick={() => void submit(null)}>
+              Remove
+            </button>
+          </Match>
+          <Match when={props.secret.source === null}>
+            <button
+              type="button"
+              class={secondaryButtonClass}
+              disabled={blocked() || !props.secret.canSet}
+              onClick={() => setEditing(true)}
+            >
+              Set {props.secret.label.toLowerCase()}
+            </button>
+          </Match>
+        </Switch>
+      </div>
+    </ConfigurationRow>
+  );
+}
+
 export default function SyncSourceConfigurationForm(props: SyncSourceConfigurationFormProps) {
   const updateMutation = useUpdateSyncSourceConfiguration();
   const [submitError, setSubmitError] = createSignal<string | null>(null);
@@ -256,6 +404,8 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
   const serverIds = createMemo(() => [...servers().keys()], undefined, {
     equals: (a, b) => a.length === b.length && a.every((id, i) => id === b[i]),
   });
+  const fieldMeta = form.useSelector((state) => state.fieldMeta);
+  const boundFieldEdited = (path: ConfigurationFieldPath) => fieldMeta()[path]?.isDefaultValue === false;
   const canUseSourceDefaults = form.useSelector((state) =>
     state.values.interval !== "" ||
     source().settingsSchema.some(
@@ -658,6 +808,18 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
               </form.Field>
             );
           }}
+        </For>
+
+        {/* From the live source, not the draft's baseline: secrets aren't staged, and saving one changes only them. */}
+        <For each={props.source.secrets}>
+          {(secret) => (
+            <SecretRow
+              source={props.source}
+              secret={secret}
+              disabled={isCurrentBusy()}
+              boundEdited={secret.boundTo !== undefined && boundFieldEdited(settingsFieldPath(secret.boundTo))}
+            />
+          )}
         </For>
 
         <Show when={serverIds().length > 0}>
