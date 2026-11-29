@@ -645,8 +645,10 @@ if (import.meta.main) {
     const config = loadConfig();
     const oauth = createTraktOAuthClient(config);
 
+    // Always a new grant: reusing an access token saved without a refresh
+    // token would leave the preflight asking for this command again.
     console.log("Authenticating with Trakt...");
-    const tokens = await oauth.ensureValidToken();
+    const tokens = await oauth.authorize();
 
     // Test auth by fetching user settings
     const { data } = await traktGet<{ user: { username: string } }>(

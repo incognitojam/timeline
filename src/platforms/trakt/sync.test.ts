@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -7,11 +7,20 @@ import { traktSyncSource } from "./sync";
 
 const configPath = join(homedir(), ".config/timeline/trakt.json");
 const tokens = createTokenManager("trakt");
+const inherited = { id: process.env.TRAKT_CLIENT_ID, secret: process.env.TRAKT_CLIENT_SECRET };
+const restore = (name: string, value: string | undefined) => {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+};
+beforeEach(() => {
+  delete process.env.TRAKT_CLIENT_ID;
+  delete process.env.TRAKT_CLIENT_SECRET;
+});
 afterEach(() => {
   tokens.clear();
   rmSync(configPath, { force: true });
-  delete process.env.TRAKT_CLIENT_ID;
-  delete process.env.TRAKT_CLIENT_SECRET;
+  restore("TRAKT_CLIENT_ID", inherited.id);
+  restore("TRAKT_CLIENT_SECRET", inherited.secret);
 });
 
 test("preflight reads the tokens authorisation saved, not trakt.json", async () => {
