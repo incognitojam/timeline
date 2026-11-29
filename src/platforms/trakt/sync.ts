@@ -1,25 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { createTokenManager, deriveOAuthAuthStatus, type OAuthTokens } from "../../lib/oauth-tokens";
-import { syncTrakt } from "./parser-api";
+import { isConfigured, syncTrakt } from "./parser-api";
 import type { SyncSource, SyncOptions, SyncResult } from "../../sync/types";
 
-const CONFIG_PATH = join(homedir(), ".config", "timeline", "trakt.json");
-
-interface TraktConfig {
-  client_id: string;
-  client_secret: string;
-}
-
-function loadConfig(): TraktConfig | null {
-  if (!existsSync(CONFIG_PATH)) return null;
-  try {
-    return JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
-  } catch {
-    return null;
-  }
-}
+const AUTH_COMMAND = "bun run src/platforms/trakt/parser-api.ts auth";
 
 export const traktSyncSource: SyncSource = {
   name: "trakt",
@@ -36,28 +19,25 @@ export const traktSyncSource: SyncSource = {
   ],
 
   authStatus() {
-    const config = loadConfig();
-    const hasClientCredentials = Boolean(config?.client_id && config.client_secret);
-    return deriveOAuthAuthStatus(hasClientCredentials, createTokenManager<OAuthTokens>("trakt").load());
+    return deriveOAuthAuthStatus(isConfigured(), createTokenManager<OAuthTokens>("trakt").load());
   },
 
   async canSync(_config?: Record<string, unknown>): Promise<string | null> {
-    const config = loadConfig();
-
-    if (!config) {
-      return "Trakt not configured. Run: bun run src/platforms/trakt/parser-api.ts";
+    // Client credentials come from trakt.json or the environment, as the parser reads them.
+    if (!isConfigured()) {
+      return `Trakt not configured. Create ~/.config/timeline/trakt.json with client_id and client_secret, or set TRAKT_CLIENT_ID and TRAKT_CLIENT_SECRET, then run: ${AUTH_COMMAND}`;
     }
 
     // `parser-api.ts auth` saves the tokens in app-state, not in trakt.json.
     const tokens = createTokenManager<OAuthTokens>("trakt").load();
     if (!tokens) {
-      return "Trakt not authenticated. Run: bun run src/platforms/trakt/parser-api.ts";
+      return `Trakt not authenticated. Run: ${AUTH_COMMAND}`;
     }
 
     // Note: We don't check expiry here because the parser auto-refreshes tokens
     // Just check that we have a refresh token
     if (!tokens.refresh_token) {
-      return "Trakt missing refresh token. Run: bun run src/platforms/trakt/parser-api.ts";
+      return `Trakt missing refresh token. Run: ${AUTH_COMMAND}`;
     }
 
     return null;
