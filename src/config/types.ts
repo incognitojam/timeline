@@ -12,6 +12,8 @@ export interface ServerConfig {
   port: number;
   /** Public URL the timeline web app is reachable at, e.g. "https://timeline.example.ts.net". Named in the MCP server instructions so agents can link to events. */
   public_url?: string;
+  /** Further host names the service answers on, for a proxy or DNS name it can't derive (see createHostGuard). */
+  allowed_hosts?: string[];
 }
 
 export interface DatabaseConfig {

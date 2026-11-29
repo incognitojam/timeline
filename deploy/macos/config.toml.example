@@ -20,6 +20,11 @@ port = 3001
 # (https://<public_url>/event/<id>) to the highlighted event.
 # Override with TIMELINE_PUBLIC_URL env var.
 # public_url = "https://timeline.example.ts.net"
+# The service answers only requests addressed to localhost, an IP address, a
+# Tailscale (*.ts.net) name, public_url or host above, which keeps DNS
+# rebinding pages out. Reached under another name, such as through your own
+# reverse proxy, list it here; other names get a 403.
+# allowed_hosts = ["timeline.example.com"]
 
 [database]
 # Path to timeline database (supports ~/)

@@ -74,6 +74,15 @@ test("only the named source accepts the file", async () => {
   expect((await upload("other")).status).toBe(403);
 });
 
+test("a token upload is not refused for its Origin; the same request without a token is", async () => {
+  const crossSite = { Origin: "https://uploader.example", "Sec-Fetch-Site": "cross-site" };
+  const body = () => { const form = new FormData(); form.append("source", "calls"); form.append("file", new File(["<calls/>"], "cross-origin.xml")); return form; };
+  expect((await request("/api/inbox/upload", { method: "POST", headers: crossSite, body: body() })).status).toBe(200);
+  const refused = await app.request("/api/inbox/upload", { method: "POST", headers: crossSite, body: body() }, { peerAddress: "127.0.0.1" });
+  expect(refused.status).toBe(403);
+});
+
+
 test("identical retries succeed in the inbox and archive without rewriting", async () => {
   const name = "retry.xml";
   const inbox = join(dir, "calls", name);

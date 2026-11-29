@@ -63,6 +63,7 @@ import { createMemoryRoutes } from "./memory";
 import { createConversationRefreshRoutes } from "./conversation-refresh";
 import { generateStatusMarkdown, renderMarkdownToHtml } from "./status-md";
 import { uploadAuth } from "./upload-auth";
+import { createHostGuard, originGuard } from "./request-guard";
 import { authMiddleware, authRoutes, isAuthEnabled, assertApiAuthConfigured } from "./auth";
 import { createMcpHandler, FUNNEL_HEADER, logRefusedMcpRequest } from "./mcp-http";
 import { configureBunSqliteForSqliteVec } from "../embeddings/sqlite-vec";
@@ -366,6 +367,8 @@ mcpHttp.notFound(c => {
   return wellKnown ? c.text("Not Found", 404) : c.text("Forbidden", 403);
 });
 
+app.use("*", createHostGuard(apiConfig.server));
+
 // Public traffic terminates in the MCP-only router, including unmatched paths.
 app.use("*", async (c, next) => c.req.raw.headers.has(FUNNEL_HEADER)
   ? mcpHttp.fetch(c.req.raw)
@@ -426,6 +429,7 @@ app.use("*", async (c, next) => {
 
 // Auth middleware (must be before cors so it runs first on API routes)
 app.use("*", uploadAuth);
+app.use("/api/*", originGuard);
 app.use("/api/*", authMiddleware);
 for (const path of ["/status", "/status.md"]) {
   app.use(path, async (c, next) => {
