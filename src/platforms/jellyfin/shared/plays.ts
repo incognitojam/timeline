@@ -43,7 +43,8 @@ export function playEnd(event: Play): number | null {
 export function playItem(event: Play & { raw_data: string; source_account: string | null }): string | null {
   const data = raw(event.raw_data);
   const id = data.session?.ItemId ?? data.start?.ItemId;
-  return id ? event.source_account + "/" + id.toLowerCase().replaceAll("-", "") : null;
+  // Plugin rows keep the server ID's case; activity rows store it lowercased.
+  return id ? (event.source_account ?? "").toLowerCase() + "/" + id.toLowerCase().replaceAll("-", "") : null;
 }
 
 /** Whether the stored duration was cut to the item's runtime, making it a ceiling on time watched. */
