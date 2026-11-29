@@ -10,11 +10,6 @@ const CONFIG_PATH = join(homedir(), ".config", "timeline", "trakt.json");
 interface TraktConfig {
   client_id: string;
   client_secret: string;
-  tokens?: {
-    access_token: string;
-    refresh_token: string;
-    expires_at: number;
-  };
 }
 
 function loadConfig(): TraktConfig | null {
@@ -53,13 +48,15 @@ export const traktSyncSource: SyncSource = {
       return "Trakt not configured. Run: bun run src/platforms/trakt/parser-api.ts";
     }
 
-    if (!config.tokens) {
+    // `parser-api.ts auth` saves the tokens in app-state, not in trakt.json.
+    const tokens = createTokenManager<OAuthTokens>("trakt").load();
+    if (!tokens) {
       return "Trakt not authenticated. Run: bun run src/platforms/trakt/parser-api.ts";
     }
 
     // Note: We don't check expiry here because the parser auto-refreshes tokens
     // Just check that we have a refresh token
-    if (!config.tokens.refresh_token) {
+    if (!tokens.refresh_token) {
       return "Trakt missing refresh token. Run: bun run src/platforms/trakt/parser-api.ts";
     }
 
