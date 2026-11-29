@@ -44,7 +44,8 @@ final class ServicePayloadInstaller: ObservableObject {
         }
     }
 
-    // Returns the outcome to show, or nil when the person cancels.
+    // Returns a warning to leave in the menu, or nil on success or cancel: on
+    // success, Settings' "Service build N, app build M" line already says so.
     private func run(service: ServiceController, updateStaged: @MainActor () -> Bool) async throws -> String? {
         guard ServiceAgentController.isRunningFromInstalledLocation() else {
             throw ServicePayloadError("Install Timeline in Applications to install service updates.")
@@ -135,7 +136,7 @@ final class ServicePayloadInstaller: ObservableObject {
                 } catch {
                     return "Service build \(build) is running. Removing older payloads failed: \(error.localizedDescription)"
                 }
-                return "Service build \(build) is running."
+                return nil
             }
         }
         if isServiceMaintenanceHoldActive() {
