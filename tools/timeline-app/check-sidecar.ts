@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { resolveGoogleMessagesConfig } from "../../src/platforms/google-messages/sync";
+import { resolveGoogleMessagesConfig } from "../../src/platforms/google-messages/sidecar";
 
 const artifact = process.argv[2];
 if (!artifact) throw new Error("usage: bun check-sidecar.ts <service-artifact>");
