@@ -99,6 +99,10 @@ export function normalizeMcpToolCallSince(
   if (!ISO_TIMESTAMP_WITH_ZONE_RE.test(value) && !SQLITE_DATETIME_RE.test(value)) {
     return null;
   }
+  // SQLite's datetime() rolls a day that does not exist, such as 2026-11-31, into the next month.
+  const day = value.slice(0, 10);
+  const date = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(date.getTime()) || !date.toISOString().startsWith(day)) return null;
 
   const row = db
     .prepare("SELECT datetime(?) AS value")

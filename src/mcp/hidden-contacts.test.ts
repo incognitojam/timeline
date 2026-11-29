@@ -89,7 +89,7 @@ describe("hidden contacts: left out unprompted, included when named", () => {
     expect(await text("get_contact_info", { contact: "Hana" })).toStartWith("Contact: Hana Smith");
     expect(await text("query_events", { contact: "Hana" })).not.toContain("secret picnic plans");
     for (const search of ["Hana", "a", "%", " "]) expect(await text("list_contacts", { search })).not.toContain("Hana Hidden");
-    expect(await text("get_contact_info", { contact: " " })).toBe('Contact " " not found.');
+    expect(await text("get_contact_info", { contact: " " })).toBe('Contact " " not found. Try list_contacts(search: …) with part of the name.');
     // Their exact name finds them, even beside a visible name that contains it.
     db.prepare("UPDATE contacts SET display_name = 'Hana Hidden Smith' WHERE id = ?").run(smith);
     expect(await text("get_contact_info", { contact: "hana hidden" })).toStartWith("Contact: Hana Hidden (ID: 1)");

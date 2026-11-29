@@ -79,6 +79,7 @@ import {
   searchMcpToolCalls,
 } from "./mcp/recording";
 import { listedNotes, memoryInstructions, renderMemoryIndex, renderMemoryNote } from "./mcp/memory";
+import { badDate, filterError, typeFilter, unknownSource, unknownType, utcBound } from "./mcp/filters";
 import { renderSchemaOverview } from "./mcp/schema";
 import {
   HIDDEN_CONTACTS_NOTE,
@@ -227,6 +228,7 @@ async function eventReply(
   options: PageOptions,
   fullContent: boolean,
   prefix: string,
+  none = "No events found.",
 ): Promise<CallToolResult> {
   const full = pageOf(fetched, limit, order, options);
   const pageOfSize = (n: number) => n === full.events.length
@@ -235,7 +237,8 @@ async function eventReply(
   const render = async (n: number) => {
     const page = pageOfSize(n);
     const end = n < full.events.length ? `\n${page.header}` : "";
-    return prefix + page.header + (await formatEvents(db, page.events, fullContent)) + end;
+    const events = page.events.length === 0 && !page.header ? none : await formatEvents(db, page.events, fullContent);
+    return prefix + page.header + events + end;
   };
   const text = await fitReply(full.events.length, render);
   return { content: [{ type: "text" as const, text }] };
@@ -513,7 +516,7 @@ async function groupedQueryEvents(
   params: {
     query?: string; source?: string; type?: string; contact?: string; location?: string; latitude?: number;
     longitude?: number; cursor?: string; startDate?: string; endDate?: string; limit: number;
-    excludeSources?: string[]; notice: string;
+    excludeSources?: string[]; notice: string; none: string;
   },
 ): Promise<CallToolResult> {
   const { query, source, type, contact, startDate, endDate, excludeSources, limit } = params;
@@ -536,7 +539,7 @@ async function groupedQueryEvents(
   } else {
     groups = await searchTimelineGroups(db, filters, limit);
   }
-  if (groups.length === 0) return { content: [{ type: "text" as const, text: `${prefix}No events found.` }] };
+  if (groups.length === 0) return { content: [{ type: "text" as const, text: `${prefix}${params.none}` }] };
 
   const { groups: groupCount, total_hits: totalHits } = groups[0];
   const counts = `Times in UTC. ${totalHits} hit${totalHits === 1 ? "" : "s"} in ${groupCount} group${groupCount === 1 ? "" : "s"}, most hits first.`;
@@ -696,7 +699,7 @@ export async function resolveContact(
 
   if (!contactObj) {
     return {
-      error: [{ type: "text" as const, text: `Contact "${contact}" not found.` }],
+      error: [{ type: "text" as const, text: `Contact "${contact}" not found. Try list_contacts(search: …) with part of the name.` }],
     };
   }
   return { contact: contactObj };
@@ -736,8 +739,9 @@ function locationSearchFilter(filters: {
     checks.push((e) => sources.has(e.source));
   }
   if (filters.type) {
-    const types = filters.type.split(",").map(t => t.trim());
-    checks.push((e) => types.some(t => e.type.startsWith(t)));
+    // Like the queries' LIKE, case does not matter.
+    const types = filters.type.split(",").map(t => t.trim().toLowerCase());
+    checks.push((e) => types.some(t => e.type.toLowerCase().startsWith(t)));
   }
   const { date, start_date } = filters;
   if (date) checks.push((e) => !!e.timestamp?.startsWith(date));
@@ -1005,16 +1009,35 @@ Examples:
     },
     READS,
     async (params, extra) => instrumentToolCall("query_events", params, extra, async () => {
-      const { query, source, type, contact, date, start_date, end_date, location, latitude, longitude, radius_km, cursor, full_content } = params;
+      const { query, source, contact, date, location, latitude, longitude, radius_km, cursor, full_content } = params;
       const limit = params.limit ?? 50;
       const cursorError = invalidCursor(cursor);
       if (cursorError) return cursorError;
+      const inputError = filterError(
+        unknownSource(source),
+        unknownSource(params.exclude_source, "exclude_source"),
+        unknownType(params.type, source),
+        badDate(date, "date", "day"),
+        badDate(params.start_date, "start_date", "time"),
+        badDate(params.end_date, "end_date", "time"),
+      );
+      if (inputError) return inputError;
+      const type = typeFilter(params.type);
+      const start_date = utcBound(params.start_date);
+      const end_date = utcBound(params.end_date);
+      const applied = Object.entries({
+        query, source, type: params.type, contact, date, start_date: params.start_date, end_date: params.end_date,
+        location, latitude, longitude, exclude_source: params.exclude_source,
+      })
+        .filter(([, value]) => value !== undefined)
+        .map(([name, value]) => `${name}: ${JSON.stringify(value)}`);
+      const none = applied.length > 0 ? `No events match ${applied.join(", ")}.` : "No events found.";
       // One more than asked for tells whether more exist without counting them all.
       const fetchLimit = limit + 1;
       const order: PageOrder = rangeOrder(date, start_date, end_date);
       const { excludeSources, notice } = excludedSources(params.exclude_source, Boolean(query && !source && !contact));
       const respond = (fetched: TimelineEvent[], pageOrder: PageOrder, pageOptions: PageOptions = {}, prefix = "") =>
-        eventReply(db, fetched, limit, pageOrder, pageOptions, full_content, prefix + notice);
+        eventReply(db, fetched, limit, pageOrder, pageOptions, full_content, prefix + notice, none);
 
       // `date` narrows to that single day; like getEvents, it wins over start/end.
       // searchTimeline/searchByContact expand a bare YYYY-MM-DD endDate to end of day.
@@ -1022,7 +1045,7 @@ Examples:
       const rangeEnd = date ?? end_date;
 
       if (params.group_by_conversation) {
-        return groupedQueryEvents(db, { ...params, limit, startDate: rangeStart, endDate: rangeEnd, excludeSources, notice });
+        return groupedQueryEvents(db, { ...params, type, limit, startDate: rangeStart, endDate: rangeEnd, excludeSources, notice, none });
       }
 
       // Strategy 1: Contact-based search
@@ -1104,10 +1127,14 @@ Examples:
     },
     READS,
     async (params, extra) => instrumentToolCall("export_conversation", params, extra, async () => {
-      const { conversation_id, event_id, start_date, end_date, cursor } = params;
+      const { conversation_id, event_id, cursor } = params;
       const limit = params.limit ?? MCP_EXPORT_LIMIT;
       const page = cursor === undefined ? undefined : exportPage(cursor);
       if (page === null) return badCursor(cursor ?? "");
+      const dateError = filterError(badDate(params.start_date, "start_date", "time"), badDate(params.end_date, "end_date", "time"));
+      if (dateError) return dateError;
+      const start_date = utcBound(params.start_date);
+      const end_date = utcBound(params.end_date);
 
       if ((conversation_id === undefined) === (event_id === undefined)) {
         return {
@@ -1129,7 +1156,7 @@ Examples:
         if (!event) {
           return {
             isError: true,
-            content: [{ type: "text" as const, text: `Times in UTC.\nTranscript tokens: 0.\nError: No event found with id ${event_id}.` }],
+            content: [{ type: "text" as const, text: `Times in UTC.\nTranscript tokens: 0.\nError: No event found with id ${event_id}. Event ids are the #<id> in query_events output.` }],
           };
         }
         if (!event.conversation_id) {
@@ -1250,6 +1277,12 @@ Examples:
       const limit = params.limit ?? 50;
       const cursorError = invalidCursor(cursor);
       if (cursorError) return cursorError;
+      const inputError = filterError(
+        unknownSource(source),
+        unknownSource(exclude_source, "exclude_source"),
+        badDate(timestamp, "timestamp", "time"),
+      );
+      if (inputError) return inputError;
       // One conversation was asked for, so everyone in it is shown. Context around an event filed under a
       // hidden contact was asked for by id, so that contact is shown; other hidden contacts stay out of the window.
       const shownContactIds = event_id !== undefined && timestamp === undefined ? await hiddenContactsOfEvent(db, event_id) : [];
@@ -1281,7 +1314,8 @@ Examples:
         cursor,
         limit: limit + 1,
       });
-      return eventReply(db, fetched, limit, "oldest first", {}, full_content, "");
+      const none = event_id === undefined ? undefined : `No events found around event #${event_id}. Event ids are the #<id> in query_events output.`;
+      return eventReply(db, fetched, limit, "oldest first", {}, full_content, "", none);
     })
   );
 
@@ -1297,7 +1331,13 @@ Examples:
     },
     READS,
     async (params, extra) => instrumentToolCall("get_schema", params, extra, async () => {
-      const { source, type } = params;
+      const source = params.source?.trim();
+      const inputError = filterError(
+        source?.includes(",") ? "get_schema takes one source." : unknownSource(source),
+        params.type?.includes(",") ? "get_schema takes one type." : unknownType(params.type, source),
+      );
+      if (inputError) return inputError;
+      const type = typeFilter(params.type);
       // Source specified → raw_data JSON schema
       if (source) {
         const schema = await getRawDataSchema(db, { source, type });
@@ -1657,7 +1697,7 @@ Requires embeddings to be configured and an index to be built (see docs/user/emb
     content: [{ type: "text" as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
   });
   const noNote = (project: string, name: string) =>
-    memoryError(`No note named "${name}" in ${project ? `project ${project}` : "the account"}.`);
+    memoryError(`No note named "${name}" in ${project ? `project ${project}` : "the account"}; list_memory lists them.`);
   const projectParam = z.string().optional().describe("Repository name; omit for account notes");
   const nameParam = z.string().max(MEMORY_LIMITS.name).describe("Lowercase slug, unique in its scope");
 
@@ -1779,8 +1819,12 @@ Requires embeddings to be configured and an index to be built (see docs/user/emb
     GET_UPDATES_DESCRIPTION,
     GET_UPDATES_SCHEMA,
     READS,
-    async (params, extra) => instrumentToolCall("get_updates", params, extra,
-      () => runGetUpdates(db, params, getMcpHistoryDb)),
+    async (params, extra) => instrumentToolCall("get_updates", params, extra, () =>
+      filterError(
+        unknownSource(params.sources, "sources"),
+        // A date such as 2026-11-31 would otherwise roll over to December, and 2026/11/28 read as local time.
+        params.since && !params.since.trim().startsWith("id:") ? badDate(params.since.trim(), "since", "time") : null,
+      ) ?? runGetUpdates(db, params, getMcpHistoryDb)),
   );
 
   // Offered to read-only connections too: an agent on one has as much to
