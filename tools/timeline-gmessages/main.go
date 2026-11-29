@@ -243,39 +243,74 @@ func runDump(log zerolog.Logger, args []string) error {
 		_ = writeSession(sess) // persist refreshed tokens/cookies
 	}()
 
-	enc := json.NewEncoder(os.Stdout)
-
-	if *target != "" {
-		conv, err := withRetries(log, "GetConversation", func() (*gmproto.Conversation, error) {
-			return cli.GetConversation(ctx, *target)
-		})
-		if err != nil {
-			return err
-		}
-		if conv.GetConversationID() != *target {
-			return fmt.Errorf("requested conversation was not returned")
-		}
-		rec, err := targetConversationRecord(conv)
-		if err != nil {
-			return err
-		}
-		if err := enc.Encode(rec); err != nil {
-			return err
-		}
-		since := *sinceMs
-		if cursor, ok := cursors[*target]; ok {
-			since = cursor
-		}
-		n, err := dumpMessages(ctx, log, cli, enc, *target, 0, since, *mediaDir, knownMedia)
-		if err != nil {
-			return err
-		}
-		return enc.Encode(conversationDoneT{Kind: "conversation_done", ID: *target, Messages: n})
+	emit := json.NewEncoder(os.Stdout).Encode
+	pass := passOptions{
+		folders:     folders,
+		cursors:     cursors,
+		sinceMs:     *sinceMs,
+		maxMessages: *maxMessages,
+		listUntilMs: *listUntilMs,
+		mediaDir:    *mediaDir,
+		knownMedia:  knownMedia,
 	}
+	if *target != "" {
+		return runConversationPass(ctx, log, cli, emit, *target, pass)
+	}
+	return runFolderPass(ctx, log, cli, emit, contacts, pass)
+}
 
+// emitFunc writes one JSONL record.
+type emitFunc func(record any) error
+
+// passOptions selects what a pass reads; the zero value of each field means
+// everything (see the dump flags).
+type passOptions struct {
+	folders     []gmproto.ListConversationsRequest_Folder
+	cursors     map[string]int64
+	sinceMs     int64
+	maxMessages int
+	listUntilMs int64
+	mediaDir    string
+	knownMedia  existingMedia
+}
+
+// runConversationPass reads one native conversation with its current
+// participants and folder.
+func runConversationPass(ctx context.Context, log zerolog.Logger, cli *libgm.Client, emit emitFunc, target string, o passOptions) error {
+	conv, err := withRetries(log, "GetConversation", func() (*gmproto.Conversation, error) {
+		return cli.GetConversation(ctx, target)
+	})
+	if err != nil {
+		return err
+	}
+	if conv.GetConversationID() != target {
+		return fmt.Errorf("requested conversation was not returned")
+	}
+	rec, err := targetConversationRecord(conv)
+	if err != nil {
+		return err
+	}
+	if err := emit(rec); err != nil {
+		return err
+	}
+	since := o.sinceMs
+	if cursor, ok := o.cursors[target]; ok {
+		since = cursor
+	}
+	n, err := dumpMessages(ctx, log, cli, emit, target, 0, since, o.mediaDir, o.knownMedia)
+	if err != nil {
+		return err
+	}
+	return emit(conversationDoneT{Kind: "conversation_done", ID: target, Messages: n})
+}
+
+// runFolderPass emits the contacts, then every conversation in the folders
+// that moved since its cursor, each followed by its completion record.
+// contacts may already have been listed by the readiness probe.
+func runFolderPass(ctx context.Context, log zerolog.Logger, cli *libgm.Client, emit emitFunc, contacts *gmproto.ListContactsResponse, o passOptions) error {
 	// Contacts first — cheap, and useful for mapping participant IDs to names.
-	// The readiness probe may already have listed them.
 	if contacts == nil {
+		var err error
 		if contacts, err = cli.ListContacts(ctx); err != nil {
 			log.Warn().Err(err).Msg("ListContacts failed")
 			contacts = nil
@@ -283,15 +318,15 @@ func runDump(log zerolog.Logger, args []string) error {
 	}
 	if contacts != nil {
 		for _, c := range contacts.GetContacts() {
-			_ = enc.Encode(contactRecord(c))
+			_ = emit(contactRecord(c))
 		}
 		log.Info().Int("count", len(contacts.GetContacts())).Msg("Dumped contacts")
 	}
 
 	seen := map[string]bool{}
 	var totalConvs, totalMsgs, idleConvs, failedConvs int
-	for _, folder := range folders {
-		conversations, err := listConversations(ctx, log, cli.ListConversations, folder, *listUntilMs)
+	for _, folder := range o.folders {
+		conversations, err := listConversations(ctx, log, cli.ListConversations, folder, o.listUntilMs)
 		if err != nil {
 			return fmt.Errorf("list conversations (%v): %w", folder, err)
 		}
@@ -302,8 +337,8 @@ func runDump(log zerolog.Logger, args []string) error {
 				continue
 			}
 			seen[convID] = true
-			since := *sinceMs
-			if c, ok := cursors[convID]; ok {
+			since := o.sinceMs
+			if c, ok := o.cursors[convID]; ok {
 				since = c
 			}
 			if since > 0 && conv.GetLastMessageTimestamp() > 0 && toMillis(conv.GetLastMessageTimestamp()) < since {
@@ -312,19 +347,19 @@ func runDump(log zerolog.Logger, args []string) error {
 			}
 			totalConvs++
 
-			_ = enc.Encode(conversationRecord(conv, folder))
+			_ = emit(conversationRecord(conv, folder))
 
-			n, err := dumpMessages(ctx, log, cli, enc, convID, *maxMessages, since, *mediaDir, knownMedia)
+			n, err := dumpMessages(ctx, log, cli, emit, convID, o.maxMessages, since, o.mediaDir, o.knownMedia)
 			totalMsgs += n
 			if err != nil {
 				// The consumer must not advance this conversation's cursor:
 				// pages older than the failure were never fetched.
 				failedConvs++
 				log.Warn().Err(err).Str("conversation", convID).Msg("Failed to fully page conversation")
-				_ = enc.Encode(conversationErrorT{Kind: "conversation_error", ID: convID, Error: err.Error()})
+				_ = emit(conversationErrorT{Kind: "conversation_error", ID: convID, Error: err.Error()})
 				continue
 			}
-			_ = enc.Encode(conversationDoneT{Kind: "conversation_done", ID: convID, Messages: n})
+			_ = emit(conversationDoneT{Kind: "conversation_done", ID: convID, Messages: n})
 			log.Info().Str("conversation", convID).Str("name", conv.GetName()).Int("messages", n).Msg("Dumped conversation")
 		}
 	}
@@ -439,7 +474,7 @@ func withRetries[T any](log zerolog.Logger, operation string, request func() (T,
 // dumpMessages pages one conversation from newest to oldest following the
 // response cursor, emitting one JSONL record per message at/after sinceMs
 // (0 = no bound). It returns the number of messages emitted.
-func dumpMessages(ctx context.Context, log zerolog.Logger, cli *libgm.Client, enc *json.Encoder, convID string, maxMessages int, sinceMs int64, mediaDir string, knownMedia existingMedia) (int, error) {
+func dumpMessages(ctx context.Context, log zerolog.Logger, cli *libgm.Client, emit emitFunc, convID string, maxMessages int, sinceMs int64, mediaDir string, knownMedia existingMedia) (int, error) {
 	const pageSize = 100
 	var cursor *gmproto.Cursor
 	var count int
@@ -464,7 +499,7 @@ func dumpMessages(ctx context.Context, log zerolog.Logger, cli *libgm.Client, en
 			if mediaDir != "" {
 				rec.Media = downloadMedia(ctx, log, cli.DownloadMedia, mediaDir, msg, knownMedia)
 			}
-			if err := enc.Encode(rec); err != nil {
+			if err := emit(rec); err != nil {
 				return count, err
 			}
 			count++
