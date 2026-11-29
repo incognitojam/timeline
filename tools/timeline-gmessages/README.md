@@ -70,6 +70,10 @@ It prints an emoji; confirm the matching one on your phone
 (Messages → Settings → Device pairing). On success it writes `session.json`.
 Delete `session.json` to re-pair.
 
+Every command locks `session.lock` in the state directory while it runs. A
+second command on the same session exits at once with an error instead of
+connecting beside the first, whose replies it would otherwise receive.
+
 ## 3. Dump
 
 ```bash
