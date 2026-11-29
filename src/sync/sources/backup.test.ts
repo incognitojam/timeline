@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdirSync, rmSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "../../db/sqlite";
@@ -40,6 +40,31 @@ describe("backupDatabase", () => {
 
     const files = readdirSync(backupDir);
     expect(files.some((f) => f.startsWith("timeline-") && f.endsWith(".db"))).toBe(true);
+  });
+
+  test("copies a database that isn't app-state whole, then truncates its WAL", async () => {
+    const dir = join(backupDir, "wal");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, "timeline.db");
+    const db = new Database(path);
+    try {
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE events (id INTEGER PRIMARY KEY, title TEXT)");
+      db.prepare("INSERT INTO events (title) VALUES (?)").run("test-event");
+      expect(statSync(`${path}-wal`).size).toBeGreaterThan(0);
+
+      const result = await backupDatabase({ dbPath: path, destination: join(dir, "out"), prefix: "timeline", keepCount: 1 });
+
+      expect(result.error).toBeUndefined();
+      expect(statSync(`${path}-wal`).size).toBe(0);
+      const copy = new Database(result.backupPath!, { readonly: true });
+      try {
+        expect(copy.query("SELECT title FROM events").all()).toEqual([{ title: "test-event" }]);
+      } finally {
+        copy.close();
+      }
+    } finally {
+      db.close();
+    }
   });
 
   test("fails when source database is missing", async () => {

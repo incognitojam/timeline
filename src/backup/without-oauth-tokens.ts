@@ -24,15 +24,16 @@ export function withoutOAuthTokens(serialized: Uint8Array): Uint8Array {
 
   const copy = Database.deserialize(bytes);
   const placeholders = STRIPPED_SYNC_STATE_KEYS.map(() => "?").join(", ");
-  let needles: string[];
+  let needles: { source: string; value: string }[];
   let out: Uint8Array;
   try {
+    // As text, so a row stored as a BLOB is read the same way.
     const rows = copy
-      .prepare(`SELECT state FROM sync_state WHERE source IN (${placeholders})`)
-      .all(...STRIPPED_SYNC_STATE_KEYS) as { state: string }[];
-    needles = rows.flatMap((row) => tokenValues(row.state));
+      .prepare(`SELECT source, CAST(state AS TEXT) AS state FROM sync_state WHERE source IN (${placeholders})`)
+      .all(...STRIPPED_SYNC_STATE_KEYS) as { source: string; state: string }[];
+    needles = rows.flatMap((row) => tokenValues(row.state).map((value) => ({ source: row.source, value })));
     copy.prepare(`DELETE FROM sync_state WHERE source IN (${placeholders})`).run(...STRIPPED_SYNC_STATE_KEYS);
-    const remaining = copy.query("SELECT source, state FROM sync_state ORDER BY source").all() as { source: string; state: string }[];
+    const remaining = copy.query("SELECT source, CAST(state AS TEXT) AS state FROM sync_state ORDER BY source").all() as { source: string; state: string }[];
     const unlisted = remaining
       .filter((row) => holdsTokenFields(row.state))
       .map((row) => label(row.source, tokenValues(row.state), "an unnamed row"));
@@ -44,32 +45,36 @@ export function withoutOAuthTokens(serialized: Uint8Array): Uint8Array {
     // A copy elsewhere, such as quoted in an error message, read back as SQLite decodes it.
     // The message names where, never the value, so the row can be found and cleared.
     const found = needles.length > 0 ? findAny(copy, needles) : null;
-    if (found) throw new Error(`An OAuth token is still in the app-state backup copy, in ${found}; no backup was written`);
+    if (found) {
+      throw new Error(`An OAuth token for ${found.source} is still in the app-state backup copy, in ${found.location}; no backup was written`);
+    }
     out = copy.serialize();
   } finally {
     copy.close();
   }
   // And the file itself, for anything the delete left behind.
   const file = Buffer.from(out);
-  if (needles.some((needle) => file.includes(needle))) {
+  if (needles.some((needle) => file.includes(needle.value))) {
     throw new Error("An OAuth token is still in the app-state backup file; no backup was written");
   }
   return out;
 }
 
-/** The table and column of the first value holding a needle, as stored or escaped, if any. */
-function findAny(db: Database, needles: string[]): string | null {
-  const forms = [...new Set(needles.flatMap((needle) => {
-    const json = JSON.stringify(needle).slice(1, -1);
-    return [needle, json, json.replaceAll("/", "\\/")];
-  }))];
-  const tables = db.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
+/** Where the first value holding a needle is, as stored or escaped, and whose token it is. */
+function findAny(db: Database, needles: { source: string; value: string }[]): { source: string; location: string } | null {
+  const forms = needles.flatMap(({ source, value }) => {
+    const json = JSON.stringify(value).slice(1, -1);
+    return [...new Set([value, json, json.replaceAll("/", "\\/")])].map((form) => ({ source, form }));
+  });
+  const allForms = forms.map(({ form }) => form);
+  const tables = db.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").all() as { name: string }[];
   for (const { name } of tables) {
     for (const row of db.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`).iterate() as Iterable<Record<string, unknown>>) {
       for (const [column, value] of Object.entries(row)) {
         if (typeof value !== "string" && !(value instanceof Uint8Array)) continue;
         const bytes = Buffer.from(value);
-        if (forms.some((form) => bytes.includes(form))) return label(`${name}.${column}`, forms, "a table");
+        const hit = forms.find(({ form }) => bytes.includes(form));
+        if (hit) return { source: hit.source, location: label(`${name}.${column}`, allForms, "a table") };
       }
     }
   }

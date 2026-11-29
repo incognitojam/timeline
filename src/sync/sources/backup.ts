@@ -147,8 +147,10 @@ export async function backupDatabase(opts: {
     // to the live database. Every app-state copy leaves out the OAuth tokens,
     // whoever asks for it and whatever the file is called.
     const live = new Database(opts.dbPath, { readonly: true });
+    let appState: boolean;
     try {
-      if (hasAppStateSchema(live)) {
+      appState = hasAppStateSchema(live);
+      if (appState) {
         // Serialize includes pages still in the WAL.
         writeExclusively(opts.destination, backupPath, withoutOAuthTokens(live.serialize()));
       } else {
@@ -156,6 +158,15 @@ export async function backupDatabase(opts: {
       }
     } finally {
       live.close();
+    }
+    if (!appState) {
+      // As before, the timeline backup is what shrinks timeline.db's WAL back to nothing.
+      const db = new Database(opts.dbPath);
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      } finally {
+        db.close();
+      }
     }
     verifySqliteHeader(backupPath);
 

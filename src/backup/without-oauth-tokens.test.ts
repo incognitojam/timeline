@@ -19,7 +19,9 @@ function snapshotWithoutOAuthTokens(path: string): Uint8Array {
   }
 }
 
-const STILL_PRESENT = "An OAuth token is still in the app-state backup copy, in sync_log.error; no backup was written";
+const stillPresent = (source: string) =>
+  `An OAuth token for ${source} is still in the app-state backup copy, in sync_log.error; no backup was written`;
+const STILL_PRESENT = "is still in the app-state backup copy, in sync_log.error; no backup was written";
 
 let root: string;
 const tokens: string[] = [];
@@ -235,6 +237,15 @@ describe("snapshotWithoutOAuthTokens", () => {
 
       db.exec("DELETE FROM sync_log");
       expect(holds(snapshotWithoutOAuthTokens(path), "test-unparsed-thriva-token")).toBe(false);
+      db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('thriva', 0, 'test-unparsed-thriva-token')").run();
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(stillPresent("thriva"));
+
+      // A row stored as a BLOB is read as text.
+      db.exec("DELETE FROM sync_log");
+      db.prepare("UPDATE sync_state SET state = ? WHERE source = 'thriva'")
+        .run(Buffer.from(JSON.stringify({ access_token: "test-access-blob-thriva" })));
+      db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('thriva', 0, 'test-access-blob-thriva')").run();
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(stillPresent("thriva"));
     } finally {
       db.close();
     }
@@ -364,7 +375,7 @@ describe("backup-app-state", () => {
     const result = await run();
 
     expect(result.success).toBe(false);
-    expect(result.error).toBe(STILL_PRESENT);
+    expect(result.error).toBe(stillPresent("trakt"));
     expect(readdirSync(destination)).toEqual([]);
   });
 });
