@@ -7,6 +7,14 @@
 import { getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
 
 /**
+ * Every sync_state row that holds OAuth tokens. createTokenManager accepts only
+ * these, so a new provider must be added here, and the app-state backup drops
+ * these rows, and retired ones, from its copy (src/backup/without-oauth-tokens.ts).
+ */
+export const OAUTH_TOKEN_KEYS = ["monzo", "trakt", "swarm", "spotify", "google-health", "thriva"] as const;
+export type OAuthTokenKey = (typeof OAUTH_TOKEN_KEYS)[number];
+
+/**
  * Base interface for OAuth tokens.
  * Specific implementations may extend this with additional fields.
  */
@@ -50,7 +58,7 @@ export function deriveOAuthAuthStatus(
  * tokens.save({ ...current, access_token: "new_token" });
  * ```
  */
-export function createTokenManager<T extends OAuthTokens>(stateKey: string) {
+export function createTokenManager<T extends OAuthTokens>(stateKey: OAuthTokenKey) {
   return {
     /**
      * Load tokens from app-state database.

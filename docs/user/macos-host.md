@@ -111,6 +111,8 @@ BACKUP_ENCRYPTION_KEY=...
 
 Credentials entered on a source's Sync page, such as Jellyfin's server token, are kept in `secrets.json` beside the env file, readable only by your user. Nothing reads them back: the page shows only whether one is set and when. They take effect on the next sync without a restart. They are not in either database, so the backup jobs don't copy them. A variable of the same name in the env file takes precedence, and the page shows it as read-only until you remove it there.
 
+OAuth tokens (Monzo, Trakt, Swarm, Spotify, Google Health, Thriva) are in `app-state.db`, but the `backup-app-state` and `backup-offsite` copies leave them out. After restoring one of those copies, the sources need re-authorising: a sync attempt names the command for each. Thriva signs in again from `thriva.json` by itself. If a current token is also found somewhere else in the database, such as quoted in an error message, the backup fails rather than send it, and usually names the table and column to clear. Copies made by earlier versions still hold them.
+
 For rclone-backed inbox sources, leave `RCLONE_CONFIG` unset to use rclone's
 standard `~/.config/rclone/rclone.conf`, or set it here to another Mac-local
 path.

@@ -5,7 +5,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { waitForOAuthCallback, OAUTH_REDIRECT_URI } from "./oauth-callback";
-import { createTokenManager, type OAuthTokens } from "./oauth-tokens";
+import { createTokenManager, type OAuthTokenKey, type OAuthTokens } from "./oauth-tokens";
 
 export class OAuth2HttpError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -46,7 +46,7 @@ export interface OAuth2ClientOptions<T extends OAuthTokens> {
   provider: OAuth2ProviderConfig;
   /** clientSecret is optional when provider.pkce is true. */
   credentials: { clientId: string; clientSecret?: string };
-  stateKey: string;
+  stateKey: OAuthTokenKey;
   tokenExtractor?: TokenExtractor<T>;
   /** Buffer before expiry to trigger refresh (default: 5 min) */
   expiryBufferMs?: number;

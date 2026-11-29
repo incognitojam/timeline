@@ -341,6 +341,102 @@
       "findings": [
         "identities:table-scan"
       ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"day_summaries\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "day_summaries:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"sync_log\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "sync_log:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"processed_files\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "processed_files:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"spotify_resources\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "spotify_resources:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"jobs\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "jobs:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"journal_sessions\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "journal_sessions:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"mcp_sessions\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "mcp_sessions:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"mcp_tool_calls\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "mcp_tool_calls:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"mcp_feedback\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "mcp_feedback:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"eval_cases\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "eval_cases:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"eval_queries\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "eval_queries:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"eval_expectations\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "eval_expectations:table-scan"
+      ]
     }
   ],
   "underReview": [
