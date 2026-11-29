@@ -215,3 +215,31 @@ test("activity exports preserve evidence and reconcile overlapping selections at
     db.close();
   }
 });
+
+for (const pluginFirst of [false, true]) {
+  test(pluginFirst ? "import reconciles an existing aborted session" : "sync reconciles an imported abort", async () => {
+    using db = new Database(":memory:");
+    initDb(db);
+    upsertSyncSourcePatch("jellyfin", { settings: { users: manifest.users, timezone: manifest.timeZone } });
+    const path = join(await mkdtemp(join(tmpdir(), "jellyfin-abort-")), "history.jsonl");
+    const rows = ["10", "11", "12"].flatMap((hour, i) => [
+      row(i * 2 + 1, false, hour + ":00:00"),
+      row(i * 2 + 2, true, hour + (i === 1 ? ":00:00" : ":00:02")),
+    ]);
+    await Bun.write(path, encode(rows));
+    const account = server + "/" + viewer;
+    if (!pluginFirst) await importActivityFile(db, path);
+    for (const [i, hour] of ["10", "11", "12"].entries()) {
+      saveSession(db, account, {
+        RowId: String(i + 1), UserId: viewer, ItemId: itemId, ItemName: "Copper Meadow",
+        ItemType: "Movie", ClientName: "Example", PlaybackMethod: "DirectPlay", DeviceName: "Screen",
+        DateCreated: "2026-11-01 " + hour + (i === 2 ? ":00:17" : ":00:20"), PlayDuration: i === 1 ? "12" : "0",
+      }, "UTC");
+    }
+    if (pluginFirst) await importActivityFile(db, path);
+    else reconcileActivity(db, account, manifest.timeZone);
+    expect(db.query("SELECT COUNT(*) AS n FROM events WHERE source_id LIKE 'session/%'").get()).toEqual({ n: 3 });
+    expect(db.query("SELECT source_id FROM events WHERE source_id LIKE 'activity/%' ORDER BY source_id").all())
+      .toEqual([{ source_id: "activity/3" }, { source_id: "activity/5" }]);
+  });
+}
