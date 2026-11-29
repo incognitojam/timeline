@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAppStateDb, getSyncState, initAppStateDb, setSyncState } from "../db/app-state";
@@ -76,13 +76,36 @@ describe("snapshotWithoutOAuthTokens", () => {
     }
   });
 
-  test("works on a database file that refuses writes", () => {
+  test("leaves a WAL that no connection holds open as it was", () => {
+    // As a crash leaves it: a writable open would checkpoint this WAL into the file and delete it.
     const { path, db } = liveDatabase();
-    plantTokens(db);
-    db.close();
-    chmodSync(path, 0o444);
-    const bytes = snapshotWithoutOAuthTokens(path);
+    const crashed = join(root, "crashed");
+    mkdirSync(crashed);
+    try {
+      plantTokens(db);
+      for (const suffix of ["", "-wal"]) copyFileSync(`${path}${suffix}`, join(crashed, `app-state.db${suffix}`));
+    } finally {
+      db.close();
+    }
+    const left = join(crashed, "app-state.db");
+    const before = { db: sha256(left), wal: sha256(`${left}-wal`) };
+
+    const bytes = snapshotWithoutOAuthTokens(left);
+
     for (const token of tokens) expect(holds(bytes, token)).toBe(false);
+    expect({ db: sha256(left), wal: sha256(`${left}-wal`) }).toEqual(before);
+  });
+
+  test("refuses a sync_state row holding tokens under a key it doesn't know", () => {
+    const { path, db } = liveDatabase();
+    try {
+      setSyncState(db, "strava", { access_token: "test-access-strava", refresh_token: "test-refresh-strava", expires_at: 0 });
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(
+        "sync_state rows strava hold OAuth tokens the backup doesn't remove; no backup was written",
+      );
+    } finally {
+      db.close();
+    }
   });
 
   // Longer than a page, so SQLite splits each copy across overflow pages.
@@ -150,6 +173,12 @@ describe("snapshotWithoutOAuthTokens", () => {
       expect(() => snapshotWithoutOAuthTokens(path)).toThrow(STILL_PRESENT);
 
       db.exec("DELETE FROM sync_log");
+      setSyncState(db, "monzo", { jwt: "test-monzo-session-jwt" });
+      db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('monzo', 0, 'test-monzo-session-jwt')").run();
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(STILL_PRESENT);
+      db.prepare("UPDATE sync_state SET state = '' WHERE source = 'monzo'").run();
+
+      db.exec("DELETE FROM sync_log");
       expect(holds(snapshotWithoutOAuthTokens(path), "test-unparsed-thriva-token")).toBe(false);
     } finally {
       db.close();
@@ -191,6 +220,20 @@ describe("backup-app-state", () => {
     for (const key of TOKEN_ROWS) expect(getSyncState(getAppStateDb(), key)).not.toBeNull();
   });
 
+  test("any backup of an app-state.db leaves the tokens out, whoever asks for it", async () => {
+    const { path, db } = liveDatabase();
+    const own: string[] = [];
+    try {
+      setSyncState(db, "monzo", { access_token: "test-access-direct-monzo", refresh_token: "test-refresh-direct-monzo", expires_at: 0 });
+      own.push("test-access-direct-monzo", "test-refresh-direct-monzo");
+      const result = await backupDatabase({ dbPath: path, destination, prefix: "app-state", keepCount: 1 });
+      expect(result.error).toBeUndefined();
+      for (const token of own) expect(readFileSync(result.backupPath!).includes(token)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
   test("refuses a database that resolves into the backup directory, deleting nothing", async () => {
     const { path, db } = liveDatabase();
     db.close();
@@ -201,7 +244,7 @@ describe("backup-app-state", () => {
     rmSync(`${path}-shm`, { force: true });
     symlinkSync(inDestination, path);
 
-    const result = await backupDatabase({ dbPath: path, destination, prefix: "app-state", keepCount: 1, withoutOAuthTokens: true });
+    const result = await backupDatabase({ dbPath: path, destination, prefix: "app-state", keepCount: 1 });
 
     expect(result.error).toBe(`Backup directory ${destination} holds the database being backed up`);
     expect(readdirSync(destination)).toEqual(["app-state-2020-01-01T00-00-00.db"]);

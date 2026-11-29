@@ -5,13 +5,14 @@
  * See backup-app-state.ts for app-state.db backups.
  */
 
-import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, realpathSync, renameSync, rmSync, writeFileSync, fsyncSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { Database } from "../../db/sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import type { SyncSourceConfig } from "../config";
 import { getTimelineDbPath } from "../../db/paths";
+import { APP_STATE_DB_FILE } from "../../db/sibling-files";
 import { snapshotWithoutOAuthTokens } from "../../backup/without-oauth-tokens";
 
 const TIMELINE_DB_PATH = getTimelineDbPath();
@@ -95,8 +96,6 @@ export async function backupDatabase(opts: {
   prefix: string;
   keepCount: number;
   verbose?: boolean;
-  /** Leave out the OAuth token rows. Use backupAppStateDatabase rather than setting this. */
-  withoutOAuthTokens?: boolean;
 }): Promise<BackupResult> {
   const startTime = Date.now();
 
@@ -117,16 +116,23 @@ export async function backupDatabase(opts: {
     const backupPath = join(opts.destination, getBackupFilename(opts.prefix));
     if (opts.verbose) console.log(`Backing up to: ${backupPath}`);
 
-    if (opts.withoutOAuthTokens) {
+    // Every copy of app-state.db leaves out the OAuth tokens, whoever asks for it.
+    if (basename(opts.dbPath) === APP_STATE_DB_FILE) {
       const bytes = snapshotWithoutOAuthTokens(opts.dbPath);
       // A name of this run's own, created exclusively, so the write can't
       // follow a link left in the destination or meet another run.
       const partialPath = join(opts.destination, `.${basename(backupPath)}.${randomUUID()}.partial`);
+      const fd = openSync(partialPath, "wx");
       try {
-        writeFileSync(partialPath, bytes, { flag: "wx" });
+        try {
+          writeFileSync(fd, bytes);
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
         renameSync(partialPath, backupPath);
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") rmSync(partialPath, { force: true });
+        rmSync(partialPath, { force: true });
         throw err;
       }
     } else {

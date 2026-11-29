@@ -8,9 +8,10 @@ export const STRIPPED_SYNC_STATE_KEYS = [...OAUTH_TOKEN_KEYS, "fitbit"] as const
  * Snapshot app-state.db as file bytes with the OAuth token rows removed and no
  * trace of their values left anywhere in the file.
  *
- * The live database is only ever opened read-only, and the rows are deleted
- * from an in-memory copy, so no writable handle exists on any file. Throws if
- * a removed token value is still present, such as quoted in an error message.
+ * The live database file is only ever opened read-only, and the rows are
+ * deleted from an in-memory copy. Throws if a removed token value is still
+ * present, such as quoted in an error message, or if another sync_state row
+ * holds tokens under a key that isn't listed here.
  */
 export function snapshotWithoutOAuthTokens(liveDbPath: string): Uint8Array {
   const live = new Database(liveDbPath, { readonly: true });
@@ -30,12 +31,17 @@ export function snapshotWithoutOAuthTokens(liveDbPath: string): Uint8Array {
   let needles: string[];
   let out: Uint8Array;
   try {
-    copy.exec("PRAGMA secure_delete = ON");
     const rows = copy
       .prepare(`SELECT state FROM sync_state WHERE source IN (${placeholders})`)
       .all(...STRIPPED_SYNC_STATE_KEYS) as { state: string }[];
     needles = rows.flatMap((row) => tokenValues(row.state));
     copy.prepare(`DELETE FROM sync_state WHERE source IN (${placeholders})`).run(...STRIPPED_SYNC_STATE_KEYS);
+    const unlisted = copy
+      .query(`SELECT source FROM sync_state WHERE state LIKE '%"access_token"%' OR state LIKE '%"refresh_token"%'`)
+      .all() as { source: string }[];
+    if (unlisted.length > 0) {
+      throw new Error(`sync_state rows ${unlisted.map((row) => row.source).join(", ")} hold OAuth tokens the backup doesn't remove; no backup was written`);
+    }
     // Rewrites the database, so no free page keeps a deleted row.
     copy.exec("VACUUM");
     // A copy elsewhere, such as quoted in an error message, read back as SQLite decodes it.
@@ -69,8 +75,8 @@ function holdsAny(db: Database, needles: string[]): boolean {
 }
 
 /**
- * The token strings in a sync_state row, at any depth, or the whole row if it
- * isn't JSON. Values under 8 characters are skipped: no provider issues one,
+ * The credential strings in a sync_state row, at any depth, or the whole row
+ * if it isn't JSON. Values under 8 characters are skipped: no provider issues one,
  * and they would match unrelated text.
  */
 function tokenValues(state: string): string[] {
@@ -78,12 +84,12 @@ function tokenValues(state: string): string[] {
   try {
     parsed = JSON.parse(state);
   } catch {
-    return [state];
+    return state.length >= 8 ? [state] : [];
   }
   const found: string[] = [];
   const walk = (value: unknown, key: string) => {
     if (typeof value === "string") {
-      if (/token/i.test(key) && value.length >= 8) found.push(value);
+      if (/token|jwt|secret|cookie/i.test(key) && value.length >= 8) found.push(value);
     } else if (value && typeof value === "object") {
       for (const [childKey, child] of Object.entries(value)) walk(child, Array.isArray(value) ? key : childKey);
     }

@@ -22,7 +22,7 @@ import { getTimelineDbPath, getAppStateDbPath } from "../../db/paths";
 import { createBackupOffsiteStore } from "../../backup/offsite-store";
 import { NETWORK_GUARD_CONFIG_FIELDS } from "../network-guard";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
-import { backupAppStateDatabase } from "./backup-app-state";
+import { backupDatabase } from "./backup";
 
 const APP_STATE_DB_PATH = getAppStateDbPath(getTimelineDbPath());
 
@@ -83,8 +83,10 @@ export const backupOffsiteSyncSource: SyncSource = {
       // Stage a consistent snapshot to a local dir (never the NAS — the offsite
       // job must not depend on the NAS being online), then encrypt + upload.
       const stagingDir = join(dirname(APP_STATE_DB_PATH), "backups-staging");
-      const snapshot = await backupAppStateDatabase({
+      const snapshot = await backupDatabase({
+        dbPath: APP_STATE_DB_PATH,
         destination: stagingDir,
+        prefix: "app-state",
         keepCount: STAGING_KEEP,
         verbose: options.verbose,
       });
