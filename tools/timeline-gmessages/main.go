@@ -44,8 +44,9 @@ import (
 )
 
 const (
-	sessionFile = "session.json"
-	cookiesFile = "cookies.txt"
+	sessionFile     = "session.json"
+	sessionLockFile = "session.lock"
+	cookiesFile     = "cookies.txt"
 )
 
 func main() {
@@ -58,14 +59,14 @@ func main() {
 
 	log := newLogger()
 
-	var err error
+	var run func() error
 	switch cmd {
 	case "pair":
-		err = runPair(log)
+		run = func() error { return runPair(log) }
 	case "dump":
-		err = runDump(log, args)
+		run = func() error { return runDump(log, args) }
 	case "watch":
-		err = runWatch(log)
+		run = func() error { return runWatch(log) }
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -74,9 +75,36 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
+	lock, err := lockSession(sessionLockFile)
+	if err == nil {
+		err = run()
+		lock.Close()
+	}
 	if err != nil {
 		log.Fatal().Err(err).Msg("Command failed")
 	}
+}
+
+var errSessionBusy = errors.New("another timeline-gmessages process is using this session (" + sessionLockFile + " is locked)")
+
+// lockSession takes an exclusive lock that the process holds for as long as it
+// uses the session. Every connection made from one session.json is the same
+// device to Google, so a second process would receive replies meant for the
+// first. The lock is on its own file because writeSession replaces
+// session.json by rename, and the kernel releases it however the process ends.
+func lockSession(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errSessionBusy
+		}
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return f, nil
 }
 
 func usage() {
@@ -99,6 +127,7 @@ dump flags:
 Files (in the working directory):
   cookies.txt   INPUT for pair: paste of devtools "Copy as cURL" (or Cookie header, or JSON)
   session.json   Session state written by pair, read by dump/watch (secret — gitignored)
+  session.lock   Held by the running command; a second command on the same session exits at once
 `)
 }
 
