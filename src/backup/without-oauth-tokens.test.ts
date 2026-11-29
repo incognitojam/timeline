@@ -147,6 +147,12 @@ describe("snapshotWithoutOAuthTokens", () => {
       );
       db.exec("DELETE FROM sync_state WHERE source IN ('nested', 'strava')");
       expect(() => snapshotWithoutOAuthTokens(path)).not.toThrow();
+
+      // Stored as a BLOB, it is still read as JSON.
+      db.prepare("INSERT INTO sync_state (source, state) VALUES ('blob', ?)").run(Buffer.from('{"access_token":"test-access-blob"}'));
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(
+        "OAuth tokens are in 1 sync_state row(s) the backup doesn't remove; no backup was written",
+      );
     } finally {
       db.close();
     }
@@ -232,6 +238,10 @@ describe("snapshotWithoutOAuthTokens", () => {
       db.exec("DELETE FROM sync_log");
       setSyncState(db, "monzo", { jwt: "test-monzo-session-jwt" });
       db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('monzo', 0, 'test-monzo-session-jwt')").run();
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(STILL_PRESENT);
+      db.exec("DELETE FROM sync_log");
+      setSyncState(db, "monzo", { session_cookie: "test-monzo-session-cookie" });
+      db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('monzo', 0, 'test-monzo-session-cookie')").run();
       expect(() => snapshotWithoutOAuthTokens(path)).toThrow(STILL_PRESENT);
       db.prepare("UPDATE sync_state SET state = '' WHERE source = 'monzo'").run();
 

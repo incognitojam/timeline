@@ -6,7 +6,8 @@ export const STRIPPED_SYNC_STATE_KEYS = [...OAUTH_TOKEN_KEYS, "fitbit"] as const
 
 /** Whether a database has app-state's schema, which holds the token rows. */
 export function hasAppStateSchema(db: Database): boolean {
-  return db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sync_state' COLLATE NOCASE").get() !== null;
+  // Any kind of entry: a view of that name has the rows too, and the delete then fails closed.
+  return db.query("SELECT 1 FROM sqlite_schema WHERE name = 'sync_state' COLLATE NOCASE").get() !== null;
 }
 
 /**
