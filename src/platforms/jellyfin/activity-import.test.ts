@@ -99,8 +99,8 @@ test("activity exports preserve evidence and reconcile overlapping selections at
     expect(plays()[0]).toMatchObject({
       timestamp: "2026-11-01T01:30:00.123Z",
       end_timestamp: "2026-11-01T01:50:00.123Z",
-      content: "Estimated elapsed time: 1200 seconds",
-      duration_ms: null,
+      content: null,
+      duration_ms: 1200000,
     });
     expect(plays()[1]).toMatchObject({ title: lone.Name, end_timestamp: null });
     await expect(
@@ -211,6 +211,48 @@ test("activity exports preserve evidence and reconcile overlapping selections at
         .filter((e) => ["activity/20", "activity/22", "activity/24", "activity/26"].includes(e.source_id))
         .map((e) => e.source_id),
     ).toEqual(["activity/20"]);
+  } finally {
+    db.close();
+  }
+});
+
+test("activity plays take plugin-style titles and runtime-capped durations, and stored rows converge", () => {
+  const db = new Database(":memory:");
+  initDb(db);
+  try {
+    const account = server + "/" + viewer;
+    const episode = (Id: number, stop: boolean, time: string): ActivityRow => {
+      const base = row(Id, stop, time);
+      return {
+        ...base,
+        Name: base.Name.replace("Copper Meadow", "Lantern Row - Low Water"),
+        item: {
+          ...base.item!,
+          Type: "Episode",
+          Name: "Low Water",
+          SeriesName: "Lantern Row",
+          ParentIndexNumber: 1,
+          IndexNumber: 5,
+          RunTimeTicks: 20 * 60 * 10_000_000,
+        },
+      };
+    };
+    for (const r of [episode(1, false, "20:00:00"), episode(2, true, "20:45:00")])
+      db.run("INSERT INTO jellyfin_activity_evidence VALUES (?,?,?,?)", [server, viewer, r.Id, JSON.stringify(r)]);
+    const read = () =>
+      db
+        .query("SELECT title,content,duration_ms FROM events WHERE source_id='activity/1'")
+        .get() as { title: string; content: string | null; duration_ms: number | null };
+    expect(reconcileActivity(db, account, "UTC").eventsAdded).toBe(1);
+    // Open 45 minutes, but the episode runs 20: the cap; the stop stays in raw_data.
+    expect(read()).toEqual({ title: "Lantern Row - s01e05 - Low Water", content: null, duration_ms: 1200000 });
+    // A row stored in the earlier shape is rewritten by the next reconcile.
+    db.run(
+      "UPDATE events SET title='Lantern Row — Low Water',content='Estimated elapsed time: 2700 seconds',duration_ms=NULL WHERE source_id='activity/1'",
+    );
+    expect(reconcileActivity(db, account, "UTC").eventsUpdated).toBe(1);
+    expect(read().duration_ms).toBe(1200000);
+    expect(reconcileActivity(db, account, "UTC").eventsUpdated).toBe(0);
   } finally {
     db.close();
   }

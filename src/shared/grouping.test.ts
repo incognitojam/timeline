@@ -1171,4 +1171,31 @@ describe("groupEvents", () => {
       expect(groups[0].summary).toBe("3 check-ins");
     });
   });
+
+  describe("jellyfin sessions", () => {
+    const play = (id: number, time: string, minutes: number) =>
+      makeEvent({
+        id,
+        source: "jellyfin",
+        type: "jellyfin:episode",
+        timestamp: `2026-11-20T${time}:00.000Z`,
+        duration_ms: minutes * 60_000,
+      });
+
+    it("totals play time and ends the range when the last play ended", () => {
+      const [group] = groupEvents([play(1, "19:00", 20), play(2, "19:20", 25)]);
+      expect(group).toMatchObject({
+        label: "Watching session",
+        summary: "2 plays",
+        totalDuration: 45 * 60_000,
+        timeRange: { start: "2026-11-20T19:00:00.000Z", end: "2026-11-20T19:45:00.000Z" },
+      });
+    });
+
+    it("measures the gap from when the previous play ended", () => {
+      // 45 minutes start to start, but only 15 between the first play's end and the next start.
+      const groups = groupEvents([play(1, "19:00", 30), play(2, "19:45", 10), play(3, "20:30", 10)]);
+      expect(groups.map((g) => g.events.map((e) => e.id))).toEqual([[1, 2], [3]]);
+    });
+  });
 });

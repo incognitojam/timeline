@@ -12,6 +12,8 @@ import CallRecordingCard from "../../platforms/call-recordings/CallRecordingCard
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
 import SleepCard from "../../platforms/google/health/SleepCard";
 import CheckinCard from "../../platforms/swarm/CheckinCard";
+import JellyfinPlays from "../../platforms/jellyfin/JellyfinPlays";
+import { isJellyfin } from "@platforms/jellyfin/shared/plays";
 import { isSleepEvent } from "../../platforms/google/health/sleep";
 import { getSourceColorStyle } from "../../lib/source-styles";
 import SourceIcon from "../SourceIcon";
@@ -332,7 +334,15 @@ export default function EventGroup(props: Props) {
         {/* Expanded content */}
         <Show when={expanded()}>
           <div class="border-t border-border">
-            <For each={props.group.events}>
+            <Show when={isJellyfin(props.group)}>
+              <JellyfinPlays
+                events={props.group.events}
+                highlightEventId={props.highlightEventId}
+                setEventRef={props.setEventRef}
+              />
+            </Show>
+            {/* Jellyfin draws its own rows above. */}
+            <For each={isJellyfin(props.group) ? [] : props.group.events}>
               {(event) => {
                 const trackArt = () =>
                   isSpotifyEvent(event)

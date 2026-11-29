@@ -62,7 +62,7 @@ test("imports only selected users, preserves deleted titles and reconciles chang
       expect(users).toContain(url.searchParams.get("userId")!);
       expect(url.searchParams.get("enableUserData")).toBe("false");
       return Response.json({
-        Items: deleted ? [] : [{ Id: item, Name: "Paper Harbor", ProviderIds: { Tmdb: "123" } }],
+        Items: deleted ? [] : [{ Id: item, Name: "Paper Harbor", ProviderIds: { Tmdb: "123" }, RunTimeTicks: 3_600_000_000 }],
       });
     },
   });
@@ -115,8 +115,12 @@ test("imports only selected users, preserves deleted titles and reconciles chang
     const rows = getDb()
       .query("SELECT title,duration_ms,raw_data FROM events WHERE source='jellyfin' ORDER BY source_account")
       .all() as { title: string; duration_ms: number; raw_data: string }[];
-    expect(rows.map((row) => row.duration_ms)).toEqual([400000, 300000]);
-    expect(JSON.parse(rows[0]!.raw_data).item.ProviderIds.Tmdb).toBe("123");
+    // 400 seconds open is capped at the stored 6-minute runtime; the plugin's figure stays in raw_data.
+    expect(rows.map((row) => row.duration_ms)).toEqual([360000, 300000]);
+    expect(JSON.parse(rows[0]!.raw_data)).toMatchObject({
+      session: { PlayDuration: "400" },
+      item: { ProviderIds: { Tmdb: "123" }, RunTimeTicks: 3_600_000_000 },
+    });
     plugin.run(
       "INSERT INTO PlaybackActivity SELECT '2026-11-01 01:30:00',UserId,ItemId,ItemType,'The Fold',PlaybackMethod,ClientName,DeviceName,PlayDuration FROM PlaybackActivity WHERE UserId=?",
       [users[0]],

@@ -1,5 +1,6 @@
 import { type ConversationSourceId, DECLARED_SOURCES, sourceIdsWithTraits } from "./sources";
 import type { GroupableEvent } from "./types";
+import { isJellyfin, playEnd } from "../platforms/jellyfin/shared/plays";
 
 // Coding agents: AI sessions run against a workspace, listed on the Coding page.
 // Written into trigger SQL, so changing this list or its order rebuilds triggers at startup.
@@ -225,7 +226,12 @@ function groupMessagesByConversation<T extends GroupableEvent>(
     const source = groupEvents[0].source;
     const participants = extractParticipants(groupEvents);
     const startTs = toISOString(groupEvents[0].timestamp);
-    const endTs = toISOString(groupEvents[groupEvents.length - 1].timestamp);
+    let endTs = toISOString(groupEvents[groupEvents.length - 1].timestamp);
+    // A play spans its duration, so its session ends when the last play ended.
+    if (isJellyfin(groupEvents[0])) {
+      const ends = groupEvents.map(playEnd).filter((end) => end !== null);
+      if (ends.length) endTs = new Date(Math.max(...ends)).toISOString();
+    }
 
     // Count by type for AI chats
     const isAiChat = (AI_SOURCES as readonly string[]).includes(source);
@@ -281,17 +287,22 @@ function splitByGap<T extends GroupableEvent>(
   const groups: T[][] = [];
   let currentGroup: T[] = [sorted[0]];
   const gapMs = gapMinutes * 60 * 1000;
+  // Plays span their duration, so a gap runs from when the latest one ended.
+  const endOf = (e: T) => (isJellyfin(e) ? (playEnd(e) ?? 0) : getTimestamp(e.timestamp));
+  let lastEnd = endOf(sorted[0]);
 
   for (let i = 1; i < sorted.length; i++) {
     const prev = sorted[i - 1];
     const curr = sorted[i];
-    const gap = getTimestamp(curr.timestamp) - getTimestamp(prev.timestamp);
+    const gap = getTimestamp(curr.timestamp) - lastEnd;
 
     if (gap <= gapMs && (!canChain || canChain(prev, curr))) {
       currentGroup.push(curr);
+      lastEnd = Math.max(lastEnd, endOf(curr));
     } else {
       groups.push(currentGroup);
       currentGroup = [curr];
+      lastEnd = endOf(curr);
     }
   }
   groups.push(currentGroup);
@@ -313,7 +324,12 @@ function groupByTimeProximity<T extends GroupableEvent>(
 
   return groups.map((groupEvents, idx) => {
     const startTs = toISOString(groupEvents[0].timestamp);
-    const endTs = toISOString(groupEvents[groupEvents.length - 1].timestamp);
+    let endTs = toISOString(groupEvents[groupEvents.length - 1].timestamp);
+    // A play spans its duration, so its session ends when the last play ended.
+    if (isJellyfin(groupEvents[0])) {
+      const ends = groupEvents.map(playEnd).filter((end) => end !== null);
+      if (ends.length) endTs = new Date(Math.max(...ends)).toISOString();
+    }
 
     // Calculate total duration
     let totalDuration = 0;
@@ -350,6 +366,9 @@ function groupByTimeProximity<T extends GroupableEvent>(
         .map(([d]) => d);
       label = topDomains.length > 0 ? topDomains.join(", ") : "Browsing session";
       summary = `${groupEvents.length} page${groupEvents.length !== 1 ? "s" : ""}`;
+    } else if (isJellyfin(groupEvents[0])) {
+      label = "Watching session";
+      summary = `${groupEvents.length} play${groupEvents.length !== 1 ? "s" : ""}`;
     } else if (source === "trakt") {
       label = "Watching session";
       summary = `${groupEvents.length} item${groupEvents.length !== 1 ? "s" : ""}`;
