@@ -32,7 +32,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
         if let recoveryError { issue = "Update recovery: \(recoveryError.localizedDescription)" }
     }
 
-    func configure(serviceAgent: ServiceAgentController) {
+    func configure(serviceAgent: ServiceAgentController, service: ServiceController, servicePayloads: ServicePayloadInstaller) {
         guard self.serviceAgent == nil else { return }
         self.serviceAgent = serviceAgent
         let installed = ServiceAgentController.isRunningFromInstalledLocation()
@@ -45,7 +45,8 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
             updater.publisher(for: \.automaticallyDownloadsUpdates).assign(to: &$automaticallyDownloads)
             updater.publisher(for: \.allowsAutomaticUpdates).assign(to: &$allowsAutomaticDownloads)
             if updater.feedURL?.absoluteString == "https://github.com/incognitojam/timeline/releases/download/nightly/appcast.xml" {
-                Task { await pollEdgeFeed(updater) }
+                Task { await pollEdgeFeed(updater, servicePayloads: servicePayloads) }
+                Task { await pollServicePayloads(updater, service: service, installer: servicePayloads) }
             }
             settingsAvailable = true
         } else {
@@ -53,13 +54,19 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
         }
     }
 
-    private func pollEdgeFeed(_ updater: SPUUpdater) async {
+    // Edge Macs that install updates automatically check the feed every minute
+    // instead of Sparkle's schedule, and install service payloads unasked.
+    private func followsEdgeAutomatically(_ updater: SPUUpdater, feed: URL) -> Bool {
+        updater.automaticallyChecksForUpdates && updater.automaticallyDownloadsUpdates &&
+            updater.feedURL == feed && !updater.sessionInProgress && !installation.staged
+    }
+
+    // An app update waits for a service payload install in progress, which
+    // would otherwise restart the service again a minute later.
+    private func pollEdgeFeed(_ updater: SPUUpdater, servicePayloads: ServicePayloadInstaller) async {
         guard let feed = updater.feedURL else { return }
         var poll = EdgeFeedPoll()
-        func enabled() -> Bool {
-            updater.automaticallyChecksForUpdates && updater.automaticallyDownloadsUpdates &&
-                updater.feedURL == feed && !updater.sessionInProgress && !installation.staged
-        }
+        func enabled() -> Bool { followsEdgeAutomatically(updater, feed: feed) && !servicePayloads.installing }
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(poll.delay), clock: .suspending)
             guard enabled(), !Task.isCancelled else { continue }
@@ -76,6 +83,38 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
             } catch {
                 poll.failed()
                 NSLog("Edge feed check failed: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    // The same schedule for service-payload.json: an install runs on the
+    // manifest each changed response carries, and again after a back-off if
+    // it failed or had to wait.
+    private func pollServicePayloads(_ updater: SPUUpdater, service: ServiceController, installer: ServicePayloadInstaller) async {
+        guard let feed = updater.feedURL else { return }
+        // A trial left unfinished at the last quit needs no network to finish.
+        await installer.finishPendingTrial(service: service)
+        var poll = EdgeFeedPoll()
+        func wanted() -> Bool { followsEdgeAutomatically(updater, feed: feed) }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(poll.delay), clock: .suspending)
+            guard wanted(), !installer.installing, !Task.isCancelled else { continue }
+            var request = URLRequest(url: servicePayloadReleaseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            poll.validate(&request)
+            do {
+                let (published, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                // A 404, before any payload is published, backs off quietly.
+                guard wanted(), !installer.installing, try poll.changed(http) else { continue }
+                if await installer.installUnattended(service: service, published: published,
+                                                     updateStaged: { self.installation.staged }, wanted: wanted) {
+                    poll.settled()
+                } else {
+                    poll.retry()
+                }
+            } catch {
+                poll.failed()
+                NSLog("Service payload check failed: %@", error.localizedDescription)
             }
         }
     }
