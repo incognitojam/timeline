@@ -406,7 +406,11 @@ describe("Markdown with untrusted input", () => {
       for (const element of container.querySelectorAll("*")) {
         for (const attribute of element.attributes) {
           expect(attribute.name, element.outerHTML).not.toMatch(/^on/i);
-          if (attribute.name === "style") expect(element.matches("td, th"), element.outerHTML).toBe(true);
+          if (attribute.name === "style") {
+            // Highlighted tokens, if the highlighter has loaded by now, carry only its custom properties.
+            const tokenStyle = element.matches("pre code span") && /^(--hls-[\w-]+:[^;]+;?)+$/.test(attribute.value);
+            expect(element.matches("td, th") || tokenStyle, element.outerHTML).toBe(true);
+          }
         }
       }
       for (const element of container.querySelectorAll("[href], [src]")) {
@@ -515,7 +519,7 @@ describe("Markdown code highlighting", () => {
   it("highlights fenced code with colours for both schemes, keeping the code text", async () => {
     const { container } = render(() => <Markdown markdown={"```ts\nconst x = 1;\n```"} />);
     const code = container.querySelector("pre code");
-    await waitFor(() => expect(code?.querySelector("span[style*='light-dark(']")).not.toBeNull(), HIGHLIGHTED);
+    await waitFor(() => expect(code?.querySelector("span[style*='--hls-light:'][style*='--hls-dark:']")).not.toBeNull(), HIGHLIGHTED);
     expect(container.querySelector("pre code")).toBe(code);
     expect(code?.textContent).toBe("const x = 1;\n");
     expect(container.querySelector("pre")?.textContent).toBe("const x = 1;\n");
