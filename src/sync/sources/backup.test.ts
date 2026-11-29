@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdirSync, rmSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, readdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "../../db/sqlite";
@@ -80,6 +80,19 @@ describe("backupDatabase", () => {
 
     expect(result.error).toBeUndefined();
     expect(readdirSync(dir).filter((name) => name.endsWith(".partial"))).toEqual([basename(fresh)]);
+  });
+
+  test("the timeline copy never writes through a link at its name", async () => {
+    const dir = join(backupDir, "dangling");
+    mkdirSync(dir, { recursive: true });
+    const target = join(backupDir, "dangling-target.db");
+    for (let second = 0; second < 3; second++) {
+      const stamp = new Date(Date.now() + second * 1000).toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      symlinkSync(target, join(dir, `timeline-${stamp}.db`));
+    }
+    const result = await backupDatabase({ dbPath: TIMELINE_DB_PATH, destination: dir, prefix: "timeline", keepCount: 24 });
+    expect(result.error).toEndWith("already exists");
+    expect(existsSync(target)).toBe(false);
   });
 
   test("fails when source database is missing", async () => {

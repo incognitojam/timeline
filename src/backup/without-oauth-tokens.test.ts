@@ -123,6 +123,19 @@ describe("snapshotWithoutOAuthTokens", () => {
     }
   });
 
+  test("a sync_state view is treated as app-state, and fails rather than copy its rows", async () => {
+    const { path, db } = liveDatabase();
+    try {
+      setSyncState(db, "monzo", { access_token: "test-access-view-monzo", refresh_token: "test-refresh-view-monzo", expires_at: 0 });
+      db.exec("ALTER TABLE sync_state RENAME TO real_state; CREATE VIEW sync_state AS SELECT * FROM real_state");
+      const result = await backupDatabase({ dbPath: path, destination: join(root, "out"), prefix: "timeline", keepCount: 1 });
+      expect(result.error).toBe("cannot modify sync_state because it is a view");
+      expect(readdirSync(join(root, "out"))).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
   test("recognises app-state whatever the case of its table name", () => {
     const { path, db } = liveDatabase();
     try {

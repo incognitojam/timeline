@@ -167,6 +167,8 @@ export async function backupDatabase(opts: {
         // Serialize includes pages still in the WAL.
         writeExclusively(opts.destination, backupPath, withoutOAuthTokens(live.serialize()));
       } else {
+        // VACUUM INTO writes through a dangling link or into an empty file at its name.
+        if (lstatSync(backupPath, { throwIfNoEntry: false })) throw new Error(`${backupPath} already exists`);
         live.prepare("VACUUM INTO ?").run(backupPath);
       }
     } finally {
@@ -194,7 +196,8 @@ export async function backupDatabase(opts: {
 
 /**
  * Shrink timeline.db's WAL back to nothing after its backup, as the backup
- * always has, through the timeline writer rather than the path just copied.
+ * always has, through getDb(), which opens the timeline database path every
+ * timeline source writes to, rather than the path backupDatabase was given.
  */
 function truncateTimelineWal(): void {
   const db = getDb();
