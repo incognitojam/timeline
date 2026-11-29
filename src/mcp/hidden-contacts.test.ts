@@ -5,7 +5,7 @@ import { wrapDatabase } from "../db/pool";
 import { invalidateHiddenClauseCaches } from "../db/queries";
 import { initDb } from "../db/schema";
 import { Database } from "../db/sqlite";
-import { registerTools } from "../mcp-tools";
+import { REPLY_CHAR_BUDGET, registerTools } from "../mcp-tools";
 import { withoutHiddenContactEvents, withoutHiddenWindows } from "./hidden-contacts";
 import { setProjectUsesAccountMemory } from "../db/memory-notes";
 import { memoryInstructions } from "./memory";
@@ -215,5 +215,99 @@ describe("hidden contacts: left out unprompted, included when named", () => {
       { eventIds: [ids.visibleGroup] },
       { eventIds: [ids.visibleForward] },
     ]);
+  });
+
+  describe("in a reply cut to fit the size budget", () => {
+    // A long group chat in which every visible message is followed by the
+    // hidden contact's, and mentions, quotes or forwards them, so whatever a
+    // cut reply shows, the event just past it is hidden.
+    const LONG = "lorem ipsum ".repeat(100);
+    // Only the hidden events say this; a visible one may quote or name Hana.
+    const theirOwn = /own words|vic tells/;
+    let visible: number[];
+    let hidden: Set<number>;
+    let all: number[];
+
+    beforeEach(() => {
+      const insert = db.prepare(`
+        INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, people, raw_data, conversation_id)
+        VALUES ('discord', ?, 'me', ?, ?, 'long chat', ?, ?, ?, 'long-chat')
+      `);
+      visible = [];
+      hidden = new Set();
+      all = [];
+      for (let i = 0; i < 60; i++) {
+        const at = (offset: number) => new Date(Date.UTC(2026, 6, 4, 0, 2 * i + offset)).toISOString();
+        const quote = { content: `hana says ${i - 1}`, author: { id: "900", username: "hidden_handle" } };
+        const [type, content, raw] = [
+          ["message:group", `vic mentions <@900> ${LONG}`, { mentions: [{ id: "900", username: "hidden_handle" }] }],
+          ["message:group", `vic replies ${LONG}`, { message_reference: { message_id: `${5000 + i - 1}` }, referenced_message: quote }],
+          ["message:group:forward", `hana says ${i - 1}`, { message_reference: { type: 1, message_id: `${5000 + i - 1}` }, message_snapshots: [{ message: { content: `hana says ${i - 1} ${LONG}` } }] }],
+        ][i % 3] as [string, string, object];
+        visible.push(Number(insert.run(`${6000 + i}`, type, at(0), content, '["discord:901"]', JSON.stringify(raw)).lastInsertRowid));
+        // Vic's own message filed under them too: hidden, though it is Vic's.
+        const vics = Number(insert.run(`${7000 + i}`, "message:group", at(1), `vic tells hana ${i}`, '["discord:901", "discord:900"]', "{}").lastInsertRowid);
+        const hanas = Number(insert.run(`${5000 + i}`, "message:group", at(1), `hana own words ${i} ${LONG}`, '["discord:900"]', "{}").lastInsertRowid);
+        hidden.add(vics).add(hanas);
+        all.push(visible[i], vics, hanas);
+      }
+      invalidateHiddenClauseCaches();
+    });
+
+    const cursorId = (reply: string) => Number(reply.match(/cursor: "[^"]*_(\d+)"/)?.[1]);
+
+    test("an opened conversation pages through everyone's messages, the hidden contact's included", async () => {
+      let cursor: string | undefined;
+      let shown = 0;
+      for (let page = 0; page < 20; page++) {
+        const reply = await text("export_conversation", { conversation_id: "long-chat", cursor });
+        expect(reply.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+        shown += Number(reply.match(/^Events: (\d+)$/m)?.[1]);
+        cursor = reply.match(/cursor: "([^"]+)"/)?.[1];
+        if (!cursor) break;
+        if (page === 0) expect(reply).toMatch(/Showing the newest \d+ of 180 events\. Next page: [^\n]*cursor: "[^"]+"\.$/);
+      }
+      expect(shown).toBe(180);
+
+      // Around an event, the later events read on through everyone's messages.
+      let forward: string | undefined;
+      let read = 0;
+      for (let page = 0; page < 20; page++) {
+        const reply = await text("export_conversation", { event_id: all[0], cursor: forward });
+        expect(reply.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+        if (page === 0) expect(reply).toMatch(/Showing \d+ of 180 events around event/);
+        read += Number(reply.match(/^Events: (\d+)$/m)?.[1]);
+        forward = reply.match(/later ones: the same arguments with cursor: "([^"]+)"/)?.[1];
+        if (!forward) break;
+      }
+      expect(read).toBe(180);
+    });
+
+    test("query_events pages past none of the hidden contact's events; get_context in their conversation pages through them", async () => {
+      const walk = async (name: string, args: Record<string, unknown>, leavesHiddenOut = true) => {
+        const seen: number[] = [];
+        let first = "";
+        let cursor: string | undefined;
+        for (let page = 0; page < 20; page++) {
+          const reply = await text(name, { ...args, full_content: true, limit: 500, cursor });
+          expect(reply.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+          if (leavesHiddenOut) expect(reply).not.toMatch(theirOwn);
+          seen.push(...[...reply.matchAll(/^\d\d:\d\d #(\d+)/gm)].map((m) => Number(m[1])));
+          first ||= reply;
+          if (page === 0) expect(reply.trimEnd()).toMatch(/Next page: the same arguments with cursor: "[^"]+"\.$/);
+          cursor = reply.match(/cursor: "([^"]+)"/)?.[1];
+          if (!cursor) return { seen, first };
+          if (leavesHiddenOut) expect(hidden.has(cursorId(reply))).toBe(false);
+        }
+        throw new Error("did not reach the last page");
+      };
+      expect((await walk("query_events", { source: "discord", start_date: "2026-07-04" })).seen).toEqual(visible);
+      // A contact's count is of the events that can be shown, which the pages then show.
+      const { seen, first } = await walk("query_events", { contact: "Vic Visible" });
+      expect(seen.some((id) => hidden.has(id))).toBe(false);
+      expect(first).toContain(`Showing ${first.match(/Showing (\d+)/)?.[1]} of ${seen.length} events`);
+      // get_context in the conversation opens it, so it pages through everyone's.
+      expect((await walk("get_context", { event_id: visible[30], hours_window: 24, same_conversation: true }, false)).seen).toEqual(all);
+    });
   });
 });

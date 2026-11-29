@@ -2,9 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "./db/sqlite";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { initAppStateDb } from "./db/app-state";
+import { createCursor } from "./db/events";
 import { QUERY_TIMEOUT_MS, QueryTimeoutError, type QueryExecutor, wrapDatabase } from "./db/pool";
 import { initDb, type TimelineEvent } from "./db/schema";
-import { formatEvents, registerTools, resolveContact, type RegisterToolsOptions } from "./mcp-tools";
+import { formatEvents, REPLY_CHAR_BUDGET, registerTools, resolveContact, type RegisterToolsOptions } from "./mcp-tools";
 import { skipWithoutSqliteVec } from "./testing/sqlite-vec";
 
 type ToolHandlerExtra = {
@@ -454,11 +455,123 @@ describe("MCP transcript export tools", () => {
     const handlers = captureHandlers(db);
     const result = await handlers.get("export_conversation")!({ conversation_id: "conversation-3", limit: 2 });
 
-    expect(result.content[0].text).toContain("Showing most recent 2 of 3 events.");
+    expect(result.content[0].text).toMatch(/Showing the newest 2 of 3 events\. Next page: earlier events: the same arguments with cursor: "2026-05-06T08:01:00\.000Z_\d+"\./);
     expect(result.content[0].text).not.toContain("Oldest message.");
     expect(result.content[0].text).toContain("Middle message.");
     expect(result.content[0].text).toContain("Newest message.");
     expect(result.content[0].text.indexOf("Middle message.")).toBeLessThan(result.content[0].text.indexOf("Newest message."));
+  });
+
+  test("a transcript too long for one reply keeps the newest messages and ends saying how to read earlier ones", async () => {
+    for (let minute = 0; minute < 60; minute++) {
+      insertTranscriptEvent({
+        conversationId: "long-chat",
+        timestamp: `2026-05-06T08:${String(minute).padStart(2, "0")}:00.000Z`,
+        content: `Message ${minute}: ${"word ".repeat(200)}`,
+      });
+    }
+
+    const result = await captureHandlers(db).get("export_conversation")!({ conversation_id: "long-chat" });
+    const text = result.content[0].text;
+    expect(text.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+    expect(text).toContain("Message 59:");
+    expect(text).not.toContain("Message 0:");
+    expect(text).toMatch(/Showing the newest \d+ of 60 events\. Next page: earlier events: the same arguments with cursor: "[^"]+"\.$/);
+  });
+
+  test("following the cursor reads every message once, through messages that share a timestamp", async () => {
+    for (const content of ["First.", "Second.", "Third."]) {
+      insertTranscriptEvent({ conversationId: "ties", timestamp: "2026-05-06T08:00:00.000Z", content });
+    }
+    const handlers = captureHandlers(db);
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const text = (await handlers.get("export_conversation")!({ conversation_id: "ties", limit: 1, cursor })).content[0].text;
+      seen.push(...["First.", "Second.", "Third."].filter((m) => text.includes(m)));
+      cursor = text.match(/cursor: "([^"]+)"/)?.[1];
+      if (!cursor) break;
+    }
+    expect(seen).toEqual(["Third.", "Second.", "First."]);
+  });
+
+  /** Every Step number a walk of export_conversation's pointers shows, in order, from `args`. */
+  async function walkExport(args: Record<string, unknown>, pointer: "later ones" | "earlier events") {
+    const handlers = captureHandlers(db);
+    const pattern = new RegExp(`${pointer}: the same arguments with cursor: "([^"]+)"`);
+    const pages: number[][] = [];
+    let cursor = args.cursor as string | undefined;
+    for (let page = 0; page < 30; page++) {
+      const text = (await handlers.get("export_conversation")!({ ...args, cursor })).content[0].text;
+      expect(text.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+      pages.push([...text.matchAll(/Step (\d+)\./g)].map((m) => Number(m[1])));
+      cursor = text.match(pattern)?.[1];
+      if (!cursor) return pages;
+    }
+    throw new Error("did not reach the end");
+  }
+
+  const insertSteps = (count: number, padding = "") => Array.from({ length: count }, (_, minute) => insertTranscriptEvent({
+    conversationId: "steps",
+    timestamp: `2026-05-06T08:${String(minute).padStart(2, "0")}:00.000Z`,
+    content: `Step ${minute}.${padding}`,
+  }));
+
+  test("a centered window's later and earlier events read on without a gap or repeat, and stop at the ends", async () => {
+    const ids = insertSteps(20);
+    expect(await walkExport({ event_id: ids[10], limit: 5 }, "later ones")).toEqual([[8, 9, 10, 11, 12], [13, 14, 15, 16, 17], [18, 19]]);
+    expect(await walkExport({ event_id: ids[10], limit: 5 }, "earlier events")).toEqual([[8, 9, 10, 11, 12], [3, 4, 5, 6, 7], [0, 1, 2]]);
+    // At either end there is nothing to offer on that side.
+    expect(await walkExport({ event_id: ids[0], limit: 5 }, "earlier events")).toEqual([[0, 1, 2, 3, 4]]);
+    expect(await walkExport({ event_id: ids[19], limit: 5 }, "later ones")).toEqual([[15, 16, 17, 18, 19]]);
+    expect(await walkExport({ event_id: ids[3], limit: 1 }, "later ones")).toEqual([[3], [4], [5], [6], [7], [8], [9], [10], [11], [12], [13], [14], [15], [16], [17], [18], [19]]);
+    // A conversation shorter than one window is shown whole, with no pointers.
+    db.query("DELETE FROM events WHERE conversation_id = 'steps' AND id > ?").run(ids[2]);
+    const short = (await captureHandlers(db).get("export_conversation")!({ event_id: ids[1], limit: 5 })).content[0].text;
+    expect(short).not.toContain("Next page");
+  });
+
+  test("when the size budget, not limit, ends each page, the later events still come once each", async () => {
+    // Each message alone takes most of a reply, so every page holds one.
+    const ids = insertSteps(12, ` ${"word ".repeat(5_000)}`);
+    const pages = await walkExport({ event_id: ids[0], limit: 5 }, "later ones");
+    expect(pages.flat()).toEqual([...Array(12).keys()]);
+  });
+
+  test("messages with no timestamp are paged to like dated ones", async () => {
+    const insert = db.prepare(`
+      INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, people, raw_data, conversation_id)
+      VALUES ('discord', ?, 'test', 'message:dm', ?, 'Alice and Bob', ?, '["discord:alice"]', '{}', 'steps')
+    `);
+    const undated = Number(insert.run("undated", null, "Step 0.").lastInsertRowid);
+    const dated = Number(insert.run("dated", "2026-05-06T08:00:00.000Z", "Step 1.").lastInsertRowid);
+    expect(await walkExport({ event_id: undated, limit: 1 }, "later ones")).toEqual([[0], [1]]);
+    expect(await walkExport({ event_id: dated, limit: 1 }, "earlier events")).toEqual([[1], [0]]);
+    // By conversation id alone, from the newest back and from the undated one forward.
+    expect(await walkExport({ conversation_id: "steps", limit: 1 }, "earlier events")).toEqual([[1], [0]]);
+    const fromUndated = `after:${createCursor({ timestamp: null, id: undated }, { allowNullTimestamp: true })}`;
+    expect(await walkExport({ conversation_id: "steps", limit: 1, cursor: fromUndated }, "later ones")).toEqual([[1]]);
+  });
+
+  test("a later page keeps to the date bounds, says how to read back from the end, and refuses a cursor that does not parse", async () => {
+    const ids = Array.from({ length: 4 }, (_, day) => insertTranscriptEvent({
+      conversationId: "steps", timestamp: `2026-05-0${day + 1}T08:00:00.000Z`, content: `Step ${day}.`,
+    }));
+    const handlers = captureHandlers(db);
+    const dayOne = `after:2026-05-01T08:00:00.000Z_${ids[0]}`;
+    const bounded = (await handlers.get("export_conversation")!({ conversation_id: "steps", start_date: "2026-05-02", limit: 1, cursor: dayOne })).content[0].text;
+    expect(bounded).toContain("Step 1.");
+    expect(bounded).not.toContain("earlier events");
+    expect(await walkExport({ conversation_id: "steps", start_date: "2026-05-02", limit: 1, cursor: dayOne }, "later ones")).toEqual([[1], [2], [3]]);
+
+    const last = (await handlers.get("export_conversation")!({ conversation_id: "steps", limit: 1, cursor: `after:2026-05-03T08:00:00.000Z_${ids[2]}` })).content[0].text;
+    expect(last).toContain("Step 3.");
+    expect(last).toMatch(/Showing the oldest 1 of 1 later events\. Next page: earlier events: the same arguments with cursor: "[^"]+"\./);
+    expect(last).not.toContain("later ones");
+
+    for (const cursor of ["after:", "after:garbage_1", "garbage_1"]) {
+      expect((await handlers.get("export_conversation")!({ conversation_id: "steps", cursor })).isError).toBe(true);
+    }
   });
 
   test("requires exactly one conversation selector", async () => {
@@ -935,6 +1048,40 @@ describe("query_events — cut-off notice", () => {
     expect(second).not.toContain("Next page");
     expect(second).toContain("hello on the 03");
     expect(second).not.toContain("hello on the 02");
+  });
+});
+
+describe("query_events — reply size", () => {
+  beforeEach(setup);
+  afterEach(teardown);
+
+  test("a page too long for one reply ends at the budget with the next page's cursor", async () => {
+    for (let minute = 0; minute < 60; minute++) {
+      insertEvent({ source: "manual", type: "note", timestamp: `2026-07-01T10:${String(minute).padStart(2, "0")}:00.000Z`, content: `note ${minute} ${"word ".repeat(200)}` });
+    }
+    const handlers = captureHandlers(db);
+    const args = { source: "manual", full_content: true };
+
+    const first = (await handlers.get("query_events")!(args)).content[0].text;
+    expect(first.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+    const last = first.trimEnd().split("\n").at(-1) ?? "";
+    expect(last).toMatch(/^Showing \d+ events, newest first\. Next page: the same arguments with cursor: "[^"]+"\.$/);
+    const shown = Number(last.match(/Showing (\d+)/)?.[1]);
+    expect(shown).toBeLessThan(50);
+
+    const cursor = last.match(/cursor: "([^"]+)"/)?.[1];
+    const second = (await handlers.get("query_events")!({ ...args, cursor })).content[0].text;
+    const ids = (text: string) => [...text.matchAll(/ #(\d+) /g)].map((m) => m[1]);
+    expect(ids(first)).toHaveLength(shown);
+    expect(ids(second).some((id) => ids(first).includes(id))).toBe(false);
+  });
+
+  test("a row too long for one reply is cut, and the reply still ends saying how to read on", async () => {
+    const result = await captureHandlers(db).get("run_sql")!({ sql: "SELECT printf('%045000d', 1) AS v UNION ALL SELECT 'next'" });
+    const text = result.content[0].text;
+    expect(text.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+    expect(text).toContain("[Reply cut at 40,000 characters; ask for less.]");
+    expect(text.split("\n").at(-1)).toMatch(/^Showing 1 of 2 rows; .*page with LIMIT and OFFSET\.$/);
   });
 });
 

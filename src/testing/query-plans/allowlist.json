@@ -224,22 +224,6 @@
     },
     {
       "database": "timeline",
-      "sql": "SELECT event_id FROM ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) WHERE event_id IN ( ? , ? , ? , ? , ? )",
-      "reason": "MCP named tools leave hidden contacts out with the web app's hiddenEventIdsSubquery. Its join from event_people.person to identities is on an expression, so SQLite scans identities or builds an automatic index on contacts.hidden, the same cost the web surfaces pay (see underReview).",
-      "findings": [
-        "contacts:automatic-index"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT event_id FROM ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) WHERE event_id IN ( ? , ? , ? )",
-      "reason": "MCP named tools leave hidden contacts out with the web app's hiddenEventIdsSubquery. Its join from event_people.person to identities is on an expression, so SQLite scans identities or builds an automatic index on contacts.hidden, the same cost the web surfaces pay (see underReview).",
-      "findings": [
-        "identities:table-scan"
-      ]
-    },
-    {
-      "database": "timeline",
       "sql": "SELECT id FROM contacts WHERE hidden = 1",
       "reason": "contacts holds one row per person (hundreds), with no index on hidden; hasHiddenContacts counts it the same way.",
       "findings": [
@@ -276,6 +260,78 @@
       "reason": "A catch-up leaves hidden contacts' sleep and daily health events out with the web app's hiddenEventIdsSubquery, whose join from event_people.person to identities is on an expression, so SQLite scans identities; the same cost the other hidden-filtered MCP queries pay.",
       "findings": [
         "identities:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT * FROM events WHERE conversation_id = ? ORDER BY timestamp DESC , id DESC LIMIT ?",
+      "reason": "export_conversation by conversation id alone, which no index leads with; newest first with id breaking timestamp ties, so a cursor can page back through ties. Bounded by LIMIT.",
+      "findings": [
+        "events:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT * FROM events WHERE conversation_id = ? AND ( timestamp < ? OR ( timestamp = ? AND id < ? ) OR timestamp IS NULL ) ORDER BY timestamp DESC , id DESC LIMIT ?",
+      "reason": "export_conversation's earlier page by cursor, by conversation id alone, which no index leads with, including undated events, which sort oldest; the same scan as its first page, bounded by LIMIT.",
+      "findings": [
+        "events:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT event_id FROM ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) WHERE event_id IN ( SELECT value FROM json_each ( ? ) )",
+      "reason": "MCP named tools leave hidden contacts out with the web app's hiddenEventIdsSubquery, checking which of the events about to be shown are hidden; the ids come as one JSON array so any number of them is one statement.",
+      "findings": [
+        "contacts:automatic-index"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT * FROM events e WHERE 1 = 1 AND timestamp >= ? AND source = ? AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY timestamp ASC , id ASC LIMIT ?",
+      "reason": "query_events browsing from a start_date, a page and the next by cursor. The identities scan is the hidden-contact exclusion's hiddenEventIdsSubquery, whose join from event_people.person to identities is on an expression; the web surfaces pay the same (see underReview). LIMIT bounds only the outer rows.",
+      "findings": [
+        "identities:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT * FROM events e WHERE 1 = 1 AND timestamp >= ? AND source = ? AND ( timestamp > ? OR ( timestamp = ? AND id > ? ) ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY timestamp ASC , id ASC LIMIT ?",
+      "reason": "query_events browsing from a start_date, a page and the next by cursor. The identities scan is the hidden-contact exclusion's hiddenEventIdsSubquery, whose join from event_people.person to identities is on an expression; the web surfaces pay the same (see underReview). LIMIT bounds only the outer rows.",
+      "findings": [
+        "identities:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT DISTINCT event_id FROM ( SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 1 AND ( ep . timestamp < ? OR ( ep . timestamp = ? AND ep . event_id < ? ) OR ep . timestamp IS NULL ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) UNION ALL SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 0 AND ( e . type LIKE 'message:dm%' OR e . source = 'phone' ) AND ( ep . timestamp < ? OR ( ep . timestamp = ? AND ep . event_id < ? ) OR ep . timestamp IS NULL ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) UNION ALL SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 0 AND e . source = 'manual' AND ( ep . timestamp < ? OR ( ep . timestamp = ? AND ep . event_id < ? ) OR ep . timestamp IS NULL ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) ) ORDER BY timestamp DESC , event_id DESC LIMIT ?",
+      "reason": "query_events for a contact, the next page by cursor, with the hidden-contact exclusion; the same contact search as its first page.",
+      "findings": [
+        "identities:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT COUNT ( * ) AS count FROM events WHERE conversation_id = ? AND ( ( timestamp IS NULL AND id > ? ) OR timestamp IS NOT NULL )",
+      "reason": "export_conversation's count of the later events after an undated cursor, by conversation id alone: the same scan as its count by conversation id alone (see underReview), which no index leads with, plus the cursor's bound.",
+      "findings": [
+        "events:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT * FROM events WHERE conversation_id = ? AND ( ( timestamp IS NULL AND id > ? ) OR timestamp IS NOT NULL ) ORDER BY timestamp ASC , id ASC LIMIT ?",
+      "reason": "export_conversation's later page after an undated cursor, by conversation id alone, which no index leads with; the same scan as its earlier pages, bounded by LIMIT.",
+      "findings": [
+        "events:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT * FROM events WHERE conversation_id = ? AND ( timestamp > ? OR ( timestamp = ? AND id > ? ) ) ORDER BY timestamp ASC , id ASC LIMIT ?",
+      "reason": "export_conversation's later page after a cursor, by conversation id alone, which no index leads with; the same scan as its earlier pages, bounded by LIMIT.",
+      "findings": [
+        "events:index-scan"
       ]
     }
   ],
@@ -350,14 +406,6 @@
       "reason": "found by the first run; under review",
       "findings": [
         "events:table-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT * FROM events WHERE conversation_id = ? ORDER BY timestamp DESC LIMIT ?",
-      "reason": "found by the first run; under review",
-      "findings": [
-        "events:index-scan"
       ]
     },
     {
