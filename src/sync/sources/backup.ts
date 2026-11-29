@@ -198,6 +198,8 @@ export function truncateTimelineWal(result: BackupResult): void {
   try {
     const db = getDb();
     try {
+      // Give up at once if a reader is in the WAL, as before, rather than wait out getDb()'s 30 seconds.
+      db.exec("PRAGMA busy_timeout = 0");
       db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     } finally {
       db.close();
