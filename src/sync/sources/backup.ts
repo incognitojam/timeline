@@ -11,7 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { Database } from "../../db/sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import type { SyncSourceConfig } from "../config";
-import { getTimelineDbPath } from "../../db/paths";
+import { getAppStateDbPath, getTimelineDbPath } from "../../db/paths";
 import { getDb } from "../../db/schema";
 import { hasAppStateSchema, withoutOAuthTokens } from "../../backup/without-oauth-tokens";
 
@@ -30,13 +30,26 @@ function getBackupFilename(prefix: string): string {
   return `${prefix}-${timestamp}.db`;
 }
 
-function cleanupOldBackups(backupDir: string, prefix: string, keepCount: number): number {
+/** The real paths of the live databases' files, which pruning never deletes whatever they are called. */
+function liveDatabaseFiles(dbPath: string): Set<string> {
+  const timeline = getTimelineDbPath();
+  const files = new Set<string>();
+  for (const db of [dbPath, timeline, getAppStateDbPath(timeline)]) {
+    const real = existsSync(db) ? realpathSync(db) : null;
+    if (real) for (const suffix of ["", "-wal", "-shm", "-journal"]) files.add(`${real}${suffix}`);
+  }
+  return files;
+}
+
+function cleanupOldBackups(backupDir: string, prefix: string, keepCount: number, live: Set<string>): number {
   if (!existsSync(backupDir)) return 0;
 
-  // Only regular files: a link or directory there may be on the way to a live database.
-  const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+  // Only regular files that aren't a live database: a link or directory there
+  // may be on the way to one, and a live one may carry a backup's name.
+  const lstatFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+  const deletable = (path: string) => lstatFile(path) && !live.has(realpathSync(path));
   const backups = readdirSync(backupDir)
-    .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith(".db") && isFile(join(backupDir, f)))
+    .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith(".db") && deletable(join(backupDir, f)))
     .map((f) => ({
       name: f,
       path: join(backupDir, f),
@@ -49,7 +62,7 @@ function cleanupOldBackups(backupDir: string, prefix: string, keepCount: number)
     try {
       unlinkSync(backups[i].path);
       // Also delete any associated journal file
-      if (isFile(`${backups[i].path}-journal`)) unlinkSync(`${backups[i].path}-journal`);
+      if (deletable(`${backups[i].path}-journal`)) unlinkSync(`${backups[i].path}-journal`);
       deleted++;
     } catch {
       // Ignore deletion errors
@@ -173,7 +186,7 @@ export async function backupDatabase(opts: {
     const sizeMB = Math.round(statSync(backupPath).size / 1024 / 1024);
     if (opts.verbose) console.log(`Backup complete: ${sizeMB} MB`);
 
-    const deleted = cleanupOldBackups(opts.destination, opts.prefix, opts.keepCount);
+    const deleted = cleanupOldBackups(opts.destination, opts.prefix, opts.keepCount, liveDatabaseFiles(opts.dbPath));
     if (opts.verbose && deleted > 0) {
       console.log(`Cleaned up ${deleted} old backup(s)`);
     }

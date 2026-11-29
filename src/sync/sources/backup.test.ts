@@ -95,6 +95,37 @@ describe("backupDatabase", () => {
     expect(existsSync(target)).toBe(false);
   });
 
+  test("a timeline backup never prunes a live app-state database kept under a backup's name", () => {
+    const dir = join(backupDir, "live-elsewhere");
+    const data = join(dir, "data");
+    const destination = join(dir, "nas");
+    mkdirSync(data, { recursive: true });
+    mkdirSync(destination, { recursive: true });
+    const timeline = new Database(join(data, "timeline.db"));
+    timeline.exec("CREATE TABLE events (id INTEGER PRIMARY KEY)");
+    timeline.close();
+    // The live app-state.db is a link to an older-looking "backup" in the destination.
+    const kept = join(destination, "timeline-2020-01-01T00-00-00.db");
+    const appState = new Database(kept);
+    appState.exec("CREATE TABLE sync_state (source TEXT PRIMARY KEY, state TEXT)");
+    appState.prepare("INSERT INTO sync_state VALUES ('trakt', ?)").run('{"refresh_token":"test-refresh-live"}');
+    appState.close();
+    utimesSync(kept, new Date(2020, 0, 1), new Date(2020, 0, 1));
+    symlinkSync(kept, join(data, "app-state.db"));
+
+    const run = Bun.spawnSync([process.execPath, "src/sync/sources/backup.ts", destination, "1"], {
+      env: { ...process.env, TIMELINE_DB_PATH: join(data, "timeline.db") },
+    });
+
+    expect(run.exitCode).toBe(0);
+    const live = new Database(join(data, "app-state.db"), { readonly: true });
+    try {
+      expect(live.query("SELECT state FROM sync_state").get()).toEqual({ state: '{"refresh_token":"test-refresh-live"}' });
+    } finally {
+      live.close();
+    }
+  });
+
   test("fails when source database is missing", async () => {
     const freshDir = join(backupDir, "missing-db");
     mkdirSync(freshDir, { recursive: true });
