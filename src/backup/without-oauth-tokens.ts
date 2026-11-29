@@ -36,11 +36,10 @@ export function snapshotWithoutOAuthTokens(liveDbPath: string): Uint8Array {
       .all(...STRIPPED_SYNC_STATE_KEYS) as { state: string }[];
     needles = rows.flatMap((row) => tokenValues(row.state));
     copy.prepare(`DELETE FROM sync_state WHERE source IN (${placeholders})`).run(...STRIPPED_SYNC_STATE_KEYS);
-    const unlisted = copy
-      .query(`SELECT source FROM sync_state WHERE state LIKE '%"access_token"%' OR state LIKE '%"refresh_token"%'`)
-      .all() as { source: string }[];
+    const remaining = copy.query("SELECT source, state FROM sync_state ORDER BY source").all() as { source: string; state: string }[];
+    const unlisted = remaining.filter((row) => holdsTokenFields(row.state)).map((row) => row.source);
     if (unlisted.length > 0) {
-      throw new Error(`sync_state rows ${unlisted.map((row) => row.source).join(", ")} hold OAuth tokens the backup doesn't remove; no backup was written`);
+      throw new Error(`sync_state rows ${unlisted.join(", ")} hold OAuth tokens the backup doesn't remove; no backup was written`);
     }
     // Rewrites the database, so no free page keeps a deleted row.
     copy.exec("VACUUM");
@@ -72,6 +71,30 @@ function holdsAny(db: Database, needles: string[]): boolean {
     }
   }
   return false;
+}
+
+/** Whether app-state's schema is in this database, read through a read-only connection. */
+export function isAppStateDatabase(path: string): boolean {
+  const db = new Database(path, { readonly: true });
+  try {
+    return db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sync_state'").get() !== null;
+  } finally {
+    db.close();
+  }
+}
+
+/** Whether a sync_state row has an access_token or refresh_token member at any depth. */
+function holdsTokenFields(state: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(state);
+  } catch {
+    return false;
+  }
+  const visit = (value: unknown): boolean =>
+    !!value && typeof value === "object" &&
+    Object.entries(value).some(([key, child]) => key === "access_token" || key === "refresh_token" || visit(child));
+  return visit(parsed);
 }
 
 /**

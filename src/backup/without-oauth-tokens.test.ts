@@ -100,9 +100,13 @@ describe("snapshotWithoutOAuthTokens", () => {
     const { path, db } = liveDatabase();
     try {
       setSyncState(db, "strava", { access_token: "test-access-strava", refresh_token: "test-refresh-strava", expires_at: 0 });
+      setSyncState(db, "cursor", { fields: ["access_token", "refresh_token"], note: 'the "access_token" field' });
+      setSyncState(db, "nested", { auth: { refresh_token: "test-refresh-nested" } });
       expect(() => snapshotWithoutOAuthTokens(path)).toThrow(
-        "sync_state rows strava hold OAuth tokens the backup doesn't remove; no backup was written",
+        "sync_state rows nested, strava hold OAuth tokens the backup doesn't remove; no backup was written",
       );
+      db.exec("DELETE FROM sync_state WHERE source IN ('nested', 'strava')");
+      expect(() => snapshotWithoutOAuthTokens(path)).not.toThrow();
     } finally {
       db.close();
     }
@@ -232,6 +236,39 @@ describe("backup-app-state", () => {
     } finally {
       db.close();
     }
+  });
+
+  test("an app-state database under another name is still stripped", async () => {
+    const { path, db } = liveDatabase();
+    try {
+      setSyncState(db, "monzo", { access_token: "test-access-alias-monzo", refresh_token: "test-refresh-alias-monzo", expires_at: 0 });
+      const alias = join(root, "timeline.db");
+      symlinkSync(path, alias);
+      const result = await backupDatabase({ dbPath: alias, destination, prefix: "timeline", keepCount: 1 });
+      expect(result.error).toBeUndefined();
+      const backup = readFileSync(result.backupPath!);
+      expect(backup.includes("test-access-alias-monzo") || backup.includes("test-refresh-alias-monzo")).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("refuses a database reached through a link in the backup directory, deleting nothing", async () => {
+    const { path, db } = liveDatabase();
+    db.close();
+    mkdirSync(destination);
+    const real = join(root, "real.db");
+    renameSync(path, real);
+    rmSync(`${path}-wal`, { force: true });
+    rmSync(`${path}-shm`, { force: true });
+    const managed = join(destination, "app-state-2020-01-01T00-00-00.db");
+    symlinkSync(real, managed);
+    symlinkSync(managed, path);
+
+    const result = await backupDatabase({ dbPath: path, destination, prefix: "app-state", keepCount: 1 });
+
+    expect(result.error).toBe(`Backup directory ${destination} holds the database being backed up`);
+    expect(readdirSync(destination)).toEqual(["app-state-2020-01-01T00-00-00.db"]);
   });
 
   test("refuses a database that resolves into the backup directory, deleting nothing", async () => {

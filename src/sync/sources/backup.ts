@@ -5,15 +5,14 @@
  * See backup-app-state.ts for app-state.db backups.
  */
 
-import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, realpathSync, renameSync, rmSync, writeFileSync, fsyncSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, lstatSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, fsyncSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Database } from "../../db/sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import type { SyncSourceConfig } from "../config";
 import { getTimelineDbPath } from "../../db/paths";
-import { APP_STATE_DB_FILE } from "../../db/sibling-files";
-import { snapshotWithoutOAuthTokens } from "../../backup/without-oauth-tokens";
+import { isAppStateDatabase, snapshotWithoutOAuthTokens } from "../../backup/without-oauth-tokens";
 
 const TIMELINE_DB_PATH = getTimelineDbPath();
 
@@ -77,6 +76,17 @@ function verifySqliteHeader(path: string): void {
   }
 }
 
+/** Whether a path, or any link followed to reach its file, sits in directory dir (a real path). */
+function resolvesThrough(path: string, dir: string): boolean {
+  let current = resolve(path);
+  for (let hop = 0; hop < 40; hop++) {
+    if (realpathSync(dirname(current)) === dir) return true;
+    if (!lstatSync(current).isSymbolicLink()) return false;
+    current = resolve(dirname(current), readlinkSync(current));
+  }
+  return true;
+}
+
 export interface BackupResult {
   success: boolean;
   error?: string;
@@ -108,16 +118,17 @@ export async function backupDatabase(opts: {
       mkdirSync(opts.destination, { recursive: true });
     }
 
-    // Pruning deletes old backups there, which would include the database itself.
-    if (dirname(realpathSync(opts.dbPath)) === realpathSync(opts.destination)) {
+    // Pruning deletes old backups there, which could be the database or a link on its way to it.
+    if (resolvesThrough(opts.dbPath, realpathSync(opts.destination))) {
       throw new Error(`Backup directory ${opts.destination} holds the database being backed up`);
     }
 
     const backupPath = join(opts.destination, getBackupFilename(opts.prefix));
     if (opts.verbose) console.log(`Backing up to: ${backupPath}`);
 
-    // Every copy of app-state.db leaves out the OAuth tokens, whoever asks for it.
-    if (basename(opts.dbPath) === APP_STATE_DB_FILE) {
+    // Every copy of app-state leaves out the OAuth tokens, whoever asks for it
+    // and whatever the file is called.
+    if (isAppStateDatabase(opts.dbPath)) {
       const bytes = snapshotWithoutOAuthTokens(opts.dbPath);
       // A name of this run's own, created exclusively, so the write can't
       // follow a link left in the destination or meet another run.
