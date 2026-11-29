@@ -5,6 +5,7 @@ import {
   SyncSourceConfigurationError,
   type SyncHistoryEntry,
   type SyncSourceInfo,
+  type SyncSourceSecretInfo,
   type SyncSourcesResponse,
 } from "../lib/api";
 import SyncSourceDetailView from "./SyncSourceDetailView";
@@ -17,6 +18,7 @@ const testState = vi.hoisted(() => ({
   historyQuery: {} as unknown,
   triggerSync: vi.fn(),
   updateConfiguration: vi.fn(),
+  saveSecret: vi.fn(),
 }));
 
 vi.mock("@solidjs/router", async () => {
@@ -64,6 +66,7 @@ vi.mock("../lib/queries", async () => {
     useSyncHistory: () => testState.historyQuery,
     useTriggerSyncSource: () => ({ mutateAsync: testState.triggerSync, isPending: false }),
     useUpdateSyncSourceConfiguration: () => ({ mutateAsync: testState.updateConfiguration }),
+    useSyncSourceSecretSaver: () => testState.saveSecret,
     useDiscordServers: () => ({
       isSuccess: true,
       data: { servers: [{ guildId: "1", name: "Trailhead Collective" }, { guildId: "2", name: "Unknown server" }] },
@@ -102,6 +105,7 @@ function loadedQuery<T>(data: T) {
 
 function backupSource(overrides?: Partial<SyncSourceInfo>): SyncSourceInfo {
   return {
+    secrets: [],
     name: "backup",
     description: "Backup timeline database",
     configured: true,
@@ -127,6 +131,21 @@ function elsewhereSource(): SyncSourceInfo {
     name: "elsewhere",
     description: "Another sync source",
     settings: { destination: "/tmp/elsewhere", keep_count: 8, compress: false, mode: "incremental" },
+  };
+}
+
+const MEDIA_SERVER = { destination: "https://media.example.com/library" };
+
+function tokenSecret(overrides?: Partial<SyncSourceSecretInfo>): SyncSourceSecretInfo {
+  return {
+    name: "EXAMPLE_TOKEN",
+    label: "Server token",
+    boundTo: "destination",
+    source: "store",
+    updatedAt: "2026-11-28T12:00:00.000Z",
+    origin: "https://media.example.com",
+    canSet: true,
+    ...overrides,
   };
 }
 
@@ -752,5 +771,75 @@ describe("SyncSourceDetailView configuration form", () => {
 
     expect(getByText("67%")).toBeInTheDocument();
     expect(getByText("2 ok / 1 fail / 1 blocked")).toBeInTheDocument();
+  });
+});
+
+describe("SyncSourceDetailView secret rows", () => {
+  beforeEach(() => {
+    testState.setRouteSource("backup");
+    testState.statusQuery = { data: undefined, isError: false, refetch: vi.fn() };
+    testState.historyQuery = loadedQuery({ entries: [], count: 0 });
+    testState.updateConfiguration.mockReset();
+    testState.saveSecret.mockReset();
+    testState.saveSecret.mockResolvedValue(undefined);
+  });
+
+  it("can't be entered while the URL it is for has an unsaved edit", () => {
+    const { getByLabelText, getByRole, getByText } = renderWith(backupSource({ settings: MEDIA_SERVER, secrets: [tokenSecret()] }));
+    expect(getByRole("button", { name: "Replace" })).toBeEnabled();
+    fireEvent.input(getByLabelText("Backup directory"), { target: { value: "https://other.example.com" } });
+    expect(getByRole("button", { name: "Replace" })).toBeDisabled();
+    expect(getByText(/Save the Backup directory change first/)).toBeInTheDocument();
+  });
+
+  it("shows a stored secret as set and replaces it on Enter without saving the form", async () => {
+    const { getByLabelText, getByRole, getByText, queryByRole } = renderWith(backupSource({ settings: MEDIA_SERVER, secrets: [tokenSecret()] }));
+
+    expect(getByText("https://media.example.com")).toBeInTheDocument();
+    expect(getByRole("button", { name: "Remove" })).toBeEnabled();
+    expect(queryByRole("textbox", { name: "Server token" })).not.toBeInTheDocument();
+
+    fireEvent.click(getByRole("button", { name: "Replace" }));
+    const input = getByLabelText("Server token");
+    expect(input).toHaveAttribute("type", "password");
+    expect(input).toHaveValue("");
+    fireEvent.input(input, { target: { value: "new-example-token" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    // Sent with the origin of the saved setting it is for.
+    expect(testState.saveSecret).toHaveBeenCalledWith("EXAMPLE_TOKEN", "new-example-token", "https://media.example.com");
+    expect(testState.updateConfiguration).not.toHaveBeenCalled();
+  });
+
+  it("follows a saved secret's status though the rest of the source is unchanged", async () => {
+    const { findByRole, queryByRole } = renderWith(backupSource({
+      secrets: [tokenSecret({ source: null, updatedAt: null, origin: null })],
+    }));
+    expect(queryByRole("button", { name: "Replace" })).not.toBeInTheDocument();
+    testState.setSyncSourcesData({ sources: [backupSource({ secrets: [tokenSecret()] })] });
+    expect(await findByRole("button", { name: "Replace" })).toBeInTheDocument();
+  });
+
+  it("removes a stored secret", () => {
+    const { getByRole } = renderWith(backupSource({ settings: MEDIA_SERVER, secrets: [tokenSecret()] }));
+    fireEvent.click(getByRole("button", { name: "Remove" }));
+    expect(testState.saveSecret).toHaveBeenCalledWith("EXAMPLE_TOKEN", null, "https://media.example.com");
+  });
+
+  it("is read-only while the environment file sets it", () => {
+    const { getByText, queryByRole } = renderWith(backupSource({
+      secrets: [tokenSecret({ source: "environment", updatedAt: null, origin: null })],
+    }));
+    expect(getByText(/Set in the environment file/)).toBeInTheDocument();
+    expect(queryByRole("button", { name: "Replace" })).not.toBeInTheDocument();
+    expect(queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+  });
+
+  it("waits for the URL it is bound to", () => {
+    const { getByRole, getByText } = renderWith(backupSource({
+      secrets: [tokenSecret({ source: null, updatedAt: null, origin: null, canSet: false })],
+    }));
+    expect(getByText(/Save Backup directory first/)).toBeInTheDocument();
+    expect(getByRole("button", { name: "Set server token" })).toBeDisabled();
   });
 });

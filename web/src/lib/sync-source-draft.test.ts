@@ -9,6 +9,7 @@ import {
 
 function source(overrides?: Partial<SyncSourceInfo>): SyncSourceInfo {
   return {
+    secrets: [],
     name: "backup",
     description: "Backup timeline database",
     configured: true,

@@ -113,6 +113,7 @@ import {
   fetchSyncSources,
   fetchRemoteAgentsSsh,
   generateRemoteAgentsKey,
+  saveSyncSourceSecret,
   testRemoteAgentsConnection,
   trustRemoteAgentsHost,
   fetchTrackedPlaylists,
@@ -2390,6 +2391,22 @@ export function useUpdateSyncSourceConfiguration() {
       }
     },
   }));
+}
+
+/**
+ * Saves a secret, then refetches what reports it. Not a mutation: the query
+ * client persists paused mutations, variables included, to local storage.
+ */
+export function useSyncSourceSecretSaver() {
+  const queryClient = useQueryClient();
+  return async (name: string, value: string | null, origin: string | null) => {
+    try {
+      await saveSyncSourceSecret(name, value, origin);
+    } finally {
+      queryClient.invalidateQueries({ queryKey: queryKeys.syncSources() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });
+    }
+  };
 }
 
 export function useRemoteAgentsSsh() {
