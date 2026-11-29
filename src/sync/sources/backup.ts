@@ -12,6 +12,7 @@ import { Database } from "../../db/sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import type { SyncSourceConfig } from "../config";
 import { getTimelineDbPath } from "../../db/paths";
+import { getDb } from "../../db/schema";
 import { hasAppStateSchema, withoutOAuthTokens } from "../../backup/without-oauth-tokens";
 
 const TIMELINE_DB_PATH = getTimelineDbPath();
@@ -42,6 +43,15 @@ function cleanupOldBackups(backupDir: string, prefix: string, keepCount: number)
       mtime: statSync(join(backupDir, f)).mtime.getTime(),
     }))
     .sort((a, b) => b.mtime - a.mtime); // Newest first
+
+  // A run that died between writing and renaming leaves a stripped partial file.
+  const staleBefore = Date.now() - 60 * 60 * 1000;
+  for (const f of readdirSync(backupDir)) {
+    const path = join(backupDir, f);
+    if (f.startsWith(`.${prefix}-`) && f.endsWith(".partial") && isFile(path) && statSync(path).mtimeMs < staleBefore) {
+      unlinkSync(path);
+    }
+  }
 
   let deleted = 0;
   for (let i = keepCount; i < backups.length; i++) {
@@ -149,9 +159,8 @@ export async function backupDatabase(opts: {
     // to the live database. Every app-state copy leaves out the OAuth tokens,
     // whoever asks for it and whatever the file is called.
     const live = new Database(opts.dbPath, { readonly: true });
-    let appState: boolean;
     try {
-      appState = hasAppStateSchema(live);
+      const appState = hasAppStateSchema(live);
       // An app-state job never falls through to a plain copy.
       if (!appState && opts.prefix === "app-state") throw new Error(`${opts.dbPath} doesn't have app-state's schema`);
       if (appState) {
@@ -162,16 +171,6 @@ export async function backupDatabase(opts: {
       }
     } finally {
       live.close();
-    }
-    if (!appState) {
-      // As before, the timeline backup is what shrinks timeline.db's WAL back to
-      // nothing. Checked again on this connection, so it never runs on app-state.
-      const db = new Database(opts.dbPath);
-      try {
-        if (!hasAppStateSchema(db)) db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      } finally {
-        db.close();
-      }
     }
     verifySqliteHeader(backupPath);
 
@@ -190,6 +189,19 @@ export async function backupDatabase(opts: {
       error: err instanceof Error ? err.message : String(err),
       durationMs: Date.now() - startTime,
     };
+  }
+}
+
+/**
+ * Shrink timeline.db's WAL back to nothing after its backup, as the backup
+ * always has, through the timeline writer rather than the path just copied.
+ */
+function truncateTimelineWal(): void {
+  const db = getDb();
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } finally {
+    db.close();
   }
 }
 
@@ -262,6 +274,7 @@ export const backupSyncSource: SyncSource = {
       keepCount: sourceConfig.keep_count ?? DEFAULT_BACKUP_KEEP_COUNT,
       verbose: options.verbose,
     });
+    if (result.success) truncateTimelineWal();
 
     return {
       source: "backup",
@@ -301,6 +314,7 @@ if (import.meta.main) {
   });
 
   if (result.success) {
+    truncateTimelineWal();
     console.log(`\nBackup successful: ${result.sizeMB} MB in ${(result.durationMs / 1000).toFixed(1)}s`);
     if (result.deleted) {
       console.log(`Cleaned up ${result.deleted} old backup(s)`);

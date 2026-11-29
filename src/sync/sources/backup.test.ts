@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, readdirSync, statSync, utimesSync, writeFileSync } f
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "../../db/sqlite";
-import { backupDatabase } from "./backup";
+import { backupDatabase, backupSyncSource } from "./backup";
 
 const TIMELINE_DB_PATH = process.env.TIMELINE_DB_PATH!;
 
@@ -42,29 +42,44 @@ describe("backupDatabase", () => {
     expect(files.some((f) => f.startsWith("timeline-") && f.endsWith(".db"))).toBe(true);
   });
 
-  test("copies a database that isn't app-state whole, then truncates its WAL", async () => {
-    const dir = join(backupDir, "wal");
-    mkdirSync(dir, { recursive: true });
-    const path = join(dir, "timeline.db");
-    const db = new Database(path);
+  test("the timeline backup copies timeline.db whole, then truncates its WAL", async () => {
+    const db = new Database(TIMELINE_DB_PATH);
     try {
-      db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE events (id INTEGER PRIMARY KEY, title TEXT)");
-      db.prepare("INSERT INTO events (title) VALUES (?)").run("test-event");
-      expect(statSync(`${path}-wal`).size).toBeGreaterThan(0);
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0");
+      // A write to the header page, which nothing else here reads.
+      db.exec("PRAGMA application_id = 7");
+      expect(statSync(`${TIMELINE_DB_PATH}-wal`).size).toBeGreaterThan(0);
+      const destination = join(backupDir, "wal");
 
-      const result = await backupDatabase({ dbPath: path, destination: join(dir, "out"), prefix: "timeline", keepCount: 1 });
+      const result = await backupSyncSource.sync({ verbose: false, config: { sources: { backup: { destination } } } });
 
       expect(result.error).toBeUndefined();
-      expect(statSync(`${path}-wal`).size).toBe(0);
-      const copy = new Database(result.backupPath!, { readonly: true });
+      expect(statSync(`${TIMELINE_DB_PATH}-wal`).size).toBe(0);
+      const copy = new Database(result.metadata?.backupPath as string, { readonly: true });
       try {
-        expect(copy.query("SELECT title FROM events").all()).toEqual([{ title: "test-event" }]);
+        expect(copy.query("PRAGMA application_id").get()).toEqual({ application_id: 7 });
       } finally {
         copy.close();
       }
     } finally {
+      db.exec("PRAGMA application_id = 0; PRAGMA wal_autocheckpoint = 1000");
       db.close();
     }
+  });
+
+  test("pruning removes a partial file a crashed run left, once it is an hour old", async () => {
+    const dir = join(backupDir, "partials");
+    mkdirSync(dir, { recursive: true });
+    const stale = join(dir, ".timeline-2020-01-01T00-00-00.db.test-run.partial");
+    const fresh = join(dir, ".timeline-2020-01-02T00-00-00.db.test-run.partial");
+    writeFileSync(stale, "stale");
+    writeFileSync(fresh, "fresh");
+    utimesSync(stale, new Date(Date.now() - 2 * 3_600_000), new Date(Date.now() - 2 * 3_600_000));
+
+    const result = await backupDatabase({ dbPath: TIMELINE_DB_PATH, destination: dir, prefix: "timeline", keepCount: 24 });
+
+    expect(result.error).toBeUndefined();
+    expect(readdirSync(dir).filter((name) => name.endsWith(".partial"))).toEqual([basename(fresh)]);
   });
 
   test("fails when source database is missing", async () => {
