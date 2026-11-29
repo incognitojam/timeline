@@ -32,6 +32,7 @@ import type { LocalWorkGate } from "../../jobs/local-work";
 import { enqueueJob } from "../../jobs/store";
 import { backgroundCommand } from "../../lib/background-priority";
 import type { OAuthAuthStatus } from "../../lib/oauth-tokens";
+import type { LiveStatus } from "../../shared/live-status";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
 import { EVENT_SOURCE, importGoogleMessages } from "./parser";
 import {
@@ -54,6 +55,9 @@ export const LIVE_MEDIA_DIR = "media-live";
 /** The running listener; set only in the worker while it is started. */
 let active: GoogleMessagesLive | null = null;
 
+type ConnectionState = Exclude<LiveStatus["state"], "repair_needed">;
+
+/** Times are Unix ms. */
 interface LiveState {
   /**
    * When serve reported the pairing rejected. Only a pass that completes
@@ -61,10 +65,35 @@ interface LiveState {
    * cannot tell a new pairing from an old one.
    */
   repairNeededAt?: number;
+  connection?: { state: ConnectionState; since: number };
+  /** Written on every reconcile, so a service that died leaves a stale row. */
+  heartbeatAt?: number;
+  lastPushAt?: number;
 }
+
+/** Without a heartbeat for this long, the listener is not running. */
+const STALE_AFTER_MS = 3 * 60_000;
 
 function liveState(appDb: Database): LiveState {
   return getSyncState<LiveState>(appDb, LIVE_STATE_KEY) ?? {};
+}
+
+function updateLiveState(appDb: Database, update: (state: LiveState) => LiveState): void {
+  setSyncState(appDb, LIVE_STATE_KEY, update(liveState(appDb)));
+}
+
+/** The listener's state for the status pages, or null while it is not running. */
+export function readLiveStatus(appDb: Database = getAppStateDb(), now = Date.now()): LiveStatus | null {
+  const state = liveState(appDb);
+  const lastPushAt = state.lastPushAt === undefined ? null : new Date(state.lastPushAt).toISOString();
+  if (state.repairNeededAt !== undefined) {
+    // Shown, like the badge, only while live updates are wanted.
+    if (liveAuthStatus(appDb) !== "needs-reauth") return null;
+    return { state: "repair_needed", since: new Date(state.repairNeededAt).toISOString(), lastPushAt };
+  }
+  const { connection, heartbeatAt } = state;
+  if (!connection || heartbeatAt === undefined || now - heartbeatAt > STALE_AFTER_MS) return null;
+  return { state: connection.state, since: new Date(connection.since).toISOString(), lastPushAt };
 }
 
 /** Whether the listener stopped because the pairing was rejected. */
@@ -73,7 +102,7 @@ export function isRepairNeeded(appDb: Database): boolean {
 }
 
 function markRepairNeeded(appDb: Database): void {
-  setSyncState(appDb, LIVE_STATE_KEY, { ...liveState(appDb), repairNeededAt: Date.now() });
+  updateLiveState(appDb, ({ connection: _closed, ...state }) => ({ ...state, repairNeededAt: Date.now() }));
 }
 
 /** A pass that completed proves the pairing works again. */
@@ -460,6 +489,7 @@ export class GoogleMessagesLive {
       if ((await Promise.race([this.importing, Bun.sleep(Math.max(0, deadline - Date.now())).then(() => "timeout")])) === "timeout") {
         console.error("[google-messages live] stopped before every pushed message was stored; the next pass reads them");
       }
+      this.setConnection(null);
     } finally {
       if (active === this) active = null;
     }
@@ -504,6 +534,16 @@ export class GoogleMessagesLive {
     return config;
   }
 
+  /** Record a change of connection state; null when no serve is wanted. */
+  private setConnection(state: ConnectionState | null): void {
+    const now = Date.now();
+    updateLiveState(this.appDb, ({ connection, heartbeatAt: _beat, ...rest }) =>
+      state === null
+        ? rest
+        : { ...rest, heartbeatAt: now, connection: connection?.state === state ? connection : { state, since: now } },
+    );
+  }
+
   /** Start or stop serve to match the settings; called on a timer and on settings changes. */
   async reconcile(): Promise<void> {
     if (!this.started || this.reconciling) return;
@@ -511,6 +551,10 @@ export class GoogleMessagesLive {
     try {
       const want = this.desiredConfig();
       const proc = this.proc;
+      if (liveState(this.appDb).connection) {
+        if (!want && !proc) this.setConnection(null);
+        else updateLiveState(this.appDb, (state) => ({ ...state, heartbeatAt: Date.now() }));
+      }
       if (proc) {
         const changed = want === null || want.binary !== proc.config.binary || want.stateDir !== proc.config.stateDir || want.account !== proc.config.account;
         // A pass in progress finishes first; the next reconcile stops serve.
@@ -523,6 +567,7 @@ export class GoogleMessagesLive {
     } catch (error) {
       // Such as an unwritable state directory: wait as after a crash.
       console.error(`[google-messages live] could not start serve: ${error instanceof Error ? error.message : String(error)}`);
+      this.guarded("recording the failed start", () => this.setConnection("restarting"));
       this.scheduleRestart();
     } finally {
       this.reconciling = false;
@@ -549,6 +594,7 @@ export class GoogleMessagesLive {
     const mediaDir = join(root, String(++this.spawned));
     mkdirSync(mediaDir, { recursive: true, mode: 0o700 });
     this.conversations = new Map();
+    this.setConnection("connecting");
     this.proc = new ServeProcess(config, mediaDir, {
       status: (proc, status, reason, first) => this.guarded("handling a status", () => this.onStatus(proc, status, reason, first)),
       push: (proc, record) => this.guarded("handling a push", () => this.onPush(proc, record)),
@@ -570,6 +616,8 @@ export class GoogleMessagesLive {
   private onStatus(proc: ServeProcess, status: string, reason: string | undefined, first: boolean): void {
     if (proc !== this.proc) return;
     console.log(`[google-messages live] ${status}${reason ? ` (${reason})` : ""}`);
+    if (status === "connected" || status === "phone_responding") this.setConnection("live");
+    else if (status === "reconnecting" || status === "phone_not_responding") this.setConnection(status);
     if (first) {
       // Read what arrived while no serve was connected.
       this.catchUp("connected");
@@ -601,7 +649,9 @@ export class GoogleMessagesLive {
       console.error("[google-messages live] the pairing was rejected; serve stays stopped until a sync succeeds");
     } else if (proc.stopRequested) {
       console.log("[google-messages live] serve stopped");
+      this.setConnection(null);
     } else {
+      this.setConnection("restarting");
       if (proc.connectedAt !== null && Date.now() - proc.connectedAt >= this.healthyAfterMs) this.delayMs = 0;
       this.scheduleRestart();
       console.error(
@@ -666,6 +716,7 @@ export class GoogleMessagesLive {
           db.close();
         }
       });
+      if (failed < messages) updateLiveState(this.appDb, (state) => ({ ...state, lastPushAt: Date.now() }));
     } catch {
       failed = messages;
     } finally {

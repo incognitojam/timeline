@@ -18,7 +18,7 @@ import type { ConversationRefresh, SyncOptions, SyncResult, SyncSource } from ".
 import { EVENT_SOURCE, importGoogleMessages, type ImportStats } from "./parser";
 import { existingMediaManifest } from "./existing-media";
 import { DEFAULT_STATE_DIR, existingMediaPath, resolveGoogleMessagesConfig, SESSION_FILE } from "./sidecar";
-import { clearRepairNeeded, liveAuthStatus, runPass } from "./live";
+import { clearRepairNeeded, liveAuthStatus, readLiveStatus, runPass } from "./live";
 
 /**
  * Re-fetch this far behind a conversation's cursor so messages that land with
@@ -125,6 +125,7 @@ export const googleMessagesSyncSource: SyncSource = {
   ],
 
   authStatus: () => liveAuthStatus(),
+  liveStatus: (appDb) => readLiveStatus(appDb),
 
   async canSync(config?: Record<string, unknown>): Promise<string | null> {
     const resolved = resolveGoogleMessagesConfig(config);

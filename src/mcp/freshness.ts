@@ -1,5 +1,6 @@
 import type { Database } from "../db/sqlite";
 import { PLATFORMS } from "../platforms";
+import { describeLiveStatus } from "../shared/live-status";
 
 /** Sync job coverage can be narrower than the event source. */
 export function sourceFreshness(db: Database, source: string, includeUnscheduled = true): string | null {
@@ -29,6 +30,9 @@ export function sourceFreshness(db: Database, source: string, includeUnscheduled
       `).get(job.name, skipped);
       parts.push(`skipped at ${skipped}${typeof row?.reason === "string" ? ` (${row.reason.slice(0,100)})` : ""}`);
     }
+    const live = job.liveStatus?.(db);
+    // In sync_log's UTC "YYYY-MM-DD HH:MM:SS" form.
+    if (live) parts.push(`live updates: ${describeLiveStatus(live, (iso) => iso.slice(0, 19).replace("T", " "))}`);
     return parts.join("; ");
   }).join(" · ");
 }

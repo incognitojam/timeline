@@ -20,6 +20,7 @@ import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-stat
 import { historyStatusLabel } from "../lib/sync-history";
 import { summarizeSyncJob } from "../lib/sync-jobs";
 import { IconChevronRight, IconWarning } from "../ui/icons";
+import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
 
 type ActivityEntry =
@@ -598,6 +599,8 @@ export default function SyncView() {
                             </div>
                           )}
                         </Show>
+
+                        <LiveStatusLine status={source.live} class="mb-2" />
 
                         <NewestEventLine entry={freshnessFor(source.source)} />
 
