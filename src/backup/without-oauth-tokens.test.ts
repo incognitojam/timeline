@@ -349,6 +349,8 @@ describe("backup-app-state", () => {
       symlinkSync(path, alias);
       const result = await backupDatabase({ dbPath: alias, destination, prefix: "timeline", keepCount: 1 });
       expect(result.error).toBeUndefined();
+      // The flag that keeps the timeline WAL checkpoint off app-state.
+      expect(result.appState).toBe(true);
       const backup = readFileSync(result.backupPath!);
       expect(backup.includes("test-access-alias-monzo") || backup.includes("test-refresh-alias-monzo")).toBe(false);
     } finally {
