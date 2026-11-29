@@ -2,12 +2,22 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { getAppStateDb, getSyncState, initAppStateDb, setSyncState } from "../db/app-state";
 import { Database } from "../db/sqlite";
 import { backupDatabase } from "../sync/sources/backup";
 import { backupAppStateSyncSource } from "../sync/sources/backup-app-state";
-import { snapshotWithoutOAuthTokens } from "./without-oauth-tokens";
+import { hasAppStateSchema, withoutOAuthTokens } from "./without-oauth-tokens";
+
+/** What backupDatabase does with app-state: serialize through a read-only connection, then strip. */
+function snapshotWithoutOAuthTokens(path: string): Uint8Array {
+  const db = new Database(path, { readonly: true });
+  try {
+    return withoutOAuthTokens(db.serialize());
+  } finally {
+    db.close();
+  }
+}
 
 const STILL_PRESENT = "An OAuth token is still in the app-state backup copy, in sync_log.error; no backup was written";
 
@@ -76,7 +86,7 @@ describe("snapshotWithoutOAuthTokens", () => {
     }
   });
 
-  test("leaves a WAL that no connection holds open as it was", () => {
+  test("backing up leaves a WAL that no connection holds open as it was", async () => {
     // As a crash leaves it: a writable open would checkpoint this WAL into the file and delete it.
     const { path, db } = liveDatabase();
     const crashed = join(root, "crashed");
@@ -90,10 +100,38 @@ describe("snapshotWithoutOAuthTokens", () => {
     const left = join(crashed, "app-state.db");
     const before = { db: sha256(left), wal: sha256(`${left}-wal`) };
 
-    const bytes = snapshotWithoutOAuthTokens(left);
+    const result = await backupDatabase({ dbPath: left, destination: join(root, "out"), prefix: "app-state", keepCount: 1 });
 
-    for (const token of tokens) expect(holds(bytes, token)).toBe(false);
+    expect(result.error).toBeUndefined();
+    const backup = readFileSync(result.backupPath!);
+    for (const token of tokens) expect(backup.includes(token)).toBe(false);
     expect({ db: sha256(left), wal: sha256(`${left}-wal`) }).toEqual(before);
+  });
+
+  test("a refusal never repeats a token, even one used as a row's name", () => {
+    const { path, db } = liveDatabase();
+    try {
+      const token = "test-access-as-a-name";
+      setSyncState(db, token, { access_token: token });
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(
+        "OAuth tokens are in sync_state rows the backup doesn't remove (an unnamed row); no backup was written",
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test("recognises app-state whatever the case of its table name", () => {
+    const { path, db } = liveDatabase();
+    try {
+      setSyncState(db, "monzo", { access_token: "test-access-case-monzo", refresh_token: "test-refresh-case-monzo", expires_at: 0 });
+      db.exec("ALTER TABLE sync_state RENAME TO renamed_state");
+      db.exec("ALTER TABLE renamed_state RENAME TO Sync_State");
+      expect(hasAppStateSchema(db)).toBe(true);
+      expect(holds(snapshotWithoutOAuthTokens(path), "test-access-case-monzo")).toBe(false);
+    } finally {
+      db.close();
+    }
   });
 
   test("refuses a sync_state row holding tokens under a key it doesn't know", () => {
@@ -103,7 +141,7 @@ describe("snapshotWithoutOAuthTokens", () => {
       setSyncState(db, "cursor", { fields: ["access_token", "refresh_token"], note: 'the "access_token" field' });
       setSyncState(db, "nested", { auth: { refresh_token: "test-refresh-nested" } });
       expect(() => snapshotWithoutOAuthTokens(path)).toThrow(
-        "sync_state rows nested, strava hold OAuth tokens the backup doesn't remove; no backup was written",
+        "OAuth tokens are in sync_state rows the backup doesn't remove (nested, strava); no backup was written",
       );
       db.exec("DELETE FROM sync_state WHERE source IN ('nested', 'strava')");
       expect(() => snapshotWithoutOAuthTokens(path)).not.toThrow();
@@ -266,22 +304,34 @@ describe("backup-app-state", () => {
     }
   });
 
-  test("refuses a database reached through a link in the backup directory, deleting nothing", async () => {
+  test("pruning never deletes a link or directory, so no path to the database breaks", async () => {
     const { path, db } = liveDatabase();
+    db.exec("PRAGMA journal_mode = DELETE");
     db.close();
     mkdirSync(destination);
     const real = join(root, "real.db");
     renameSync(path, real);
     rmSync(`${path}-wal`, { force: true });
     rmSync(`${path}-shm`, { force: true });
+    // Old-looking backup names that are a link to the database, a link to a directory, and a journal link.
     const managed = join(destination, "app-state-2020-01-01T00-00-00.db");
     symlinkSync(real, managed);
     symlinkSync(managed, path);
+    symlinkSync(root, join(destination, "app-state-2020-01-02T00-00-00.db"));
+    symlinkSync(real, join(destination, "app-state-2020-01-03T00-00-00.db"));
+    symlinkSync(real, join(destination, "app-state-2020-01-03T00-00-00.db-journal"));
 
     const result = await backupDatabase({ dbPath: path, destination, prefix: "app-state", keepCount: 1 });
 
-    expect(result.error).toBe(`Backup directory ${destination} holds the database being backed up`);
-    expect(readdirSync(destination)).toEqual(["app-state-2020-01-01T00-00-00.db"]);
+    expect(result.error).toBeUndefined();
+    expect(readdirSync(destination).sort()).toEqual([
+      "app-state-2020-01-01T00-00-00.db",
+      "app-state-2020-01-02T00-00-00.db",
+      "app-state-2020-01-03T00-00-00.db",
+      "app-state-2020-01-03T00-00-00.db-journal",
+      basename(result.backupPath!),
+    ].sort());
+    expect(readFileSync(path).subarray(0, 15).toString()).toBe("SQLite format 3");
   });
 
   test("backs up a database kept in the backup directory under a name pruning doesn't touch", async () => {

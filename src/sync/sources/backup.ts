@@ -5,14 +5,14 @@
  * See backup-app-state.ts for app-state.db backups.
  */
 
-import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, lstatSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, fsyncSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, lstatSync, realpathSync, renameSync, rmSync, writeFileSync, fsyncSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Database } from "../../db/sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import type { SyncSourceConfig } from "../config";
 import { getTimelineDbPath } from "../../db/paths";
-import { isAppStateDatabase, snapshotWithoutOAuthTokens } from "../../backup/without-oauth-tokens";
+import { hasAppStateSchema, withoutOAuthTokens } from "../../backup/without-oauth-tokens";
 
 const TIMELINE_DB_PATH = getTimelineDbPath();
 
@@ -32,8 +32,10 @@ function getBackupFilename(prefix: string): string {
 function cleanupOldBackups(backupDir: string, prefix: string, keepCount: number): number {
   if (!existsSync(backupDir)) return 0;
 
+  // Only regular files: a link or directory there may be on the way to a live database.
+  const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
   const backups = readdirSync(backupDir)
-    .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith(".db") && !f.endsWith("-journal"))
+    .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith(".db") && isFile(join(backupDir, f)))
     .map((f) => ({
       name: f,
       path: join(backupDir, f),
@@ -45,12 +47,8 @@ function cleanupOldBackups(backupDir: string, prefix: string, keepCount: number)
   for (let i = keepCount; i < backups.length; i++) {
     try {
       unlinkSync(backups[i].path);
-      // Also try to delete any associated journal file
-      try {
-        unlinkSync(backups[i].path + "-journal");
-      } catch {
-        // Ignore if no journal
-      }
+      // Also delete any associated journal file
+      if (isFile(`${backups[i].path}-journal`)) unlinkSync(`${backups[i].path}-journal`);
       deleted++;
     } catch {
       // Ignore deletion errors
@@ -76,19 +74,32 @@ function verifySqliteHeader(path: string): void {
   }
 }
 
+/** Whether pruning backups named prefix-* in dir (a real path) could delete the file at path. */
+function prunable(path: string, dir: string, prefix: string): boolean {
+  const real = realpathSync(path);
+  return dirname(real) === dir && basename(real).startsWith(`${prefix}-`);
+}
+
 /**
- * Whether pruning backups named prefix-*.db in dir (a real path) could delete
- * the file at path, or a link followed to reach it.
+ * Write bytes to backupPath through a name of this run's own, created
+ * exclusively, so the write can't follow a link left in the destination or
+ * meet another run.
  */
-function prunableOnTheWay(path: string, dir: string, prefix: string): boolean {
-  let current = resolve(path);
-  for (let hop = 0; hop < 40; hop++) {
-    const name = basename(current);
-    if (realpathSync(dirname(current)) === dir && name.startsWith(`${prefix}-`) && name.endsWith(".db")) return true;
-    if (!lstatSync(current).isSymbolicLink()) return false;
-    current = resolve(dirname(current), readlinkSync(current));
+function writeExclusively(destination: string, backupPath: string, bytes: Uint8Array): void {
+  const partialPath = join(destination, `.${basename(backupPath)}.${randomUUID()}.partial`);
+  const fd = openSync(partialPath, "wx", 0o644);
+  try {
+    try {
+      writeFileSync(fd, bytes);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(partialPath, backupPath);
+  } catch (err) {
+    rmSync(partialPath, { force: true });
+    throw err;
   }
-  return true;
 }
 
 export interface BackupResult {
@@ -123,42 +134,28 @@ export async function backupDatabase(opts: {
       mkdirSync(opts.destination, { recursive: true });
     }
 
-    // Pruning deletes old backups there, which could be the database or a link on its way to it.
-    if (prunableOnTheWay(opts.dbPath, realpathSync(opts.destination), opts.prefix)) {
+    // Pruning deletes old backups there, which could include the database itself.
+    if (prunable(opts.dbPath, realpathSync(opts.destination), opts.prefix)) {
       throw new Error(`Backup directory ${opts.destination} holds the database being backed up`);
     }
 
     const backupPath = join(opts.destination, getBackupFilename(opts.prefix));
     if (opts.verbose) console.log(`Backing up to: ${backupPath}`);
 
-    // Every copy of app-state leaves out the OAuth tokens, whoever asks for it
-    // and whatever the file is called.
-    if (isAppStateDatabase(opts.dbPath)) {
-      const bytes = snapshotWithoutOAuthTokens(opts.dbPath);
-      // A name of this run's own, created exclusively, so the write can't
-      // follow a link left in the destination or meet another run.
-      const partialPath = join(opts.destination, `.${basename(backupPath)}.${randomUUID()}.partial`);
-      const fd = openSync(partialPath, "wx", 0o644);
-      try {
-        try {
-          writeFileSync(fd, bytes);
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
-        }
-        renameSync(partialPath, backupPath);
-      } catch (err) {
-        rmSync(partialPath, { force: true });
-        throw err;
+    // One read-only connection both decides whether this is app-state and
+    // copies it, so the file can't be swapped in between, and nothing writes
+    // to the live database. Every app-state copy leaves out the OAuth tokens,
+    // whoever asks for it and whatever the file is called.
+    const live = new Database(opts.dbPath, { readonly: true });
+    try {
+      if (hasAppStateSchema(live)) {
+        // Serialize includes pages still in the WAL.
+        writeExclusively(opts.destination, backupPath, withoutOAuthTokens(live.serialize()));
+      } else {
+        live.prepare("VACUUM INTO ?").run(backupPath);
       }
-    } else {
-      const db = new Database(opts.dbPath);
-      try {
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        db.exec(`VACUUM INTO '${backupPath}'`);
-      } finally {
-        db.close();
-      }
+    } finally {
+      live.close();
     }
     verifySqliteHeader(backupPath);
 
