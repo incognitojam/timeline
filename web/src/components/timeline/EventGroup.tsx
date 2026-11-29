@@ -13,7 +13,7 @@ import { callRecordingsMeta } from "@platforms/call-recordings/meta";
 import SleepCard from "../../platforms/google/health/SleepCard";
 import CheckinCard from "../../platforms/swarm/CheckinCard";
 import JellyfinPlays from "../../platforms/jellyfin/JellyfinPlays";
-import { isJellyfin } from "@platforms/jellyfin/shared/plays";
+import { isCappedPlay, isJellyfin } from "@platforms/jellyfin/shared/plays";
 import { isSleepEvent } from "../../platforms/google/health/sleep";
 import { getSourceColorStyle } from "../../lib/source-styles";
 import SourceIcon from "../SourceIcon";
@@ -298,7 +298,10 @@ export default function EventGroup(props: Props) {
                 {(() => {
                   const items: string[] = [];
                   if (props.group.type === "conversation") items.push(props.group.summary);
-                  if (props.group.totalDuration) items.push(formatDuration(props.group.totalDuration));
+                  if (props.group.totalDuration) {
+                    const capped = isJellyfin(props.group) && props.group.events.some(isCappedPlay);
+                    items.push((capped ? "up to " : "") + formatDuration(props.group.totalDuration));
+                  }
                   if (props.group.timeRange.start !== props.group.timeRange.end) {
                     items.push(formatTimeRange(props.group.timeRange.start, props.group.timeRange.end));
                   }

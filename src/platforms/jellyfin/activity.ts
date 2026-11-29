@@ -205,7 +205,7 @@ export function reconcileActivity(db: Database, account: string, zone: string, f
     const type = s.row.item ? mediaType[s.row.item.Type] : "jellyfin:activity";
     const title = playTitle(s.row);
     const content = stop ? null : "Playback started";
-    const duration = elapsed === null ? null : watchedMs(elapsed, s.row.item);
+    const duration = elapsed === null ? null : watchedMs(elapsed, s.row.item?.RunTimeTicks ? s.row.item : stop?.row.item);
     const old = db
       .query<
         { raw_data: string; type: string; title: string; content: string | null; duration_ms: number | null },

@@ -192,6 +192,12 @@ export const jellyfinSyncSource: SyncSource = {
           eventsUpdated += changes.updated;
           if (rows.length < 100) break;
         }
+        if (full) {
+          // Rewrites activity plays stored in an older shape, even for an account with no plugin changes.
+          const activity = db.transaction(() => reconcileActivity(db, account.toLowerCase(), zone))();
+          eventsAdded += activity.eventsAdded;
+          eventsUpdated += activity.eventsUpdated;
+        }
         setSyncState(getAppStateDb(), key, { latestDay, lastFull: full ? started : state.lastFull, filter });
       }
       return { source: "jellyfin", success: true, eventsAdded, eventsUpdated, durationMs: Date.now() - started };

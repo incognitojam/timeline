@@ -9,10 +9,15 @@ interface Props {
   setEventRef?: (eventId: number, el: HTMLDivElement) => void;
 }
 
-/** A play's length, marked as a ceiling when it was cut to the item's runtime. */
-export function playDuration(event: TimelineEvent): string | null {
-  if (event.duration_ms === null) return null;
-  return (isCappedPlay(event) ? "up to " : "") + formatDuration(event.duration_ms);
+// Plays as short as the 30-second threshold would otherwise read "0m".
+const length = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)}s` : formatDuration(ms));
+
+/** Time played, marked as a ceiling when any play in it was cut to the item's runtime. */
+export function playDuration(...plays: TimelineEvent[]): string | null {
+  // A sitting of unknown length leaves no total worth stating.
+  if (plays.some((e) => e.duration_ms === null)) return null;
+  const total = plays.reduce((sum, e) => sum + (e.duration_ms ?? 0), 0);
+  return (plays.some(isCappedPlay) ? "up to " : "") + length(total);
 }
 
 // Back-to-back plays of one item: a stop and restart, or several sittings.
@@ -35,8 +40,6 @@ export default function JellyfinPlays(props: Props) {
     <For each={byItem(props.events)}>
       {(plays) => {
         const highlighted = (event: TimelineEvent) => event.id === props.highlightEventId;
-        const total = () => plays.reduce((sum, e) => sum + (e.duration_ms ?? 0), 0);
-        const capped = () => plays.some(isCappedPlay);
         const ref = (el: HTMLDivElement) => {
           // A lone play's row is its anchor; a sitting's own row is set below.
           if (plays.length === 1) props.setEventRef?.(plays[0].id, el);
@@ -53,10 +56,8 @@ export default function JellyfinPlays(props: Props) {
                 <span class={`text-sm ${plays.length === 1 && highlighted(plays[0]) ? "bg-yellow-500/20 px-1 rounded" : ""}`}>
                   {plays[0].title}
                 </span>
-                <Show when={total() > 0}>
-                  <span class="text-xs text-muted-foreground">
-                    {" "}&middot; {(capped() ? "up to " : "") + formatDuration(total())}
-                  </span>
+                <Show when={playDuration(...plays)}>
+                  {(total) => <span class="text-xs text-muted-foreground"> &middot; {total()}</span>}
                 </Show>
                 <Show when={plays.length > 1}>
                   <ul class="mt-1 space-y-0.5 text-xs text-muted-foreground" aria-label="Sittings">

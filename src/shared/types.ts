@@ -13,6 +13,8 @@ export interface GroupableEvent {
   people: string | null;
   duration_ms: number | null;
   content: string | null;
+  end_timestamp?: string | Date | null;
+  raw_data?: string;
   location_name?: string | null;
   latitude?: number | null;
   longitude?: number | null;

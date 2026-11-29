@@ -137,6 +137,8 @@ describe("DayTimeline", () => {
       play(6, "b", "20:20", 600),
       play(7, "a", "23:40", 10),
       play(8, "c", "23:41", 12),
+      play(9, "d", "20:40", 30),
+      play(10, "e", "20:41", 29),
     ];
     vi.mocked(fetchDayEvents).mockResolvedValue({
       date: "2026-07-07",
@@ -157,7 +159,7 @@ describe("DayTimeline", () => {
       </QueryClientProvider>
     ));
 
-    expect(await findByText("6 plays")).toBeInTheDocument();
+    expect(await findByText("7 plays")).toBeInTheDocument();
     // Three plays of b in a row are one entry listing its sittings; the later b stays separate.
     expect([...container.querySelectorAll("span")].filter((el) => el.textContent === "Lantern Row - b")).toHaveLength(2);
     const sittings = getAllByLabelText("Sittings");
@@ -167,7 +169,11 @@ describe("DayTimeline", () => {
     expect(container.querySelector("#event-3")).not.toBeNull();
     expect(container.querySelector("#event-7")).toBeNull();
     expect(container.querySelector("#event-8")).toBeNull();
-    // Play 1 was open 50 minutes and cut to the item's runtime.
+    // Play 1 was open 50 minutes and cut to the item's runtime, so the session total is a ceiling too.
     expect(container.textContent).toContain("up to 22m");
+    expect(container.textContent).toContain("up to 1h 12m");
+    // 30 seconds is shown, in seconds; 29 is not.
+    expect(container.querySelector("#event-9")?.textContent).toContain("30s");
+    expect(container.querySelector("#event-10")).toBeNull();
   });
 });

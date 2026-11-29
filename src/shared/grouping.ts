@@ -226,12 +226,7 @@ function groupMessagesByConversation<T extends GroupableEvent>(
     const source = groupEvents[0].source;
     const participants = extractParticipants(groupEvents);
     const startTs = toISOString(groupEvents[0].timestamp);
-    let endTs = toISOString(groupEvents[groupEvents.length - 1].timestamp);
-    // A play spans its duration, so its session ends when the last play ended.
-    if (isJellyfin(groupEvents[0])) {
-      const ends = groupEvents.map(playEnd).filter((end) => end !== null);
-      if (ends.length) endTs = new Date(Math.max(...ends)).toISOString();
-    }
+    const endTs = toISOString(groupEvents[groupEvents.length - 1].timestamp);
 
     // Count by type for AI chats
     const isAiChat = (AI_SOURCES as readonly string[]).includes(source);
@@ -287,7 +282,7 @@ function splitByGap<T extends GroupableEvent>(
   const groups: T[][] = [];
   let currentGroup: T[] = [sorted[0]];
   const gapMs = gapMinutes * 60 * 1000;
-  // Plays span their duration, so a gap runs from when the latest one ended.
+  // Plays are open from start to stop, so a gap runs from when the latest one stopped.
   const endOf = (e: T) => (isJellyfin(e) ? (playEnd(e) ?? 0) : getTimestamp(e.timestamp));
   let lastEnd = endOf(sorted[0]);
 
@@ -325,7 +320,7 @@ function groupByTimeProximity<T extends GroupableEvent>(
   return groups.map((groupEvents, idx) => {
     const startTs = toISOString(groupEvents[0].timestamp);
     let endTs = toISOString(groupEvents[groupEvents.length - 1].timestamp);
-    // A play spans its duration, so its session ends when the last play ended.
+    // A play is open from start to stop, so its session ends when the last play stopped.
     if (isJellyfin(groupEvents[0])) {
       const ends = groupEvents.map(playEnd).filter((end) => end !== null);
       if (ends.length) endTs = new Date(Math.max(...ends)).toISOString();

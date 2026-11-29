@@ -166,3 +166,56 @@ test("imports only selected users, preserves deleted titles and reconciles chang
     await server.stop(true);
   }
 });
+
+test("a full sync rewrites activity plays stored in an older shape when the plugin has nothing new", async () => {
+  const user = "4".repeat(32),
+    serverId = "d".repeat(32),
+    account = serverId + "/" + user;
+  const start = {
+    Id: 1,
+    Type: "VideoPlayback",
+    DateCreated: "2026-07-10 20:00:00",
+    UserId: user,
+    ItemId: "5".repeat(32),
+    Name: "Viewer is playing Copper Meadow on Example Screen",
+    item: null,
+  };
+  const stop = { ...start, Id: 2, Type: "VideoPlaybackStopped", DateCreated: "2026-07-10 20:00:10" };
+  const db = getDb();
+  for (const row of [start, stop])
+    db.run("INSERT INTO jellyfin_activity_evidence VALUES (?,?,?,?)", [serverId, user, row.Id, JSON.stringify(row)]);
+  db.run(
+    `INSERT INTO events (source,source_account,source_id,type,timestamp,end_timestamp,title,content,raw_data)
+    VALUES ('jellyfin',?,'activity/1','jellyfin:activity','2026-07-10T20:00:00.000Z','2026-07-10T20:00:10.000Z',?,?,?)`,
+    [
+      account,
+      start.Name,
+      "Estimated elapsed time: 10 seconds",
+      JSON.stringify({ start, stop, estimatedElapsedMs: 10000 }),
+    ],
+  );
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/System/Info/Public") return Response.json({ Id: serverId });
+      return Response.json({ colums: [], results: [], message: "Query executed, no data returned." });
+    },
+  });
+  const token = process.env.JELLYFIN_TOKEN;
+  process.env.JELLYFIN_TOKEN = "synthetic";
+  try {
+    const run = () =>
+      runSourceOnce("jellyfin", { config: { users: [user], url: server.url.href, timezone: "UTC" } });
+    expect((await run()).events.updated.count).toBe(1);
+    expect(
+      db.query("SELECT content,duration_ms FROM events WHERE source_id='activity/1' AND source_account=?").get(account),
+    ).toEqual({ content: null, duration_ms: 10000 });
+    expect((await run()).events.updated.count).toBe(0);
+  } finally {
+    if (token === undefined) delete process.env.JELLYFIN_TOKEN;
+    else process.env.JELLYFIN_TOKEN = token;
+    await server.stop(true);
+  }
+});
