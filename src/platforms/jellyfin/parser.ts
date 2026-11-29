@@ -55,8 +55,9 @@ export interface Item {
 
 /**
  * Time a play could have spent watching. Both sources time a play from start to
- * stop, pauses included, so beyond the item's runtime the figure is only an upper
- * bound; the uncapped figure stays in raw_data.
+ * stop, and the plugin leaves out only pauses the client reported, so beyond the
+ * item's runtime the figure is only an upper bound; the uncapped figure stays in
+ * raw_data.
  */
 export function watchedMs(openMs: number, item?: Pick<Item, "RunTimeTicks"> | null) {
   return item?.RunTimeTicks ? Math.min(openMs, Math.round(item.RunTimeTicks / 10_000)) : openMs;

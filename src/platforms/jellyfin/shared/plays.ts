@@ -28,7 +28,8 @@ function raw(data: string) {
 
 /**
  * When a play stopped: the activity log's stop, or the plugin's start plus its
- * uncapped play time. A runtime-capped duration would end it too early.
+ * uncapped play time. The plugin leaves out pauses the client reported, so for
+ * its rows this is an estimate that can fall before the real stop.
  */
 export function playEnd(event: Play): number | null {
   if (event.end_timestamp) return new Date(event.end_timestamp).getTime();
@@ -38,20 +39,28 @@ export function playEnd(event: Play): number | null {
   return new Date(event.timestamp).getTime() + open;
 }
 
-/** The Jellyfin item a play was of, from either the plugin row or the activity log. */
-export function playItem(event: Play & { raw_data: string }): string | null {
+/** Who watched which Jellyfin item, from either the plugin row or the activity log. */
+export function playItem(event: Play & { raw_data: string; source_account: string | null }): string | null {
   const data = raw(event.raw_data);
   const id = data.session?.ItemId ?? data.start?.ItemId;
-  return id ? id.toLowerCase().replaceAll("-", "") : null;
+  return id ? event.source_account + "/" + id.toLowerCase().replaceAll("-", "") : null;
 }
 
-/**
- * Whether the stored duration was cut to the item's runtime: the play was open
- * longer than the item lasts, so the figure is an upper bound on time watched.
- */
-export function isCappedPlay(event: Play & { raw_data: string }): boolean {
-  if (event.duration_ms === null) return false;
+/** Whether the stored duration was cut to the item's runtime, making it a ceiling on time watched. */
+export function isCappedPlay(event: Play): boolean {
+  if (event.duration_ms === null || !event.raw_data) return false;
   const data = raw(event.raw_data);
   const open = data.session ? Number(data.session.PlayDuration) * 1000 : data.estimatedElapsedMs;
   return typeof open === "number" && open > event.duration_ms;
+}
+
+/**
+ * How to qualify a total of these events' durations: "up to " when a Jellyfin
+ * play in it was capped, null when one has no duration so the total says
+ * nothing, and "" otherwise.
+ */
+export function totalQualifier(events: Play[]): "" | "up to " | null {
+  const plays = events.filter(isJellyfin);
+  if (plays.some((e) => e.duration_ms === null)) return null;
+  return plays.some(isCappedPlay) ? "up to " : "";
 }

@@ -98,9 +98,8 @@ function pair(observations: Observation[]) {
 const pad = (n: number) => String(n).padStart(2, "0");
 
 // Matches the Playback Reporting plugin's ItemName, which plugin rows use as their title.
-function playTitle(row: ActivityRow) {
-  const item = row.item;
-  if (!item?.Name) return row.Name;
+function playTitle(item: ActivityRow["item"], sentence: string) {
+  if (!item?.Name) return sentence;
   if (!item.SeriesName) return item.Name;
   const number =
     item.ParentIndexNumber !== null && item.IndexNumber !== null
@@ -200,12 +199,14 @@ export function reconcileActivity(db: Database, account: string, zone: string, f
     }
     const elapsed = stop ? stop.ms - s.ms : null;
     const raw = JSON.stringify({ start: s.row, stop: stop?.row ?? null, estimatedElapsedMs: elapsed });
-    if (s.row.item && !Object.hasOwn(mediaType, s.row.item.Type))
+    // The stop's item snapshot stands in when the start was logged without one.
+    const item = s.row.item ?? stop?.row.item ?? null;
+    if (item && !Object.hasOwn(mediaType, item.Type))
       throw new Error("Unsupported Jellyfin item.Type in stored activity evidence");
-    const type = s.row.item ? mediaType[s.row.item.Type] : "jellyfin:activity";
-    const title = playTitle(s.row);
+    const type = item ? mediaType[item.Type] : "jellyfin:activity";
+    const title = playTitle(item, s.row.Name);
     const content = stop ? null : "Playback started";
-    const duration = elapsed === null ? null : watchedMs(elapsed, s.row.item?.RunTimeTicks ? s.row.item : stop?.row.item);
+    const duration = elapsed === null ? null : watchedMs(elapsed, item?.RunTimeTicks ? item : stop?.row.item);
     const old = db
       .query<
         { raw_data: string; type: string; title: string; content: string | null; duration_ms: number | null },

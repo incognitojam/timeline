@@ -253,6 +253,17 @@ test("activity plays take plugin-style titles and runtime-capped durations, and 
     expect(reconcileActivity(db, account, "UTC").eventsUpdated).toBe(1);
     expect(read().duration_ms).toBe(1200000);
     expect(reconcileActivity(db, account, "UTC").eventsUpdated).toBe(0);
+    // A start logged without an item takes its title, type and runtime from the stop.
+    const bare = { ...episode(3, false, "22:00:00"), item: null };
+    const stop = episode(4, true, "22:45:00");
+    for (const r of [bare, stop])
+      db.run("INSERT INTO jellyfin_activity_evidence VALUES (?,?,?,?)", [server, viewer, r.Id, JSON.stringify(r)]);
+    reconcileActivity(db, account, "UTC");
+    expect(db.query("SELECT type,title,duration_ms FROM events WHERE source_id='activity/3'").get()).toEqual({
+      type: "jellyfin:episode",
+      title: "Lantern Row - s01e05 - Low Water",
+      duration_ms: 1200000,
+    });
   } finally {
     db.close();
   }

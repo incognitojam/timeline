@@ -139,6 +139,8 @@ describe("DayTimeline", () => {
       play(8, "c", "23:41", 12),
       play(9, "d", "20:40", 30),
       play(10, "e", "20:41", 29),
+      // Another viewer's play of b right after the first viewer's is not one of their sittings.
+      { ...play(11, "b", "19:52", 120), source_account: "guest" },
     ];
     vi.mocked(fetchDayEvents).mockResolvedValue({
       date: "2026-07-07",
@@ -159,9 +161,9 @@ describe("DayTimeline", () => {
       </QueryClientProvider>
     ));
 
-    expect(await findByText("7 plays")).toBeInTheDocument();
+    expect(await findByText("8 plays")).toBeInTheDocument();
     // Three plays of b in a row are one entry listing its sittings; the later b stays separate.
-    expect([...container.querySelectorAll("span")].filter((el) => el.textContent === "Lantern Row - b")).toHaveLength(2);
+    expect([...container.querySelectorAll("span")].filter((el) => el.textContent === "Lantern Row - b")).toHaveLength(3);
     const sittings = getAllByLabelText("Sittings");
     expect(sittings).toHaveLength(1);
     expect(sittings[0].querySelectorAll("li")).toHaveLength(3);
@@ -171,7 +173,7 @@ describe("DayTimeline", () => {
     expect(container.querySelector("#event-8")).toBeNull();
     // Play 1 was open 50 minutes and cut to the item's runtime, so the session total is a ceiling too.
     expect(container.textContent).toContain("up to 22m");
-    expect(container.textContent).toContain("up to 1h 12m");
+    expect(container.textContent).toContain("up to 1h 14m");
     // 30 seconds is shown, in seconds; 29 is not.
     expect(container.querySelector("#event-9")?.textContent).toContain("30s");
     expect(container.querySelector("#event-10")).toBeNull();

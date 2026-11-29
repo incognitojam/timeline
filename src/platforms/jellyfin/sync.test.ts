@@ -7,7 +7,7 @@ import { processSource } from "../../inbox/process";
 import { upsertSyncSourcePatch } from "../../sync/config";
 import { Database } from "../../db/sqlite";
 import { getAppStateDb } from "../../db/app-state";
-import { getDb } from "../../db/schema";
+import { getDb, initDb } from "../../db/schema";
 import { runSourceOnce } from "../../sync/once";
 
 test("imports only selected users, preserves deleted titles and reconciles changed durations", async () => {
@@ -181,7 +181,8 @@ test("a full sync rewrites activity plays stored in an older shape when the plug
     item: null,
   };
   const stop = { ...start, Id: 2, Type: "VideoPlaybackStopped", DateCreated: "2026-07-10 20:00:10" };
-  const db = getDb();
+  using db = getDb();
+  initDb(db);
   for (const row of [start, stop])
     db.run("INSERT INTO jellyfin_activity_evidence VALUES (?,?,?,?)", [serverId, user, row.Id, JSON.stringify(row)]);
   db.run(
