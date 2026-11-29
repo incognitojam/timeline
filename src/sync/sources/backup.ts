@@ -5,12 +5,14 @@
  * See backup-app-state.ts for app-state.db backups.
  */
 
-import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, unlinkSync, statSync, readSync, openSync, closeSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { basename, join } from "node:path";
 import { Database } from "../../db/sqlite";
 import type { SyncSource, SyncOptions, SyncResult } from "../types";
 import type { SyncSourceConfig } from "../config";
 import { getTimelineDbPath } from "../../db/paths";
+import { snapshotWithoutOAuthTokens } from "../../backup/without-oauth-tokens";
 
 const TIMELINE_DB_PATH = getTimelineDbPath();
 
@@ -93,6 +95,8 @@ export async function backupDatabase(opts: {
   prefix: string;
   keepCount: number;
   verbose?: boolean;
+  /** Leave out the OAuth token rows. Use backupAppStateDatabase rather than setting this. */
+  withoutOAuthTokens?: boolean;
 }): Promise<BackupResult> {
   const startTime = Date.now();
 
@@ -108,12 +112,26 @@ export async function backupDatabase(opts: {
     const backupPath = join(opts.destination, getBackupFilename(opts.prefix));
     if (opts.verbose) console.log(`Backing up to: ${backupPath}`);
 
-    const db = new Database(opts.dbPath);
-    try {
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      db.exec(`VACUUM INTO '${backupPath}'`);
-    } finally {
-      db.close();
+    if (opts.withoutOAuthTokens) {
+      const bytes = snapshotWithoutOAuthTokens(opts.dbPath);
+      // A name of this run's own, created exclusively, so the write can't
+      // follow a link left in the destination or meet another run.
+      const partialPath = join(opts.destination, `.${basename(backupPath)}.${randomUUID()}.partial`);
+      try {
+        writeFileSync(partialPath, bytes, { flag: "wx" });
+        renameSync(partialPath, backupPath);
+      } catch (err) {
+        rmSync(partialPath, { force: true });
+        throw err;
+      }
+    } else {
+      const db = new Database(opts.dbPath);
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        db.exec(`VACUUM INTO '${backupPath}'`);
+      } finally {
+        db.close();
+      }
     }
     verifySqliteHeader(backupPath);
 

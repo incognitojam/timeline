@@ -211,6 +211,11 @@ interval = "5m"
 path = "/Users/your-user/.local/share/timeline/recall"
 interval = "5m"
 
+# The app-state copies, here and offsite, leave out the OAuth tokens (Monzo,
+# Trakt, Swarm, Spotify, Google Health, Thriva). After restoring one, those
+# sources show as needing re-authorisation, and a sync names the command that
+# re-authorises it. Thriva logs in again by itself. A copy is never sent if a token
+# is still in it anywhere, such as an error message; the run fails instead.
 [sync.backup-app-state]
 destination = "/Volumes/NAS/timeline/backups"
 keep_count = 168

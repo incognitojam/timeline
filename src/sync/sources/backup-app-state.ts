@@ -16,6 +16,11 @@ import {
 
 const APP_STATE_DB_PATH = getAppStateDbPath(getTimelineDbPath());
 
+/** Every copy of app-state.db that leaves the host goes through here, so none carries OAuth tokens. */
+export function backupAppStateDatabase(opts: { destination: string; keepCount: number; verbose?: boolean }) {
+  return backupDatabase({ ...opts, dbPath: APP_STATE_DB_PATH, prefix: "app-state", withoutOAuthTokens: true });
+}
+
 export const backupAppStateSyncSource: SyncSource = {
   name: "backup-app-state",
   description: "Backup app-state database to NAS",
@@ -78,10 +83,8 @@ export const backupAppStateSyncSource: SyncSource = {
       };
     }
 
-    const result = await backupDatabase({
-      dbPath: APP_STATE_DB_PATH,
+    const result = await backupAppStateDatabase({
       destination: sourceConfig.destination,
-      prefix: "app-state",
       keepCount: sourceConfig.keep_count ?? DEFAULT_BACKUP_KEEP_COUNT,
       verbose: options.verbose,
     });

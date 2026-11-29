@@ -1,0 +1,167 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getAppStateDb, getSyncState, initAppStateDb, setSyncState } from "../db/app-state";
+import { Database } from "../db/sqlite";
+import { backupAppStateSyncSource } from "../sync/sources/backup-app-state";
+import { snapshotWithoutOAuthTokens } from "./without-oauth-tokens";
+
+const STILL_PRESENT = "An OAuth token is still in the app-state backup copy outside sync_state; no backup was written";
+
+let root: string;
+const tokens: string[] = [];
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "backup-without-tokens-"));
+  tokens.length = 0;
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const holds = (bytes: Uint8Array, text: string) => Buffer.from(bytes).includes(text);
+
+// Written out rather than taken from the code, so a key dropped there fails here.
+const TOKEN_ROWS = ["monzo", "trakt", "swarm", "spotify", "google-health", "thriva", "fitbit"];
+
+/** Synthetic tokens for every row that holds them, the retired fitbit included. */
+function plantTokens(db: Database) {
+  for (const key of TOKEN_ROWS) {
+    const access = `test-access-${key}-${crypto.randomUUID()}`;
+    const refresh = `test-refresh-${key}-${crypto.randomUUID()}`;
+    tokens.push(access, refresh);
+    setSyncState(db, key, { access_token: access, refresh_token: refresh, expires_at: Date.now() + 3_600_000 });
+  }
+}
+
+/** A WAL-mode app-state database, left with its writes uncheckpointed in the WAL. */
+function liveDatabase(): { path: string; db: Database } {
+  const path = join(root, "app-state.db");
+  const db = new Database(path);
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA wal_autocheckpoint = 0");
+  initAppStateDb(db);
+  return { path, db };
+}
+
+describe("snapshotWithoutOAuthTokens", () => {
+  test("drops every token row, leaves no token bytes, and keeps the rest", () => {
+    const { path, db } = liveDatabase();
+    try {
+      plantTokens(db);
+      setSyncState(db, "github", { events_etag: "W/\"test-etag\"" });
+      expect(readFileSync(`${path}-wal`).includes(tokens[0])).toBe(true);
+      const before = { db: sha256(path), wal: sha256(`${path}-wal`) };
+
+      const bytes = snapshotWithoutOAuthTokens(path);
+
+      for (const token of tokens) expect(holds(bytes, token)).toBe(false);
+      const copy = Database.deserialize(bytes);
+      try {
+        for (const key of TOKEN_ROWS) expect(getSyncState(copy, key)).toBeNull();
+        expect(getSyncState<{ events_etag: string }>(copy, "github")).toEqual({ events_etag: "W/\"test-etag\"" });
+        expect(copy.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      } finally {
+        copy.close();
+      }
+
+      // The live database is read, never written: same bytes, its tokens still there, nothing new beside it.
+      expect({ db: sha256(path), wal: sha256(`${path}-wal`) }).toEqual(before);
+      for (const key of TOKEN_ROWS) expect(getSyncState(db, key)).not.toBeNull();
+      expect(readdirSync(root).sort()).toEqual(["app-state.db", "app-state.db-shm", "app-state.db-wal"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("works on a database file that refuses writes", () => {
+    const { path, db } = liveDatabase();
+    plantTokens(db);
+    db.close();
+    chmodSync(path, 0o444);
+    const bytes = snapshotWithoutOAuthTokens(path);
+    for (const token of tokens) expect(holds(bytes, token)).toBe(false);
+  });
+
+  // Longer than a page, so SQLite splits each copy across overflow pages.
+  const longToken = `test-refresh-"quoted"-${"0123456789abcdef".repeat(600)}`;
+  const shortToken = 'test-"quoted"-refresh';
+  const leaks: [string, string, string][] = [
+    ["split across pages", longToken, `refresh failed for ${longToken}`],
+    ["split and JSON-escaped", longToken, JSON.stringify({ body: `{"refresh_token":"${longToken}"}` })],
+    ["JSON-escaped", shortToken, JSON.stringify({ body: `{"refresh_token":"${shortToken}"}` })],
+  ];
+  for (const [kind, token, error] of leaks) {
+    test(`a token copied into another table, ${kind}, fails the snapshot`, () => {
+      const { path, db } = liveDatabase();
+      try {
+        setSyncState(db, "trakt", { access_token: "test-access-trakt", refresh_token: token, expires_at: 0 });
+        db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('trakt', 0, ?)").run(error);
+        expect(() => snapshotWithoutOAuthTokens(path)).toThrow(STILL_PRESENT);
+      } finally {
+        db.close();
+      }
+    });
+  }
+
+  test("finds tokens nested in a row, and checks a row that isn't JSON verbatim", () => {
+    const { path, db } = liveDatabase();
+    try {
+      setSyncState(db, "google-health", { tokens: { refresh_token: "test-nested-refresh-token" }, account_name: "Test" });
+      db.prepare("INSERT INTO sync_state (source, state) VALUES ('thriva', ?)").run("test-unparsed-thriva-token");
+      db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('google-health', 0, 'test-nested-refresh-token')").run();
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(STILL_PRESENT);
+
+      db.exec("DELETE FROM sync_log");
+      expect(holds(snapshotWithoutOAuthTokens(path), "test-unparsed-thriva-token")).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("backup-app-state", () => {
+  // The source backs up this test run's own app-state.db.
+  let destination: string;
+  beforeEach(() => {
+    destination = join(root, "nas");
+    plantTokens(getAppStateDb());
+  });
+  afterEach(() => {
+    const db = getAppStateDb();
+    for (const key of TOKEN_ROWS) db.prepare("DELETE FROM sync_state WHERE source = ?").run(key);
+    db.exec("DELETE FROM sync_log WHERE error LIKE '%test-refresh-%'");
+  });
+  const run = () => backupAppStateSyncSource.sync({ config: { sources: { "backup-app-state": { destination } } } } as never);
+
+  test("writes only the stripped copy, and replaces rather than follows a link in the destination", async () => {
+    mkdirSync(destination);
+    const target = join(root, "elsewhere.db");
+    writeFileSync(target, "untouched");
+    // Links at the names this run could pick.
+    for (let second = 0; second < 3; second++) {
+      const stamp = new Date(Date.now() + second * 1000).toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      symlinkSync(target, join(destination, `app-state-${stamp}.db`));
+    }
+
+    const result = await run();
+
+    expect(result.error).toBeUndefined();
+    const backup = readFileSync(result.metadata?.backupPath as string);
+    for (const token of tokens) expect(backup.includes(token)).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe("untouched");
+    expect(readdirSync(destination).some((name) => name.endsWith(".partial"))).toBe(false);
+    for (const key of TOKEN_ROWS) expect(getSyncState(getAppStateDb(), key)).not.toBeNull();
+  });
+
+  test("fails, writing nothing, while a token is left elsewhere", async () => {
+    getAppStateDb().prepare("INSERT INTO sync_log (source, success, error) VALUES ('trakt', 0, ?)").run(`HTTP 401 ${tokens[3]}`);
+
+    const result = await run();
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe(STILL_PRESENT);
+    expect(readdirSync(destination)).toEqual([]);
+  });
+});
