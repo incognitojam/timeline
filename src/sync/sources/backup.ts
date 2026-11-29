@@ -76,11 +76,15 @@ function verifySqliteHeader(path: string): void {
   }
 }
 
-/** Whether a path, or any link followed to reach its file, sits in directory dir (a real path). */
-function resolvesThrough(path: string, dir: string): boolean {
+/**
+ * Whether pruning backups named prefix-*.db in dir (a real path) could delete
+ * the file at path, or a link followed to reach it.
+ */
+function prunableOnTheWay(path: string, dir: string, prefix: string): boolean {
   let current = resolve(path);
   for (let hop = 0; hop < 40; hop++) {
-    if (realpathSync(dirname(current)) === dir) return true;
+    const name = basename(current);
+    if (realpathSync(dirname(current)) === dir && name.startsWith(`${prefix}-`) && name.endsWith(".db")) return true;
     if (!lstatSync(current).isSymbolicLink()) return false;
     current = resolve(dirname(current), readlinkSync(current));
   }
@@ -97,7 +101,8 @@ export interface BackupResult {
 }
 
 /**
- * Back up a single SQLite database via VACUUM INTO.
+ * Back up a single SQLite database: VACUUM INTO for timeline.db, a stripped
+ * in-memory snapshot for app-state.
  * Shared by both the timeline and app-state backup sources.
  */
 export async function backupDatabase(opts: {
@@ -119,7 +124,7 @@ export async function backupDatabase(opts: {
     }
 
     // Pruning deletes old backups there, which could be the database or a link on its way to it.
-    if (resolvesThrough(opts.dbPath, realpathSync(opts.destination))) {
+    if (prunableOnTheWay(opts.dbPath, realpathSync(opts.destination), opts.prefix)) {
       throw new Error(`Backup directory ${opts.destination} holds the database being backed up`);
     }
 
@@ -133,7 +138,7 @@ export async function backupDatabase(opts: {
       // A name of this run's own, created exclusively, so the write can't
       // follow a link left in the destination or meet another run.
       const partialPath = join(opts.destination, `.${basename(backupPath)}.${randomUUID()}.partial`);
-      const fd = openSync(partialPath, "wx");
+      const fd = openSync(partialPath, "wx", 0o644);
       try {
         try {
           writeFileSync(fd, bytes);

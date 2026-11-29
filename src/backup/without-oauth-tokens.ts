@@ -44,33 +44,38 @@ export function snapshotWithoutOAuthTokens(liveDbPath: string): Uint8Array {
     // Rewrites the database, so no free page keeps a deleted row.
     copy.exec("VACUUM");
     // A copy elsewhere, such as quoted in an error message, read back as SQLite decodes it.
-    if (needles.length > 0 && holdsAny(copy, needles)) throw new Error(STILL_PRESENT);
+    // The message names where, never the value, so the row can be found and cleared.
+    const found = needles.length > 0 ? findAny(copy, needles) : null;
+    if (found) throw new Error(`An OAuth token is still in the app-state backup copy, in ${found}; no backup was written`);
     out = copy.serialize();
   } finally {
     copy.close();
   }
   // And the file itself, for anything the delete left behind.
   const file = Buffer.from(out);
-  if (needles.some((needle) => file.includes(needle))) throw new Error(STILL_PRESENT);
+  if (needles.some((needle) => file.includes(needle))) {
+    throw new Error("An OAuth token is still in the app-state backup file; no backup was written");
+  }
   return out;
 }
 
-const STILL_PRESENT = "An OAuth token is still in the app-state backup copy outside sync_state; no backup was written";
-
-/** Whether any value in any table holds a needle, as stored or JSON-escaped. */
-function holdsAny(db: Database, needles: string[]): boolean {
-  const forms = [...new Set(needles.flatMap((needle) => [needle, JSON.stringify(needle).slice(1, -1)]))];
+/** The table and column of the first value holding a needle, as stored or escaped, if any. */
+function findAny(db: Database, needles: string[]): string | null {
+  const forms = [...new Set(needles.flatMap((needle) => {
+    const json = JSON.stringify(needle).slice(1, -1);
+    return [needle, json, json.replaceAll("/", "\\/")];
+  }))];
   const tables = db.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[];
   for (const { name } of tables) {
     for (const row of db.query(`SELECT * FROM "${name.replaceAll('"', '""')}"`).iterate() as Iterable<Record<string, unknown>>) {
-      for (const value of Object.values(row)) {
+      for (const [column, value] of Object.entries(row)) {
         if (typeof value !== "string" && !(value instanceof Uint8Array)) continue;
         const bytes = Buffer.from(value);
-        if (forms.some((form) => bytes.includes(form))) return true;
+        if (forms.some((form) => bytes.includes(form))) return `${name}.${column}`;
       }
     }
   }
-  return false;
+  return null;
 }
 
 /** Whether app-state's schema is in this database, read through a read-only connection. */

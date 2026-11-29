@@ -9,7 +9,7 @@ import { backupDatabase } from "../sync/sources/backup";
 import { backupAppStateSyncSource } from "../sync/sources/backup-app-state";
 import { snapshotWithoutOAuthTokens } from "./without-oauth-tokens";
 
-const STILL_PRESENT = "An OAuth token is still in the app-state backup copy outside sync_state; no backup was written";
+const STILL_PRESENT = "An OAuth token is still in the app-state backup copy, in sync_log.error; no backup was written";
 
 let root: string;
 const tokens: string[] = [];
@@ -168,6 +168,19 @@ describe("snapshotWithoutOAuthTokens", () => {
     }
   }, 30_000);
 
+  test("finds a token written with escaped slashes, and ignores short values such as a token type", () => {
+    const { path, db } = liveDatabase();
+    try {
+      setSyncState(db, "google-health", { access_token: "test-access", refresh_token: "test-refresh//with/slashes", token_type: "Bearer", expires_at: 0 });
+      db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('google-health', 0, 'Authorization: Bearer was refused')").run();
+      expect(() => snapshotWithoutOAuthTokens(path)).not.toThrow();
+      db.prepare("INSERT INTO sync_log (source, success, error) VALUES ('google-health', 0, ?)").run('{"refresh_token":"test-refresh\\/\\/with\\/slashes"}');
+      expect(() => snapshotWithoutOAuthTokens(path)).toThrow(STILL_PRESENT);
+    } finally {
+      db.close();
+    }
+  });
+
   test("finds tokens nested in a row, and checks a row that isn't JSON verbatim", () => {
     const { path, db } = liveDatabase();
     try {
@@ -269,6 +282,14 @@ describe("backup-app-state", () => {
 
     expect(result.error).toBe(`Backup directory ${destination} holds the database being backed up`);
     expect(readdirSync(destination)).toEqual(["app-state-2020-01-01T00-00-00.db"]);
+  });
+
+  test("backs up a database kept in the backup directory under a name pruning doesn't touch", async () => {
+    const { path, db } = liveDatabase();
+    db.close();
+    const result = await backupDatabase({ dbPath: path, destination: root, prefix: "app-state", keepCount: 1 });
+    expect(result.error).toBeUndefined();
+    expect(readdirSync(root)).toContain("app-state.db");
   });
 
   test("refuses a database that resolves into the backup directory, deleting nothing", async () => {
