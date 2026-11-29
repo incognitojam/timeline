@@ -1,7 +1,7 @@
 import type { Database } from "../../db/sqlite";
 import { z } from "zod";
 
-import { sessionInstants } from "./parser";
+import { sessionInstants, watchedMs } from "./parser";
 import { compact, guidPattern } from "./ids";
 
 export const guid = z.string().regex(guidPattern);
@@ -95,6 +95,19 @@ function pair(observations: Observation[]) {
   return stops;
 }
 
+const pad = (n: number) => String(n).padStart(2, "0");
+
+// Matches the Playback Reporting plugin's ItemName, which plugin rows use as their title.
+function playTitle(item: ActivityRow["item"], sentence: string) {
+  if (!item?.Name) return sentence;
+  if (!item.SeriesName) return item.Name;
+  const number =
+    item.ParentIndexNumber !== null && item.IndexNumber !== null
+      ? "s" + pad(item.ParentIndexNumber) + "e" + pad(item.IndexNumber) + " - "
+      : "";
+  return item.SeriesName + " - " + number + item.Name;
+}
+
 export function reconcileActivity(db: Database, account: string, zone: string, fileRows?: ReadonlySet<number>) {
   const [server, user] = account.split("/");
   const evidence = db
@@ -186,30 +199,44 @@ export function reconcileActivity(db: Database, account: string, zone: string, f
     }
     const elapsed = stop ? stop.ms - s.ms : null;
     const raw = JSON.stringify({ start: s.row, stop: stop?.row ?? null, estimatedElapsedMs: elapsed });
-    if (s.row.item && !Object.hasOwn(mediaType, s.row.item.Type))
+    // The stop's item snapshot stands in when the start was logged without one.
+    const item = s.row.item ?? stop?.row.item ?? null;
+    if (item && !Object.hasOwn(mediaType, item.Type))
       throw new Error("Unsupported Jellyfin item.Type in stored activity evidence");
-    const type = s.row.item ? mediaType[s.row.item.Type] : "jellyfin:activity";
+    const type = item ? mediaType[item.Type] : "jellyfin:activity";
+    const title = playTitle(item, s.row.Name);
+    const content = stop ? null : "Playback started";
+    const duration = elapsed === null ? null : watchedMs(elapsed, item?.RunTimeTicks ? item : stop?.row.item);
     const old = db
-      .query<{ raw_data: string; type: string }, [string, string]>(
-        "SELECT raw_data,type FROM events WHERE source='jellyfin' AND source_account=? AND source_id=?",
+      .query<
+        { raw_data: string; type: string; title: string; content: string | null; duration_ms: number | null },
+        [string, string]
+      >(
+        "SELECT raw_data,type,title,content,duration_ms FROM events WHERE source='jellyfin' AND source_account=? AND source_id=?",
       )
       .get(account, id);
-    if (old?.raw_data === raw && old.type === type) continue;
-    const title = [s.row.item?.SeriesName, s.row.item?.Name].filter(Boolean).join(" — ") || s.row.Name;
-    const label =
-      elapsed === null ? "Playback started" : "Estimated elapsed time: " + Math.round(elapsed / 1000) + " seconds";
+    if (
+      old?.raw_data === raw &&
+      old.type === type &&
+      old.title === title &&
+      old.content === content &&
+      old.duration_ms === duration
+    )
+      continue;
     db.run(
-      `INSERT INTO events(source,source_account,source_id,type,timestamp,end_timestamp,title,content,raw_data)
-      VALUES ('jellyfin',?,?,?,?,?,?,?,?) ON CONFLICT(source,source_id,source_account)
-      DO UPDATE SET type=excluded.type,end_timestamp=excluded.end_timestamp,title=excluded.title,content=excluded.content,raw_data=excluded.raw_data`,
+      `INSERT INTO events(source,source_account,source_id,type,timestamp,end_timestamp,duration_ms,title,content,raw_data)
+      VALUES ('jellyfin',?,?,?,?,?,?,?,?,?) ON CONFLICT(source,source_id,source_account)
+      DO UPDATE SET type=excluded.type,end_timestamp=excluded.end_timestamp,duration_ms=excluded.duration_ms,
+      title=excluded.title,content=excluded.content,raw_data=excluded.raw_data`,
       [
         account,
         id,
         type,
         new Date(s.ms).toISOString(),
         stop ? new Date(stop.ms).toISOString() : null,
+        duration,
         title,
-        label,
+        content,
         raw,
       ],
     );

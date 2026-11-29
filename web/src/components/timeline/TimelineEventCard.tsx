@@ -11,6 +11,8 @@ import { discordMentionsToPlainText } from "../../platforms/discord/mentions";
 import { viewerTimeZone } from "../../platforms/discord/timestamps";
 import { buildCodingProjectUrl } from "../../lib/routes";
 import { describeTraktSource } from "../../platforms/trakt/source";
+import { playDuration } from "../../platforms/jellyfin/JellyfinPlays";
+import { isJellyfin } from "@platforms/jellyfin/shared/plays";
 import { IconDelete, IconEdit } from "../../ui/icons";
 
 interface WakaTimeRawData {
@@ -59,6 +61,11 @@ interface Props {
 // Get sender display name from people JSON field (uses identity cache)
 function getSender(event: TimelineEvent): string | null {
   return getSenderFromEvent(event);
+}
+
+// Jellyfin marks a duration cut to the item's runtime.
+function durationLabel(event: TimelineEvent, ms: number): string | null {
+  return isJellyfin(event) ? playDuration(event) : formatDuration(ms);
 }
 
 // Format content for display, suppressing redundant patterns
@@ -201,7 +208,7 @@ export default function TimelineEventCard(props: Props) {
                   {(label) => <>{" "}&bull; {label()}</>}
                 </Show>
                 <Show when={props.event.duration_ms}>
-                  {(dur) => <>{" "}&bull; {formatDuration(dur())}</>}
+                  {(dur) => <>{" "}&bull; {durationLabel(props.event, dur())}</>}
                 </Show>
                 <Show when={props.event.source === "spotify-friends" && senderIdentifier()}>
                   {(ident) => (

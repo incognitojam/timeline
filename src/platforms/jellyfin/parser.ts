@@ -49,6 +49,18 @@ export interface Item {
   IndexNumber?: number;
   ProductionYear?: number;
   ProviderIds?: Record<string, string>;
+  /** In 100 ns units. */
+  RunTimeTicks?: number | null;
+}
+
+/**
+ * Time a play could have spent watching. Both sources time a play from start to
+ * stop, and the plugin leaves out only pauses the client reported, so beyond the
+ * item's runtime the figure is only an upper bound; the uncapped figure stays in
+ * raw_data.
+ */
+export function watchedMs(openMs: number, item?: Pick<Item, "RunTimeTicks"> | null) {
+  return item?.RunTimeTicks ? Math.min(openMs, Math.round(item.RunTimeTicks / 10_000)) : openMs;
 }
 
 export function sessionInstants(date: string, zone: string) {
@@ -74,7 +86,7 @@ export function saveSession(db: Database, account: string, row: Session, zone: s
   const raw = JSON.stringify({ session: row, item: metadata });
   const type = row.ItemType === "Movie" ? "jellyfin:movie" : "jellyfin:episode";
   const title = row.ItemType === "Episode" ? row.ItemName : (metadata?.Name ?? row.ItemName);
-  const duration = Number(row.PlayDuration) * 1000;
+  const duration = watchedMs(Number(row.PlayDuration) * 1000, metadata);
   const result = db.run(
     `INSERT INTO events (source, source_account, source_id, type, timestamp, title, duration_ms, raw_data)
     VALUES ('jellyfin',?,?,?,?,?,?,?) ON CONFLICT(source,source_id,source_account) DO UPDATE SET

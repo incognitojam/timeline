@@ -47,7 +47,8 @@ async function loadItems(
       if (!Array.isArray(ancestors)) throw new Error("Invalid Jellyfin ancestors response");
       if (!ancestors.some((parent) => libraries.includes(parent.Id.replaceAll("-", "").toLowerCase()))) continue;
     }
-    const { Id, Name, SeriesName, SeriesId, ParentIndexNumber, IndexNumber, ProductionYear, ProviderIds } = item;
+    const { Id, Name, SeriesName, SeriesId, ParentIndexNumber, IndexNumber, ProductionYear, ProviderIds, RunTimeTicks } =
+      item;
     metadata.set(Id.replaceAll("-", "").toLowerCase(), {
       Id,
       Name,
@@ -57,6 +58,7 @@ async function loadItems(
       IndexNumber,
       ProductionYear,
       ProviderIds,
+      RunTimeTicks,
     });
   }
   return metadata;
@@ -189,6 +191,12 @@ export const jellyfinSyncSource: SyncSource = {
           eventsAdded += changes.added;
           eventsUpdated += changes.updated;
           if (rows.length < 100) break;
+        }
+        if (full) {
+          // Rewrites activity plays stored in an older shape, even for an account with no plugin changes.
+          const activity = db.transaction(() => reconcileActivity(db, account.toLowerCase(), zone))();
+          eventsAdded += activity.eventsAdded;
+          eventsUpdated += activity.eventsUpdated;
         }
         setSyncState(getAppStateDb(), key, { latestDay, lastFull: full ? started : state.lastFull, filter });
       }

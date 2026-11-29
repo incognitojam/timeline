@@ -119,5 +119,65 @@ describe("DayTimeline", () => {
       vi.unstubAllGlobals();
     }
   });
-});
 
+  it("shows Jellyfin plays one entry per item, without brief plays unless one was opened", async () => {
+    const play = (id: number, item: string, time: string, seconds: number, open = seconds): TimelineEvent => ({
+      id, source: "jellyfin", source_id: `session/${id}`, source_account: "owner", type: "jellyfin:episode",
+      timestamp: `2026-07-07T${time}:00.000Z`, end_timestamp: null, duration_ms: seconds * 1000,
+      title: `Lantern Row - ${item}`, content: null, latitude: null, longitude: null, location_name: null, people: null,
+      tags: null, imported_at: "2026-07-07T23:00:00.000Z", import_batch: null, conversation_id: null,
+      raw_data: JSON.stringify({ session: { ItemId: item.padEnd(32, "0"), PlayDuration: String(open) } }),
+    });
+    const events = [
+      play(1, "a", "19:00", 1320, 3000),
+      play(2, "b", "19:30", 300),
+      play(3, "b", "19:36", 20),
+      play(4, "b", "19:37", 900),
+      play(5, "c", "19:55", 1200),
+      play(6, "b", "20:20", 600),
+      play(7, "a", "23:40", 10),
+      play(8, "c", "23:41", 12),
+      play(9, "d", "20:40", 30),
+      play(10, "e", "20:41", 29),
+      // Another viewer's play of b right after the first viewer's is not one of their sittings.
+      { ...play(11, "b", "19:52", 120), source_account: "guest" },
+      // The same viewer's next sitting, from the activity log, which stores the account lowercased.
+      { ...play(12, "c", "20:16", 120), source_account: "OWNER" },
+    ];
+    vi.mocked(fetchDayEvents).mockResolvedValue({
+      date: "2026-07-07",
+      centerTimestamp: "2026-07-07T12:00:00.000Z",
+      events,
+      callLinks: {},
+      summary: { totalEvents: events.length, bySource: [], byType: [], timeRange: { earliest: null, latest: null } },
+    });
+    vi.mocked(fetchDayHealth).mockResolvedValue({
+      date: "2026-07-07", hasData: false, healthMetrics: {}, outOfRangeCount: 0, totalMetricCount: 0,
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { findByText, container, getAllByLabelText } = render(() => (
+      <QueryClientProvider client={queryClient}>
+        <Suspense fallback={null}>
+          <DayTimeline date="2026-07-07" onOpenDatePicker={() => {}} highlightEventId={3} />
+        </Suspense>
+      </QueryClientProvider>
+    ));
+
+    expect(await findByText("9 plays")).toBeInTheDocument();
+    // Three plays of b in a row are one entry listing its sittings; the later b stays separate.
+    expect([...container.querySelectorAll("span")].filter((el) => el.textContent === "Lantern Row - b")).toHaveLength(3);
+    const sittings = getAllByLabelText("Sittings");
+    expect(sittings).toHaveLength(2);
+    expect(sittings[0].querySelectorAll("li")).toHaveLength(3);
+    // The 20-second play stays because it was opened; the late session of brief plays is gone.
+    expect(container.querySelector("#event-3")).not.toBeNull();
+    expect(container.querySelector("#event-7")).toBeNull();
+    expect(container.querySelector("#event-8")).toBeNull();
+    // Play 1 was open 50 minutes and cut to the item's runtime, so the session total is a ceiling too.
+    expect(container.textContent).toContain("up to 22m");
+    expect(container.textContent).toContain("up to 1h 16m");
+    // 30 seconds is shown, in seconds; 29 is not.
+    expect(container.querySelector("#event-9")?.textContent).toContain("30s");
+    expect(container.querySelector("#event-10")).toBeNull();
+  });
+});

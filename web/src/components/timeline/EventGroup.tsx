@@ -12,6 +12,8 @@ import CallRecordingCard from "../../platforms/call-recordings/CallRecordingCard
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
 import SleepCard from "../../platforms/google/health/SleepCard";
 import CheckinCard from "../../platforms/swarm/CheckinCard";
+import JellyfinPlays from "../../platforms/jellyfin/JellyfinPlays";
+import { isJellyfin, totalQualifier } from "@platforms/jellyfin/shared/plays";
 import { isSleepEvent } from "../../platforms/google/health/sleep";
 import { getSourceColorStyle } from "../../lib/source-styles";
 import SourceIcon from "../SourceIcon";
@@ -296,7 +298,10 @@ export default function EventGroup(props: Props) {
                 {(() => {
                   const items: string[] = [];
                   if (props.group.type === "conversation") items.push(props.group.summary);
-                  if (props.group.totalDuration) items.push(formatDuration(props.group.totalDuration));
+                  const qualifier = totalQualifier(props.group.events);
+                  if (props.group.totalDuration && qualifier !== null) {
+                    items.push(qualifier + formatDuration(props.group.totalDuration));
+                  }
                   if (props.group.timeRange.start !== props.group.timeRange.end) {
                     items.push(formatTimeRange(props.group.timeRange.start, props.group.timeRange.end));
                   }
@@ -332,7 +337,15 @@ export default function EventGroup(props: Props) {
         {/* Expanded content */}
         <Show when={expanded()}>
           <div class="border-t border-border">
-            <For each={props.group.events}>
+            <Show when={isJellyfin(props.group)}>
+              <JellyfinPlays
+                events={props.group.events}
+                highlightEventId={props.highlightEventId}
+                setEventRef={props.setEventRef}
+              />
+            </Show>
+            {/* Jellyfin draws its own rows above. */}
+            <For each={isJellyfin(props.group) ? [] : props.group.events}>
               {(event) => {
                 const trackArt = () =>
                   isSpotifyEvent(event)

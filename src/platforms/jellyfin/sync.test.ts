@@ -7,7 +7,7 @@ import { processSource } from "../../inbox/process";
 import { upsertSyncSourcePatch } from "../../sync/config";
 import { Database } from "../../db/sqlite";
 import { getAppStateDb } from "../../db/app-state";
-import { getDb } from "../../db/schema";
+import { getDb, initDb } from "../../db/schema";
 import { runSourceOnce } from "../../sync/once";
 
 test("imports only selected users, preserves deleted titles and reconciles changed durations", async () => {
@@ -62,7 +62,7 @@ test("imports only selected users, preserves deleted titles and reconciles chang
       expect(users).toContain(url.searchParams.get("userId")!);
       expect(url.searchParams.get("enableUserData")).toBe("false");
       return Response.json({
-        Items: deleted ? [] : [{ Id: item, Name: "Paper Harbor", ProviderIds: { Tmdb: "123" } }],
+        Items: deleted ? [] : [{ Id: item, Name: "Paper Harbor", ProviderIds: { Tmdb: "123" }, RunTimeTicks: 3_600_000_000 }],
       });
     },
   });
@@ -115,8 +115,12 @@ test("imports only selected users, preserves deleted titles and reconciles chang
     const rows = getDb()
       .query("SELECT title,duration_ms,raw_data FROM events WHERE source='jellyfin' ORDER BY source_account")
       .all() as { title: string; duration_ms: number; raw_data: string }[];
-    expect(rows.map((row) => row.duration_ms)).toEqual([400000, 300000]);
-    expect(JSON.parse(rows[0]!.raw_data).item.ProviderIds.Tmdb).toBe("123");
+    // 400 seconds open is capped at the stored 6-minute runtime; the plugin's figure stays in raw_data.
+    expect(rows.map((row) => row.duration_ms)).toEqual([360000, 300000]);
+    expect(JSON.parse(rows[0]!.raw_data)).toMatchObject({
+      session: { PlayDuration: "400" },
+      item: { ProviderIds: { Tmdb: "123" }, RunTimeTicks: 3_600_000_000 },
+    });
     plugin.run(
       "INSERT INTO PlaybackActivity SELECT '2026-11-01 01:30:00',UserId,ItemId,ItemType,'The Fold',PlaybackMethod,ClientName,DeviceName,PlayDuration FROM PlaybackActivity WHERE UserId=?",
       [users[0]],
@@ -159,6 +163,60 @@ test("imports only selected users, preserves deleted titles and reconciles chang
     if (token === undefined) delete process.env.JELLYFIN_TOKEN;
     else process.env.JELLYFIN_TOKEN = token;
     plugin.close();
+    await server.stop(true);
+  }
+});
+
+test("a full sync rewrites activity plays stored in an older shape when the plugin has nothing new", async () => {
+  const user = "4".repeat(32),
+    serverId = "d".repeat(32),
+    account = serverId + "/" + user;
+  const start = {
+    Id: 1,
+    Type: "VideoPlayback",
+    DateCreated: "2026-07-10 20:00:00",
+    UserId: user,
+    ItemId: "5".repeat(32),
+    Name: "Viewer is playing Copper Meadow on Example Screen",
+    item: null,
+  };
+  const stop = { ...start, Id: 2, Type: "VideoPlaybackStopped", DateCreated: "2026-07-10 20:00:10" };
+  using db = getDb();
+  initDb(db);
+  for (const row of [start, stop])
+    db.run("INSERT INTO jellyfin_activity_evidence VALUES (?,?,?,?)", [serverId, user, row.Id, JSON.stringify(row)]);
+  db.run(
+    `INSERT INTO events (source,source_account,source_id,type,timestamp,end_timestamp,title,content,raw_data)
+    VALUES ('jellyfin',?,'activity/1','jellyfin:activity','2026-07-10T20:00:00.000Z','2026-07-10T20:00:10.000Z',?,?,?)`,
+    [
+      account,
+      start.Name,
+      "Estimated elapsed time: 10 seconds",
+      JSON.stringify({ start, stop, estimatedElapsedMs: 10000 }),
+    ],
+  );
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/System/Info/Public") return Response.json({ Id: serverId });
+      return Response.json({ colums: [], results: [], message: "Query executed, no data returned." });
+    },
+  });
+  const token = process.env.JELLYFIN_TOKEN;
+  process.env.JELLYFIN_TOKEN = "synthetic";
+  try {
+    const run = () =>
+      runSourceOnce("jellyfin", { config: { users: [user], url: server.url.href, timezone: "UTC" } });
+    expect((await run()).events.updated.count).toBe(1);
+    expect(
+      db.query("SELECT content,duration_ms FROM events WHERE source_id='activity/1' AND source_account=?").get(account),
+    ).toEqual({ content: null, duration_ms: 10000 });
+    expect((await run()).events.updated.count).toBe(0);
+  } finally {
+    if (token === undefined) delete process.env.JELLYFIN_TOKEN;
+    else process.env.JELLYFIN_TOKEN = token;
     await server.stop(true);
   }
 });

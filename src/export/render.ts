@@ -12,6 +12,7 @@ import { isConversationEventType } from "../shared/grouping";
 import { getDiscordComponentsText } from "../platforms/discord/shared/components";
 import { getDiscordForwardedText, getDiscordMessageAttachments, getDiscordPollText } from "../platforms/discord/shared/forward";
 import { discordMentionsToPlainText } from "../platforms/discord/shared/mentions";
+import { totalQualifier } from "../platforms/jellyfin/shared/plays";
 import type { AttachmentDescriptionsByEvent } from "./attachment-descriptions";
 import { type EventGroupData, groupEvents } from "./grouping";
 import type { ReplyQuotesByEvent } from "./reply-quotes";
@@ -694,8 +695,9 @@ export function renderEventGroupWithSummary(group: EventGroupData<TimelineEvent>
       if (group.timeRange.start && group.timeRange.end && group.timeRange.start !== group.timeRange.end) {
         summaryParts.push(formatTimeRangeShort(group.timeRange.start, group.timeRange.end, options));
       }
-      if (group.totalDuration) {
-        summaryParts.push(formatDuration(group.totalDuration));
+      const qualifier = totalQualifier(group.events);
+      if (group.totalDuration && qualifier !== null) {
+        summaryParts.push(qualifier + formatDuration(group.totalDuration));
       }
     } else if (group.type === "conversation") {
       // Only worth its tokens when split: an unsplit thread can span the day.

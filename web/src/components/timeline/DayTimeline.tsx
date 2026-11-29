@@ -12,6 +12,7 @@ import { staleContentClass } from "../../lib/stale-content";
 import type { TimelineEvent } from "../../lib/types";
 import { IconAdd, IconAutoAwesome, IconChevronLeft, IconChevronRight, IconEditNote, IconMap, IconMenuBook, IconTrain } from "../../ui/icons";
 import EventGroup from "./EventGroup";
+import { isBriefPlay } from "@platforms/jellyfin/shared/plays";
 import DayHealthPanel from "./DayHealthPanel";
 import SourceFilterButton from "./SourceFilterButton";
 import TimeSection from "./TimeSection";
@@ -217,6 +218,8 @@ export default function DayTimeline(props: Props) {
     return withoutDuplicateHealthEvents(d.events).filter(e => {
       if (recordedCalls.has(e.id)) return false;
       if (hidden.has(e.source)) return false;
+      // An event opened by link stays visible however brief.
+      if (isBriefPlay(e) && e.id !== props.highlightEventId) return false;
       return true;
     });
   };
