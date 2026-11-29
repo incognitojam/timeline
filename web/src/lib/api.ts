@@ -1,4 +1,5 @@
 import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
+import type { LiveStatus } from "@shared/live-status";
 import type { ConversationRangeExportFormat } from "@shared/conversation-export";
 import type {
   MusicExclusion,
@@ -1848,6 +1849,7 @@ export interface SchedulerSourceStatus {
   intervalMs: number;
   lastRun: LastSyncRun | null;
   nextRunAt: string | null;
+  live: LiveStatus | null;
 }
 
 export interface InboxSourceStatus {

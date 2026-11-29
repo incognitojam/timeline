@@ -7,7 +7,9 @@ import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../.
 import { getDb, initDb } from "../../db/schema";
 import { LocalWorkGate } from "../../jobs/local-work";
 import { upsertSyncSourcePatch } from "../../sync/config";
-import { GoogleMessagesLive, LIVE_STATE_KEY, liveAuthStatus } from "./live";
+import { getSchedulerSourceStatuses } from "../../api/status";
+import { sourceFreshness } from "../../mcp/freshness";
+import { GoogleMessagesLive, LIVE_STATE_KEY, liveAuthStatus, readLiveStatus } from "./live";
 import { EVENT_SOURCE } from "./parser";
 import { googleMessagesRefresh, googleMessagesSyncSource, type GoogleMessagesSyncState } from "./sync";
 
@@ -445,8 +447,7 @@ describe("google-messages live listener", () => {
     chmodSync(dir, 0o500);
     try {
       startLive();
-      // Two attempts, each refused by the directory and put off by the backoff.
-      await Bun.sleep(RESTART.initial * 3);
+      await waitFor("the failed start", () => readLiveStatus()?.state === "restarting");
       expect(starts("serve")).toEqual([]);
     } finally {
       chmodSync(dir, 0o700);
@@ -492,6 +493,46 @@ describe("google-messages live listener", () => {
     await live?.stop();
     expect(sessions().at(-1)).toContain(" end serve SIGINT");
     expect(live?.servePid).toBeUndefined();
+  });
+
+  it("records its connection for the status pages and MCP freshness", async () => {
+    configure(true);
+    expect(readLiveStatus()).toBeNull();
+    startLive();
+    await connected();
+    expect(readLiveStatus()).toMatchObject({ state: "live", lastPushAt: null });
+    push(conversation("c1"), message("m1", "c1"));
+    await waitFor("the push", () => readLiveStatus()?.lastPushAt);
+    inject({ status: "reconnecting" });
+    await waitFor("reconnecting", () => readLiveStatus()?.state === "reconnecting");
+    inject({ status: "connected" }, { status: "phone_not_responding" });
+    await waitFor("phone not responding", () => readLiveStatus()?.state === "phone_not_responding");
+    inject({ status: "phone_responding" });
+    await waitFor("live again", () => readLiveStatus()?.state === "live");
+
+    expect(sourceFreshness(getAppStateDb(), EVENT_SOURCE)).toMatch(/; live updates: live, last push \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+    const statuses = await getSchedulerSourceStatuses();
+    expect(statuses.find((status) => status.source === EVENT_SOURCE)?.live).toMatchObject({ state: "live" });
+    // A service that died stops writing its heartbeat.
+    expect(readLiveStatus(getAppStateDb(), Date.now() + 4 * 60_000)).toBeNull();
+
+    inject("EXIT 1");
+    await waitFor("restarting", () => readLiveStatus()?.state === "restarting");
+    await connected();
+    await live?.stop();
+    expect(readLiveStatus()).toBeNull();
+    expect(sourceFreshness(getAppStateDb(), EVENT_SOURCE)).not.toContain("live updates");
+  });
+
+  it("shows a rejected pairing as re-pair needed", async () => {
+    configure(true);
+    setFake({ connect: "repair" });
+    startLive();
+    await waitFor("the re-pair mark", () => readLiveStatus()?.state === "repair_needed");
+    await live?.stop();
+    expect(readLiveStatus()?.state).toBe("repair_needed");
+    configure(false);
+    expect(readLiveStatus()).toBeNull();
   });
 
   it("stores pushed media from the process's own directory and removes it afterwards", async () => {
