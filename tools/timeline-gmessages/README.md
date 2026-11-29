@@ -4,7 +4,8 @@ The Google Messages sidecar for Timeline's `google-messages` sync source. It
 wraps Beeper's [`libgm`](https://pkg.go.dev/go.mau.fi/mautrix-gmessages/pkg/libgm)
 (the reverse-engineered Google Messages for Web protocol) and is kept as a
 separate Go binary: libgm is AGPL and has no TypeScript port. Timeline runs
-`dump` as a one-shot subprocess each sync and imports the JSONL it prints
+`dump` as a one-shot subprocess each sync, or keeps `serve` connected when
+live updates are on, and imports the JSONL they print
 (`src/platforms/google-messages`); this binary owns the Google session.
 
 It never sends messages or changes anything on the account. The phone must be
@@ -136,6 +137,46 @@ jq 'select(.kind=="message") | .timestamp_ms' dump.jsonl | sort -n | head -1  # 
 
 Holds the session open, logging incoming message events and a heartbeat every
 5 minutes. Leave it running to see how long a session stays alive.
+
+## 5. Serve (live updates)
+
+```bash
+./timeline-gmessages serve -media ./media-live
+```
+
+Timeline runs this when the source's **Live updates** setting is on. It
+connects once, pings the phone every 5 minutes, and stays connected until its
+stdin closes or it gets SIGINT or SIGTERM. Then it disconnects and saves
+`session.json`, which it also saves whenever libgm refreshes the token. Exit
+code 3 means the pairing was rejected and only pairing again helps; Timeline
+restarts it after any other exit, waiting longer each time.
+
+Each line it prints is one JSON object:
+
+- `{"status": …, "reason": …}`: `connected`, `reconnecting`,
+  `phone_not_responding`, `phone_responding`, `repair_needed`, or `catch_up`
+  when something may have been missed (reason `reconnected`, `gap`,
+  `push_failed`, `push_overflow` or `status_overflow`), which Timeline answers
+  with a pass. A status carries nothing else.
+- `{"push": record}`: a message the phone pushed, always right after its
+  conversation's record, in dump's format. The phone sends a message again
+  each time its status or reactions change, starting before it has finished
+  receiving or sending it. A copy is complete only in a delivered, displayed
+  or completed status, with every attachment's full-size key, and no more
+  than an hour older than `serve`'s start; its media goes into `-media` the
+  first time. Every other copy has `update_only: true` and no media, telling
+  the importer to update a stored message but never to store it. Replays of
+  events sent to an earlier connection, and deletions, are not printed.
+- `{"pass": id, "record": record}`: a pass's output, in dump's format, ended
+  by `{"pass": id, "done": true}` or `{"pass": id, "error": "…"}`.
+
+Commands go on stdin, one JSON object per line, each with an `id`:
+`{"op": "pass", "cursors", "list_until", "media", "existing_media"}` runs
+dump's pass over every folder with the matching flags,
+`{"op": "refresh", "conversation", "cursors", "media", "existing_media"}` reads
+one conversation as `-conversation` does, and `{"op": "cancel"}` stops the
+pass with that `id`. One pass runs at a time; another is refused with an
+error.
 
 ## Media
 

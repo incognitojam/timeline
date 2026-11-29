@@ -252,7 +252,7 @@ func assertOnlyFile(t *testing.T, dir, name string) {
 }
 
 func TestSessionEventsReadyOnBrowserActive(t *testing.T) {
-	evts := newSessionEvents(zerolog.Nop())
+	evts := newSessionEvents(zerolog.Nop(), nil)
 	evts.handle(&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_INACTIVE})
 	evts.handle(&libgm.WrappedMessage{Message: &gmproto.Message{}})
 	select {
@@ -275,7 +275,7 @@ func TestSessionEventsReadyOnBrowserActive(t *testing.T) {
 }
 
 func TestSessionEventsLoggedOut(t *testing.T) {
-	evts := newSessionEvents(zerolog.Nop())
+	evts := newSessionEvents(zerolog.Nop(), nil)
 	evts.handle(&events.GaiaLoggedOut{})
 	evts.handle(&events.GaiaLoggedOut{})
 	select {
@@ -294,7 +294,7 @@ func logRecords(t *testing.T, level zerolog.Level, evts ...any) []map[string]any
 	defer func(name string) { zerolog.MessageFieldName = name }(zerolog.MessageFieldName)
 	zerolog.MessageFieldName = "msg"
 	var buf strings.Builder
-	s := newSessionEvents(zerolog.New(&buf).Level(level))
+	s := newSessionEvents(zerolog.New(&buf).Level(level), nil)
 	for _, evt := range evts {
 		s.handle(evt)
 	}

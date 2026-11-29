@@ -9,7 +9,8 @@ import { runSourceOnce } from "../../sync/once";
 import { existingMediaManifest, mediaCopyUri } from "./existing-media";
 import { EVENT_SOURCE } from "./parser";
 import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
-import { googleMessagesRefresh, FULL_LISTING_INTERVAL_MS, resolveGoogleMessagesConfig, DEFAULT_STATE_DIR, googleMessagesSyncSource, MEDIA_STAGING_PREFIX, REACTION_REFRESH_MS, SYNC_OVERLAP_MS, type GoogleMessagesSyncState } from "./sync";
+import { DEFAULT_STATE_DIR, resolveGoogleMessagesConfig } from "./sidecar";
+import { googleMessagesRefresh, FULL_LISTING_INTERVAL_MS, googleMessagesSyncSource, MEDIA_STAGING_PREFIX, REACTION_REFRESH_MS, SYNC_OVERLAP_MS, type GoogleMessagesSyncState } from "./sync";
 
 // Ofcom drama-range numbers, one per fixture conversation.
 const CONTACT_NUMBERS: Record<string, string> = { "1": "+447700900001", "2": "+447700900002" };
