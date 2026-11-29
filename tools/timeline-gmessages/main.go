@@ -67,6 +67,8 @@ func main() {
 		run = func() error { return runDump(log, args) }
 	case "watch":
 		run = func() error { return runWatch(log) }
+	case "serve":
+		run = func() error { return runServe(log, args) }
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -80,10 +82,18 @@ func main() {
 		err = run()
 		lock.Close()
 	}
+	if errors.Is(err, errRepairNeeded) {
+		log.Error().Err(err).Msg("Command failed")
+		os.Exit(exitRepairNeeded)
+	}
 	if err != nil {
 		log.Fatal().Err(err).Msg("Command failed")
 	}
 }
+
+var errLoggedOut = errors.New("session logged out — delete session.json and re-pair")
+
+var errSessionRejected = errors.New("the pairing's credentials were rejected")
 
 var errSessionBusy = errors.New("another timeline-gmessages process is using this session (" + sessionLockFile + " is locked)")
 
@@ -114,6 +124,7 @@ Usage:
   timeline-gmessages pair              Pair using ./cookies.txt, write ./session.json
   timeline-gmessages dump [flags]      Stream conversations + messages as JSONL to stdout
   timeline-gmessages watch             Connect and log events until Ctrl-C
+  timeline-gmessages serve [-media DIR] Stay connected for Timeline's live listener (protocol in README.md)
 
 dump flags:
   -since MS         Only messages at/after this Unix-ms timestamp; skip idle conversations (default 0 = all)
@@ -234,7 +245,7 @@ func runDump(log zerolog.Logger, args []string) error {
 	}
 
 	ctx := context.Background()
-	cli, sess, contacts, err := connectFromSession(ctx, log)
+	cli, sess, contacts, err := connectFromSession(ctx, log, sessionHooks{})
 	if err != nil {
 		return err
 	}
@@ -277,7 +288,7 @@ type passOptions struct {
 // runConversationPass reads one native conversation with its current
 // participants and folder.
 func runConversationPass(ctx context.Context, log zerolog.Logger, cli *libgm.Client, emit emitFunc, target string, o passOptions) error {
-	conv, err := withRetries(log, "GetConversation", func() (*gmproto.Conversation, error) {
+	conv, err := withRetries(ctx, log, "GetConversation", func() (*gmproto.Conversation, error) {
 		return cli.GetConversation(ctx, target)
 	})
 	if err != nil {
@@ -332,6 +343,9 @@ func runFolderPass(ctx context.Context, log zerolog.Logger, cli *libgm.Client, e
 		}
 
 		for _, conv := range conversations {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			convID := conv.GetConversationID()
 			if seen[convID] {
 				continue
@@ -384,7 +398,7 @@ func listConversations(
 	var all []*gmproto.Conversation
 	var cursor *gmproto.Cursor
 	for page := 1; ; page++ {
-		resp, err := withRetries(log, "ListConversations", func() (*gmproto.ListConversationsResponse, error) {
+		resp, err := withRetries(ctx, log, "ListConversations", func() (*gmproto.ListConversationsResponse, error) {
 			return list(ctx, &gmproto.ListConversationsRequest{
 				Count:  conversationPageSize,
 				Folder: folder,
@@ -452,20 +466,24 @@ func readCursors(path string) (map[string]int64, error) {
 var retryBaseDelay = 2 * time.Second
 
 // withRetries retries transient request failures (phone-proxied requests drop
-// occasionally) before giving up.
-func withRetries[T any](log zerolog.Logger, operation string, request func() (T, error)) (T, error) {
+// occasionally) before giving up. A cancelled ctx ends the retries at once.
+func withRetries[T any](ctx context.Context, log zerolog.Logger, operation string, request func() (T, error)) (T, error) {
 	const attempts = 3
 	var resp T
 	var err error
 	for attempt := 1; attempt <= attempts; attempt++ {
 		resp, err = request()
-		if err == nil {
-			return resp, nil
+		if err == nil || ctx.Err() != nil {
+			return resp, err
 		}
 		if attempt < attempts {
 			delay := time.Duration(attempt*attempt) * retryBaseDelay
 			log.Warn().Err(err).Str("operation", operation).Int("attempt", attempt).Dur("retry_in", delay).Msg("Phone request failed, retrying")
-			time.Sleep(delay)
+			select {
+			case <-ctx.Done():
+				return resp, ctx.Err()
+			case <-time.After(delay):
+			}
 		}
 	}
 	return resp, err
@@ -474,12 +492,18 @@ func withRetries[T any](log zerolog.Logger, operation string, request func() (T,
 // dumpMessages pages one conversation from newest to oldest following the
 // response cursor, emitting one JSONL record per message at/after sinceMs
 // (0 = no bound). It returns the number of messages emitted.
-func dumpMessages(ctx context.Context, log zerolog.Logger, cli *libgm.Client, emit emitFunc, convID string, maxMessages int, sinceMs int64, mediaDir string, knownMedia existingMedia) (int, error) {
+// messageClient is the part of libgm's client dumpMessages uses.
+type messageClient interface {
+	FetchMessages(ctx context.Context, conversationID string, count int64, cursor *gmproto.Cursor) (*gmproto.ListMessagesResponse, error)
+	DownloadMedia(ctx context.Context, mediaID string, key []byte) (io.ReadCloser, error)
+}
+
+func dumpMessages(ctx context.Context, log zerolog.Logger, cli messageClient, emit emitFunc, convID string, maxMessages int, sinceMs int64, mediaDir string, knownMedia existingMedia) (int, error) {
 	const pageSize = 100
 	var cursor *gmproto.Cursor
 	var count int
 	for {
-		resp, err := withRetries(log, "FetchMessages", func() (*gmproto.ListMessagesResponse, error) {
+		resp, err := withRetries(ctx, log, "FetchMessages", func() (*gmproto.ListMessagesResponse, error) {
 			return cli.FetchMessages(ctx, convID, pageSize, cursor)
 		})
 		if err != nil {
@@ -487,7 +511,7 @@ func dumpMessages(ctx context.Context, log zerolog.Logger, cli *libgm.Client, em
 		}
 		msgs := resp.GetMessages()
 		if len(msgs) == 0 {
-			return count, nil
+			return count, ctx.Err()
 		}
 		reachedSince := false
 		for _, msg := range msgs {
@@ -503,6 +527,11 @@ func dumpMessages(ctx context.Context, log zerolog.Logger, cli *libgm.Client, em
 				return count, err
 			}
 			count++
+		}
+		// A cancelled pass may have failed this page's downloads, so the
+		// conversation must not count as complete.
+		if err := ctx.Err(); err != nil {
+			return count, err
 		}
 		if reachedSince || (maxMessages > 0 && count >= maxMessages) {
 			return count, nil
@@ -601,7 +630,7 @@ func downloadMediaFile(ctx context.Context, download func(context.Context, strin
 // ---- watch ----------------------------------------------------------------
 
 func runWatch(log zerolog.Logger) error {
-	cli, sess, _, err := connectFromSession(context.Background(), log)
+	cli, sess, _, err := connectFromSession(context.Background(), log, sessionHooks{})
 	if err != nil {
 		return err
 	}
@@ -638,10 +667,12 @@ type sessionEvents struct {
 	log                   zerolog.Logger
 	ready, loggedOut      chan struct{}
 	readyOnce, logoutOnce sync.Once
+	// onEvent, when set, sees every event after it is logged.
+	onEvent func(any)
 }
 
-func newSessionEvents(log zerolog.Logger) *sessionEvents {
-	return &sessionEvents{log: log, ready: make(chan struct{}), loggedOut: make(chan struct{})}
+func newSessionEvents(log zerolog.Logger, onEvent func(any)) *sessionEvents {
+	return &sessionEvents{log: log, ready: make(chan struct{}), loggedOut: make(chan struct{}), onEvent: onEvent}
 }
 
 func (s *sessionEvents) handle(rawEvt any) {
@@ -682,6 +713,9 @@ func (s *sessionEvents) handle(rawEvt any) {
 	default:
 		log.Debug().Type("event", evt).Msg("event")
 	}
+	if s.onEvent != nil {
+		s.onEvent(rawEvt)
+	}
 }
 
 func isClosed(ch <-chan struct{}) bool {
@@ -693,6 +727,13 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
+// sessionHooks let a long-lived command adjust the client before it connects
+// and see every event. The zero value is what dump and watch use.
+type sessionHooks struct {
+	configure func(*libgm.Client)
+	onEvent   func(any)
+}
+
 // connectFromSession loads session.json, connects, and blocks until the client
 // is usable (or logs out / times out). The returned AuthData is the live
 // session and should be re-persisted on exit to keep refreshed tokens.
@@ -702,20 +743,23 @@ func isClosed(ch <-chan struct{}) bool {
 // between attempts like the bridge's hackyResetActive. The probe's contacts
 // are returned so dump need not list them again; they are nil when the
 // alert arrived.
-func connectFromSession(ctx context.Context, log zerolog.Logger) (*libgm.Client, *libgm.AuthData, *gmproto.ListContactsResponse, error) {
+func connectFromSession(ctx context.Context, log zerolog.Logger, hooks sessionHooks) (*libgm.Client, *libgm.AuthData, *gmproto.ListContactsResponse, error) {
 	sess, err := readSession(sessionFile)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	cli := libgm.NewClient(sess, nil, log, exhttp.SensibleClientSettings)
-	evts := newSessionEvents(log)
+	if hooks.configure != nil {
+		hooks.configure(cli)
+	}
+	evts := newSessionEvents(log, hooks.onEvent)
 	cli.SetEventHandler(evts.handle)
 
+	// libgm's Connect fails only when the token refresh was rejected.
 	if err := cli.Connect(ctx); err != nil {
-		return nil, nil, nil, fmt.Errorf("connect: %w", err)
+		return nil, nil, nil, fmt.Errorf("connect: %w: %w", errSessionRejected, err)
 	}
 
-	errLoggedOut := errors.New("session logged out — delete session.json and re-pair")
 	var probeErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		select {
@@ -804,6 +848,9 @@ type messageRecordT struct {
 	ReplyTo        string           `json:"reply_to,omitempty"`
 	Reactions      []reactionRecord `json:"reactions,omitempty"`
 	Media          []mediaRecord    `json:"media,omitempty"`
+	// Set only by serve: an early copy of the message, good for updating a
+	// stored one but not for storing it (see the importer).
+	UpdateOnly bool `json:"update_only,omitempty"`
 }
 
 // reactionRecord is one reaction entry on a message. The phone may list several

@@ -17,7 +17,8 @@ import { getDb, initDb } from "../../db/schema";
 import type { ConversationRefresh, SyncOptions, SyncResult, SyncSource } from "../../sync/types";
 import { EVENT_SOURCE, importGoogleMessages, type ImportStats } from "./parser";
 import { existingMediaManifest } from "./existing-media";
-import { DEFAULT_STATE_DIR, resolveGoogleMessagesConfig, runSidecar, SESSION_FILE } from "./sidecar";
+import { DEFAULT_STATE_DIR, existingMediaPath, resolveGoogleMessagesConfig, SESSION_FILE } from "./sidecar";
+import { clearRepairNeeded, liveAuthStatus, runPass } from "./live";
 
 /**
  * Re-fetch this far behind a conversation's cursor so messages that land with
@@ -114,7 +115,16 @@ export const googleMessagesSyncSource: SyncSource = {
       default: DEFAULT_STATE_DIR,
       description: "Holds session.json written by `timeline-gmessages pair`",
     },
+    {
+      key: "live",
+      type: "boolean",
+      label: "Live updates",
+      default: false,
+      description: "Stay connected and store messages as the phone sends them. Syncs still run on their interval.",
+    },
   ],
+
+  authStatus: () => liveAuthStatus(),
 
   async canSync(config?: Record<string, unknown>): Promise<string | null> {
     const resolved = resolveGoogleMessagesConfig(config);
@@ -186,8 +196,9 @@ async function syncMessages(options: SyncOptions, target?: { nativeId: string; c
   let mediaDir: string | undefined;
   try {
     mediaDir = createMediaStaging(resolved.stateDir);
-    writeFileSync(join(mediaDir, "existing-media.json"), JSON.stringify(await existingMediaManifest(db, resolved.account, target?.conversationId)), { mode: 0o600 });
-    const run = await runSidecar<ImportStats>(resolved, cursors, listUntil, mediaDir, options.signal, nativeId, (lines) =>
+    writeFileSync(existingMediaPath(mediaDir), JSON.stringify(await existingMediaManifest(db, resolved.account, target?.conversationId)), { mode: 0o600 });
+    const request = { cursors, listUntil, mediaDir, nativeId, signal: options.signal };
+    const run = await runPass<ImportStats>(resolved, request, (lines) =>
       importGoogleMessages(db, lines, {
         sourceAccount: resolved.account,
         importBatch: `${EVENT_SOURCE}-${resolved.account}-${startTime}`,
@@ -200,9 +211,7 @@ async function syncMessages(options: SyncOptions, target?: { nativeId: string; c
       }),
     );
     const stats = run.result;
-    if (run.exitCode !== 0) {
-      return fail(`timeline-gmessages exited with code ${run.exitCode}: ${run.stderrTail.trim()}`, stats);
-    }
+    if (run.failure) return fail(run.failure, stats);
     if (stats.conversationsFailed.length > 0) {
       return fail(
         `${stats.conversationsFailed.length} conversation(s) could not be fully paged (will retry next run): ${stats.conversationsFailed.join(", ")}`,
@@ -216,6 +225,7 @@ async function syncMessages(options: SyncOptions, target?: { nativeId: string; c
       if (listUntil === undefined) state.fullListingAt = startTime;
       setSyncState(appState, EVENT_SOURCE, state);
     }
+    clearRepairNeeded(appState);
     return {
       source: EVENT_SOURCE,
       success: true,

@@ -102,6 +102,7 @@ describe("google-messages parser", () => {
       identities: 2,
       unknownDirection: 0,
       systemSkipped: 0,
+      updateOnlySkipped: 0,
       attachmentsStored: 0,
       attachmentsCached: 0,
       attachmentsThumbnails: 0,
@@ -375,6 +376,37 @@ describe("google-messages parser", () => {
       writeFileSync(join(staging, "p.png"), PNG_1X1);
       await importWithMedia(jsonl(conversation(), withMedia, done()));
       expect(attachments()).toHaveLength(1);
+    });
+
+    it("leaves an update-only push of a new message for the next pass", async () => {
+      // An MMS the phone is still downloading: no text or media yet.
+      const pushed = message({ id: "310", message_type: "mms", text: "", status: "INCOMING_AUTO_DOWNLOADING", update_only: true });
+      const stats = await importWithMedia(jsonl(conversation(), pushed));
+      expect(stats).toMatchObject({ imported: 0, skipped: 0, updateOnlySkipped: 1 });
+      expect(rows()).toEqual([]);
+
+      // The pass then stores it whole, with its media recorded in raw_data.
+      writeFileSync(join(staging, "p.png"), PNG_1X1);
+      const { update_only: _early, ...complete } = pushed;
+      await importWithMedia(jsonl(conversation(), { ...complete, status: "INCOMING_COMPLETE", media: [{ media_id: "p", name: "p.png", mime_type: "image/png", status: "stored", path: join(staging, "p.png") }] }, done()));
+      expect(rawDataOf("310").media).toEqual([{ media_id: "p", name: "p.png", mime_type: "image/png", status: "stored" }]);
+      expect(attachments().map((r) => [r.source_id, r.status])).toEqual([["p", "stored"]]);
+    });
+
+    it("takes reactions from an update-only push and leaves the stored message's attachments alone", async () => {
+      writeFileSync(join(staging, "p.png"), PNG_1X1);
+      const part = { media_id: "p", name: "p.png", mime_type: "image/png" };
+      const mms = message({ id: "311", message_type: "mms", text: "", media: [{ ...part, status: "stored", path: join(staging, "p.png") }] });
+      await importWithMedia(jsonl(conversation(), mms, done()));
+      const before = attachments();
+      const raw = rawDataOf("311");
+
+      const love = { emoji: "❤️", type: "RED_HEART", participant_ids: ["1"] };
+      const { media: _media, ...withoutMedia } = mms;
+      const stats = await importWithMedia(jsonl(conversation(), { ...withoutMedia, reactions: [love], update_only: true }));
+      expect(stats).toMatchObject({ imported: 0, skipped: 1, reactionsUpdated: 1, updateOnlySkipped: 0, attachmentsStored: 0, attachmentsFailed: 0 });
+      expect(attachments()).toEqual(before);
+      expect(rawDataOf("311") as Record<string, unknown>).toEqual({ ...raw, reactions: [love] });
     });
 
     it("keeps a stored attachment when a re-fetch cannot download it again", async () => {

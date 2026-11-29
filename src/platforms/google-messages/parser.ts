@@ -91,6 +91,8 @@ export interface GmMessage {
   /** Sidecars built before reactions carried participants emit bare strings. */
   reactions?: (string | GmReaction)[];
   media?: GmMedia[];
+  /** A pushed copy that may be incomplete; see handleUpdateOnly. */
+  update_only?: boolean;
 }
 
 export interface GmContact {
@@ -132,6 +134,8 @@ export interface ImportStats {
   unknownDirection: number;
   /** Tombstone banners skipped (see GmMessage.direction). */
   systemSkipped: number;
+  /** Update-only pushed copies of messages not stored yet, left for the next pass. */
+  updateOnlySkipped: number;
   /** Attachments copied into media storage at full size. */
   attachmentsStored: number;
   attachmentsCached: number;
@@ -392,6 +396,22 @@ async function handleMessage(ctx: ImportContext, record: GmMessage): Promise<voi
   if (record.media && record.media.length > 0) await storeMedia(ctx, eventId, record, conversationId);
 }
 
+/**
+ * A pushed copy the sidecar could not vouch for: sent before the phone had
+ * its text or media, or with media it did not fetch. A message is stored
+ * once, so such a copy never stores one; a stored one still takes its
+ * reactions.
+ */
+function handleUpdateOnly(ctx: ImportContext, record: GmMessage): void {
+  requireConversation(ctx, record.conversation_id, `Message ${record.id}`);
+  if (ctx.findEvent.get(EVENT_SOURCE, record.id, ctx.options.sourceAccount)) {
+    refreshExisting(ctx, record);
+    ctx.stats.skipped++;
+  } else {
+    ctx.stats.updateOnlySkipped++;
+  }
+}
+
 interface ExistingEvent {
   id: number;
   /** The stored `$.reactions` as JSON text, null when the row has none. */
@@ -541,7 +561,8 @@ async function handleRecord(ctx: ImportContext, record: GmRecord): Promise<void>
       ctx.stats.conversationsFailed.push(record.id);
       return;
     case "message":
-      await handleMessage(ctx, record);
+      if (record.update_only === true) handleUpdateOnly(ctx, record);
+      else await handleMessage(ctx, record);
       return;
   }
 }
@@ -564,6 +585,7 @@ export async function importGoogleMessages(
       identities: 0,
       unknownDirection: 0,
       systemSkipped: 0,
+      updateOnlySkipped: 0,
       attachmentsStored: 0,
       attachmentsCached: 0,
       attachmentsThumbnails: 0,

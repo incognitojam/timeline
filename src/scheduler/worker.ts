@@ -7,6 +7,7 @@
  * - Runs the sync scheduler (decides when to enqueue sync jobs)
  * - Runs the inbox file watcher (enqueues inbox-process jobs on stable files)
  * - Runs the job runner (claims queued jobs and dispatches them)
+ * - Runs the live Google Messages listener (stores pushed messages)
  *
  * All "do this now" requests from the API are durable rows in `app-state.db`
  * (`jobs` table). The worker no longer receives `trigger-sync` /
@@ -19,6 +20,7 @@
  * ├── API Server                  ├── Sync Scheduler  (enqueues sync jobs)
  * └── App State DB (read/write)   ├── Inbox Watcher   (enqueues inbox-process jobs)
  *                                 ├── Job Runner      (claims + executes jobs)
+ *                                 ├── Google Messages live listener (shares the runner's local-work gate)
  *                                 └── Timeline DB     (write only)
  * ```
  */
@@ -28,6 +30,8 @@ import type { ServiceConfig } from "../config";
 import { Scheduler } from "./index";
 import { InboxWatcher } from "../inbox/watcher";
 import { JobRunner, type JobHandler } from "../jobs/runner";
+import { LocalWorkGate } from "../jobs/local-work";
+import { GoogleMessagesLive } from "../platforms/google-messages/live";
 import type { Job, JobKind } from "../jobs/types";
 import { syncJobResult } from "./job-result";
 import { attachmentDescriptionsSyncSource } from "../sync/sources/attachment-descriptions";
@@ -60,6 +64,7 @@ let startedConfig: { config: ServiceConfig; verbose: boolean } | null = null;
 let inboxReload: Promise<void> = Promise.resolve();
 /** Settles once the init message has been handled; reloads wait for it so they never race startComponents. */
 let initialized: Promise<void> = Promise.resolve();
+let googleMessagesLive: GoogleMessagesLive | null = null;
 let isShuttingDown = false;
 const STOP_TIMEOUT_MS = 30_000;
 
@@ -151,6 +156,7 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean): 
 
     // Start the job runner whenever we have anything that produces or consumes jobs.
     if (scheduler || watcher) {
+      const localWork = new LocalWorkGate();
       runner = new JobRunner({
         verbose,
         handlers: buildHandlers(scheduler),
@@ -159,9 +165,15 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean): 
           discordDmsSyncSource.name,
           discordServersSyncSource.name,
         ],
+        localWork,
       });
       runner.start();
       console.log("[Worker] Job runner started");
+      if (scheduler) {
+        // Its pushes are sync work, and its catch-up passes are sync jobs.
+        googleMessagesLive = new GoogleMessagesLive({ localWork });
+        googleMessagesLive.start();
+      }
     }
   } catch (error) {
     await stopComponents(STOP_TIMEOUT_MS);
@@ -199,12 +211,18 @@ async function reloadInboxSources(): Promise<void> {
 }
 
 async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boolean }> {
-  if (runner) {
-    await runner.stop(stopTimeoutMs).catch((error) => {
+  // Together, within one budget: the runner's jobs are interrupted (and
+  // requeued) while the listener stops serve, which ends any pass they run.
+  await Promise.all([
+    runner?.stop(stopTimeoutMs).catch((error) => {
       console.error("[Worker] Job runner stop error:", error);
-    });
-    runner = null;
-  }
+    }),
+    googleMessagesLive?.stop().catch((error) => {
+      console.error("[Worker] Google Messages listener stop error:", error);
+    }),
+  ]);
+  runner = null;
+  googleMessagesLive = null;
 
   let schedulerOk = true;
   if (scheduler) {
@@ -266,6 +284,7 @@ if (parentPort) {
         if (!scheduler) break;
         try {
           await scheduler.reloadSyncConfig();
+          await googleMessagesLive?.reconcile();
           sendMessage({ type: "status", details: { status: "sync-config-changed" } });
         } catch (error) {
           console.error("[Worker] Sync config apply error:", error);
@@ -339,6 +358,7 @@ export const workerTestHooks = {
     schedulerRunning: Boolean(scheduler),
     watcherRunning: Boolean(watcher),
     runnerRunning: Boolean(runner),
+    googleMessagesLiveRunning: Boolean(googleMessagesLive),
   }),
 };
 process.on("SIGINT", () => shutdown("SIGINT"));
