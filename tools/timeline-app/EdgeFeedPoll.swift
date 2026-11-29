@@ -7,6 +7,8 @@ struct EdgeFeedPoll {
     private var tag: String?
     private var modified: String?
     private var backoff = 60.0
+    // Kept apart from backoff, which every good response resets.
+    private var retryBackoff = 60.0
     private(set) var delay = 60.0
 
     func validate(_ request: inout URLRequest) {
@@ -17,6 +19,20 @@ struct EdgeFeedPoll {
     mutating func failed() {
         backoff = min(backoff * 2, 3600)
         delay = backoff
+    }
+
+    // Acting on a changed resource failed: wait twice as long as after the
+    // last such failure, then treat it as changed again.
+    mutating func retry() {
+        tag = nil
+        modified = nil
+        retryBackoff = min(retryBackoff * 2, 3600)
+        delay = max(delay, retryBackoff)
+    }
+
+    // Acting on it succeeded, or there was nothing to do.
+    mutating func settled() {
+        retryBackoff = 60
     }
 
     mutating func changed(_ response: HTTPURLResponse) throws -> Bool {

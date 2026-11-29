@@ -16,8 +16,15 @@ var servicePayloadReleaseURL: URL {
 }
 
 struct ServicePayloadError: LocalizedError {
+    // An unattended install shows only failures. It waits on the others: an
+    // up-to-date service until the manifest changes, a hold until it clears.
+    enum Kind { case failure, upToDate, waiting }
     let message: String
-    init(_ message: String) { self.message = message }
+    let kind: Kind
+    init(_ message: String, kind: Kind = .failure) {
+        self.message = message
+        self.kind = kind
+    }
     var errorDescription: String? { message }
 }
 
@@ -106,13 +113,13 @@ func verifyServicePayloadRelease(_ published: Data, crypto: ServicePayloadCrypto
         throw ServicePayloadError("The service update is for \(release.arch), not darwin-arm64.")
     }
     guard release.build > appBuild else {
-        throw ServicePayloadError("Service build \(release.build) is not newer than this app's build \(appBuild).")
+        throw ServicePayloadError("Service build \(release.build) is not newer than this app's build \(appBuild).", kind: .upToDate)
     }
     if let activeBuild, release.build <= activeBuild {
-        throw ServicePayloadError("Service build \(release.build) is not newer than the installed service payload, build \(activeBuild).")
+        throw ServicePayloadError("Service build \(release.build) is not newer than the installed service payload, build \(activeBuild).", kind: .upToDate)
     }
     guard release.requiresAppBuild <= appBuild else {
-        throw ServicePayloadError("Service build \(release.build) needs app build \(release.requiresAppBuild) or later; this is \(appBuild). Update the app first.")
+        throw ServicePayloadError("Service build \(release.build) needs app build \(release.requiresAppBuild) or later; this is \(appBuild). Update the app first.", kind: .upToDate)
     }
     guard release.archive.name == "timeline-service-\(release.version).tar.gz", isPlainRelativePath(release.archive.name),
           !release.archive.name.contains("/"), release.archive.size > 0, isSHA256(release.archive.sha256) else {
@@ -267,6 +274,28 @@ func activeServicePayloadBuild(in directory: URL) throws -> Int? {
     }
 }
 
+// current's trial while it is unfinished: the launcher would run it (newer
+// than the app, needing no newer app, not rejected) and it has not reached
+// health (the service deletes .starts when it does). An app that quits during
+// the health wait leaves one; `started` is false if it quit before the restart.
+struct PendingServicePayloadTrial: Equatable {
+    let build: Int
+    let started: Bool
+}
+
+func pendingServicePayloadTrial(in directory: URL, appBuild: Int) throws -> PendingServicePayloadTrial? {
+    guard try activeServicePayloadBuild(in: directory) != nil else { return nil }
+    let payload = directory.appendingPathComponent("current")
+    let files = FileManager.default
+    let manifest = try JSONDecoder().decode(ServicePayloadManifest.self,
+                                            from: Data(contentsOf: payload.appendingPathComponent("payload.json")))
+    guard manifest.build > appBuild, manifest.requiresAppBuild <= appBuild,
+          !files.fileExists(atPath: payload.appendingPathComponent(".rejected").path),
+          let starts = try? String(contentsOf: payload.appendingPathComponent(".starts"), encoding: .utf8) else { return nil }
+    // The launcher counts an unreadable start count as used up, so as started.
+    return PendingServicePayloadTrial(build: manifest.build, started: starts.trimmingCharacters(in: .whitespacesAndNewlines) != "0")
+}
+
 private func replaceLink(_ link: URL, with target: String) throws {
     let temporary = link.deletingLastPathComponent().appendingPathComponent(".\(link.lastPathComponent).new")
     try? FileManager.default.removeItem(at: temporary)
@@ -284,6 +313,11 @@ func activateServicePayload(_ staged: URL, build: Int, in directory: URL) throws
     let current = directory.appendingPathComponent("current")
     let previous = directory.appendingPathComponent("previous")
     let old = try linkTarget(current)
+    // Checked again here, just before switching: another install may have
+    // switched current since this payload's manifest was verified.
+    if let active = try activeServicePayloadBuild(in: directory), build <= active {
+        throw ServicePayloadError("Service build \(build) is not newer than the installed service payload, build \(active).", kind: .upToDate)
+    }
     let name = String(build)
     let destination = directory.appendingPathComponent(name)
     if (try? files.attributesOfItem(atPath: destination.path)) != nil {

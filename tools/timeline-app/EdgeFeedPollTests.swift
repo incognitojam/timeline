@@ -22,5 +22,21 @@ struct EdgeFeedPollTests {
         let same = try reply(200, ["ETag": "one"])
         let newer = try reply(200, ["ETag": "two"])
         precondition(!same && newer)
+        // A changed reply, then a failed install, as the payload poll sees them.
+        poll.retry()
+        var retried = URLRequest(url: url)
+        poll.validate(&retried)
+        precondition(poll.delay == 120 && retried.value(forHTTPHeaderField: "If-None-Match") == nil)
+        let afterRetry = try reply(200, ["ETag": "two"])
+        precondition(afterRetry && poll.delay == 60)
+        poll.retry()
+        precondition(poll.delay == 240)
+        let afterSecondRetry = try reply(200, ["ETag": "two"])
+        precondition(afterSecondRetry)
+        poll.settled()
+        let unchanged = try reply(200, ["ETag": "two"])
+        precondition(!unchanged && poll.delay == 60)
+        poll.retry()
+        precondition(poll.delay == 120)
     }
 }

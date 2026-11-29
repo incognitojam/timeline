@@ -32,7 +32,7 @@ struct TimelineApp: App {
                 .labelStyle(.titleAndIcon)
         } label: {
             Image(systemName: iconName)
-                .onAppear { updates.configure(serviceAgent: serviceAgent) }
+                .onAppear { updates.configure(serviceAgent: serviceAgent, service: service, servicePayloads: servicePayloads) }
         }
         .menuBarExtraStyle(.menu)
     }
@@ -102,7 +102,7 @@ struct TimelineApp: App {
                 .disabled(!updates.canInstallStagedUpdate)
         }
         if let issue = updates.issue { Text(issue) }
-        if let status = servicePayloads.status { Text(status) }
+        if let status = servicePayloads.statusLine { Text(status) }
 
         Menu("Settings", systemImage: "gearshape") {
             Toggle("Launch at Login", isOn: Binding(

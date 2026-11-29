@@ -11,13 +11,16 @@ func check(_ value: Bool, _ message: String) {
     if !value { fatalError(message) }
 }
 
-func refuses(_ message: String, containing expected: String, _ body: () throws -> Void) {
+// Every refusal is a failure unless said otherwise: an unattended install
+// shows failures, and only waits quietly on the other kinds.
+func refuses(_ message: String, containing expected: String, kind: ServicePayloadError.Kind = .failure, _ body: () throws -> Void) {
     do {
         try body()
         fatalError("Not refused: \(message)")
     } catch {
         let text = error.localizedDescription
         check(text.contains(expected), "\(message): expected \"\(expected)\" in \"\(text)\"")
+        check((error as? ServicePayloadError)?.kind ?? .failure == kind, "\(message): expected a \(kind) refusal")
     }
 }
 
@@ -202,11 +205,11 @@ struct ServicePayloadInstallTests {
         }
         refuses("Another kind", containing: "not a service payload") { _ = try release(manifest { $0["kind"] = "sparkle" }) }
         refuses("Another arch", containing: "not darwin-arm64") { _ = try release(manifest { $0["arch"] = "darwin-x86_64" }) }
-        refuses("A build equal to the app's", containing: "not newer than this app") { _ = try release(manifest(), appBuild: 105) }
-        refuses("A build older than the app's", containing: "not newer than this app") { _ = try release(manifest(), appBuild: 110) }
-        refuses("A build equal to the active payload's", containing: "installed service payload") { _ = try release(manifest(), activeBuild: 105) }
-        refuses("A build older than the active payload's", containing: "installed service payload") { _ = try release(manifest(), activeBuild: 107) }
-        refuses("A payload needing a newer app", containing: "needs app build 101") { _ = try release(manifest(requires: 101)) }
+        refuses("A build equal to the app's", containing: "not newer than this app", kind: .upToDate) { _ = try release(manifest(), appBuild: 105) }
+        refuses("A build older than the app's", containing: "not newer than this app", kind: .upToDate) { _ = try release(manifest(), appBuild: 110) }
+        refuses("A build equal to the active payload's", containing: "installed service payload", kind: .upToDate) { _ = try release(manifest(), activeBuild: 105) }
+        refuses("A build older than the active payload's", containing: "installed service payload", kind: .upToDate) { _ = try release(manifest(), activeBuild: 107) }
+        refuses("A payload needing a newer app", containing: "needs app build 101", kind: .upToDate) { _ = try release(manifest(requires: 101)) }
         refuses("An archive not named for its version", containing: "archive incorrectly") {
             _ = try release(manifest { $0["archive"] = ["name": "../x.tar.gz", "size": 1, "sha256": String(repeating: "0", count: 64)] })
         }
@@ -295,11 +298,32 @@ struct ServicePayloadInstallTests {
         try rejectServicePayload(build: 107, in: payloads)
         try activateServicePayload(try installed(payloads, 108), build: 108, in: payloads)
         check(target(payloads, "current") == "108" && target(payloads, "previous") == "105", "A rejected current does not become previous")
-        refuses("Reinstalling current", containing: "already installed") { try activateServicePayload(try installed(payloads, 108), build: 108, in: payloads) }
+        // An app that quit during the health wait leaves the trial to finish.
+        check(try pendingServicePayloadTrial(in: payloads, appBuild: 100) == PendingServicePayloadTrial(build: 108, started: false),
+              "A current switched to but not yet started has a pending trial that has not started")
+        try Data("1\n".utf8).write(to: payloads.appendingPathComponent("108/.starts"))
+        check(try pendingServicePayloadTrial(in: payloads, appBuild: 100) == PendingServicePayloadTrial(build: 108, started: true),
+              "A current started without reaching health has a started trial")
+        check(try pendingServicePayloadTrial(in: payloads, appBuild: 108) == nil, "A payload no newer than the app never runs, so has no trial")
+        check(try pendingServicePayloadTrial(in: payloads, appBuild: 99) == nil, "A payload needing a newer app never runs, so has no trial")
+        let rejected108 = payloads.appendingPathComponent("108/.rejected")
+        try Data().write(to: rejected108)
+        check(try pendingServicePayloadTrial(in: payloads, appBuild: 100) == nil, "A rejected current has no pending trial")
+        try files.removeItem(at: rejected108)
+        refuses("Reinstalling current", containing: "not newer than the installed service payload, build 108", kind: .upToDate) {
+            try activateServicePayload(try installed(payloads, 108), build: 108, in: payloads)
+        }
         try files.removeItem(at: payloads.appendingPathComponent(".staged-108"))
+        // Another install switched current after this payload was verified.
+        refuses("Activating a build older than current", containing: "not newer than the installed service payload, build 108", kind: .upToDate) {
+            try activateServicePayload(try installed(payloads, 106), build: 106, in: payloads)
+        }
+        check(target(payloads, "current") == "108", "A refused activation leaves current alone")
+        try files.removeItem(at: payloads.appendingPathComponent(".staged-106"))
         let leftover = payloads.appendingPathComponent("109", isDirectory: true)
         try files.createDirectory(at: leftover, withIntermediateDirectories: true)
         try healthy(payloads, 108)
+        check(try pendingServicePayloadTrial(in: payloads, appBuild: 100) == nil, "A current that reached health has no pending trial")
         try activateServicePayload(try installed(payloads, 109), build: 109, in: payloads)
         check(files.fileExists(atPath: payloads.appendingPathComponent("109/payload.json").path), "A leftover directory for the build is replaced")
         try files.createDirectory(at: payloads.appendingPathComponent(".staging"), withIntermediateDirectories: true)
