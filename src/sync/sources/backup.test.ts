@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, readdirSync, statSync, symlinkSync, utim
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "../../db/sqlite";
-import { backupDatabase, backupSyncSource } from "./backup";
+import { backupDatabase, backupSyncSource, truncateTimelineWal } from "./backup";
 
 const TIMELINE_DB_PATH = process.env.TIMELINE_DB_PATH!;
 
@@ -67,19 +67,19 @@ describe("backupDatabase", () => {
     }
   });
 
-  test("pruning removes a partial file a crashed run left, once it is an hour old", async () => {
-    const dir = join(backupDir, "partials");
-    mkdirSync(dir, { recursive: true });
-    const stale = join(dir, ".timeline-2020-01-01T00-00-00.db.test-run.partial");
-    const fresh = join(dir, ".timeline-2020-01-02T00-00-00.db.test-run.partial");
-    writeFileSync(stale, "stale");
-    writeFileSync(fresh, "fresh");
-    utimesSync(stale, new Date(Date.now() - 2 * 3_600_000), new Date(Date.now() - 2 * 3_600_000));
-
-    const result = await backupDatabase({ dbPath: TIMELINE_DB_PATH, destination: dir, prefix: "timeline", keepCount: 24 });
-
-    expect(result.error).toBeUndefined();
-    expect(readdirSync(dir).filter((name) => name.endsWith(".partial"))).toEqual([basename(fresh)]);
+  test("the WAL is left alone after a copy that was app-state, or a failed one", () => {
+    const db = new Database(TIMELINE_DB_PATH);
+    try {
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; PRAGMA application_id = 8");
+      const before = statSync(`${TIMELINE_DB_PATH}-wal`).size;
+      expect(before).toBeGreaterThan(0);
+      truncateTimelineWal({ success: true, appState: true, durationMs: 0 });
+      truncateTimelineWal({ success: false, durationMs: 0 });
+      expect(statSync(`${TIMELINE_DB_PATH}-wal`).size).toBe(before);
+    } finally {
+      db.exec("PRAGMA application_id = 0; PRAGMA wal_autocheckpoint = 1000");
+      db.close();
+    }
   });
 
   test("the timeline copy never writes through a link at its name", async () => {

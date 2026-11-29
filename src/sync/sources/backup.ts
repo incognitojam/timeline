@@ -44,15 +44,6 @@ function cleanupOldBackups(backupDir: string, prefix: string, keepCount: number)
     }))
     .sort((a, b) => b.mtime - a.mtime); // Newest first
 
-  // A run that died between writing and renaming leaves a stripped partial file.
-  const staleBefore = Date.now() - 60 * 60 * 1000;
-  for (const f of readdirSync(backupDir)) {
-    const path = join(backupDir, f);
-    if (f.startsWith(`.${prefix}-`) && f.endsWith(".partial") && isFile(path) && statSync(path).mtimeMs < staleBefore) {
-      unlinkSync(path);
-    }
-  }
-
   let deleted = 0;
   for (let i = keepCount; i < backups.length; i++) {
     try {
@@ -120,6 +111,8 @@ export interface BackupResult {
   backupPath?: string;
   sizeMB?: number;
   deleted?: number;
+  /** Whether the database copied was app-state, and so stripped. */
+  appState?: boolean;
   durationMs: number;
 }
 
@@ -159,8 +152,9 @@ export async function backupDatabase(opts: {
     // to the live database. Every app-state copy leaves out the OAuth tokens,
     // whoever asks for it and whatever the file is called.
     const live = new Database(opts.dbPath, { readonly: true });
+    let appState: boolean;
     try {
-      const appState = hasAppStateSchema(live);
+      appState = hasAppStateSchema(live);
       // An app-state job never falls through to a plain copy.
       if (!appState && opts.prefix === "app-state") throw new Error(`${opts.dbPath} doesn't have app-state's schema`);
       if (appState) {
@@ -184,7 +178,7 @@ export async function backupDatabase(opts: {
       console.log(`Cleaned up ${deleted} old backup(s)`);
     }
 
-    return { success: true, backupPath, sizeMB, deleted, durationMs: Date.now() - startTime };
+    return { success: true, backupPath, sizeMB, deleted, appState, durationMs: Date.now() - startTime };
   } catch (err) {
     return {
       success: false,
@@ -196,15 +190,20 @@ export async function backupDatabase(opts: {
 
 /**
  * Shrink timeline.db's WAL back to nothing after its backup, as the backup
- * always has, through getDb(), which opens the timeline database path every
- * timeline source writes to, rather than the path backupDatabase was given.
+ * always has. Only after a copy that wasn't app-state, and never failing the
+ * backup it follows.
  */
-function truncateTimelineWal(): void {
-  const db = getDb();
+export function truncateTimelineWal(result: BackupResult): void {
+  if (!result.success || result.appState !== false) return;
   try {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  } finally {
-    db.close();
+    const db = getDb();
+    try {
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    console.warn(`timeline.db WAL not truncated after its backup: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
@@ -277,7 +276,7 @@ export const backupSyncSource: SyncSource = {
       keepCount: sourceConfig.keep_count ?? DEFAULT_BACKUP_KEEP_COUNT,
       verbose: options.verbose,
     });
-    if (result.success) truncateTimelineWal();
+    truncateTimelineWal(result);
 
     return {
       source: "backup",
@@ -316,8 +315,8 @@ if (import.meta.main) {
     verbose: true,
   });
 
+  truncateTimelineWal(result);
   if (result.success) {
-    truncateTimelineWal();
     console.log(`\nBackup successful: ${result.sizeMB} MB in ${(result.durationMs / 1000).toFixed(1)}s`);
     if (result.deleted) {
       console.log(`Cleaned up ${result.deleted} old backup(s)`);
