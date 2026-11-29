@@ -134,8 +134,9 @@ bun run dev:stop              # stop it; never pkill -f (it matches your own she
 # Details: docs/operations/development.md#background-runs-status-and-stopping
 
 # Point the frontend at the production API instead (skips the local API;
-# useful for frontend-only changes that need realistic data)
-API_HOST=https://timeline bun run dev
+# useful for frontend-only changes that need realistic data). Use the host's
+# full Tailscale name: the service refuses host names it doesn't answer on.
+API_HOST=https://timeline.example.ts.net bun run dev
 
 # Run MCP server (for testing)
 bun run mcp
