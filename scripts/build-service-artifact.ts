@@ -152,9 +152,9 @@ async function buildArtifact(outputPath: string, payload: PayloadOptions | null)
   if (!/^\d+$/.test(buildNumber)) {
     throw new Error(`Timeline build number must contain only digits: ${buildNumber}`);
   }
-  if (payload && payload.requiresAppBuild >= Number(buildNumber)) {
+  if (payload && payload.requiresAppBuild > Number(buildNumber)) {
     throw new Error(
-      `a payload must require an app build older than its own build ${buildNumber}: ${payload.requiresAppBuild}`,
+      `a payload must require an app build no newer than its own build ${buildNumber}: ${payload.requiresAppBuild}`,
     );
   }
 

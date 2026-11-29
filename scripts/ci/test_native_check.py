@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from native_check import detect, native_path
+from native_check import app_commit, app_path, detect, native_path
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -123,6 +123,75 @@ class NativeCheckTests(unittest.TestCase):
                      "tools/timeline-app-other/file", "AGENTS.md"]:
             with self.subTest(path=path):
                 self.assertFalse(native_path(path))
+
+    def test_app_paths_are_the_native_parts_a_payload_cannot_replace(self):
+        for path in ["tools/timeline-app/Info.plist", "tools/timeline-gmessages/go.sum",
+                     "deploy/macos/run-tailscale.sh", "scripts/artifact/timeline-service",
+                     "package.json", "bun.lock", "mise.toml", "scripts/build-service-artifact.ts",
+                     ".github/workflows/macos-dmg.yml"]:
+            with self.subTest(path=path):
+                self.assertTrue(app_path(path))
+        for path in ["src/lib/background-priority.ts", "web/bun.lock", "scripts/ci/native_check.py",
+                     ".github/workflows/edge.yml", "tools/timeline-recall/main.swift", "src/service.ts"]:
+            with self.subTest(path=path):
+                self.assertFalse(app_path(path))
+                self.assertTrue(native_path(path) or path == "src/service.ts")
+
+    # app_commit: the synthetic repository's first commit adds an app path.
+    def test_is_the_commit_itself_when_it_changes_an_app_path(self):
+        self.write("tools/timeline-app/Example.swift", "// changed native\n")
+        native = self.commit()
+        self.assertEqual(app_commit(native, self.repo), native)
+
+    def test_is_the_last_app_change_before_later_portable_and_coverage_only_commits(self):
+        self.write("scripts/artifact/timeline-service", "# launcher\n")
+        native = self.commit()
+        self.write("src/example.ts", "// portable change\n")
+        self.commit()
+        self.write("scripts/ci/edge_build.py", "# coverage only\n")
+        self.write("web/bun.lock", "{}\n")
+        later = self.commit()
+        self.assertEqual(app_commit(later, self.repo), native)
+        self.assertEqual(app_commit(self.base, self.repo), self.base)
+
+    def test_deleting_an_app_path_counts(self):
+        (self.repo / "tools/timeline-app/Example.swift").unlink()
+        deleted = self.commit()
+        self.write("src/example.ts", "// portable change\n")
+        self.assertEqual(app_commit(self.commit(), self.repo), deleted)
+
+    def test_a_merge_that_brings_in_an_app_change_is_the_app_commit(self):
+        self.git("switch", "--quiet", "-c", "feature")
+        self.write("package.json", "{}\n")
+        self.commit()
+        self.git("switch", "--quiet", "main")
+        self.write("src/example.ts", "// portable on main\n")
+        self.commit()
+        self.git("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "merge", "--quiet", "--no-ff", "-m", "merge", "feature")
+        merge = self.git("rev-parse", "HEAD")
+        self.write("src/example.ts", "// later portable\n")
+        self.assertEqual(app_commit(self.commit(), self.repo), merge)
+
+    def test_refuses_what_it_cannot_decide(self):
+        for commit in ("--not-a-sha", "0" * 40):
+            with self.subTest(commit=commit), self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                app_commit(commit, self.repo)
+        (self.repo / "tools/timeline-app/Example.swift").unlink()
+        self.commit()
+        with self.assertRaises(ValueError):
+            # A fresh history with no app path at all.
+            self.git("checkout", "--quiet", "--orphan", "bare")
+            self.git("rm", "-rf", "--quiet", ".")
+            self.write("src/only.ts", "// portable\n")
+            app_commit(self.commit(), self.repo)
+
+    def test_command_prints_the_commit_or_fails(self):
+        script = str(ROOT / "scripts/ci/native_check.py")
+        result = subprocess.run(["python3", script, "app-commit", self.base], cwd=self.repo, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout, self.base + "\n")
+        failed = subprocess.run(["python3", script, "app-commit", "0" * 40], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(failed.stdout, "")
 
 
 if __name__ == "__main__":

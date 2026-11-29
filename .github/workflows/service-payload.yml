@@ -1,15 +1,15 @@
 name: Service payload
 
-# Builds main's service JavaScript as a service payload and publishes it,
-# signed, on the rolling edge release for Install Service Update… to fetch.
+# Builds a service payload of the newest green main commit, or of the
+# dispatched ref, and publishes it, signed, on the rolling edge release.
 # See docs/operations/releases.md.
 on:
+  workflow_run:
+    workflows: [Trusted CI]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
-      requires_app_build:
-        description: Oldest app build that may run it; no older than the last native change
-        required: true
-        type: string
       dry_run:
         description: Build and describe the payload without signing or uploading it
         type: boolean
@@ -17,8 +17,14 @@ on:
 
 permissions: {}
 
+# One publishing run at a time. GitHub keeps at most one run waiting per group:
+# a newer run replaces it, and none cancels the run in progress. Runs that
+# cannot publish (dry runs, other refs, automatic runs while edge builds are
+# off) use their own group so they never replace a waiting publish.
 concurrency:
-  group: ${{ inputs.dry_run && 'service-payload-dry-run' || 'service-payload' }}
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main') ||
+    github.event_name == 'workflow_run' && vars.EDGE_BUILDS_ENABLED != 'true') && 'service-payload-idle' || 'service-payload' }}
   cancel-in-progress: false
 
 defaults:
@@ -28,17 +34,84 @@ defaults:
 env:
   NO_COLOR: "1"
   FEED_TAG: nightly
-  REQUIRES_APP_BUILD: ${{ inputs.requires_app_build }}
 
 jobs:
-  build:
-    if: github.ref == 'refs/heads/main'
+  select:
+    # Every Trusted CI completion runs this, failed or not: a skipped run would
+    # still replace the waiting one, and selection finds the newest green commit.
+    # A dry run may describe any ref; only main publishes.
+    if: >-
+      github.event_name == 'workflow_run' && vars.EDGE_BUILDS_ENABLED == 'true' ||
+      github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.select.outputs.commit }}
+      requires-app-build: ${{ steps.select.outputs.requires-app-build }}
+      dry-run: ${{ steps.select.outputs.dry-run }}
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose the commit and the oldest app that can run it
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          echo "dry-run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            commit="$GITHUB_SHA"
+          else
+            # A run triggered by an older push still walks main as it is now.
+            git fetch --quiet origin main
+            release="$RUNNER_TEMP/release.json"
+            gh api "repos/$GH_REPO/releases/tags/$FEED_TAG" > "$release"
+            published="$(python3 -B scripts/ci/edge_build.py payload-build "$release" --tag "$FEED_TAG")"
+            commit="$(scripts/ci/newest-green-commit.sh "$published")"
+            if [ -z "$commit" ]; then
+              echo "No green commit on main is newer than service payload $published; nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          # The app must hold every native part the payload's code expects (scripts/ci/native_check.py).
+          requires() {
+            local app
+            app="$(python3 -B scripts/ci/native_check.py app-commit "$1")" || return 1
+            scripts/print-build-number.sh "$app"
+          }
+          requires_app_build="$(requires "$commit")"
+          { echo "commit=$commit"; echo "requires-app-build=$requires_app_build"; } >> "$GITHUB_OUTPUT"
+          echo "Building service build $(scripts/print-build-number.sh "$commit") from $commit, requiring app build $requires_app_build." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" = true ]; then
+            {
+              echo
+              echo "| Commit | Build | Requires app build |"
+              echo "| --- | --- | --- |"
+              for sha in $(git rev-list --first-parent --max-count=8 "$commit"); do
+                sha_requires="$(requires "$sha")"
+                echo "| \`${sha:0:8}\` $(git log -1 --format=%s "$sha" | tr '|' '/') | $(scripts/print-build-number.sh "$sha") | $sha_requires |"
+              done
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    needs: select
+    if: needs.select.outputs.commit != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ needs.select.outputs.commit }}
+      REQUIRES_APP_BUILD: ${{ needs.select.outputs.requires-app-build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.select.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
       - uses: jdx/mise-action@v5
@@ -73,12 +146,12 @@ jobs:
             gzip -9n > "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz"
       - name: Describe the payload
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: ${{ needs.select.outputs.dry-run }}
         run: |
           {
             echo '```json'
             bun tools/timeline-app/service-payload.ts describe "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz" \
-              --version "$VERSION" --build "$TIMELINE_BUILD_NUMBER" --requires-app-build "$REQUIRES_APP_BUILD" --commit "$GITHUB_SHA"
+              --version "$VERSION" --build "$TIMELINE_BUILD_NUMBER" --requires-app-build "$REQUIRES_APP_BUILD" --commit "$COMMIT"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$DRY_RUN" = true ]; then echo "**Dry run:** nothing was signed or uploaded." >> "$GITHUB_STEP_SUMMARY"; fi
@@ -90,14 +163,20 @@ jobs:
           retention-days: 7
 
   # The signing key only reaches this job, which never runs bun install or
-  # the build: it checks and signs the archive the build job made.
+  # the build: it checks and signs the archive the build job made. It runs this
+  # workflow's revision of main to check the commit, then signs with the
+  # commit's own signer, which Trusted CI passed with it.
   sign:
-    needs: build
-    if: ${{ !inputs.dry_run }}
+    needs: [select, build]
+    if: needs.select.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
     environment: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
+    env:
+      COMMIT: ${{ needs.select.outputs.commit }}
+      REQUIRES_APP_BUILD: ${{ needs.select.outputs.requires-app-build }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -112,24 +191,50 @@ jobs:
         with:
           name: service-payload
           path: ${{ runner.temp }}/out
-      - name: Name the payload from this checkout, not the build job's output
-        run: |
-          build="$(scripts/print-build-number.sh)"
-          version="$(python3 -B scripts/ci/edge_build.py version "$(jq -er .version package.json)" "$build")"
-          { echo "VERSION=$version"; echo "BUILD=$build"; } >> "$GITHUB_ENV"
-      - name: Sign the manifest
-        env:
-          SERVICE_PAYLOAD_ED_PRIVATE_KEY: ${{ secrets.SERVICE_PAYLOAD_ED_PRIVATE_KEY }}
-        run: |
-          public_key="$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["TimelineServicePayloadPublicKey"])' tools/timeline-app/Info.plist)"
-          bun tools/timeline-app/service-payload.ts sign "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz" \
-            --version "$VERSION" --build "$BUILD" --requires-app-build "$REQUIRES_APP_BUILD" --commit "$GITHUB_SHA" \
-            --public-key "$public_key" --output "$RUNNER_TEMP/out/service-payload.json"
-      - name: Upload the archive, then the manifest that names it
+      - name: Check the commit, and name the payload from it rather than the build job's output
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          git fetch --quiet origin main
+          git rev-list --first-parent origin/main > "$RUNNER_TEMP/main"
+          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || ! grep -qx "$COMMIT" "$RUNNER_TEMP/main"; then
+            echo "FAIL: $COMMIT is not on main's first-parent history" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            conclusion="$(gh api "repos/$GH_REPO/actions/workflows/trusted-ci.yml/runs?head_sha=$COMMIT&event=push" \
+              --jq '[.workflow_runs[]] | sort_by(.created_at) | last | .conclusion // ""')"
+            if [ "$conclusion" != success ]; then
+              echo "FAIL: Trusted CI for $COMMIT is ${conclusion:-unfinished}" >&2
+              exit 1
+            fi
+          fi
+          app_commit="$(python3 -B scripts/ci/native_check.py app-commit "$COMMIT")"
+          if [ "$(scripts/print-build-number.sh "$app_commit")" != "$REQUIRES_APP_BUILD" ]; then
+            echo "FAIL: $COMMIT requires app build $(scripts/print-build-number.sh "$app_commit"), not $REQUIRES_APP_BUILD" >&2
+            exit 1
+          fi
+          build="$(scripts/print-build-number.sh "$COMMIT")"
+          version="$(python3 -B scripts/ci/edge_build.py version "$(git show "$COMMIT:package.json" | jq -er .version)" "$build")"
+          { echo "VERSION=$version"; echo "BUILD=$build"; } >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/signer"
+          git show "$COMMIT:tools/timeline-app/Info.plist" > "$RUNNER_TEMP/signer/Info.plist"
+          git show "$COMMIT:tools/timeline-app/service-payload.ts" > "$RUNNER_TEMP/signer/service-payload.ts"
+      - name: Sign the manifest
+        env:
+          SERVICE_PAYLOAD_ED_PRIVATE_KEY: ${{ secrets.SERVICE_PAYLOAD_ED_PRIVATE_KEY }}
+        run: |
+          public_key="$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["TimelineServicePayloadPublicKey"])' "$RUNNER_TEMP/signer/Info.plist")"
+          bun "$RUNNER_TEMP/signer/service-payload.ts" sign "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz" \
+            --version "$VERSION" --build "$BUILD" --requires-app-build "$REQUIRES_APP_BUILD" --commit "$COMMIT" \
+            --public-key "$public_key" --output "$RUNNER_TEMP/out/service-payload.json"
+      - name: Upload the archive, then the manifest that names it, then remove old archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          archive="timeline-service-$VERSION.tar.gz"
           release="$RUNNER_TEMP/release.json"
           gh api "repos/$GH_REPO/releases/tags/$FEED_TAG" > "$release"
           python3 -B scripts/ci/edge_build.py payload-action "$release" --tag "$FEED_TAG" --build "$BUILD"
@@ -143,6 +248,15 @@ jobs:
             done
             return 1
           }
-          upload "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz"
+          upload "$RUNNER_TEMP/out/$archive"
           upload "$RUNNER_TEMP/out/service-payload.json"
           echo "Published service payload $VERSION, requiring app build $REQUIRES_APP_BUILD." | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # The plan is computed in full before anything is deleted; any doubt fails here.
+          gh api "repos/$GH_REPO/releases/tags/$FEED_TAG" > "$release"
+          remove="$(python3 -B scripts/ci/edge_build.py payload-prune-plan "$release" --tag "$FEED_TAG" --live "$archive")"
+          while read -r name; do
+            [ -n "$name" ] || continue
+            echo "Removing $name"
+            gh release delete-asset "$FEED_TAG" "$name" --yes
+          done <<< "$remove"

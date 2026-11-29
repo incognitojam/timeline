@@ -3,15 +3,14 @@
 
 Every edge build lives in one rolling prerelease: its `appcast.xml` and the
 DMG and checksum of the current build, beside the newest service payload
-archives and their signed `service-payload.json`. Removing old DMGs and
-payloads is the only deletion; the plan
-reads that one release and refuses the whole plan (raising Refusal, so the
-caller deletes nothing) on anything it does not fully recognise.
+archives and their signed `service-payload.json`. The Edge build workflow
+removes old DMGs and the Service payload workflow old payloads; those are the
+only deletions. Each plan reads that one release and refuses the whole plan
+(raising Refusal, so the caller deletes nothing) on anything it does not fully
+recognise.
 """
 
 import argparse
-import base64
-import binascii
 import json
 import os
 import re
@@ -31,7 +30,7 @@ PAYLOAD_MANIFEST = "service-payload.json"
 # The manifest names the newest; older ones only serve a manifest fetched just before it changed.
 KEPT_PAYLOADS = 3
 FEED_FILE = "appcast.xml"
-# A normal build removes one DMG and its checksum; far more means something is wrong.
+# A normal run removes one DMG and its checksum, or one payload; far more means something is wrong.
 MAX_EXPIRED_BUILDS = 5
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 
@@ -170,19 +169,34 @@ def payload_action(release: object, release_tag: str, build: int) -> str:
     return "upload"
 
 
-def manifest_archive(published: str) -> str:
-    """The archive name the published service-payload.json names.
+def payload_build(release: object, release_tag: str) -> int:
+    """The newest service payload build on the rolling release, or 0 for none."""
+    return max(_payload_builds(_asset_names(release, release_tag)).values(), default=0)
 
-    Read without checking the signature: pruning only uses it to keep an asset.
+
+def payload_prune_plan(release: object, release_tag: str, live: str) -> list[str]:
+    """Return the service payload archives to delete, oldest first.
+
+    `release` is read after `live`, the archive the just-uploaded manifest
+    names, which must be the newest. The newest KEPT_PAYLOADS stay. Every
+    asset must be one the rolling release is known to hold.
     """
-    try:
-        manifest = json.loads(base64.b64decode(json.loads(published)["manifest"], validate=True))
-        name = manifest["archive"]["name"]
-    except (ValueError, KeyError, TypeError, binascii.Error) as error:
-        raise Refusal(f"service-payload.json is unreadable: {error}") from error
-    if not isinstance(name, str) or not PAYLOAD_ARCHIVE.fullmatch(name):
-        raise Refusal(f"service-payload.json names an unexpected archive: {name!r}")
-    return name
+    names = _asset_names(release, release_tag)
+    payloads = _payload_builds(names)
+    builds = _dmg_builds(names)
+    for name in names:
+        # By name alone: the edge build uploads and deletes a DMG and its checksum separately.
+        if name not in (FEED_FILE, PAYLOAD_MANIFEST) and name not in payloads and not DELTA.fullmatch(name) \
+                and not BUILD_DMG.fullmatch(name) and not (name.endswith(CHECKSUM) and BUILD_DMG.fullmatch(name.removesuffix(CHECKSUM))):
+            raise Refusal(f"unexpected asset {name!r}")
+    if PAYLOAD_MANIFEST not in names:
+        raise Refusal(f"the release has no {PAYLOAD_MANIFEST}")
+    if live not in payloads or payloads[live] != max(payloads.values()):
+        raise Refusal(f"{live} is not the newest service payload on {release_tag}")
+    expired = [name for _, name in sorted((build, name) for name, build in payloads.items())[:-KEPT_PAYLOADS]]
+    if len(expired) > MAX_EXPIRED_BUILDS:
+        raise Refusal("cleanup exceeds five expired service payloads")
+    return expired
 
 
 def offered_build(release: object, release_tag: str, feed: str | None) -> int:
@@ -213,25 +227,20 @@ def publish_action(release: object, release_tag: str, feed: str | None, build: i
     return "upload"
 
 
-def prune_plan(release: object, release_tag: str, current: int, live_payload: str | None = None) -> list[str]:
-    """Return the asset names to delete from the rolling release, oldest build first.
+def prune_plan(release: object, release_tag: str, current: int) -> list[str]:
+    """Return the DMGs and checksums to delete from the rolling release, oldest build first.
 
     `release` is the GitHub release object for `release_tag`, read after the
     feed was switched to build `current`. It must be that published
     prerelease and hold the feed plus edge DMGs, each with its checksum, the
-    newest being `current`, and may hold service payloads. Only the offered
-    DMG and checksum, the newest service payloads and `live_payload`, the
-    archive the published manifest names, stay.
+    newest being `current`, and may hold service payloads, which the Service
+    payload workflow prunes. Only the offered DMG and checksum stay.
     """
     names = _asset_names(release, release_tag)
     if FEED_FILE not in names:
         raise Refusal(f"the release has no {FEED_FILE}")
     builds = _dmg_builds(names)
     payloads = _payload_builds(names)
-    if (PAYLOAD_MANIFEST in names) != (live_payload is not None):
-        raise Refusal(f"pass the published {PAYLOAD_MANIFEST} exactly when the release has one")
-    if live_payload is not None and live_payload not in payloads:
-        raise Refusal(f"{PAYLOAD_MANIFEST} names {live_payload}, which the release does not hold")
     for name in names:
         patch = DELTA.fullmatch(name)
         if patch and int(patch[2]) < int(patch[1]) <= current:  # Legacy assets can still serve cached feeds.
@@ -251,8 +260,7 @@ def prune_plan(release: object, release_tag: str, current: int, live_payload: st
             doomed += [dmg, dmg + CHECKSUM]
     if len(builds) - 1 > MAX_EXPIRED_BUILDS:
         raise Refusal("cleanup exceeds five expired builds")
-    expired = sorted((build, name) for name, build in payloads.items())[:-KEPT_PAYLOADS]
-    return doomed + [name for _, name in expired if name != live_payload]
+    return doomed
 
 
 def _read(path: str) -> str:
@@ -286,11 +294,17 @@ def main(argv: list[str]) -> int:
     payload_command.add_argument("release", help=release_help)
     payload_command.add_argument("--tag", required=True, help="the rolling release's tag")
     payload_command.add_argument("--build", required=True, type=int)
+    newest_payload_command = commands.add_parser("payload-build", help="print the newest service payload build on the release, or 0")
+    newest_payload_command.add_argument("release", help=release_help)
+    newest_payload_command.add_argument("--tag", required=True, help="the rolling release's tag")
+    payload_prune_command = commands.add_parser("payload-prune-plan", help="print service payload archives to delete, one per line")
+    payload_prune_command.add_argument("release", help=release_help)
+    payload_prune_command.add_argument("--tag", required=True, help="the rolling release's tag")
+    payload_prune_command.add_argument("--live", required=True, help="the archive the published manifest names")
     prune_command = commands.add_parser("prune-plan", help="print asset names to delete, one per line")
     prune_command.add_argument("release", help=release_help)
     prune_command.add_argument("--tag", required=True, help="the rolling release's tag")
     prune_command.add_argument("--current", required=True, type=int, help="the build the feed now offers")
-    prune_command.add_argument("--payload-manifest", help=f"its current {PAYLOAD_MANIFEST}, if it has one")
     args = parser.parse_args(argv)
     try:
         if args.command == "version":
@@ -303,11 +317,15 @@ def main(argv: list[str]) -> int:
                 print(offered_build(release, args.tag, _read(args.feed) if args.feed else None))
             elif args.command == "payload-action":
                 print(payload_action(release, args.tag, args.build))
+            elif args.command == "payload-build":
+                print(payload_build(release, args.tag))
+            elif args.command == "payload-prune-plan":
+                for name in payload_prune_plan(release, args.tag, args.live):
+                    print(name)
             elif args.command == "publish-action":
                 print(publish_action(release, args.tag, _read(args.feed) if args.feed else None, args.build))
             else:
-                live = manifest_archive(_read(args.payload_manifest)) if args.payload_manifest else None
-                for name in prune_plan(release, args.tag, args.current, live):
+                for name in prune_plan(release, args.tag, args.current):
                     print(name)
     except (Refusal, OSError, json.JSONDecodeError) as error:
         print(f"edge_build: {error}", file=sys.stderr)
