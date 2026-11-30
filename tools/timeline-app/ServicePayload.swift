@@ -12,6 +12,23 @@ struct ServicePayloadManifest: Decodable {
 // before a payload is rejected and the next candidate runs.
 let servicePayloadStartLimit = 3
 
+// One timestamped line per payload choice at a service start and per install
+// outcome, in a log of their own: service.error.log has no timestamps and is
+// mostly the service's errors. Lines hold build numbers, outcomes and timings.
+func logServicePayloadEvent(_ message: String) {
+    let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/timeline")
+    let file = logs.appendingPathComponent("service-payloads.log")
+    let files = FileManager.default
+    try? files.createDirectory(at: logs, withIntermediateDirectories: true)
+    if !files.fileExists(atPath: file.path) {
+        _ = files.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+    }
+    guard let handle = try? FileHandle(forWritingTo: file) else { return }
+    defer { try? handle.close() }
+    _ = try? handle.seekToEnd()
+    try? handle.write(contentsOf: Data("\(ISO8601DateFormatter().string(from: Date())) \(message)\n".utf8))
+}
+
 func servicePayloadsDirectory(data: URL = timelineDataDirectory()) -> URL {
     data.appendingPathComponent("service-payloads", isDirectory: true)
 }
@@ -37,20 +54,20 @@ func selectServicePayload(in directory: URL, appBuild: Int, log: (String) -> Voi
             let data = try Data(contentsOf: payload.appendingPathComponent("payload.json"))
             manifest = try JSONDecoder().decode(ServicePayloadManifest.self, from: data)
         } catch {
-            log("Ignoring service payload \(payload.path): unreadable payload.json: \(error)")
+            log("Ignoring service payload \(payload.lastPathComponent): unreadable payload.json")
             continue
         }
         guard manifest.build > appBuild else {
-            log("Ignoring service payload \(payload.path): build \(manifest.build) is not newer than app build \(appBuild)")
+            log("Ignoring service payload \(manifest.build): not newer than app build \(appBuild)")
             continue
         }
         guard manifest.requiresAppBuild <= appBuild else {
-            log("Ignoring service payload \(payload.path): it requires app build \(manifest.requiresAppBuild), this is \(appBuild)")
+            log("Ignoring service payload \(manifest.build): it requires app build \(manifest.requiresAppBuild), this is \(appBuild)")
             continue
         }
         let rejected = payload.appendingPathComponent(".rejected")
         guard !files.fileExists(atPath: rejected.path) else {
-            log("Ignoring service payload \(payload.path): rejected after \(servicePayloadStartLimit) starts without health")
+            log("Ignoring service payload \(manifest.build): rejected after \(servicePayloadStartLimit) starts without health")
             continue
         }
         let startsURL = payload.appendingPathComponent(".starts")
@@ -63,16 +80,17 @@ func selectServicePayload(in directory: URL, appBuild: Int, log: (String) -> Voi
         do {
             if starts >= servicePayloadStartLimit {
                 try Data().write(to: rejected)
-                log("Rejecting service payload \(payload.path): \(starts) starts without health")
+                log("Rejecting service payload \(manifest.build): \(starts) starts without health")
                 continue
             }
             try Data("\(starts + 1)\n".utf8).write(to: startsURL, options: .atomic)
         } catch {
-            log("Ignoring service payload \(payload.path): could not record its start: \(error)")
+            log("Ignoring service payload \(manifest.build): could not record its start")
             continue
         }
-        log("Starting service payload \(payload.path) (build \(manifest.build), start \(starts + 1) of \(servicePayloadStartLimit) before health)")
+        log("Starting service payload \(manifest.build), start \(starts + 1) of \(servicePayloadStartLimit) before health")
         return payload
     }
+    log("Starting the bundled service, app build \(appBuild)")
     return nil
 }

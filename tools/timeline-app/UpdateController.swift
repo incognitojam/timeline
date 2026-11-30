@@ -119,7 +119,8 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
                 }
             } catch {
                 poll.failed()
-                NSLog("Service payload check failed: %@", error.localizedDescription)
+                let error = error as NSError
+                logServicePayloadEvent("Service payload check failed: \(error.domain) error \(error.code)")
             }
         }
     }

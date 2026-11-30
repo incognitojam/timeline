@@ -32,6 +32,7 @@ final class ServicePayloadInstaller: ObservableObject {
                     status = outcome
                 }
             } catch {
+                logServicePayloadEvent("Install Service Update… failed: \(logReason(error))")
                 status = "Service update failed: \(error.localizedDescription)"
                 progress = nil
                 let alert = NSAlert()
@@ -55,9 +56,9 @@ final class ServicePayloadInstaller: ObservableObject {
         do {
             if let outcome = try await finishPendingTrial(service: service, appBuild: appBuild) { status = outcome }
         } catch let error as ServicePayloadError where error.kind != .failure {
-            NSLog("Service update trial paused: %@", error.message)
+            logServicePayloadEvent("Finishing a service payload trial paused: \(error.message)")
         } catch {
-            NSLog("Service update failed: %@", error.localizedDescription)
+            logServicePayloadEvent("Finishing a service payload trial failed: \(logReason(error))")
             status = "Service update failed: \(error.localizedDescription)"
         }
     }
@@ -85,10 +86,10 @@ final class ServicePayloadInstaller: ObservableObject {
             }
             return true
         } catch let error as ServicePayloadError where error.kind != .failure {
-            NSLog("Service update skipped: %@", error.message)
+            logServicePayloadEvent("Automatic service update skipped: \(error.message)")
             return error.kind == .upToDate
         } catch {
-            NSLog("Service update failed: %@", error.localizedDescription)
+            logServicePayloadEvent("Automatic service update failed: \(logReason(error))")
             status = "Service update failed: \(error.localizedDescription)"
             return false
         }
@@ -193,6 +194,7 @@ final class ServicePayloadInstaller: ObservableObject {
             }.value
             try refuse()
             try activateServicePayload(payload, build: release.build, in: directory)
+            logServicePayloadEvent("Switched to service payload \(release.build), requiring app build \(release.requiresAppBuild), on app build \(appBuild)\(published == nil ? "" : ", unattended")")
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error
@@ -210,6 +212,7 @@ final class ServicePayloadInstaller: ObservableObject {
     private func awaitHealth(build buildNumber: Int, appBuild: Int, service: ServiceController) async throws -> String? {
         let build = String(buildNumber)
         let rejected = directory.appendingPathComponent(build).appendingPathComponent(".rejected")
+        let started = ContinuousClock.now
         for _ in 0..<healthProbes {
             try await Task.sleep(for: .seconds(healthProbeInterval), clock: .suspending)
             if FileManager.default.fileExists(atPath: rejected.path) {
@@ -219,6 +222,7 @@ final class ServicePayloadInstaller: ObservableObject {
                 throw ServicePayloadError("Service build \(build) is installed, but a maintenance hold appeared before it reported health. Once the hold is gone, Install Service Update… or the next automatic check finishes waiting for it.", kind: .waiting)
             }
             if await service.checkHealthAndApply()?.build == build {
+                logServicePayloadEvent("Service payload \(build) reported health after \((ContinuousClock.now - started).components.seconds) s")
                 do {
                     try pruneServicePayloads(in: directory)
                 } catch {
@@ -238,6 +242,14 @@ final class ServicePayloadInstaller: ObservableObject {
         try await kickstart("Service build \(build) did not report health and was rejected, but the service could not be restarted")
         service.refresh()
         throw ServicePayloadError("Service build \(build) did not report health within \(healthProbes * healthProbeInterval / 60) minutes. It was rejected, and the service is restarting on the build before it.")
+    }
+
+    // Only the installer's own messages, which carry build numbers and
+    // outcomes; any other error is named by its domain and code.
+    private func logReason(_ error: Error) -> String {
+        if let error = error as? ServicePayloadError { return error.message }
+        let error = error as NSError
+        return "\(error.domain) error \(error.code)"
     }
 
     private func kickstart(_ failure: String) async throws {
