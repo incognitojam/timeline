@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 // A service payload is a newer copy of the service's JavaScript and web app in
 // service-payloads/<build>/, built by `build:service --payload`. TimelineAgent
@@ -14,19 +19,20 @@ let servicePayloadStartLimit = 3
 
 // One timestamped line per payload choice at a service start and per install
 // outcome, in a log of their own: service.error.log has no timestamps and is
-// mostly the service's errors. Lines hold build numbers, outcomes and timings.
+// mostly the service's errors. Callers pass fixed text and build numbers only,
+// never paths or error descriptions. One append per line, so the launcher and
+// the app cannot overwrite each other; nonblocking, so a FIFO in its place
+// cannot hold up a service start.
 func logServicePayloadEvent(_ message: String) {
     let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/timeline")
-    let file = logs.appendingPathComponent("service-payloads.log")
-    let files = FileManager.default
-    try? files.createDirectory(at: logs, withIntermediateDirectories: true)
-    if !files.fileExists(atPath: file.path) {
-        _ = files.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
-    }
-    guard let handle = try? FileHandle(forWritingTo: file) else { return }
-    defer { try? handle.close() }
-    _ = try? handle.seekToEnd()
-    try? handle.write(contentsOf: Data("\(ISO8601DateFormatter().string(from: Date())) \(message)\n".utf8))
+    try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+    let fd = open(logs.appendingPathComponent("service-payloads.log").path, O_WRONLY | O_CREAT | O_APPEND | O_NONBLOCK | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return }
+    let line = Array("\(ISO8601DateFormatter().string(from: Date())) \(message)\n".utf8)
+    _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
 }
 
 func servicePayloadsDirectory(data: URL = timelineDataDirectory()) -> URL {
@@ -54,7 +60,7 @@ func selectServicePayload(in directory: URL, appBuild: Int, log: (String) -> Voi
             let data = try Data(contentsOf: payload.appendingPathComponent("payload.json"))
             manifest = try JSONDecoder().decode(ServicePayloadManifest.self, from: data)
         } catch {
-            log("Ignoring service payload \(payload.lastPathComponent): unreadable payload.json")
+            log("Ignoring the \(name) service payload: unreadable payload.json")
             continue
         }
         guard manifest.build > appBuild else {
@@ -67,7 +73,7 @@ func selectServicePayload(in directory: URL, appBuild: Int, log: (String) -> Voi
         }
         let rejected = payload.appendingPathComponent(".rejected")
         guard !files.fileExists(atPath: rejected.path) else {
-            log("Ignoring service payload \(manifest.build): rejected after \(servicePayloadStartLimit) starts without health")
+            log("Ignoring service payload \(manifest.build): rejected earlier")
             continue
         }
         let startsURL = payload.appendingPathComponent(".starts")
