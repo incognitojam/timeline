@@ -18,6 +18,11 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
     private var immediateInstall: (() -> Void)?
     // Sparkle announced it will relaunch the app after installing.
     private var relaunchAnnounced = false
+    // Sparkle is installing an automatic update with nobody asking for it. A
+    // failed preparation then goes only to the menu: a modal alert would hold
+    // the main actor, and with it the service agent's reconcile, until someone
+    // dismissed it.
+    private var installingUnattended = false
 
     var updateStaged: Bool { installation.staged }
     var canInstallStagedUpdate: Bool {
@@ -124,6 +129,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
             // Sparkle announces a relaunch only once, and the immediate
             // handler installs and relaunches.
             relaunchAnnounced = true
+            installingUnattended = false
             immediateInstall()
         } else {
             controller?.checkForUpdates(nil)
@@ -151,6 +157,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
         installation.stage()
         // Retain the handler so the menu can retry after refused termination.
         immediateInstall = immediateInstallHandler
+        installingUnattended = true
         immediateInstallHandler()
         return true
     }
@@ -172,6 +179,8 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
         case .wait: return .terminateLater
         case .prepare: break
         }
+        let unattended = installingUnattended
+        installingUnattended = false
         guard let serviceAgent else {
             issue = "Update paused: the service agent is not ready."
             return .terminateCancel
@@ -215,6 +224,10 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
                 // A later quit is not this relaunch; a retry announces again.
                 relaunchAnnounced = false
                 sender.reply(toApplicationShouldTerminate: false)
+                if unattended {
+                    NSLog("Update paused: %@", error.localizedDescription)
+                    return
+                }
                 let alert = NSAlert()
                 alert.messageText = "Timeline could not prepare the update"
                 alert.informativeText = error.localizedDescription
@@ -237,6 +250,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
     private func recoverAfterCycle() {
         immediateInstall = nil
         relaunchAnnounced = false
+        installingUnattended = false
         guard !installation.staged, installation.prepared else { return }
         do {
             try maintenance.recover()
