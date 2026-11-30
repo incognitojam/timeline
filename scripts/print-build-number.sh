@@ -6,5 +6,5 @@
 set -euo pipefail
 
 imported_commits=1128
-commits="$(git rev-list --count "${1:-HEAD}")"
+commits="$(git rev-list --count "${1-HEAD}")"
 echo $(( commits + imported_commits ))

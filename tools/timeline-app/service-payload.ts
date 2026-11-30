@@ -118,8 +118,10 @@ export function describePayload(
     throw new Error(`archive for ${release.version} must be named timeline-service-${release.version}.tar.gz: ${name}`);
   }
   if (!/^[0-9a-f]{40}$/.test(release.commit)) throw new Error(`commit must be a full SHA: ${release.commit}`);
-  if (!(release.requiresAppBuild > 0 && release.requiresAppBuild < release.build)) {
-    throw new Error(`a payload must require an app build older than its own: ${release.requiresAppBuild}`);
+  // Equal when this commit changed a native part: no app installs it, since a
+  // payload must also be newer than the app, but it stays the newest published.
+  if (!(release.requiresAppBuild > 0 && release.requiresAppBuild <= release.build)) {
+    throw new Error(`a payload must require an app build no newer than its own: ${release.requiresAppBuild}`);
   }
   const archive = readFileSync(archivePath);
   const files = readPayloadArchive(archive);

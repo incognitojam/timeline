@@ -76,27 +76,13 @@ jobs:
           shipped=$(( offered > stable_build ? offered : stable_build ))
           echo "The edge release offers build $offered; latest stable $stable is build $stable_build."
 
-          # Build numbers rise along main, so everything at or below the shipped one is shipped.
-          commit=""
-          build=""
-          while read -r sha; do
-            sha_build="$(./scripts/print-build-number.sh "$sha")"
-            if [ "$sha_build" -le "$shipped" ]; then break; fi
-            conclusion="$(gh api "repos/$GH_REPO/actions/workflows/trusted-ci.yml/runs?head_sha=$sha&event=push" \
-              --jq '[.workflow_runs[]] | sort_by(.created_at) | last | .conclusion // ""')"
-            if [ "$conclusion" = success ]; then
-              commit="$sha"
-              build="$sha_build"
-              break
-            fi
-            echo "Skipping $sha: Trusted CI ${conclusion:-has not finished}."
-          done < <(git rev-list --first-parent --max-count=50 origin/main)
-
+          commit="$(scripts/ci/newest-green-commit.sh "$shipped")"
           if [ -z "$commit" ]; then
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "No green commit on main is newer than build $shipped; nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          build="$(./scripts/print-build-number.sh "$commit")"
           package_version="$(git show "$commit:package.json" | jq -er .version)"
           if [ "$package_version" != "$(git show "$commit^:package.json" | jq -er .version)" ]; then
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -118,13 +104,7 @@ jobs:
             dmg="Timeline-$version-macos-arm64.dmg"
             jq --arg dmg "$dmg" '.assets = (.assets + [{name: "appcast.xml"}, {name: $dmg}, {name: ($dmg + ".sha256")}] | unique_by(.name))' \
               "$release" > "$RUNNER_TEMP/release-after.json"
-            # Pruning keeps the service payload archive the published manifest names.
-            payload=()
-            if jq -e '.assets | any(.name == "service-payload.json")' "$release" > /dev/null; then
-              gh release download "$FEED_TAG" --pattern service-payload.json --dir "$RUNNER_TEMP/payload" --clobber
-              payload=(--payload-manifest "$RUNNER_TEMP/payload/service-payload.json")
-            fi
-            if ! remove="$(python3 -B scripts/ci/edge_build.py prune-plan "$RUNNER_TEMP/release-after.json" --tag "$FEED_TAG" --current "$build" "${payload[@]}" 2>&1)"; then
+            if ! remove="$(python3 -B scripts/ci/edge_build.py prune-plan "$RUNNER_TEMP/release-after.json" --tag "$FEED_TAG" --current "$build" 2>&1)"; then
               remove="nothing; the removal step would refuse: $remove"
             fi
             {
@@ -245,13 +225,7 @@ jobs:
 
           # The plan is computed in full before anything is deleted; any doubt fails here.
           gh api "repos/$GH_REPO/releases/tags/$FEED_TAG" > "$release"
-          # Pruning keeps the service payload archive the published manifest names.
-          payload=()
-          if jq -e '.assets | any(.name == "service-payload.json")' "$release" > /dev/null; then
-            gh release download "$FEED_TAG" --pattern service-payload.json --dir "$RUNNER_TEMP/payload" --clobber
-            payload=(--payload-manifest "$RUNNER_TEMP/payload/service-payload.json")
-          fi
-          remove="$(python3 -B scripts/ci/edge_build.py prune-plan "$release" --tag "$FEED_TAG" --current "$BUILD" "${payload[@]}")"
+          remove="$(python3 -B scripts/ci/edge_build.py prune-plan "$release" --tag "$FEED_TAG" --current "$BUILD")"
           while read -r name; do
             [ -n "$name" ] || continue
             echo "Removing $name"

@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Decide whether a PR needs Darwin coverage; uncertainty always requests it."""
+"""Decide what counts as native: the one definition CI, edge builds and the docs use.
+
+App paths are what the macOS app bundle carries and a service payload cannot
+replace; a change to one needs a new app. Darwin coverage is wider: those plus
+code that only runs or builds on a Mac. Uncertainty always counts as native.
+"""
 
 import os
 from pathlib import Path
@@ -8,31 +13,37 @@ import subprocess
 import sys
 
 
-# Most src/ and web/ changes use Linux; Darwin-only code and dependency pins
-# below are narrow exceptions. Keep the exact policy beside the detector.
-NATIVE_DIRECTORIES = (
+# Most src/ and web/ changes use Linux and ship in a service payload; the
+# paths below are narrow exceptions. Keep the exact policy beside the detector.
+APP_DIRECTORIES = (
     "tools/timeline-app/",       # Swift, plists, Sparkle, signing and DMG assets
     "tools/timeline-gmessages/", # Darwin sidecar and its Go dependencies
-    "tools/timeline-recall/",    # Capture tools and the local signing identity
     "deploy/macos/",            # Files copied into the app and launchd helpers
     "scripts/artifact/",        # Packaged launchers and environment handling
-    "scripts/sqlite/",          # Native macOS library builder and verification
-    "scripts/ci/",              # Changes to this coverage decision must run on Mac
-    ".github/workflows/",
-    ".github/actions/",
 )
-NATIVE_FILES = {
-    "mise.toml",
+APP_FILES = {
+    "mise.toml",                # Go pin for the sidecar
     "bunfig.toml",              # Installation policy also affects native packages
     "package.json",             # Bun pin and native runtime dependencies
     "bun.lock",                 # Includes Darwin Sharp/libvips/sqlite-vec packages
     "bun.lockb",
+    "scripts/build-service-artifact.ts", # Lays out the bundle and the payloads it runs
+    ".github/workflows/macos-dmg.yml",   # Edits the app's Info.plist before signing
+}
+# Darwin coverage beyond the app paths: these ship in a payload or not at all.
+DARWIN_DIRECTORIES = (
+    "tools/timeline-recall/",    # Capture tools and the local signing identity
+    "scripts/sqlite/",          # Native macOS library builder and verification
+    "scripts/ci/",              # Changes to this decision must run on Mac
+    ".github/workflows/",
+    ".github/actions/",
+)
+DARWIN_FILES = {
     "web/package.json",         # Darwin esbuild/Rollup/Tailwind binaries
     "web/bun.lock",
     "web/bun.lockb",
     "web/bunfig.toml",
     "src/lib/background-priority.ts", # Darwin FFI runs during worker startup
-    "scripts/build-service-artifact.ts",
     "scripts/smoke-service-artifact.sh",
     "scripts/smoke-service.sh",
     "scripts/print-build-number.sh",
@@ -43,8 +54,12 @@ NATIVE_FILES = {
 }
 
 
+def app_path(path: str) -> bool:
+    return path in APP_FILES or path.startswith(APP_DIRECTORIES)
+
+
 def native_path(path: str) -> bool:
-    return path in NATIVE_FILES or path.startswith(NATIVE_DIRECTORIES)
+    return app_path(path) or path in DARWIN_FILES or path.startswith(DARWIN_DIRECTORIES)
 
 
 def git(root: Path, *args: str) -> bytes:
@@ -54,6 +69,27 @@ def git(root: Path, *args: str) -> bytes:
     ).stdout
 
 
+def changed_paths(root: Path, *revisions: str) -> list[str]:
+    # Disable rename detection so moving OUT of a native directory still
+    # includes the deleted native path. NUL delimiters preserve odd filenames.
+    changed = git(root, "diff-tree", "-r", "--name-only", "--no-commit-id", "--no-renames", "-z", *revisions, "--")
+    if changed and not changed.endswith(b"\0"):
+        raise ValueError("incomplete changed-path output")
+    return [path for path in changed.decode("utf-8").split("\0") if path]
+
+
+def app_commit(commit: str, root: Path) -> str:
+    """The newest commit up to `commit`, along its first parents, that changed an
+    app path. A service payload built from `commit` needs an app built from it or later."""
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
+        raise ValueError("expected a full commit SHA")
+    for line in git(root, "rev-list", "--first-parent", "--parents", commit).decode("ascii").splitlines():
+        sha, *parents = line.split()
+        if any(app_path(path) for path in changed_paths(root, *([parents[0]] if parents else ["--root"]), sha)):
+            return sha
+    raise ValueError(f"no commit up to {commit} changed an app path")
+
+
 def detect(base: str, head: str, root: Path) -> tuple[bool, str]:
     try:
         if not all(re.fullmatch(r"[0-9a-fA-F]{40}", sha) for sha in (base, head)):
@@ -61,14 +97,8 @@ def detect(base: str, head: str, root: Path) -> tuple[bool, str]:
         bases = git(root, "merge-base", "--all", base, head).splitlines()
         if len(bases) != 1:
             raise ValueError("no unambiguous merge base")
-        # Disable rename detection so moving OUT of a native directory still
-        # includes the deleted native path. NUL delimiters preserve odd filenames.
-        changed = git(root, "diff", "--name-only", "--no-renames", "-z",
-                      bases[0].decode("ascii"), head, "--")
-        if changed and not changed.endswith(b"\0"):
-            raise ValueError("incomplete changed-path output")
-        paths = changed.decode("utf-8").split("\0")
-        matches = [path for path in paths if path and native_path(path)]
+        paths = changed_paths(root, bases[0].decode("ascii"), head)
+        matches = [path for path in paths if native_path(path)]
         if matches:
             return True, f"{len(matches)} native path(s) changed"
         return False, "complete diff contains no native paths"
@@ -77,6 +107,12 @@ def detect(base: str, head: str, root: Path) -> tuple[bool, str]:
 
 
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "app-commit":
+        try:
+            print(app_commit(sys.argv[2], Path.cwd()))
+        except (OSError, subprocess.SubprocessError, ValueError, UnicodeError) as error:
+            sys.exit(f"native_check: {error}")
+        return
     if len(sys.argv) == 3:
         required, reason = detect(sys.argv[1], sys.argv[2], Path.cwd())
     else:

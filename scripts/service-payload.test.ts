@@ -130,8 +130,13 @@ describe("service payload manifests", () => {
     expect(() => describePayload(archiveFile(entries), RELEASE)).toThrow("version.json says");
   });
 
-  test("refuses a payload requiring its own build", () => {
-    expect(() => describePayload(archiveFile(goodEntries()), { ...RELEASE, requiresAppBuild: 105 })).toThrow("older than its own");
+  test("accepts a payload requiring its own build and refuses one requiring a newer app", () => {
+    const entries = goodEntries();
+    entries[0].data = JSON.stringify({ build: 105, requiresAppBuild: 105 });
+    expect(describePayload(archiveFile(entries), { ...RELEASE, requiresAppBuild: 105 }).requiresAppBuild).toBe(105);
+    for (const requiresAppBuild of [106, 0]) {
+      expect(() => describePayload(archiveFile(goodEntries()), { ...RELEASE, requiresAppBuild })).toThrow("no newer than its own");
+    }
   });
 });
 
