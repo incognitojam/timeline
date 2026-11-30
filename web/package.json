@@ -26,7 +26,7 @@
     "@tanstack/solid-query": "^5.108.4",
     "date-fns": "^4.4.0",
     "echarts": "^6.1.0",
-    "maplibre-gl": "^6.19.0",
+    "maplibre-gl": "^6.20.0",
     "solid-js": "^1.9.20",
     "thumbhash": "^0.1.1"
   },
