@@ -78,15 +78,19 @@ func selectServicePayload(in directory: URL, appBuild: Int, log: (String) -> Voi
         }
         let startsURL = payload.appendingPathComponent(".starts")
         var starts = 0
+        var unreadable = false
         if files.fileExists(atPath: startsURL.path) {
             // An unreadable count is treated as exhausted rather than as zero.
-            starts = (try? String(contentsOf: startsURL, encoding: .utf8))
-                .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? servicePayloadStartLimit
+            let count = (try? String(contentsOf: startsURL, encoding: .utf8))
+                .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            unreadable = count == nil
+            starts = count ?? servicePayloadStartLimit
         }
         do {
             if starts >= servicePayloadStartLimit {
                 try Data().write(to: rejected)
-                log("Rejecting service payload \(manifest.build): \(starts) starts without health")
+                log(unreadable ? "Rejecting service payload \(manifest.build): unreadable start count"
+                    : "Rejecting service payload \(manifest.build): \(starts) starts without health")
                 continue
             }
             try Data("\(starts + 1)\n".utf8).write(to: startsURL, options: .atomic)

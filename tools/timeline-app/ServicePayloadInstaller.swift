@@ -216,7 +216,7 @@ final class ServicePayloadInstaller: ObservableObject {
         for _ in 0..<healthProbes {
             try await Task.sleep(for: .seconds(healthProbeInterval), clock: .suspending)
             if FileManager.default.fileExists(atPath: rejected.path) {
-                logServicePayloadEvent("Service payload \(build) was rejected after \(servicePayloadStartLimit) starts without health")
+                logServicePayloadEvent("Service payload \(build) was rejected before it reported health")
                 throw ServicePayloadError("Service build \(build) did not become healthy in \(servicePayloadStartLimit) starts, so the service went back to the build before it.")
             }
             if isServiceMaintenanceHoldActive() {
