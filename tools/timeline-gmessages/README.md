@@ -115,7 +115,8 @@ object of per-conversation `since` values (`-` reads it from stdin), which is
 how Timeline resumes. `-list-until` stops listing a folder after a page entirely
 older than a Unix-ms timestamp, relying on the phone listing the most recently
 active conversations first; Timeline passes it between its daily full listings
-so a typical sync only asks the phone for the first page of each folder. This
+so a typical sync only asks the phone for the first page of the inbox and the
+archive (`-folder inbox,archive`; spam and blocked wait for the full listing). This
 is the contract consumed by
 `src/platforms/google-messages/parser.ts`. Inspect it:
 

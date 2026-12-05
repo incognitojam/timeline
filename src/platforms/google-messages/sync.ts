@@ -34,7 +34,8 @@ export const SYNC_OVERLAP_MS = 60 * 60 * 1000;
  * How often a run lists every conversation instead of stopping at the last
  * clean run. Catches what the phone's newest-first order cannot surface: a
  * conversation with no cursor whose latest message is old, or a message
- * delivered late with an old timestamp.
+ * delivered late with an old timestamp. It is also the only listing of spam
+ * and blocked conversations (see foldersFor).
  */
 export const FULL_LISTING_INTERVAL_MS = 24 * 60 * 60 * 1000;
 /**
@@ -43,6 +44,14 @@ export const FULL_LISTING_INTERVAL_MS = 24 * 60 * 60 * 1000;
  * that message left the overlap window is picked up here, or not at all.
  */
 export const REACTION_REFRESH_MS = 14 * 24 * 60 * 60 * 1000;
+/**
+ * The `-folder` a run lists. A run with a cutoff skips spam and blocked, so a
+ * message there waits for the daily full listing. Archive is listed every run:
+ * a conversation can stay archived when a message arrives (KEEP_ARCHIVED).
+ */
+function foldersFor(listUntil: number | undefined): string {
+  return listUntil === undefined ? "all" : "inbox,archive";
+}
 /**
  * Prefix of the per-run directory (inside the state dir) the sidecar downloads
  * media into. Files leave it as the importer stores them; the directory is
@@ -53,7 +62,7 @@ export const MEDIA_STAGING_PREFIX = "media-staging-";
 export interface GoogleMessagesSyncState {
   /** Conversation id → wall-clock start (Unix ms) of the run that last fully paged it. */
   conversations: Record<string, number>;
-  /** Start (Unix ms) of the last run that finished with every conversation paged. */
+  /** Start (Unix ms) of the last run that finished with every conversation it listed paged. */
   listedThrough?: number;
   /** Start (Unix ms) of the last such run that listed every conversation. */
   fullListingAt?: number;
@@ -124,7 +133,7 @@ async function runSidecar<T>(
   nativeId: string | undefined,
   consume: (lines: AsyncIterable<string>) => Promise<T>,
 ): Promise<SidecarRun<T>> {
-  const scope = nativeId ? ["-conversation", nativeId] : ["-folder", "all"];
+  const scope = nativeId ? ["-conversation", nativeId] : ["-folder", foldersFor(listUntil)];
   const listUntilArgs = listUntil === undefined ? [] : ["-list-until", String(listUntil)];
   const [command, ...args] = backgroundCommand([config.binary, "dump", ...scope, "-cursors", "-", "-media", mediaDir, "-existing-media", join(mediaDir, "existing-media.json"), ...listUntilArgs]);
   const proc = spawn(command, args, {
