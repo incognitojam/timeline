@@ -58,6 +58,8 @@ Each MCP request refused before it reaches a session (401, 403, 429, and 404 on 
 
 Each item is stored in the `mcp_feedback` table of `app-state.db` with the session that sent it, so the session's client, token label and earlier calls in `mcp_tool_calls` show what led to it. The goal can be up to 500 characters and the problem up to 2,000; longer text is refused with the limit, not cut. A session stores at most 10 items, and the same item sent twice in a session is stored once. Feedback is the agent's own words and can quote your timeline, so it stays in that table: the tool-call log records the call with only the length of each argument, so `search_mcp_tool_calls` does not show the text to other agents. A session with feedback is kept when its calls are pruned.
 
+The **MCP** page in the web app (under **More**) lists open feedback, newest first, with the client and token that sent each item and a link to its session. **Dealt with** takes an item off the list; tick **Show dealt with** to see those again, and **Reopen** to put one back. The page shows 200 items at a time; **Older** shows the next 200.
+
 ## Memory
 
 Timeline keeps one memory that every connected agent shares, whichever harness or machine it runs on. Agents write it during a turn, as they learn facts, preferences and corrections.
