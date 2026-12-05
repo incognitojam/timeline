@@ -109,6 +109,9 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
             do {
                 let (published, response) = try await URLSession.shared.data(for: request)
                 guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                if http.statusCode >= 400, http.statusCode != 404 {
+                    logServicePayloadEvent("Service payload check failed: HTTP \(http.statusCode)")
+                }
                 // A 404, before any payload is published, backs off quietly.
                 guard wanted(), !installer.installing, try poll.changed(http) else { continue }
                 if await installer.installUnattended(service: service, published: published,
@@ -119,7 +122,8 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
                 }
             } catch {
                 poll.failed()
-                NSLog("Service payload check failed: %@", error.localizedDescription)
+                let error = error as NSError
+                logServicePayloadEvent("Service payload check failed: \(error.domain) error \(error.code)")
             }
         }
     }

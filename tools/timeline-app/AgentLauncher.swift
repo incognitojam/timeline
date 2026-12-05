@@ -49,9 +49,7 @@ struct AgentLauncher {
             // Chosen here rather than in the launcher script, so that only
             // launchd starts count towards a payload's trial.
             let appBuild = try bundleBuild(infoPlist: resources.deletingLastPathComponent().appendingPathComponent("Info.plist"))
-            let payload = selectServicePayload(in: servicePayloadsDirectory(), appBuild: appBuild) { message in
-                FileHandle.standardError.write(Data("TimelineAgent: \(message)\n".utf8))
-            }
+            let payload = selectServicePayload(in: servicePayloadsDirectory(), appBuild: appBuild, log: logServicePayloadEvent)
             if let payload {
                 setenv("TIMELINE_SERVICE_PAYLOAD", payload.path, 1)
             } else {

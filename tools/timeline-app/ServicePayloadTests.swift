@@ -43,6 +43,10 @@ struct ServicePayloadTests {
         check(select(eligible, appBuild: 105) == nil, "A payload no newer than the app is ignored")
         check(select(eligible, appBuild: 99) == nil, "A payload needing a newer app is ignored")
         check(!files.fileExists(atPath: current.appendingPathComponent(".starts").path), "Ignored payloads are not counted")
+        var lines: [String] = []
+        _ = selectServicePayload(in: eligible, appBuild: 105) { lines.append($0) }
+        check(lines == ["Ignoring service payload 105: not newer than app build 105", "Starting the bundled service, app build 105"],
+              "The log names builds, not paths, and records the bundled fallback")
         check(select(eligible) == "105", "A newer compatible payload runs")
         check(select(eligible) == "105", "A second start still runs it")
         // The service reached health: it removes the count.

@@ -32,6 +32,7 @@ final class ServicePayloadInstaller: ObservableObject {
                     status = outcome
                 }
             } catch {
+                logServicePayloadEvent("Install Service Update… failed: \(logReason(error))")
                 status = "Service update failed: \(error.localizedDescription)"
                 progress = nil
                 let alert = NSAlert()
@@ -55,9 +56,9 @@ final class ServicePayloadInstaller: ObservableObject {
         do {
             if let outcome = try await finishPendingTrial(service: service, appBuild: appBuild) { status = outcome }
         } catch let error as ServicePayloadError where error.kind != .failure {
-            NSLog("Service update trial paused: %@", error.message)
+            logServicePayloadEvent("Finishing a service payload trial paused: \(error.message)")
         } catch {
-            NSLog("Service update failed: %@", error.localizedDescription)
+            logServicePayloadEvent("Finishing a service payload trial failed: \(logReason(error))")
             status = "Service update failed: \(error.localizedDescription)"
         }
     }
@@ -71,7 +72,7 @@ final class ServicePayloadInstaller: ObservableObject {
         if !pending.started, let running = await service.checkHealthAndApply()?.build, running != String(pending.build) {
             try await kickstart("Service build \(pending.build) is installed, but the service could not be restarted onto it")
         }
-        return try await awaitHealth(build: pending.build, appBuild: appBuild, service: service)
+        return try await awaitHealth(build: pending.build, appBuild: appBuild, service: service, resumed: true)
     }
 
     func installUnattended(service: ServiceController, published: Data, updateStaged: @MainActor () -> Bool,
@@ -85,10 +86,10 @@ final class ServicePayloadInstaller: ObservableObject {
             }
             return true
         } catch let error as ServicePayloadError where error.kind != .failure {
-            NSLog("Service update skipped: %@", error.message)
+            logServicePayloadEvent("Automatic service update skipped: \(error.message)")
             return error.kind == .upToDate
         } catch {
-            NSLog("Service update failed: %@", error.localizedDescription)
+            logServicePayloadEvent("Automatic service update failed: \(logReason(error))")
             status = "Service update failed: \(error.localizedDescription)"
             return false
         }
@@ -193,6 +194,7 @@ final class ServicePayloadInstaller: ObservableObject {
             }.value
             try refuse()
             try activateServicePayload(payload, build: release.build, in: directory)
+            logServicePayloadEvent("Switched to service payload \(release.build), requiring app build \(release.requiresAppBuild), on app build \(appBuild)\(published == nil ? "" : ", unattended")")
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error
@@ -201,27 +203,32 @@ final class ServicePayloadInstaller: ObservableObject {
 
         progress = "Restarting the service on build \(release.build)…"
         try await kickstart("Service build \(release.build) is installed, but the service could not be restarted onto it")
-        return try await awaitHealth(build: release.build, appBuild: appBuild, service: service)
+        return try await awaitHealth(build: release.build, appBuild: appBuild, service: service, resumed: false)
     }
 
     // Waits for the service to report `build`, then removes older payloads,
     // returning a warning if that fails. Rejects it, and restarts the service
     // on the build before, if it does not.
-    private func awaitHealth(build buildNumber: Int, appBuild: Int, service: ServiceController) async throws -> String? {
+    private func awaitHealth(build buildNumber: Int, appBuild: Int, service: ServiceController, resumed: Bool) async throws -> String? {
         let build = String(buildNumber)
         let rejected = directory.appendingPathComponent(build).appendingPathComponent(".rejected")
+        let started = ContinuousClock.now
         for _ in 0..<healthProbes {
             try await Task.sleep(for: .seconds(healthProbeInterval), clock: .suspending)
             if FileManager.default.fileExists(atPath: rejected.path) {
+                logServicePayloadEvent("Service payload \(build) was rejected before it reported health")
                 throw ServicePayloadError("Service build \(build) did not become healthy in \(servicePayloadStartLimit) starts, so the service went back to the build before it.")
             }
             if isServiceMaintenanceHoldActive() {
                 throw ServicePayloadError("Service build \(build) is installed, but a maintenance hold appeared before it reported health. Once the hold is gone, Install Service Update… or the next automatic check finishes waiting for it.", kind: .waiting)
             }
             if await service.checkHealthAndApply()?.build == build {
+                let waited = (ContinuousClock.now - started).components.seconds
+                logServicePayloadEvent("Service payload \(build) reported health \(waited) s \(resumed ? "into finishing an earlier trial" : "after the restart")")
                 do {
                     try pruneServicePayloads(in: directory)
                 } catch {
+                    logServicePayloadEvent("Removing service payloads older than \(build) failed")
                     return "Service build \(build) is running. Removing older payloads failed: \(error.localizedDescription)"
                 }
                 return nil
@@ -235,9 +242,19 @@ final class ServicePayloadInstaller: ObservableObject {
             throw ServicePayloadError("Service build \(build) was replaced before it reported health.", kind: .waiting)
         }
         try rejectServicePayload(build: buildNumber, in: directory)
+        logServicePayloadEvent("Rejected service payload \(build): no health within \(healthProbes * healthProbeInterval / 60) minutes")
         try await kickstart("Service build \(build) did not report health and was rejected, but the service could not be restarted")
         service.refresh()
         throw ServicePayloadError("Service build \(build) did not report health within \(healthProbes * healthProbeInterval / 60) minutes. It was rejected, and the service is restarting on the build before it.")
+    }
+
+    // Refusals that are not failures are fixed text and build numbers.
+    // Failures can quote paths or the configuration check's output, so the log
+    // says only that one happened; the menu shows why, and the outcomes that
+    // matter most are logged where they happen.
+    private func logReason(_ error: Error) -> String {
+        if let error = error as? ServicePayloadError, error.kind != .failure { return error.message }
+        return "see the menu for why"
     }
 
     private func kickstart(_ failure: String) async throws {
