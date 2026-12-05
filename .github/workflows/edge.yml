@@ -15,10 +15,13 @@ on:
 permissions: {}
 
 # One building run at a time. GitHub keeps at most one run waiting per group:
-# a newer run replaces it, and none cancels the run in progress. Dry runs use
-# their own group so they never replace a waiting build.
+# a newer run replaces it, and none cancels the run in progress. Runs that
+# cannot build (dry runs, other refs, automatic runs while edge builds are
+# off) use their own group so they never replace a waiting build.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'edge-build-dry-run' || 'edge-build' }}
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main') ||
+    github.event_name == 'workflow_run' && vars.EDGE_BUILDS_ENABLED != 'true') && 'edge-build-dry-run' || 'edge-build' }}
   cancel-in-progress: false
 
 defaults:
@@ -88,6 +91,19 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "$commit releases $package_version; the release workflow builds it, not this one." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+          # The service payload workflow ships the rest. A Mac that has been off
+          # for weeks updates to the offered app, which runs every newer payload.
+          # Only with a feed: without one, a Mac cannot reach the newest DMG.
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ "${#feed[@]}" -gt 0 ]; then
+            app_commit="$(python3 -B scripts/ci/native_check.py app-commit "$commit")"
+            payloads="$(gh api "repos/$GH_REPO/actions/workflows/service-payload.yml" --jq .state)" ||
+              echo "Could not read the Service payload workflow's state; building the app."
+            if [ "$(./scripts/print-build-number.sh "$app_commit")" -le "$offered" ] && [ "$payloads" = active ]; then
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "No app path changed in $commit since build $offered, which the feed offers; its service payload ships it." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           version="$(python3 -B scripts/ci/edge_build.py version "$package_version" "$build")"
           {
