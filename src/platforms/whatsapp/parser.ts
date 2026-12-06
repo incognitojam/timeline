@@ -8,8 +8,8 @@
  * column read here is refused before anything is read.
  *
  * CLI Usage:
- *   bun run src/platforms/whatsapp/parser.ts <msgstore.db> <account>
- *   bun run src/platforms/whatsapp/parser.ts --inspect <msgstore.db>
+ *   bun run src/platforms/whatsapp/parser.ts <msgstore.db | msgstore.db.crypt15> <account>
+ *   bun run src/platforms/whatsapp/parser.ts --inspect <msgstore.db | msgstore.db.crypt15>
  */
 import { Database } from "../../db/sqlite";
 import { existsSync } from "node:fs";
@@ -18,6 +18,8 @@ import { formatIdentifier, upsertIdentities, type UpsertIdentityOptions } from "
 import { onImportComplete } from "../../db/import-hooks";
 import { getDb, initDb } from "../../db/schema";
 import { PHONE_IDENTITY_PLATFORM } from "../../lib/phone";
+import type { ParserResult } from "../../inbox/process";
+import { backupKey, decryptCrypt15 } from "./crypt15";
 import { phoneNumberFromJid } from "./shared/jid";
 
 export const EVENT_SOURCE = "whatsapp";
@@ -568,29 +570,69 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
   return stats;
 }
 
-/** Open a plaintext msgstore.db without writing to it. */
-export function openMsgstore(path: string): Database {
+/**
+ * Open a msgstore.db, or decrypt a `.crypt15` backup with WHATSAPP_BACKUP_KEY
+ * into memory, without writing either to disk.
+ */
+export async function openMsgstore(path: string): Promise<Database> {
   // The path is left out: it can name the account, and --inspect output is meant to be shared.
   if (!existsSync(path)) throw new Error("WhatsApp database file not found");
+  if (!path.endsWith(".crypt15")) {
+    try {
+      const db = new Database(path, { readonly: true });
+      // SQLite reads the file on first use, so a file that isn't a database fails here.
+      db.query("SELECT count(*) FROM sqlite_master").get();
+      return db;
+    } catch {
+      throw new Error("Not a readable SQLite database");
+    }
+  }
+  return await openBackup(path);
+}
+
+/** Decrypt a `.crypt15` backup with WHATSAPP_BACKUP_KEY and open it in memory. Nothing is written to disk. */
+export async function openBackup(path: string): Promise<Database> {
+  if (!path.endsWith(".crypt15")) throw new Error("Only encrypted WhatsApp backups (.crypt15) are accepted here");
+  // Before reading a file of hundreds of MB.
+  const key = backupKey();
+  let file: Uint8Array;
   try {
-    const db = new Database(path, { readonly: true });
-    // SQLite reads the file on first use, so a file that isn't a database fails here.
-    db.query("SELECT count(*) FROM sqlite_master").get();
-    return db;
+    file = new Uint8Array(await Bun.file(path).arrayBuffer());
   } catch {
-    throw new Error("Not a readable SQLite database");
+    // The inbox stores this message, so it must not carry the path.
+    throw new Error("WhatsApp backup file could not be read");
+  }
+  const db = Database.deserialize(decryptCrypt15(file, key), { readonly: true });
+  // Keep sorts and automatic indexes over the plaintext off disk.
+  db.exec("PRAGMA temp_store = MEMORY");
+  return db;
+}
+
+/** The `whatsapp-backup` inbox parser. It takes only encrypted backups, so the inbox and archive never hold plaintext. */
+export async function importBackupFile(db: Database, path: string, sourceAccount: string | null): Promise<ParserResult> {
+  if (!sourceAccount) throw new Error("whatsapp-backup parser requires 'account' to be specified in config");
+  const msgstore = await openBackup(path);
+  try {
+    const stats = importMsgstore(db, msgstore, { sourceAccount, importBatch: `${EVENT_SOURCE}-${sourceAccount}-${Date.now()}` });
+    return {
+      eventsAdded: stats.imported,
+      eventsUpdated: stats.updated,
+      metadata: Object.fromEntries(Object.entries(stats.notImported).map(([reason, count]) => [`notImported:${reason}`, count])),
+    };
+  } finally {
+    msgstore.close();
   }
 }
 
 /** The CLI prints only an error's message: no stack, whose frames can quote the code around the failure. */
-function runCli(args: string[]): void {
+async function runCli(args: string[]): Promise<void> {
   if (args[0] === "--inspect" && args.length === 2) {
-    const msgstore = openMsgstore(args[1] as string);
+    const msgstore = await openMsgstore(args[1] as string);
     console.log(inspectMsgstore(msgstore));
     msgstore.close();
   } else if (args.length === 2 && !args[0]?.startsWith("--")) {
     const [path, account] = args as [string, string];
-    const msgstore = openMsgstore(path);
+    const msgstore = await openMsgstore(path);
     const db = getDb();
     initDb(db);
     const stats = importMsgstore(db, msgstore, { sourceAccount: account, importBatch: `${EVENT_SOURCE}-${account}-${Date.now()}` });
@@ -604,15 +646,16 @@ function runCli(args: string[]): void {
     msgstore.close();
     db.close();
   } else {
-    console.log("Usage: bun run src/platforms/whatsapp/parser.ts <msgstore.db> <account>");
-    console.log("   or: bun run src/platforms/whatsapp/parser.ts --inspect <msgstore.db>");
-    process.exit(1);
+    throw new Error(
+      "Usage: bun run src/platforms/whatsapp/parser.ts <msgstore.db | msgstore.db.crypt15> <account>\n" +
+        "   or: bun run src/platforms/whatsapp/parser.ts --inspect <msgstore.db | msgstore.db.crypt15>",
+    );
   }
 }
 
 if (import.meta.main) {
   try {
-    runCli(process.argv.slice(2));
+    await runCli(process.argv.slice(2));
   } catch (error) {
     console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

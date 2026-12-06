@@ -3,7 +3,10 @@
  * exactly the columns the importer requires (REQUIRED_COLUMNS), so the
  * fixture follows the importer rather than a real backup's full schema.
  */
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
+import { deflateSync } from "node:zlib";
 import { Database } from "../../db/sqlite";
+import { fileKey } from "./crypt15";
 import { REQUIRED_COLUMNS, SYSTEM_STATUS, TEXT_MESSAGE_TYPE } from "./parser";
 
 export interface FixtureChat {
@@ -105,4 +108,14 @@ export function buildMsgstore(store: Msgstore, options: { omit?: readonly string
     }
   })();
   return db;
+}
+
+/** A `.crypt15` backup of `plain` in the layout `decryptCrypt15` reads, with the smallest header that carries the IV. */
+export function encryptCrypt15(plain: Uint8Array, rootKey: Uint8Array): Uint8Array {
+  const iv = randomBytes(16);
+  const header = Buffer.concat([Buffer.from([0x08, 0x01, 0x1a, 0x12, 0x0a, 0x10]), iv]);
+  const cipher = createCipheriv("aes-256-gcm", fileKey(rootKey), iv);
+  const ciphertext = Buffer.concat([cipher.update(deflateSync(plain)), cipher.final()]);
+  const body = Buffer.concat([Buffer.from([header.length, 0x01]), header, ciphertext, cipher.getAuthTag()]);
+  return Buffer.concat([body, createHash("md5").update(body).digest()]);
 }

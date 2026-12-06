@@ -66,7 +66,7 @@ export const whatsappSeed: SeedSource = {
     const built = buildMsgstore({ chats, messages });
     writeFileSync(path, built.serialize());
     built.close();
-    const msgstore = openMsgstore(path);
+    const msgstore = await openMsgstore(path);
     await ctx.inTransaction(async () =>
       importMsgstore(ctx.db, msgstore, { sourceAccount: SELF.phone, importBatch: `${EVENT_SOURCE}-${SELF.phone}-seed` }),
     );
