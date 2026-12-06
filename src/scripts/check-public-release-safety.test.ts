@@ -45,6 +45,13 @@ describe("public release safety check", () => {
     ]);
   });
 
+  test("detects WhatsApp addresses outside the synthetic ranges", () => {
+    expect(rulesFor(["441632960001", "@", "s.whatsapp.net"].join(""))).toEqual(["non-example-email"]);
+    expect(rulesFor(["120363", "481516234200", "@g.us"].join(""))).toEqual(["non-example-email"]);
+    expect(rulesFor(["alice447700900123", "@", "s.whatsapp.net"].join(""))).toEqual(["non-example-email"]);
+    expect(rulesFor(["120363000000000002", "@", "g.us"].join(""))).toEqual(["non-example-email"]);
+  });
+
   test("permits the repository's synthetic conventions", () => {
     const text = [
       "alice@example.com",
@@ -53,6 +60,8 @@ describe("public release safety check", () => {
       "timeline.example.ts.net",
       "+44 (7700) 900-123",
       "+1 202 555 0123",
+      "447700900123@s.whatsapp.net",
+      "120363000000000001@g.us",
     ].join("\n");
 
     expect(rulesFor(text)).toEqual([]);

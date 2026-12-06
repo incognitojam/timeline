@@ -39,7 +39,8 @@ export type MessagingPlatform =
   | "google-chat"
   | "sms"
   | "google-messages"
-  | "linkedin";
+  | "linkedin"
+  | "whatsapp";
 
 export type PersonKey =
   | "alex"
@@ -116,7 +117,7 @@ export const PEOPLE: readonly Person[] = [
     phoneSuffix: 103,
     relation: "friend",
     closeness: 7,
-    platforms: ["discord", "facebook", "skype", "sms"],
+    platforms: ["discord", "facebook", "skype", "sms", "whatsapp"],
   }),
   person({
     key: "jordan",
@@ -168,7 +169,7 @@ export const PEOPLE: readonly Person[] = [
     phoneSuffix: 107,
     relation: "friend",
     closeness: 4,
-    platforms: ["discord", "skype", "facebook"],
+    platforms: ["discord", "skype", "facebook", "whatsapp"],
     notes: "University friend; Minecraft server admin.",
   }),
   person({
@@ -193,7 +194,7 @@ export const PEOPLE: readonly Person[] = [
     phoneSuffix: 109,
     relation: "friend",
     closeness: 3,
-    platforms: ["instagram", "facebook", "sms"],
+    platforms: ["instagram", "facebook", "sms", "whatsapp"],
   }),
   person({
     key: "hannah",
@@ -251,6 +252,7 @@ export const GROUP_CHATS: Partial<Record<MessagingPlatform, readonly GroupChat[]
   facebook: [{ id: "riveras", name: "Rivera family", members: ["mei", "linda"], perDay: 2 }],
   "google-chat": [{ id: "platform-squad", name: "Platform squad", members: ["jordan", "nadia"], perDay: 5 }],
   "google-messages": [{ id: "sunday-brunch", name: "Sunday brunch", members: ["mei", "rowan", "omar"], perDay: 2 }],
+  whatsapp: [{ id: "five-a-side", name: "Five-a-side ⚽", members: ["sam", "theo", "luis"], perDay: 3 }],
 };
 
 export interface Place {

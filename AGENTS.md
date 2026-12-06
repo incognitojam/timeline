@@ -429,6 +429,7 @@ Generated from each platform's `meta.ts` by `bun run docs:sources`; a test fails
 | thriva | `thriva` | `thriva:biomarker`, `thriva:order` |
 | trakt | `trakt` | `trakt:movie`, `trakt:episode` |
 | wakatime | `wakatime` | `code:session`, `code:heartbeat` |
+| whatsapp | `whatsapp` | `message:dm`, `message:group` |
 | (built in) | `journal` | `journal:qa`, `journal:reflection` |
 | (built in) | `manual` | `note`, `transport:train`, `transport:flight`, `transport:bus`, `transport:taxi`, `transport:car`, `transport:tube`, `transport:ferry`, `transport:tram` |
 <!-- sources:end -->

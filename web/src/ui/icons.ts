@@ -136,4 +136,5 @@ export { default as IconSwarm } from "~icons/simple-icons/swarm";
 export { default as IconJellyfin } from "~icons/simple-icons/jellyfin";
 export { default as IconTrakt } from "~icons/simple-icons/trakt";
 export { default as IconWakaTime } from "~icons/simple-icons/wakatime";
+export { default as IconWhatsApp } from "~icons/simple-icons/whatsapp";
 export { default as IconYouTube } from "~icons/simple-icons/youtube";

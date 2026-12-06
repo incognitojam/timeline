@@ -1,0 +1,179 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Database } from "../../db/sqlite";
+import { initDb } from "../../db/schema";
+import { buildMsgstore, type FixtureMessage, type Msgstore } from "./msgstore-fixture";
+import { importMsgstore, inspectMsgstore, openMsgstore } from "./parser";
+
+const OWNER = "+447700900000";
+const ALICE = "447700900001@s.whatsapp.net";
+const BOB = "447700900002@s.whatsapp.net";
+const BOB_LID = "100000000000002@lid";
+const CAROL_LID = "100000000000003@lid";
+const GROUP = "120363000000000001@g.us";
+const T0 = Date.UTC(2026, 11, 1, 9, 0, 0);
+
+let key = 0;
+function msg(fields: Omit<FixtureMessage, "keyId" | "timestamp"> & Partial<FixtureMessage>): FixtureMessage {
+  key++;
+  return { keyId: `3EB0${String(key).padStart(4, "0")}`, timestamp: T0 + key * 1000, ...fields };
+}
+
+/** Alice by number, Bob by a mapped LID, Carol by an unmapped LID, one group, and rows the importer leaves out. */
+function store(): Msgstore {
+  key = 0;
+  return {
+    chats: [
+      { jid: ALICE },
+      { jid: BOB_LID },
+      { jid: CAROL_LID },
+      { jid: GROUP, subject: "Book club" },
+      { jid: "status@broadcast" },
+      { jid: "120363000000000009@newsletter" },
+    ],
+    lidMap: { [BOB_LID]: BOB },
+    messages: [
+      msg({ chat: ALICE, fromMe: false, text: "hi from Alice" }),
+      msg({ chat: ALICE, fromMe: true, text: "hi Alice" }),
+      msg({ chat: BOB_LID, fromMe: false, text: "Bob via LID" }),
+      msg({ chat: CAROL_LID, fromMe: false, text: "Carol, unmapped" }),
+      msg({ chat: GROUP, fromMe: false, sender: ALICE, text: "chapter 3?" }),
+      msg({ chat: GROUP, fromMe: false, sender: BOB_LID, text: "yes" }),
+      msg({ chat: GROUP, fromMe: false, sender: CAROL_LID, text: "same" }),
+      msg({ chat: GROUP, fromMe: true, text: "see you Thursday" }),
+      msg({ chat: GROUP, fromMe: false, sender: ALICE, text: null, messageType: 1 }),
+      msg({ chat: GROUP, fromMe: false, sender: ALICE, text: null, messageType: 99 }),
+      msg({ chat: GROUP, fromMe: false, text: null, system: true }),
+      msg({ chat: "status@broadcast", fromMe: false, sender: ALICE, text: "my status" }),
+      msg({ chat: "120363000000000009@newsletter", fromMe: false, text: "channel post" }),
+    ],
+  };
+}
+
+interface EventRow {
+  source_id: string;
+  type: string;
+  timestamp: string;
+  title: string;
+  content: string;
+  people: string;
+  conversation_id: string;
+}
+
+describe("whatsapp parser", () => {
+  let db: Database;
+
+  beforeEach(() => {
+    db = new Database(":memory:");
+    initDb(db);
+  });
+  afterEach(() => db.close());
+
+  const run = (msgstore: Database) => importMsgstore(db, msgstore, { sourceAccount: OWNER, importBatch: "test" });
+  const rows = () =>
+    db
+      .prepare("SELECT source_id, type, timestamp, title, content, people, conversation_id FROM events WHERE source = 'whatsapp' ORDER BY timestamp")
+      .all() as EventRow[];
+
+  it("imports text from one-to-one chats and groups with phone and LID identities", () => {
+    const stats = run(buildMsgstore(store()));
+    expect(stats).toEqual({
+      imported: 8,
+      existing: 0,
+      updated: 0,
+      identities: 4,
+      notImported: { "type:image": 1, "type:unknown:99": 1, system: 1, "chat:broadcast": 1, "chat:newsletter": 1 },
+    });
+    expect(
+      rows().map((r) => [r.source_id, r.type, r.title, r.content, JSON.parse(r.people), r.conversation_id]),
+    ).toEqual([
+      [`${ALICE}:0:3EB00001`, "message:dm", "+447700900001", "hi from Alice", ["phone:+447700900001", `phone:${OWNER}`], "+447700900001"],
+      [`${ALICE}:1:3EB00002`, "message:dm", "+447700900001", "hi Alice", [`phone:${OWNER}`, "phone:+447700900001"], "+447700900001"],
+      [`${BOB_LID}:0:3EB00003`, "message:dm", "+447700900002", "Bob via LID", ["phone:+447700900002", `phone:${OWNER}`], "+447700900002"],
+      [`${CAROL_LID}:0:3EB00004`, "message:dm", CAROL_LID, "Carol, unmapped", ["whatsapp:lid:100000000000003", `phone:${OWNER}`], CAROL_LID],
+      [`${GROUP}:0:3EB00005`, "message:group", "Book club", "chapter 3?", ["phone:+447700900001", `phone:${OWNER}`], GROUP],
+      [`${GROUP}:0:3EB00006`, "message:group", "Book club", "yes", ["phone:+447700900002", `phone:${OWNER}`], GROUP],
+      [`${GROUP}:0:3EB00007`, "message:group", "Book club", "same", ["whatsapp:lid:100000000000003", `phone:${OWNER}`], GROUP],
+      [`${GROUP}:1:3EB00008`, "message:group", "Book club", "see you Thursday", [`phone:${OWNER}`], GROUP],
+    ]);
+    expect(rows()[0]?.timestamp).toBe(new Date(T0 + 1000).toISOString());
+    const identities = db.prepare("SELECT platform, platform_id FROM identities ORDER BY platform, platform_id").all();
+    expect(identities).toEqual([
+      { platform: "phone", platform_id: OWNER },
+      { platform: "phone", platform_id: "+447700900001" },
+      { platform: "phone", platform_id: "+447700900002" },
+      { platform: "whatsapp", platform_id: "lid:100000000000003" },
+    ]);
+  });
+
+  it("adds nothing when the same snapshot, or a later one, is imported again", () => {
+    run(buildMsgstore(store()));
+    const later = store();
+    later.messages = [...later.messages, msg({ chat: ALICE, fromMe: false, text: "one more" })];
+    const stats = run(buildMsgstore(later));
+    expect(stats.imported).toBe(1);
+    expect(stats.existing).toBe(8);
+    expect(rows()).toHaveLength(9);
+  });
+
+  it("moves a LID's earlier messages to their number once a later snapshot maps it", () => {
+    const first = store();
+    run(buildMsgstore(first));
+    const later = store();
+    later.lidMap = { ...later.lidMap, [CAROL_LID]: "447700900003@s.whatsapp.net" };
+    later.messages = [...later.messages, msg({ chat: CAROL_LID, fromMe: false, text: "Carol again" })];
+    const stats = run(buildMsgstore(later));
+    // Carol's DM message and her group message.
+    expect(stats).toMatchObject({ imported: 1, updated: 2, existing: 6 });
+    const carol = rows().filter((r) => r.content.startsWith("Carol"));
+    expect(carol.map((r) => [r.source_id, r.title, r.conversation_id, JSON.parse(r.people)[0]])).toEqual([
+      [`${CAROL_LID}:0:3EB00004`, "+447700900003", "+447700900003", "phone:+447700900003"],
+      [`${CAROL_LID}:0:3EB00014`, "+447700900003", "+447700900003", "phone:+447700900003"],
+    ]);
+    const group = rows().find((r) => r.content === "same");
+    expect(group && [group.title, JSON.parse(group.people)[0]]).toEqual(["Book club", "phone:+447700900003"]);
+    expect(run(buildMsgstore(later))).toMatchObject({ imported: 0, updated: 0, existing: 9 });
+  });
+
+  it("counts rows with an invalid direction or timestamp instead of importing them", () => {
+    const msgstore = buildMsgstore(store());
+    msgstore.exec("UPDATE message SET from_me = 2 WHERE key_id = '3EB00001'");
+    msgstore.exec("UPDATE message SET from_me = NULL WHERE key_id = '3EB00002'");
+    msgstore.exec("UPDATE message SET timestamp = 9000000000000000 WHERE key_id = '3EB00003'");
+    const stats = run(msgstore);
+    expect(stats.imported).toBe(5);
+    expect(stats.notImported).toMatchObject({ "invalid-direction": 2, "invalid-timestamp": 1 });
+  });
+
+  it("refuses a database missing a column it reads, naming every one missing", () => {
+    expect(() => run(buildMsgstore(store(), { omit: ["message.text_data", "jid_map"] }))).toThrow(
+      "Unsupported WhatsApp database: missing message.text_data, jid_map.lid_row_id, jid_map.jid_row_id",
+    );
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("requires an account", () => {
+    expect(() => importMsgstore(db, buildMsgstore(store()), { sourceAccount: " ", importBatch: "test" })).toThrow("requires an account");
+  });
+
+  it("inspects shape only: version, tables, columns and counts, never content or numbers", () => {
+    const msgstore = buildMsgstore(store());
+    msgstore.exec("PRAGMA user_version = 7");
+    const report = inspectMsgstore(msgstore);
+    expect(report).toBe(
+      [
+        "user_version: 7",
+        "chat (6 rows): _id, jid_row_id, subject",
+        "jid (7 rows): _id, raw_string",
+        "jid_map (1 rows): lid_row_id, jid_row_id",
+        "message (13 rows): chat_row_id, from_me, key_id, sender_jid_row_id, timestamp, text_data, message_type, status",
+        "missing for import: none",
+      ].join("\n"),
+    );
+    expect(report).not.toContain("447700900");
+    expect(report).not.toContain("Book club");
+  });
+
+  it("does not repeat the path of a file it cannot find", () => {
+    expect(() => openMsgstore(".scratch/+447700900000/msgstore.db")).toThrow(/^WhatsApp database file not found$/);
+  });
+});

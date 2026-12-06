@@ -28,6 +28,7 @@ import { thrivaDisplay } from "./thriva";
 import { traktDisplay } from "./trakt";
 import { jellyfinDisplay } from "./jellyfin";
 import { wakatimeDisplay } from "./wakatime";
+import { whatsappDisplay } from "./whatsapp";
 import type { PlatformDisplay } from "./types";
 
 /** In the same order as `PLATFORM_METAS` in `src/platforms/metas.ts`. */
@@ -62,4 +63,5 @@ export const PLATFORM_DISPLAYS: readonly PlatformDisplay[] = [
   amexDisplay,
   recallDisplay,
   callRecordingsDisplay,
+  whatsappDisplay,
 ];

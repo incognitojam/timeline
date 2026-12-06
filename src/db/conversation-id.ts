@@ -15,6 +15,7 @@
  */
 import { isPhoneNumberLike, normalizePhoneNumber } from "../lib/phone";
 import { normalizeRedditParticipant } from "../lib/reddit";
+import { phoneNumberFromJid } from "../platforms/whatsapp/shared/jid";
 
 /**
  * Group MMS joins the participants with `~`. Normalize each participant so
@@ -76,6 +77,15 @@ export function extractConversationId(source: string, rawData: unknown): string 
       // The importer writes the counterparties in the same `~`-joined shape
       // so a chat keys identically to its SMS Backup & Restore copy.
       return phoneAddressKey(data.address);
+    case "whatsapp": {
+      // Groups key on their `@g.us` JID. A one-to-one chat keys on the
+      // number, in the phone sources' shape, when the phone knows it (directly
+      // or through its LID mapping), else on the LID JID.
+      const chat = data.chat_jid;
+      if (typeof chat !== "string" || chat === "") return null;
+      if (chat.endsWith("@g.us")) return chat;
+      return phoneNumberFromJid(data.chat_phone_jid) ?? phoneNumberFromJid(chat) ?? chat;
+    }
     case "facebook": {
       // The parser records the oldest-message timestamp used in its stable
       // `msg:<first_message_ts>:...` source_id. Facebook renamed pre-2021

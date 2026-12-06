@@ -9,6 +9,7 @@
 | LinkedIn | Messages, connections | File export |
 | Google Chat | Messages | Takeout |
 | Google Messages | SMS, MMS, RCS | Live sync |
+| WhatsApp | Text messages | Android `msgstore.db` |
 | SMS/Calls | Texts, call logs (stored as source `phone`) | SMS Backup & Restore app |
 | Reddit | Posts, comments, messages | File export |
 | Spotify | Listening history | File export + API sync |
@@ -484,6 +485,24 @@ sqlite3 ~/.local/share/timeline/app-state.db "DELETE FROM sync_state WHERE sourc
 Use **Refresh** in a conversation header to fetch messages and reactions from its usual one-hour overlap. The button appears for conversations that resolve to a single phone thread on the configured, paired account, including archived threads. It waits behind a running sync. If the thread has never finished syncing, Refresh reads its available history.
 
 Conversations show each message's reactions and who added them. A sidecar built before reactions named people still works: its reactions show without names, and a count of one per emoji, until it's rebuilt and the message is fetched again. Custom reactions from Google Messages show as an icon, because their images exist only on the phone. A sync notices a changed reaction only when it re-fetches the message, which each daily full listing does for messages up to 14 days older than the conversation's last sync. A reaction added to an older message, or to a conversation idle for longer than that, is missed. Clearing the cursors as above re-fetches everything, which also fills in reactors on rows imported from an older sidecar.
+
+## WhatsApp Setup
+
+Imports text messages from every one-to-one chat and group in WhatsApp's Android message database, `msgstore.db`. Statuses, Channels and broadcast lists are left out, and so are media, reactions, calls and system messages for now. A text reply is imported as a plain message, without the message it quotes. Messages land under the `whatsapp` source as `message:dm` and `message:group`. People use the same `phone:+44…` identities as the other phone sources. Someone the phone knows only by their privacy id (LID) becomes `whatsapp:lid:<id>`, which you can link to a contact. One-to-one chats key on the number, the same way the `phone` source does; groups key on their group id. Group names come from the database, but contact names don't: they come from the contacts Timeline already has.
+
+Each database is a full snapshot. Importing a newer one adds only the messages not imported before, so import as often as you like. When a newer one maps a LID to a number, the earlier messages from that person move to their number and its conversation. Run the import from a checkout, with the same account label your `phone` or `google-messages` events use, so your own messages land under the same identity:
+
+```bash
+bun run src/platforms/whatsapp/parser.ts ./msgstore.db +447700900000
+```
+
+WhatsApp doesn't document its database. The importer checks that every column it reads is there before it reads anything. If one is missing, it refuses the file and names what's missing. A count of the rows it didn't import, by reason (`type:image`, `type:unknown:<code>`, `chat:broadcast`, …), is printed at the end. To show a database's shape without any of its content (table and column names, row counts and `PRAGMA user_version`), run:
+
+```bash
+bun run src/platforms/whatsapp/parser.ts --inspect ./msgstore.db
+```
+
+Chats with disappearing messages switched on are still imported.
 
 ## Call recordings Setup
 
