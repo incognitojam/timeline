@@ -1,0 +1,30 @@
+name: Android
+
+on:
+  pull_request:
+    # edited: retargeting a stacked PR to main can bring app changes into its diff.
+    types: [opened, synchronize, reopened, edited]
+    paths:
+      - tools/timeline-android/**
+      - .github/workflows/android.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Android app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@v6
+      # The runner image provides JDK 17 and the Android SDK.
+      - name: Unit tests and debug APK
+        working-directory: tools/timeline-android
+        run: ./gradlew --no-daemon test assembleDebug
