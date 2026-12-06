@@ -11,7 +11,7 @@
  *   bun run src/platforms/whatsapp/parser.ts <msgstore.db> <account>
  *   bun run src/platforms/whatsapp/parser.ts --inspect <msgstore.db>
  */
-import { Database } from "bun:sqlite";
+import { Database } from "../../db/sqlite";
 import { existsSync } from "node:fs";
 import { extractConversationId } from "../../db/conversation-id";
 import { formatIdentifier, upsertIdentities, type UpsertIdentityOptions } from "../../db/identities";

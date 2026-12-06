@@ -3,7 +3,7 @@
  * exactly the columns the importer requires (REQUIRED_COLUMNS), so the
  * fixture follows the importer rather than a real backup's full schema.
  */
-import { Database } from "bun:sqlite";
+import { Database } from "../../db/sqlite";
 import { REQUIRED_COLUMNS, SYSTEM_STATUS, TEXT_MESSAGE_TYPE } from "./parser";
 
 export interface FixtureChat {
