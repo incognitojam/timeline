@@ -24,7 +24,7 @@ Turn on USB debugging on the phone (Settings → System → Developer options), 
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`-r` keeps the app's settings and its list of uploaded files.
+`-r` keeps the app's settings and its list of uploaded files. Installing stops background uploads until the app is next opened, so open it afterwards.
 
 ## Trying it on an emulator
 

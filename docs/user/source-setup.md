@@ -80,6 +80,12 @@ The app uploads only `.amr` files that have not been modified for two minutes an
 - **conflict**: the service refused it as `filename_in_use`.
 - **error**: anything else, with the service's reply, or a name with a quote or line break, which an upload cannot carry. A refusal that is not about the file, such as a rejected token, the rate limit or an unreachable host, stops the pass.
 
+After the first **Upload now**, the app also runs the same pass in the background about every 15 minutes while the phone has a network, including after a restart. Android may run it less often for an app that is rarely opened or while the phone is idle, so set the app's battery usage to **Unrestricted** (App info → App battery usage) and expect recordings within about an hour. The screen shows the last pass, manual or background, and the state of background uploads:
+
+- An unreachable host or an unexpected reply is retried after 5 minutes, then at growing intervals.
+- When the token's hourly limit is reached, background passes wait until the time the service names.
+- A refusal (`401` or `403`, such as a revoked token or the wrong tailnet login) stops background passes until **Upload now** gets past it. The last pass shows the service's reason.
+
 ## Credentials and settings
 
 Most API source credentials live in `~/.config/timeline/`. Exceptions: WakaTime uses `~/.wakatime.cfg`, Trakt supports env vars. All OAuth2 sources use redirect URI `http://127.0.0.1:8742/callback`.

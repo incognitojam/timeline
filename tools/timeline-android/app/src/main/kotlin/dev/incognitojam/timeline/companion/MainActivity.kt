@@ -4,10 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.provider.DocumentsContract
-import android.provider.DocumentsContract.Document
 import android.text.InputType
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
@@ -16,20 +12,20 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.net.HttpURLConnection
-import java.net.URL
+import java.text.DateFormat
+import java.util.Date
 
 private const val PICK_FOLDER = 1
-private const val SECOND_LOOK_MILLIS = 3000L
 
 class MainActivity : Activity() {
-    private val prefs by lazy { getSharedPreferences("companion", MODE_PRIVATE) }
+    private val prefs by lazy { Uploader.prefs(this) }
     private lateinit var url: EditText
     private lateinit var token: EditText
     private lateinit var folder: TextView
     private lateinit var pick: Button
     private lateinit var upload: Button
     private lateinit var report: TextView
+    private lateinit var background: TextView
     private lateinit var history: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,6 +54,7 @@ class MainActivity : Activity() {
             }
         })
         upload = add(Button(this).apply { text = "Upload now"; setOnClickListener { uploadNow() } })
+        background = add(TextView(this).apply { setPadding(0, 0, 0, pad / 2) })
         report = add(TextView(this).apply { setTextIsSelectable(true) })
         history = add(TextView(this).apply { setPadding(0, pad, 0, 0) })
 
@@ -72,13 +69,15 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        shown = this
+        Uploader.onFinished = ::showState
+        // An update or a force stop cancels the job; opening the app brings it back.
+        if (Uploader.problem(prefs) == null && prefs.contains("report")) Uploader.schedule(this)
         showState()
     }
 
     override fun onStop() {
         super.onStop()
-        if (shown === this) shown = null
+        Uploader.onFinished = null
     }
 
     override fun onPause() {
@@ -91,7 +90,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         val tree = data?.data
         if (requestCode != PICK_FOLDER || resultCode != RESULT_OK || tree == null) return
-        if (running) return
+        if (Uploader.running) return
         try {
             contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (e: SecurityException) {
@@ -115,116 +114,41 @@ class MainActivity : Activity() {
     }
 
     private fun showState() {
+        val running = Uploader.running
         upload.isEnabled = !running
         pick.isEnabled = !running
         report.text = if (running) "Uploading…" else prefs.getString("report", "")
+        background.text = backgroundStatus()
         val tree = prefs.getString("folder", null)
         folder.text = "Folder: " + (tree?.let { Uri.parse(it).lastPathSegment } ?: "none picked")
-        val names = uploaded().names()
+        val names = Uploader.uploaded(prefs).names()
         history.text = if (names.isEmpty()) "Nothing uploaded yet." else
             "Uploaded (${names.size}):\n" + names.joinToString("\n")
     }
 
-    /** Uploads are remembered per address, so a different Timeline still gets every file. */
-    private fun uploadedKey() = "uploaded " + prefs.getString("url", "")
-
-    private fun uploaded(key: String = uploadedKey()) = UploadedList(prefs.getStringSet(key, emptySet())!!.toSet())
+    private fun backgroundStatus(): String {
+        val hold = Uploader.hold(prefs)
+        return when {
+            !Uploader.scheduled(this) -> "Background uploads are not scheduled; tap Upload now to start them."
+            hold.rejected -> "Background uploads stopped: the service refused the upload (see the last pass). Fix it and tap Upload now."
+            hold.pausedUntil > System.currentTimeMillis() ->
+                "Background uploads paused until " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(hold.pausedUntil)) + " (rate limited)."
+            else -> "Background uploads about every 15 minutes."
+        }
+    }
 
     private fun uploadNow() {
         saveSettings()
-        val server = prefs.getString("url", "")!!
-        val secret = prefs.getString("token", "")!!
-        val tree = prefs.getString("folder", null)
-        val problem = when {
-            !server.startsWith("https://") && !server.startsWith("http://") -> "Enter the Timeline address, starting https://."
-            secret.isEmpty() -> "Enter the upload token."
-            tree == null -> "Pick Cube's folder first."
-            else -> null
-        }
-        if (problem != null) {
-            report.text = problem
+        Uploader.problem(prefs)?.let {
+            report.text = it
             return
         }
-        running = true
-        showState()
-        val treeUri = Uri.parse(tree)
-        val key = uploadedKey()
-        Thread {
-            val text = try {
-                val result = runPass(
-                    list = { listFolder(treeUri) },
-                    pause = { Thread.sleep(SECOND_LOOK_MILLIS) },
-                    now = System::currentTimeMillis,
-                    uploaded = uploaded(key),
-                    send = { send(server, secret, treeUri, it) },
-                    onUploaded = { file -> prefs.edit().putStringSet(key, (uploaded(key) + file).entries).commit() },
-                )
-                describe(result)
-            } catch (e: Exception) {
-                "Upload failed: $e"
-            }
-            prefs.edit().putString("report", text).commit()
-            Handler(Looper.getMainLooper()).post {
-                running = false
-                shown?.showState()
-            }
-        }.start()
-    }
-
-    private fun describe(result: PassReport): String {
-        if (result.results.isEmpty()) return "Nothing new to upload."
-        val lines = result.results.map { r ->
-            "${r.name}: ${r.outcome.label}" + if (r.detail.isEmpty()) "" else " (${r.detail})"
-        }
-        val stopped = if (result.notTried > 0) listOf("Stopped; ${result.notTried} not tried.") else emptyList()
-        return (lines + stopped).joinToString("\n")
-    }
-
-    private fun listFolder(tree: Uri): List<Recording> {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_MIME_TYPE)
-        val files = mutableListOf<Recording>()
-        contentResolver.query(children, columns, null, null, null)?.use { c ->
-            while (c.moveToNext()) {
-                if (c.getString(4) == Document.MIME_TYPE_DIR) continue
-                // A provider may not know a size or time; -1 and 0 are never settled.
-                val size = if (c.isNull(2)) -1 else c.getLong(2)
-                val modified = if (c.isNull(3)) 0 else c.getLong(3)
-                files += Recording(c.getString(0), c.getString(1), size, modified)
-            }
-        } ?: error("Cannot read the picked folder; pick it again.")
-        return files
-    }
-
-    private fun send(server: String, secret: String, tree: Uri, file: Recording): Response {
-        val body = Multipart(SOURCE, file.name)
-        val connection = URL("$server/api/inbox/upload").openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 60_000
-            connection.doOutput = true
-            connection.setRequestProperty("Authorization", "Bearer $secret")
-            connection.setRequestProperty("Content-Type", body.contentType)
-            connection.setFixedLengthStreamingMode(body.length(file.size))
-            val document = DocumentsContract.buildDocumentUriUsingTree(tree, file.id)
-            connection.outputStream.use { out ->
-                out.write(body.head)
-                // Fixed-length streaming throws if the file no longer has the size it was settled at.
-                contentResolver.openInputStream(document)!!.use { it.copyTo(out) }
-                out.write(body.tail)
-            }
-            val code = connection.responseCode
-            val stream = if (code < 400) connection.inputStream else connection.errorStream
-            return Response(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    companion object {
-        /** One pass at a time, whichever screen started it; touched on the main thread only. */
-        private var running = false
-        private var shown: MainActivity? = null
+        Uploader.schedule(this)
+        val app = applicationContext
+        Thread { Uploader.run(app, "Manual") }.start()
+        // Uploader.run marks itself running at once; show that rather than racing it.
+        report.text = "Uploading…"
+        upload.isEnabled = false
+        pick.isEnabled = false
     }
 }
