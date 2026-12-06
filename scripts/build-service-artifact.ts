@@ -119,7 +119,7 @@ function copyRuntimePackage(packageName: string, modulesRoot: string): void {
   }
   const destination = join(modulesRoot, ...packageName.split("/"));
   mkdirSync(dirname(destination), { recursive: true });
-  cpSync(source, destination, { recursive: true });
+  cpSync(source, destination, { recursive: true, filter: (path) => basename(path) !== ".bin" });
 }
 
 async function buildArtifact(outputPath: string, payload: PayloadOptions | null): Promise<void> {
