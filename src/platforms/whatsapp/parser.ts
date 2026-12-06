@@ -190,7 +190,7 @@ interface MessageEvent {
   content: string;
   people: string[];
   parties: Party[];
-  rawData: Record<string, unknown>;
+  rawData: { chat_phone_jid: string | null; sender_phone_jid: string | null } & Record<string, unknown>;
   conversationId: string;
 }
 
@@ -263,11 +263,14 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       title, content, people, raw_data, import_batch, conversation_id
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  // A group rename changes neither, so earlier messages keep the subject they were imported under.
+  // Only a LID the phone has since mapped to a number updates a stored row:
+  // an older snapshot replayed later never undoes the mapping, and a group
+  // rename leaves earlier messages under the subject they were imported with.
   const reconcile = db.prepare(`
     UPDATE events SET title = ?, people = ?, raw_data = ?, conversation_id = ?
     WHERE source = ? AND source_id = ? AND source_account = ?
-      AND (conversation_id IS NOT ? OR people IS NOT ?)
+      AND ((raw_data->>'$.chat_phone_jid' IS NULL AND ? IS NOT NULL)
+        OR (raw_data->>'$.sender_phone_jid' IS NULL AND ? IS NOT NULL))
   `);
   const notImported = (reason: string) => {
     stats.notImported[reason] = (stats.notImported[reason] ?? 0) + 1;
@@ -296,7 +299,7 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
         event.conversationId,
       );
       if (inserted.changes > 0) stats.imported++;
-      else if (reconcile.run(event.title, peopleJson, rawJson, event.conversationId, ...key, event.conversationId, peopleJson).changes > 0) stats.updated++;
+      else if (reconcile.run(event.title, peopleJson, rawJson, event.conversationId, ...key, event.rawData.chat_phone_jid, event.rawData.sender_phone_jid).changes > 0) stats.updated++;
       else stats.existing++;
     }
   })();
@@ -311,11 +314,18 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
 export function openMsgstore(path: string): Database {
   // The path is left out: it can name the account, and --inspect output is meant to be shared.
   if (!existsSync(path)) throw new Error("WhatsApp database file not found");
-  return new Database(path, { readonly: true });
+  try {
+    const db = new Database(path, { readonly: true });
+    // SQLite reads the file on first use, so a file that isn't a database fails here.
+    db.query("SELECT count(*) FROM sqlite_master").get();
+    return db;
+  } catch {
+    throw new Error("Not a readable SQLite database");
+  }
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2);
+/** The CLI prints only an error's message: no stack, whose frames can quote the code around the failure. */
+function runCli(args: string[]): void {
   if (args[0] === "--inspect" && args.length === 2) {
     const msgstore = openMsgstore(args[1] as string);
     console.log(inspectMsgstore(msgstore));
@@ -337,6 +347,15 @@ if (import.meta.main) {
   } else {
     console.log("Usage: bun run src/platforms/whatsapp/parser.ts <msgstore.db> <account>");
     console.log("   or: bun run src/platforms/whatsapp/parser.ts --inspect <msgstore.db>");
+    process.exit(1);
+  }
+}
+
+if (import.meta.main) {
+  try {
+    runCli(process.argv.slice(2));
+  } catch (error) {
+    console.error(`Error: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
 }

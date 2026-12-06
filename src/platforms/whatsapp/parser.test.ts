@@ -132,6 +132,9 @@ describe("whatsapp parser", () => {
     const group = rows().find((r) => r.content === "same");
     expect(group && [group.title, JSON.parse(group.people)[0]]).toEqual(["Book club", "phone:+447700900003"]);
     expect(run(buildMsgstore(later))).toMatchObject({ imported: 0, updated: 0, existing: 9 });
+    // Replaying the older, unmapped snapshot leaves the mapping in place.
+    expect(run(buildMsgstore(first))).toMatchObject({ imported: 0, updated: 0, existing: 8 });
+    expect(new Set(rows().filter((r) => r.content.startsWith("Carol")).map((r) => r.conversation_id))).toEqual(new Set(["+447700900003"]));
   });
 
   it("counts rows with an invalid direction or timestamp instead of importing them", () => {
@@ -171,6 +174,10 @@ describe("whatsapp parser", () => {
     );
     expect(report).not.toContain("447700900");
     expect(report).not.toContain("Book club");
+  });
+
+  it("refuses a file that is not a database without SQLite's error text", () => {
+    expect(() => openMsgstore("package.json")).toThrow(/^Not a readable SQLite database$/);
   });
 
   it("does not repeat the path of a file it cannot find", () => {
