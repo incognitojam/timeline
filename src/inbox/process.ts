@@ -35,6 +35,7 @@ export interface ProcessResult {
   filesSkipped: number;
   /** Files a parser left for a later run (see `ParserResult.waiting`). */
   filesWaiting: number;
+  callsAdded: number;
   eventsAdded: number;
   errors: string[];
 }
@@ -52,6 +53,7 @@ export interface ParserContext {
  * Parser result - can be just a count or include detected type
  */
 export interface ParserResult {
+  callsAdded?: number;
   metadata?: Record<string, number>;
   eventsAdded: number;
   eventsUpdated?: number;
@@ -194,6 +196,7 @@ export async function processSource(
     filesProcessed: 0,
     filesSkipped: 0,
     filesWaiting: 0,
+    callsAdded: 0,
     eventsAdded: 0,
     errors: [],
   };
@@ -315,6 +318,7 @@ export async function processSource(
       const eventsUpdated = typeof parserResult === "number" ? 0 : (parserResult.eventsUpdated ?? 0);
       const detectedType = typeof parserResult === "number" ? sourceConfig.parser : (parserResult.detectedType ?? sourceConfig.parser);
 
+      if (typeof parserResult !== "number") result.callsAdded += parserResult.callsAdded ?? 0;
       result.eventsAdded += eventsAdded;
       result.filesProcessed++;
 

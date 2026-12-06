@@ -21,7 +21,7 @@ function makeConfig(
   };
 }
 
-describe("InboxWatcher.start", () => {
+describe("InboxWatcher", () => {
   let tmp: string;
   let watcher: InboxWatcher | null = null;
 
@@ -33,6 +33,46 @@ describe("InboxWatcher.start", () => {
     watcher?.stop();
     watcher = null;
     await rm(tmp, { recursive: true, force: true });
+  });
+
+  async function importPhoneInbox() {
+    const recording: InboxSourceConfig = { type: "local", local: "recordings", parser: "cube-acr" };
+    const config = makeConfig({
+      phone: { type: "local", local: tmp, parser: "sms-backup-restore", account: "test", patterns: ["*.xml"] },
+      first: recording,
+      second: recording,
+      disabled: { ...recording, enabled: false },
+    }, tmp);
+    const resultPath = join(tmp, "result.json");
+    const script = `
+      import { InboxWatcher } from ${JSON.stringify(join(import.meta.dir, "watcher.ts"))};
+      import { cancelJob, listJobs } from ${JSON.stringify(join(import.meta.dir, "../jobs/store.ts"))};
+      const watcher = new InboxWatcher(${JSON.stringify(config)});
+      const { eventsAdded, errors } = await watcher.runProcessJob("phone");
+      const jobs = listJobs({ kind: "inbox-process", status: "queued" });
+      await Bun.write(${JSON.stringify(resultPath)}, JSON.stringify({ eventsAdded, errors, queued: jobs.map(j => j.source).sort() }));
+      for (const job of jobs) cancelJob(job.id);
+    `;
+    const child = Bun.spawn([process.execPath, "-e", script], {
+      env: { ...process.env, TIMELINE_DB_PATH: join(tmp, "timeline.db") },
+      stderr: "pipe",
+    });
+    expect({ code: await child.exited, stderr: await new Response(child.stderr).text() }).toMatchObject({ code: 0 });
+    return Bun.file(resultPath).json();
+  }
+
+  it("queues each enabled recording source only when calls are new", async () => {
+    const call = '<call number="+12025550123" contact_name="Alice" date="1700000000000" type="1" duration="10" />';
+    await writeFile(join(tmp, "calls-first.xml"), call);
+    expect(await importPhoneInbox()).toEqual({ eventsAdded: 1, errors: [], queued: ["first", "second"] });
+
+    await writeFile(join(tmp, "calls-duplicate.xml"), call + "\n");
+    expect(await importPhoneInbox()).toEqual({ eventsAdded: 0, errors: [], queued: [] });
+  });
+
+  it("leaves recording sources alone when only messages are added", async () => {
+    await writeFile(join(tmp, "sms.xml"), '<sms address="+12025550124" contact_name="Alice" date="1700000000000" type="1" body="Hello" />');
+    expect(await importPhoneInbox()).toEqual({ eventsAdded: 1, errors: [], queued: [] });
   });
 
   it("throws when a source directory can't be created", async () => {

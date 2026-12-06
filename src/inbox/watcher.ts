@@ -171,6 +171,12 @@ export class InboxWatcher {
       jobId: options.jobId ?? null,
     });
 
+    if (result.callsAdded > 0) {
+      for (const [name, source] of Object.entries(this.config.inbox.sources)) {
+        if (source.parser === "cube-acr" && source.enabled !== false) this.enqueueProcess(name);
+      }
+    }
+
     if (result.filesProcessed > 0 || result.filesWaiting > 0) {
       const waiting = result.filesWaiting > 0 ? `, ${result.filesWaiting} waiting` : "";
       console.log(

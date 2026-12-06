@@ -521,7 +521,7 @@ export async function processSmsFile(
   db: Database,
   filePath: string,
   sourceAccount: string | null
-): Promise<number> {
+): Promise<{ eventsAdded: number; callsAdded: number }> {
   if (!sourceAccount) {
     throw new Error("SMS parser requires 'account' to be specified in config");
   }
@@ -530,6 +530,7 @@ export async function processSmsFile(
   const fileName = basename(filePath).toLowerCase();
 
   let total = 0;
+  let callsAdded = 0;
 
   // Check what's in the file
   const hasSms = content.includes("<sms ");
@@ -544,7 +545,8 @@ export async function processSmsFile(
 
   if (hasCalls && (isCallsFile || !hasSms)) {
     const result = await importCalls(db, filePath, sourceAccount, options);
-    total += result.imported;
+    callsAdded = result.imported;
+    total += callsAdded;
   }
 
   if (hasSms) {
@@ -557,7 +559,7 @@ export async function processSmsFile(
     total += result.imported;
   }
 
-  return total;
+  return { eventsAdded: total, callsAdded };
 }
 
 // CLI - only runs when executed directly
