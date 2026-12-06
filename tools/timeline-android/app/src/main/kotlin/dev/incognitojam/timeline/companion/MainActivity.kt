@@ -1,7 +1,9 @@
 package dev.incognitojam.timeline.companion
 
 import android.app.Activity
+import android.Manifest
 import android.app.AlertDialog
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -19,6 +21,7 @@ import java.text.DateFormat
 import java.util.Date
 
 private const val PICK_FOLDER = 1
+private const val ASK_CALL_LOG = 2
 
 class MainActivity : Activity() {
     private val prefs by lazy { Uploader.prefs(this) }
@@ -172,6 +175,11 @@ class MainActivity : Activity() {
         saveSettings()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == ASK_CALL_LOG) uploadNow()
+    }
+
     @Deprecated("Activity's only callback without AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -229,6 +237,13 @@ class MainActivity : Activity() {
         saveSettings()
         Uploader.problem(prefs)?.let {
             report.text = it
+            return
+        }
+        // Asked once, on the first Upload now; the pass runs when the owner has answered.
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("asked_call_log", false)) {
+            prefs.edit().putBoolean("asked_call_log", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.READ_CALL_LOG), ASK_CALL_LOG)
             return
         }
         Uploader.schedule(this)

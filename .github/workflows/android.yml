@@ -6,6 +6,7 @@ on:
     types: [opened, synchronize, reopened, edited]
     paths:
       - tools/timeline-android/**
+      - src/platforms/phone/fixtures/companion-calls.xml # read by the app's CallLogTest
       - .github/workflows/android.yml
 
 permissions:

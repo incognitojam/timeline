@@ -117,30 +117,30 @@ fun runPass(
             results += FileResult(file.name, Outcome.ERROR, e.toString())
             return PassReport(results, ready.size - index - 1, Stop.Failed)
         }
-        val code = response.code
-        val detail = "HTTP $code ${response.body.take(200)}".trim()
-        when {
-            code in 200..299 && ACCEPTED.containsMatchIn(response.body) -> {
-                onUploaded(file)
-                results += FileResult(file.name, Outcome.UPLOADED)
-            }
-            code == 409 -> results += FileResult(file.name, Outcome.CONFLICT, detail)
-            code == 413 -> results += FileResult(file.name, Outcome.TOO_LARGE, detail)
-            code == 400 -> results += FileResult(file.name, Outcome.ERROR, detail)
-            else -> {
-                results += FileResult(file.name, Outcome.ERROR, detail)
-                val stop = when (code) {
-                    401, 403 -> Stop.Rejected
-                    // The service always sends seconds; an hour is its whole window otherwise.
-                    429 -> Stop.RateLimited(response.retryAfter?.trim()?.toLongOrNull() ?: 3600)
-                    else -> Stop.Failed
-                }
-                return PassReport(results, ready.size - index - 1, stop)
-            }
-        }
+        val (outcome, stop) = judge(response)
+        if (outcome == Outcome.UPLOADED) onUploaded(file)
+        results += FileResult(file.name, outcome, if (outcome == Outcome.UPLOADED) "" else detail(response))
+        if (stop != null) return PassReport(results, ready.size - index - 1, stop)
     }
     return PassReport(results, 0)
 }
+
+/** How an upload's reply counts, and the [Stop] it calls for when it is not about this file. */
+fun judge(response: Response): Pair<Outcome, Stop?> {
+    val code = response.code
+    return when {
+        code in 200..299 && ACCEPTED.containsMatchIn(response.body) -> Outcome.UPLOADED to null
+        code == 409 -> Outcome.CONFLICT to null
+        code == 413 -> Outcome.TOO_LARGE to null
+        code == 400 -> Outcome.ERROR to null
+        code == 401 || code == 403 -> Outcome.ERROR to Stop.Rejected
+        // The service always sends seconds; an hour is its whole window otherwise.
+        code == 429 -> Outcome.ERROR to Stop.RateLimited(response.retryAfter?.trim()?.toLongOrNull() ?: 3600)
+        else -> Outcome.ERROR to Stop.Failed
+    }
+}
+
+fun detail(response: Response) = "HTTP ${response.code} ${response.body.take(200)}".trim()
 
 /** The upload endpoint's acknowledgement; any other 2xx (a login page, a wrong address) is not one. */
 private val ACCEPTED = Regex(""""success"\s*:\s*true""")
