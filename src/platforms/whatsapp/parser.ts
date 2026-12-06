@@ -152,20 +152,26 @@ function chatKind(jid: string): "dm" | "group" | null {
   return null;
 }
 
-/** `status@broadcast` → `broadcast`, `…@newsletter` → `newsletter`. */
-function serverOf(jid: string): string {
-  const at = jid.lastIndexOf("@");
-  return at === -1 ? "none" : jid.slice(at + 1);
+/**
+ * `status@broadcast` and broadcast lists → `broadcast`, Channels → `newsletter`.
+ * Anything else is `other`: the reason is stored in the import's metadata, so
+ * it never carries text from the database.
+ */
+function leftOutChat(jid: string): string {
+  if (jid.endsWith("@broadcast")) return "broadcast";
+  if (jid.endsWith("@newsletter")) return "newsletter";
+  return "other";
 }
 
 /** Why a row is not a text message to import, or null when it is. */
 function skipReason(row: MessageRow): string | null {
   if (row.chat_jid === null) return "no-chat";
   const kind = chatKind(row.chat_jid);
-  if (!kind) return `chat:${serverOf(row.chat_jid)}`;
+  if (!kind) return `chat:${leftOutChat(row.chat_jid)}`;
   if (row.status === SYSTEM_STATUS) return "system";
   if (row.message_type !== TEXT_MESSAGE_TYPE) {
-    const named = row.message_type === null ? undefined : SKIPPED_MESSAGE_TYPES[row.message_type];
+    if (typeof row.message_type !== "number" || !Number.isSafeInteger(row.message_type)) return "type:invalid";
+    const named = SKIPPED_MESSAGE_TYPES[row.message_type];
     return named ? `type:${named}` : `type:unknown:${row.message_type}`;
   }
   if (typeof row.text_data !== "string" || row.text_data === "") return "no-text";

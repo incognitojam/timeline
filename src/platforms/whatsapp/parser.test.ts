@@ -137,14 +137,18 @@ describe("whatsapp parser", () => {
     expect(new Set(rows().filter((r) => r.content.startsWith("Carol")).map((r) => r.conversation_id))).toEqual(new Set(["+447700900003"]));
   });
 
-  it("counts rows with an invalid direction or timestamp instead of importing them", () => {
+  it("counts rows with an invalid direction, timestamp or type, or an unknown chat kind, by fixed reasons", () => {
     const msgstore = buildMsgstore(store());
     msgstore.exec("UPDATE message SET from_me = 2 WHERE key_id = '3EB00001'");
     msgstore.exec("UPDATE message SET from_me = NULL WHERE key_id = '3EB00002'");
     msgstore.exec("UPDATE message SET timestamp = 9000000000000000 WHERE key_id = '3EB00003'");
+    msgstore.exec("UPDATE message SET message_type = 'hello Alice' WHERE key_id = '3EB00004'");
+    msgstore.exec("UPDATE jid SET raw_string = '447700900009@secret.example.com' WHERE raw_string LIKE '%@newsletter'");
     const stats = run(msgstore);
-    expect(stats.imported).toBe(5);
-    expect(stats.notImported).toMatchObject({ "invalid-direction": 2, "invalid-timestamp": 1 });
+    expect(stats.imported).toBe(4);
+    expect(stats.notImported).toMatchObject({ "invalid-direction": 2, "invalid-timestamp": 1, "type:invalid": 1, "chat:other": 1 });
+    // Reasons are stored as metadata keys, so they never carry the database's text.
+    expect(JSON.stringify(stats.notImported)).not.toMatch(/hello|example|447700900009/);
   });
 
   it("refuses a database missing a column it reads, naming every one missing", () => {
