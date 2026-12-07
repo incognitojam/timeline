@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 )
 
@@ -165,5 +169,188 @@ func TestTargetArchivedConversation(t *testing.T) {
 	record, err := targetConversationRecord(&gmproto.Conversation{ConversationID: "123", Status: gmproto.ConversationStatus_KEEP_ARCHIVED, IsGroupChat: true})
 	if err != nil || record.ID != "123" || record.Folder != "ARCHIVE" || !record.IsGroup {
 		t.Fatalf("unexpected metadata: %+v, %v", record, err)
+	}
+}
+
+func TestWriteJSONFileReplacesAtomically(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.json")
+	if err := os.WriteFile(path, []byte(`{"old":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil { // not subject to the umask
+		t.Fatal(err)
+	}
+	if err := writeJSONFile(path, map[string]bool{"new": true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != `{"new":true}` {
+		t.Fatalf("content = %q", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %v, want 0640", info.Mode().Perm())
+	}
+	assertOnlyFile(t, dir, "session.json")
+}
+
+func TestWriteJSONFileCreatesPrivateFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	if err := writeJSONFile(path, map[string]bool{"new": true}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestWriteJSONFileFailureKeepsOriginal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.json")
+	if err := os.WriteFile(path, []byte(`{"old":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A channel cannot be encoded, so the write fails after the temp file exists.
+	if err := writeJSONFile(path, map[string]any{"bad": make(chan int)}); err == nil {
+		t.Fatal("expected an encoding error")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"old":true}` {
+		t.Fatalf("original changed: %q", got)
+	}
+	assertOnlyFile(t, dir, "session.json")
+}
+
+func assertOnlyFile(t *testing.T, dir, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != name {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("directory holds %v, want only %s", names, name)
+	}
+}
+
+func TestSessionEventsReadyOnBrowserActive(t *testing.T) {
+	evts := newSessionEvents(zerolog.Nop())
+	evts.handle(&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_INACTIVE})
+	evts.handle(&libgm.WrappedMessage{Message: &gmproto.Message{}})
+	select {
+	case <-evts.ready:
+		t.Fatal("ready before BROWSER_ACTIVE")
+	default:
+	}
+	evts.handle(&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_ACTIVE})
+	evts.handle(&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_ACTIVE})
+	select {
+	case <-evts.ready:
+	default:
+		t.Fatal("not ready after BROWSER_ACTIVE")
+	}
+	select {
+	case <-evts.loggedOut:
+		t.Fatal("logged out without GaiaLoggedOut")
+	default:
+	}
+}
+
+func TestSessionEventsLoggedOut(t *testing.T) {
+	evts := newSessionEvents(zerolog.Nop())
+	evts.handle(&events.GaiaLoggedOut{})
+	evts.handle(&events.GaiaLoggedOut{})
+	select {
+	case <-evts.loggedOut:
+	default:
+		t.Fatal("not logged out after GaiaLoggedOut")
+	}
+}
+
+// logRecords feeds events to a sessionEvents logging at level and returns
+// each JSON log record.
+func logRecords(t *testing.T, level zerolog.Level, evts ...any) []map[string]any {
+	t.Helper()
+	// The sidecar logs message ids under "message", zerolog's default key for
+	// the log text; the console writer shows both, JSON would collide.
+	defer func(name string) { zerolog.MessageFieldName = name }(zerolog.MessageFieldName)
+	zerolog.MessageFieldName = "msg"
+	var buf strings.Builder
+	s := newSessionEvents(zerolog.New(&buf).Level(level))
+	for _, evt := range evts {
+		s.handle(evt)
+	}
+	var records []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		records = append(records, rec)
+	}
+	return records
+}
+
+func pushedMessage(participantID string, status gmproto.MessageStatusType) *libgm.WrappedMessage {
+	return &libgm.WrappedMessage{Message: &gmproto.Message{
+		ConversationID: "c1",
+		MessageID:      "m1",
+		ParticipantID:  participantID,
+		MessageStatus:  &gmproto.MessageStatus{Status: status},
+		MessageInfo:    []*gmproto.MessageInfo{{Data: &gmproto.MessageInfo_MessageContent{MessageContent: &gmproto.MessageContent{Content: "secret text"}}}},
+	}}
+}
+
+func TestSessionEventsInfoLogging(t *testing.T) {
+	got := logRecords(t, zerolog.InfoLevel,
+		&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_MOBILE_BATTERY_RESTORED},
+		&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_BROWSER_ACTIVE},
+		pushedMessage("7", gmproto.MessageStatusType_INCOMING_COMPLETE),
+	)
+	want := []map[string]any{
+		{"level": "info", "msg": "Browser active — session is live"},
+		{"level": "info", "msg": "Incoming message event", "conversation": "c1", "message": "m1"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("records = %v, want %v", got, want)
+	}
+}
+
+func TestSessionEventsDebugLogsEnumsOnly(t *testing.T) {
+	got := logRecords(t, zerolog.DebugLevel,
+		&gmproto.UserAlertEvent{AlertType: gmproto.AlertType_MOBILE_BATTERY_RESTORED},
+		pushedMessage("1", gmproto.MessageStatusType_INCOMING_COMPLETE),
+		pushedMessage("1", gmproto.MessageStatusType_OUTGOING_COMPLETE),
+	)
+	msg := func(status, direction string) []map[string]any {
+		return []map[string]any{
+			{"level": "info", "msg": "Incoming message event", "conversation": "c1", "message": "m1"},
+			{"level": "debug", "msg": "Message event", "conversation": "c1", "message": "m1", "status": status, "direction": direction},
+		}
+	}
+	want := append([]map[string]any{{"level": "debug", "msg": "User alert", "alert": "MOBILE_BATTERY_RESTORED"}},
+		append(msg("INCOMING_COMPLETE", "incoming"), msg("OUTGOING_COMPLETE", "outgoing")...)...)
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("records = %v, want %v", got, want)
 	}
 }
