@@ -24,6 +24,11 @@ describe("TranscriptionSettingsCard", () => {
     const view = render(() => <TranscriptionSettingsCard status={current()} loadError={null} onSaveKey={onSaveKey} />);
 
     expect(view.getByText(/Not set\./)).toBeTruthy();
+    const create = view.getByRole("link", { name: "Create a key" }) as HTMLAnchorElement;
+    expect(create.href).toBe("https://elevenlabs.io/app/developers/api-keys");
+    expect(create.target).toBe("_blank");
+    expect(create.rel).toBe("noopener noreferrer");
+    expect(create.parentElement?.textContent).toContain("with Speech to Text and User read access.");
     expect(view.getByText("Set a key to see them")).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Set key" }));
     const input = view.getByLabelText("Key") as HTMLInputElement;

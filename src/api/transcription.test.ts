@@ -89,6 +89,15 @@ describe("transcription key and balance", () => {
     expect(text).not.toContain("Alice Example");
   });
 
+  test("a key without User read access is told apart from a refused key", async () => {
+    fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () =>
+      Response.json({ detail: { status: "missing_permissions", message: "The API key you used is missing the permission user_read to execute this operation." } }, { status: 401 })) as unknown as typeof fetch);
+    await putKey(KEY);
+    const { body } = await status();
+    expect(body.balance).toBeNull();
+    expect(body.balanceError).toBe("The ElevenLabs key does not have User read access (HTTP 401, missing_permissions)");
+  });
+
   test("ElevenLabs being unreachable is reported, not thrown", async () => {
     fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
       throw new TypeError(`connect failed to api.elevenlabs.io with ${KEY}`);

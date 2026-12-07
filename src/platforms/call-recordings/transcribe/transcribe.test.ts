@@ -417,6 +417,17 @@ describe("the transcribe job", () => {
     expect(content(eventId)).toBeNull();
   });
 
+  test("a key without Speech to Text access says so, and can be tried again", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() =>
+      Response.json({ detail: { status: "missing_permissions", message: "The API key you used is missing the permission speech_to_text to execute this operation." } }, { status: 401 }));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    expect(runs(eventId)[0]?.error).toBe("The ElevenLabs key does not have Speech to Text access (HTTP 401, missing_permissions); nothing was transcribed");
+    expect((await getTranscript(eventId)).run.canRetry).toBe(true);
+  });
+
   test("a refused request fails with fixed text and can be tried again", async () => {
     const eventId = await recording(90);
     const runId = await requestRun(eventId);
