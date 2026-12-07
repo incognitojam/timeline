@@ -205,13 +205,31 @@ describe("whatsapp parser", () => {
         ["+447700900004:0:K1", "+447700900004", ["phone:+447700900004", `phone:${OWNER}`]],
         [`${GROUP}:0:G1`, GROUP, ["phone:+447700900004", `phone:${OWNER}`]],
       ]);
+      expect(db.prepare("SELECT event_count FROM identities WHERE platform = 'phone' AND platform_id = '+447700900004'").get()).toEqual({ event_count: 2 });
     });
 
-    it("keeps the first mapping of a LID and ignores a contradicting one", () => {
+    it("keeps stored messages and skips new ones when a LID changes number", () => {
       run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
       const stats = run(snapshot(ALICE_LID, ["K1", "K2"], { [ALICE_LID]: BOB }));
-      expect(stats).toMatchObject({ mappingConflicts: 1, imported: 1, existing: 1 });
-      expect(new Set(rows().map((r) => r.conversation_id))).toEqual(new Set(["+447700900001"]));
+      expect(stats).toMatchObject({ mappingConflicts: 1, imported: 0, notImported: { "lid-disputed": 2 } });
+      expect(ids()).toEqual([["+447700900001:0:K1", "+447700900001", ["phone:+447700900001", `phone:${OWNER}`]]]);
+      // The older backup again, and the same messages under Bob's number, change nothing already stored.
+      run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
+      expect(rows()).toHaveLength(1);
+    });
+
+    it("skips messages under either LID when a number changes LID, but not those under the number", () => {
+      run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
+      const stats = run(
+        buildMsgstore({
+          chats: [{ jid: DAVE_LID }, { jid: ALICE }],
+          messages: [...dm(DAVE_LID, "K2"), { chat: ALICE, fromMe: false, keyId: "K3", timestamp: T0 + 5000, text: "by number" }],
+          lidMap: { [DAVE_LID]: ALICE },
+        }),
+      );
+      expect(stats).toMatchObject({ mappingConflicts: 1, imported: 1, notImported: { "lid-disputed": 1 } });
+      expect(run(snapshot(ALICE_LID, ["K4"]))).toMatchObject({ imported: 0, notImported: { "lid-disputed": 1 } });
+      expect(rows().map((r) => r.source_id)).toEqual(["+447700900001:0:K1", "+447700900001:0:K3"]);
     });
 
     it("a group sender by number, mapped LID, unmapped LID and number again", () => {

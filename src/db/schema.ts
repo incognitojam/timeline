@@ -940,17 +940,19 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
     )
   `);
   // WhatsApp LID ↔ number mappings each account's backups have shown, kept
-  // because a later backup can drop one. First mapping of a LID or number wins.
+  // because a later backup can drop one. A LID that backups have mapped to
+  // different numbers, or that shares a number with another LID, is disputed.
   db.exec(`
     CREATE TABLE IF NOT EXISTS whatsapp_lid_map (
       source_account TEXT NOT NULL,
       lid_jid TEXT NOT NULL,
       phone_jid TEXT NOT NULL,
+      disputed INTEGER NOT NULL DEFAULT 0,
       first_seen TEXT NOT NULL DEFAULT (datetime('now')),
-      PRIMARY KEY (source_account, lid_jid),
-      UNIQUE (source_account, phone_jid)
+      PRIMARY KEY (source_account, lid_jid)
     )
   `);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_whatsapp_lid_map_phone ON whatsapp_lid_map(source_account, phone_jid)");
   ensureDiscordAttachmentRetryIndex(db);
 }
 

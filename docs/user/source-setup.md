@@ -502,6 +502,8 @@ WhatsApp doesn't document its database. The importer checks that every column it
 bun run src/platforms/whatsapp/parser.ts --inspect ./msgstore.db
 ```
 
+Timeline keeps every LID ↔ number mapping a database has shown, in `whatsapp_lid_map`, since a later one can drop it. If databases disagree, say a LID now maps to a different number after someone changed number, the LIDs involved are marked `disputed`. Messages already imported stay where they are. Messages that need a disputed LID are skipped and counted as `lid-disputed`, and the import reports the contradiction. To settle one, look at `SELECT lid_jid, phone_jid FROM whatsapp_lid_map WHERE disputed = 1`, delete the wrong rows and set `disputed = 0` on the right one. The skipped messages come in with the next import that holds them.
+
 Messages in a chat with disappearing messages switched on aren't imported, and neither is any message sent while the timer was on, even after it is switched off. Messages imported before the timer was switched on stay. Both are counted as `disappearing:chat` and `disappearing:message`.
 
 To undo WhatsApp imports, stop the service and back up `timeline.db`. Then run this with Timeline's SQLite, for example from `bun repl` with `src/db/sqlite.ts`; the system `sqlite3` may lack the FTS5 module the delete triggers need. First list the numbers that only WhatsApp brought in, with no contact, to look over before removing them:
