@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, statSync, 
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../config";
+import { type InboxSourceConfig, loadConfig } from "../config";
 import { getAppStateDb } from "../db/app-state";
+import { inboxSourcesImported } from "../inbox/sources-store";
 import { app } from "./index";
 import { setServiceComponents } from "./status";
 
@@ -21,17 +22,24 @@ function cli(...args: string[]) {
   });
 }
 
+const calls: InboxSourceConfig = {
+  type: "local", local: join(dir, "calls"), account: "test-phone", parser: "sms-backup-restore", patterns: ["*.xml"],
+};
+
+/** Sources live in app-state.db once the API has copied config.toml's (none, in tests). */
+function storeSource(name: string, source: InboxSourceConfig | null) {
+  const db = getAppStateDb();
+  db.run("DELETE FROM inbox_sources WHERE name = ?", [name]);
+  if (source) db.run("INSERT INTO inbox_sources (name, config) VALUES (?, ?)", [name, JSON.stringify(source)]);
+}
+
 beforeAll(async () => {
   mkdirSync(join(dir, "calls"));
   writeFileSync(configPath, `[inbox]
 archive_path=${JSON.stringify(join(dir, "archive"))}
-[inbox.sources.calls]
-type="local"
-local=${JSON.stringify(join(dir, "calls"))}
-account="test-phone"
-parser="sms-backup-restore"
-patterns=["*.xml"]
 `);
+  expect(inboxSourcesImported(getAppStateDb())).toBe(true);
+  storeSource("calls", calls);
   const sourceConfig = await loadConfigFromFixture();
   config.inbox = sourceConfig.inbox;
   setServiceComponents({ config, watcherEnabled: true });
@@ -50,6 +58,7 @@ async function loadConfigFromFixture() {
 }
 
 afterAll(() => {
+  storeSource("calls", null);
   if (previousPassword === undefined) delete process.env.AUTH_PASSWORD;
   else process.env.AUTH_PASSWORD = previousPassword;
   setServiceComponents({ watcherEnabled: false });
@@ -129,20 +138,18 @@ test("uploads require an archive and a fixed-account parser", async () => {
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: "source_not_token_eligible" });
   } finally { config.inbox.archive_path = archive; }
-  const source = config.inbox.sources.calls;
-  const previous = source.parser;
-  source.parser = "google-takeout";
+  storeSource("calls", { ...calls, parser: "google-takeout" });
   try {
     const res = await upload("calls");
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: "source_not_token_eligible" });
-  } finally { source.parser = previous; }
+  } finally { storeSource("calls", calls); }
 });
 
 test("a shared source directory refuses token uploads", async () => {
-  config.inbox.sources.shared = { ...config.inbox.sources.calls };
+  storeSource("shared", calls);
   try { expect((await upload("calls")).status).toBe(403); }
-  finally { delete config.inbox.sources.shared; }
+  finally { storeSource("shared", null); }
 });
 
 test("other paths refuse a token", async () => {

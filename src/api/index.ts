@@ -45,6 +45,8 @@ import { evalRoutes } from "./eval";
 import { createSettingsRoutes } from "./settings";
 import { createRemoteAgentsRoutes } from "./remote-agents";
 import { createSyncSourceRoutes } from "./sync-sources";
+import { createInboxSourceRoutes } from "./inbox-sources";
+import { importTomlInboxSourcesOnce } from "../inbox/sources-store";
 import { createSecretRoutes } from "./secrets";
 import { isDatabaseInitializedByService } from "./service-control";
 import { AsyncTtlCache } from "./async-ttl-cache";
@@ -227,6 +229,15 @@ const dateActivityDb = wrapDatabase(db);
 const readDbPool = await DbPool.create(getTimelineDbPath());
 const readDb: QueryExecutor = readDbPool;
 const apiConfig = await loadConfig();
+// The service copies [inbox.sources.*] into app-state.db before the API starts;
+// an API running on its own (bun run dev) does it here.
+if (!isDatabaseInitializedByService()) {
+  try {
+    importTomlInboxSourcesOnce(getAppStateDb(), apiConfig.inbox.sources);
+  } catch (error) {
+    console.error("Could not copy [inbox.sources.*] into app-state.db:", error);
+  }
+}
 // Vector search scans the whole index, so it runs on its own worker rather than
 // the API thread or the shared read pool.
 let embeddingsDbPool: DbPool | undefined;
@@ -457,6 +468,7 @@ app.route("/", createMemoryRoutes(readDb));
 app.route("/", createConversationRefreshRoutes(readDb));
 app.route("/", evalRoutes);
 app.route("/", createSyncSourceRoutes(apiConfig.scheduler.default_interval));
+app.route("/", createInboxSourceRoutes(readDb));
 app.route("/", createSecretRoutes());
 app.route("/", createRemoteAgentsRoutes());
 app.route("/", createSettingsRoutes());

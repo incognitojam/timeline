@@ -85,7 +85,9 @@ function formatChanges(report: SourceRunReport, state: unknown): string[] {
 /** TIMELINE_INBOX_PATH covers the base path only; --config can still name others for rclone to write. */
 async function inboxPathsOutsideSandbox(): Promise<string[]> {
   const { loadConfig, resolveSourcePath } = await import("../config");
-  const config = await loadConfig();
+  const { getAppStateDb } = await import("../db/app-state");
+  const { withInboxSources } = await import("../inbox/sources-store");
+  const config = withInboxSources(getAppStateDb(), await loadConfig());
   const sandbox = dirname(config.inbox.base_path);
   const paths = Object.values(config.inbox.sources).map((source) => resolveSourcePath(config, source));
   if (config.inbox.archive_path) paths.push(config.inbox.archive_path);

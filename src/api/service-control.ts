@@ -10,6 +10,27 @@ export function notifySyncConfigChanged(): void {
   notifySyncConfigChangedCallback();
 }
 
+let notifyInboxConfigChangedCallback: () => void = () => {};
+let inboxReloadError: string | null = null;
+
+export function setInboxConfigChangedNotifier(callback: () => void): void {
+  notifyInboxConfigChangedCallback = callback;
+}
+
+/** Asks the worker to restart its inbox watcher with the stored sources. */
+export function notifyInboxConfigChanged(): void {
+  notifyInboxConfigChangedCallback();
+}
+
+/** The worker's last inbox reload failure, or null once a reload succeeds. */
+export function setInboxReloadError(error: string | null): void {
+  inboxReloadError = error;
+}
+
+export function getInboxReloadError(): string | null {
+  return inboxReloadError;
+}
+
 let databaseInitializedByService = false;
 
 /**

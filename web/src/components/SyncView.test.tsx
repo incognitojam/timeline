@@ -2,12 +2,13 @@ import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import type { ParentProps } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SourceFreshness } from "@shared/source-freshness";
-import type { InboxSourceInfo, Job, SchedulerSourceStatus, ServiceStatus, SyncHistoryEntry, SyncSourceInfo } from "../lib/api";
+import type { InboxSourceInfo, InboxSourcesResponse, Job, SchedulerSourceStatus, ServiceStatus, SyncHistoryEntry, SyncSourceInfo } from "../lib/api";
 import SyncView from "./SyncView";
 
 const testState = vi.hoisted(() => ({
   historyEntries: [] as SyncHistoryEntry[],
   inboxSources: [] as InboxSourceInfo[],
+  inboxNotices: {} as Partial<InboxSourcesResponse>,
   statusQuery: {} as unknown,
   syncSources: [] as SyncSourceInfo[],
   syncSourcesQuery: null as unknown,
@@ -31,7 +32,17 @@ vi.mock("@solidjs/router", () => ({
 vi.mock("../lib/queries", () => ({
   useServiceStatus: () => testState.statusQuery,
   useSyncHistory: () => loadedQuery({ entries: testState.historyEntries, count: testState.historyEntries.length }),
-  useInboxSources: () => loadedQuery({ basePath: "/tmp/inbox", archivePath: null, sources: testState.inboxSources }),
+  useInboxSources: () => loadedQuery({
+    imported: true,
+    ignoredTomlSections: false,
+    reloadError: null,
+    basePath: "/tmp/inbox",
+    archivePath: null,
+    watchEnabled: true,
+    parsers: [{ name: "google-takeout", label: "Google Takeout", account: "detected", accountFormat: false, defaultPatterns: ["*.zip"], tokenEligible: false }],
+    sources: testState.inboxSources,
+    ...testState.inboxNotices,
+  }),
   useSyncSources: () => testState.syncSourcesQuery ?? loadedQuery({ sources: testState.syncSources }),
   useTriggerSyncSource: () => ({ mutateAsync: testState.triggerSync }),
   useUploadInboxFile: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -40,6 +51,23 @@ vi.mock("../lib/queries", () => ({
 vi.mock("./SourceIcon", () => ({
   default: () => <span>icon</span>,
 }));
+
+function inboxSource(overrides?: Partial<InboxSourceInfo>): InboxSourceInfo {
+  return {
+    name: "takeout",
+    type: "local",
+    local: "takeout",
+    remote: null,
+    parser: "google-takeout",
+    account: null,
+    patterns: ["*.zip"],
+    enabled: true,
+    folder: "/tmp/inbox/takeout",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    accountLocked: false,
+    ...overrides,
+  };
+}
 
 function loadedQuery<T>(data: T) {
   return {
@@ -164,6 +192,7 @@ describe("SyncView source actions", () => {
   beforeEach(() => {
     testState.historyEntries = [];
     testState.inboxSources = [];
+    testState.inboxNotices = {};
     testState.syncSources = [syncSource()];
     testState.triggerSync.mockReset();
     testState.waitForJob.mockReset();
@@ -295,20 +324,47 @@ describe("SyncView source actions", () => {
   });
 
   it("shows proper names for built-in upload parsers", () => {
-    testState.inboxSources = [
-      {
-        name: "google-takeout",
-        parser: "google-takeout",
-        account: null,
-        patterns: ["*.zip"],
-        enabled: true,
-      },
-    ];
+    testState.inboxSources = [inboxSource({ name: "google-takeout", parser: "google-takeout" })];
 
     const { getByRole } = renderWith(source());
     const option = getByRole("option", { name: "Google Takeout" });
 
     expect(option).toHaveValue("google-takeout");
+  });
+
+  it("lists inbox sources linking to their pages, and offers only enabled ones for upload", () => {
+    testState.inboxSources = [
+      inboxSource({ name: "takeout", parser: "google-takeout", account: "alex@example.com" }),
+      inboxSource({ name: "old-takeout", parser: "google-takeout", enabled: false }),
+    ];
+    const { getByRole } = renderWith(source());
+    const list = getByRole("list", { name: "Inbox Sources" });
+
+    expect(within(list).getByRole("link", { name: "takeout, Google Takeout" })).toHaveAttribute("href", "/sync/inbox/takeout");
+    expect(within(list).getByRole("link", { name: "old-takeout, Google Takeout, off" })).toHaveAttribute("href", "/sync/inbox/old-takeout");
+    expect(getByRole("link", { name: "Add source" })).toHaveAttribute("href", "/sync/inbox/new");
+    const uploadable = [...(getByRole("combobox", { name: "Source to upload to" }) as HTMLSelectElement).options].map((option) => option.value);
+    expect(uploadable).toEqual(["", "takeout"]);
+  });
+
+  it("with no inbox sources, invites adding one and hides the upload form", () => {
+    const { getByText, queryByText } = renderWith(source());
+    expect(getByText(/No inbox sources yet/)).toBeInTheDocument();
+    expect(queryByText("File Upload")).not.toBeInTheDocument();
+    expect(queryByText(/config\.toml to enable/)).not.toBeInTheDocument();
+  });
+
+  it("says when config.toml's sections are ignored, when sources can't be edited yet, and when a change wasn't applied", () => {
+    testState.inboxNotices = { ignoredTomlSections: true, reloadError: "path is not a directory" };
+    const first = renderWith(source());
+    expect(first.getByText(/were\s+copied here and are now ignored/)).toBeInTheDocument();
+    expect(first.getByRole("alert")).toHaveTextContent("path is not a directory");
+    first.unmount();
+
+    testState.inboxNotices = { imported: false };
+    const second = renderWith(source());
+    expect(second.getByText(/can't be edited here yet/)).toBeInTheDocument();
+    expect(second.queryByRole("link", { name: "Add source" })).not.toBeInTheDocument();
   });
 });
 
@@ -317,6 +373,7 @@ describe("SyncView sources not set up", () => {
     testState.syncSourcesQuery = null;
     testState.historyEntries = [];
     testState.inboxSources = [];
+    testState.inboxNotices = {};
   });
 
   it("lists registered sources without settings apart from the configured ones", () => {
@@ -361,6 +418,7 @@ describe("SyncView quiet sources", () => {
   beforeEach(() => {
     testState.historyEntries = [];
     testState.inboxSources = [];
+    testState.inboxNotices = {};
     testState.syncSources = [syncSource({ name: "spotify" })];
   });
 

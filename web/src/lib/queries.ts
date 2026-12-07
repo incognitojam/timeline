@@ -84,7 +84,9 @@ import {
   fetchEvalCases,
   fetchHealthStats,
   fetchIdentityEvents,
+  fetchInboxAccounts,
   fetchInboxSources,
+  saveInboxSource,
   fetchJournalState,
   fetchLatestFriendListens,
   fetchLinkSuggestions,
@@ -249,6 +251,7 @@ export const queryKeys = {
   syncHistory: (params?: { source?: string; limit?: number }) =>
     ["syncHistory", params] as const,
   inboxSources: () => ["inboxSources"] as const,
+  inboxAccounts: (parser: string) => ["inboxAccounts", parser] as const,
   mcpSessions: (params?: { limit?: number; offset?: number }) =>
     ["mcpSessions", params] as const,
   mcpSession: (id: string | undefined, params?: { limit?: number; offset?: number }) =>
@@ -755,6 +758,8 @@ export const queryOptions = {
     defineQueryOptions({
       queryKey: queryKeys.inboxSources(),
       queryFn: ({ signal }) => fetchInboxSources(signal),
+      // Imports lock accounts and the worker reports failed reloads, so each visit reads afresh.
+      staleTime: 0,
       retry: false,
     }),
 
@@ -1520,6 +1525,27 @@ export function useSyncHistory(params?: () => { source?: string; limit?: number 
 
 export function useInboxSources() {
   return createQuery(() => queryOptions.inboxSources());
+}
+
+/** Accounts the timeline already has for a parser's events, to suggest in the source form. */
+export function useInboxAccounts(parser: () => string) {
+  return createQuery(() => ({
+    queryKey: queryKeys.inboxAccounts(parser()),
+    queryFn: ({ signal }) => fetchInboxAccounts(parser(), signal),
+    enabled: parser() !== "",
+    retry: false,
+  }));
+}
+
+export function useSaveInboxSource() {
+  const queryClient = useQueryClient();
+  return createMutation(() => ({
+    mutationFn: saveInboxSource,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.inboxSources() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });
+    },
+  }));
 }
 
 // Retrieval eval queries + mutations

@@ -8,6 +8,7 @@ import {
 import { sourceLabel } from "@shared/sources";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import {
+  type InboxSourcesResponse,
   type Job,
   type SyncHistoryEntry,
   waitForJob,
@@ -93,6 +94,37 @@ function activeSyncJobFor(queue: Job[], source: string): Job | null {
         job.payload.refresh === undefined &&
         (job.status === "queued" || job.status === "running")
     ) ?? null
+  );
+}
+
+function parserLabel(inbox: InboxSourcesResponse, parser: string): string {
+  return inbox.parsers.find((candidate) => candidate.name === parser)?.label ?? parser;
+}
+
+/** Why inbox sources can't be edited yet, what config.toml still holds, and a change the worker couldn't apply. */
+function InboxSourceNotices(props: { inbox: InboxSourcesResponse }) {
+  return (
+    <>
+      <Show when={!props.inbox.imported}>
+        <div role="status" class="mb-3 rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+          These sources are still read from <span class="font-mono">config.toml</span>: the service couldn't move them into
+          its database when it started, so they can't be edited here yet. Check the service log, then restart the service.
+        </div>
+      </Show>
+      <Show when={props.inbox.ignoredTomlSections}>
+        <div role="status" class="mb-3 rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+          <span class="font-mono">config.toml</span> still has <span class="font-mono">[inbox.sources.*]</span> sections. They were
+          copied here and are now ignored; once these sources look right, you can delete those sections.
+        </div>
+      </Show>
+      <Show when={props.inbox.reloadError}>
+        {(error) => (
+          <div role="alert" class="mb-3 rounded-lg border border-destructive/40 bg-card px-4 py-3 text-sm text-destructive">
+            The last change was saved but couldn't be applied, so the inbox keeps watching as before: {error()}
+          </div>
+        )}
+      </Show>
+    </>
   );
 }
 
@@ -195,7 +227,8 @@ export default function SyncView() {
   const [selectedSource, setSelectedSource] = createSignal("");
   const [selectedFile, setSelectedFile] = createSignal<File | null>(null);
   const [uploadMessage, setUploadMessage] = createSignal<{ message: string; success: boolean } | null>(null);
-  const selectedSourceInfo = () => inboxSources()?.sources.find((s) => s.name === selectedSource());
+  const uploadSources = () => inboxSources()?.sources.filter((source) => source.enabled) ?? [];
+  const selectedSourceInfo = () => uploadSources().find((s) => s.name === selectedSource());
 
   // Background tracker for the most recent upload's processing job. Held
   // outside `uploading` so the upload button re-enables as soon as the file
@@ -684,11 +717,19 @@ export default function SyncView() {
           </div>
         </Show>
 
-        {/* File Upload */}
+        {/* Inbox sources */}
         <div class="mb-8">
           <h3 class="flex items-center gap-2 mb-4">
-            <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">File Upload</span>
+            <span id="inbox-sources" class="text-xs font-medium text-muted-foreground uppercase tracking-wider">Inbox Sources</span>
             <span class="h-px flex-1 bg-border" />
+            <Show when={inboxSources()?.imported}>
+              <A
+                href="/sync/inbox/new"
+                class="rounded-sm border border-border px-2.5 py-1 text-sm text-foreground no-underline transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Add source
+              </A>
+            </Show>
           </h3>
           <Show
             when={!inboxSourcesQuery.isError}
@@ -707,24 +748,67 @@ export default function SyncView() {
               }
             >
               {(inbox) => (
-                <Show
-                  when={inbox().sources.length > 0}
-                  fallback={
-                    <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                      No inbox sources configured. Add inbox sources in config.toml to enable file uploads.
-                    </div>
-                  }
-                >
+                <>
+                  <InboxSourceNotices inbox={inbox()} />
+                  <Show
+                    when={inbox().sources.length > 0}
+                    fallback={
+                      <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
+                        No inbox sources yet. Add one to import the exports you drop into a folder.
+                      </div>
+                    }
+                  >
+                    <ul aria-labelledby="inbox-sources" class="rounded-lg bg-card divide-y divide-border">
+                      <For each={inbox().sources}>
+                        {(source) => (
+                          <li>
+                            <A
+                              href={`/sync/inbox/${encodeURIComponent(source.name)}`}
+                              aria-label={`${source.name}, ${parserLabel(inbox(), source.parser)}${source.enabled ? "" : ", off"}`}
+                              class="flex items-center gap-3 rounded-lg px-4 py-2.5 text-sm text-inherit no-underline transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <span class="font-medium">{source.name}</span>
+                              <span class="text-muted-foreground">{parserLabel(inbox(), source.parser)}</span>
+                              <Show when={source.account}>
+                                {(account) => <span class="font-mono text-xs text-muted-foreground">{account()}</span>}
+                              </Show>
+                              <span class="min-w-0 flex-1 truncate text-right font-mono text-xs text-muted-foreground" title={source.folder}>
+                                {source.type === "rclone" ? `${source.remote} → ` : ""}{source.folder}
+                              </span>
+                              <Show when={!source.enabled}>
+                                <span class="rounded-sm border border-border px-1.5 py-0.5 text-xs text-muted-foreground">Off</span>
+                              </Show>
+                              <IconChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            </A>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </Show>
+                </>
+              )}
+            </Show>
+          </Show>
+        </div>
+
+        {/* File Upload */}
+        <Show when={uploadSources().length > 0}>
+        <div class="mb-8">
+          <h3 class="flex items-center gap-2 mb-4">
+            <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">File Upload</span>
+            <span class="h-px flex-1 bg-border" />
+          </h3>
             <div class="rounded-lg bg-card p-4">
               <div class="flex flex-col sm:flex-row gap-3">
                 {/* Source selector */}
                 <select
+                  aria-label="Source to upload to"
                   class="px-3 py-2 rounded-md border border-border bg-background text-foreground text-sm"
                   value={selectedSource()}
                   onChange={(e) => setSelectedSource(e.currentTarget.value)}
                 >
                   <option value="">Select source...</option>
-                  <For each={inbox().sources.filter((s) => s.enabled)}>
+                  <For each={uploadSources()}>
                     {(source) => (
                       <option value={source.name}>
                         {sourceLabel(source.name)}
@@ -791,11 +875,8 @@ export default function SyncView() {
                 )}
               </Show>
             </div>
-                </Show>
-              )}
-            </Show>
-          </Show>
         </div>
+        </Show>
 
         {/* Inbox Stats */}
         <Show when={status()?.inbox.sources.length}>

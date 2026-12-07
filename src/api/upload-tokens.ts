@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
-import { sep } from "node:path";
 import { parseArgs } from "node:util";
 import { resolveSourcePath } from "../config";
 import type { ServiceConfig } from "../config/types";
 import { getAppStateDb } from "../db/app-state";
 import { isTokenEligibleParser } from "../inbox/process";
+import { overlappingInboxSources } from "../inbox/sources-store";
 import { tokenSha256 } from "./mcp-tokens";
 
 export async function tokenSourceEligible(config: ServiceConfig, name: string): Promise<boolean> {
@@ -14,20 +14,9 @@ export async function tokenSourceEligible(config: ServiceConfig, name: string): 
   if (!config.inbox.archive_path || !Object.hasOwn(sources, name) || !source || source.enabled === false ||
       source.type !== "local" || !source.account?.trim() || !isTokenEligibleParser(source.parser)) return false;
 
-  // Comparing filesystem identities also catches symlinks and case-insensitive aliases.
   const path = await realpath(resolveSourcePath(config, source)).catch(missingDirectory);
-  if (!path) return false;
-  const target = await stat(path, { bigint: true });
-  if (!target.isDirectory()) return false;
-  for (const [otherName, other] of Object.entries(sources)) {
-    if (otherName === name) continue;
-    const otherPath = await realpath(resolveSourcePath(config, other)).catch(missingDirectory);
-    if (!otherPath) continue;
-    if (path.startsWith(otherPath + sep) || otherPath.startsWith(path + sep)) return false;
-    const dir = await stat(otherPath, { bigint: true });
-    if (dir.dev === target.dev && dir.ino === target.ino) return false;
-  }
-  return true;
+  if (!path || !(await stat(path)).isDirectory()) return false;
+  return (await overlappingInboxSources(config, name, source, { existingOnly: true })).length === 0;
 }
 
 function missingDirectory(error: NodeJS.ErrnoException): undefined {

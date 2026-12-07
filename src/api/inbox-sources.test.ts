@@ -1,0 +1,293 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { loadConfig, type ServiceConfig } from "../config";
+import { getAppStateDb } from "../db/app-state";
+import { getDb } from "../db/schema";
+import { inboxSourcesImported } from "../inbox/sources-store";
+import { app } from "./index";
+import { setInboxConfigChangedNotifier } from "./service-control";
+import { setServiceComponents } from "./status";
+
+const dir = mkdtempSync(join(tmpdir(), "inbox-sources-"));
+const base = join(dir, "inbox");
+const archive = join(dir, "archive");
+const JSON_HEADERS = { "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" };
+let notified = 0;
+let config: ServiceConfig;
+
+beforeAll(async () => {
+  mkdirSync(base);
+  config = await loadConfig();
+  config.inbox = { ...config.inbox, base_path: base, archive_path: archive, sources: {} };
+  setServiceComponents({ config });
+  setInboxConfigChangedNotifier(() => notified++);
+  expect(inboxSourcesImported(getAppStateDb())).toBe(true);
+});
+
+afterEach(() => {
+  const db = getAppStateDb();
+  for (const { name } of db.query<{ name: string }, []>("SELECT name FROM inbox_sources WHERE name LIKE 'ui-%'").all()) {
+    rmSync(join(base, name), { recursive: true, force: true });
+    db.run("DELETE FROM inbox_sources WHERE name = ?", [name]);
+    db.run("DELETE FROM processed_files WHERE source = ?", [name]);
+  }
+});
+
+afterAll(() => {
+  setInboxConfigChangedNotifier(() => {});
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function create(body: Record<string, unknown>, headers: Record<string, string> = JSON_HEADERS) {
+  return app.request("/api/inbox/sources", { method: "POST", headers, body: JSON.stringify(body) });
+}
+
+function patch(name: string, body: Record<string, unknown>, headers: Record<string, string> = JSON_HEADERS) {
+  return app.request(`/api/inbox/sources/${name}`, { method: "PATCH", headers, body: JSON.stringify(body) });
+}
+
+const sms = { name: "ui-sms", type: "local", local: "ui-sms", parser: "sms-backup-restore", account: "personal" };
+
+async function refusal(response: Response | Promise<Response>) {
+  const res = await response;
+  return { status: res.status, ...(await res.json()) as { error: string; field?: string } };
+}
+
+describe("adding a source", () => {
+  test("a folder name becomes a folder in the inbox, the parser's patterns apply, and the watcher is told", async () => {
+    const before = notified;
+    const res = await create(sms);
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({
+      name: "ui-sms", folder: join(base, "ui-sms"), patterns: ["*.xml"], enabled: true, accountLocked: false,
+    });
+    expect(notified).toBe(before + 1);
+    const listed = await (await app.request("/api/inbox/sources")).json();
+    expect(listed.sources.map((source: { name: string }) => source.name)).toContain("ui-sms");
+    expect(listed).toMatchObject({ imported: true, basePath: base, archivePath: archive });
+  });
+
+  test("each parser's account rule is enforced", async () => {
+    const whatsapp = { name: "ui-whatsapp", type: "local", local: "ui-whatsapp", parser: "whatsapp-backup" };
+    expect(await refusal(create({ ...whatsapp, account: "personal" }))).toMatchObject({ status: 400, field: "account" });
+    expect(await refusal(create({ ...whatsapp, account: "" }))).toMatchObject({ status: 400, field: "account" });
+    const ok = await create({ ...whatsapp, account: " +447700900000 " });
+    expect(ok.status).toBe(201);
+    expect(await ok.json()).toMatchObject({ account: "+447700900000", patterns: ["*.crypt15"] });
+    expect(await refusal(create({ name: "ui-jellyfin", type: "local", local: "ui-jellyfin", parser: "jellyfin-activity", account: "x" })))
+      .toMatchObject({ status: 400, field: "account" });
+    expect(await refusal(create({ ...sms, name: "ui-unknown", local: "ui-unknown", parser: "nope" }))).toMatchObject({ status: 400, field: "parser" });
+  });
+
+  test("names must be new, well formed and not reserved", async () => {
+    expect((await create(sms)).status).toBe(201);
+    expect(await refusal(create({ ...sms, local: "elsewhere" }))).toMatchObject({ status: 409, field: "name" });
+    expect(await refusal(create({ ...sms, name: "UI Bad" }))).toMatchObject({ status: 400, field: "name" });
+    expect(await refusal(create({ ...sms, name: "new" }))).toMatchObject({ status: 400, field: "name" });
+  });
+
+  test("folders that would sweep up other files are refused", async () => {
+    const folders = [
+      `${homedir()}/`,
+      base,
+      dir,
+      archive,
+      join(archive, "inside"),
+      "../outside",
+      "a/../b",
+      join(dir, "missing"),
+      config.media.path,
+      dirname(config.database.path),
+    ];
+    mkdirSync(archive, { recursive: true });
+    mkdirSync(join(archive, "inside"), { recursive: true });
+    for (const local of folders) {
+      expect({ local, ...(await refusal(create({ ...sms, local }))) }).toMatchObject({ local, status: 400, field: "local" });
+    }
+
+    expect((await create(sms)).status).toBe(201);
+    mkdirSync(join(base, "ui-sms", "nested"), { recursive: true });
+    for (const local of ["ui-sms", "ui-sms/nested", join(base, "ui-sms", "nested")]) {
+      expect(await refusal(create({ ...sms, name: "ui-other", local }))).toMatchObject({ status: 400, field: "local" });
+    }
+  });
+
+  test("a folder chosen here must be in the inbox, or in the home folder outside hidden folders and Library", async () => {
+    for (const folder of [join(dir, "elsewhere"), join(homedir(), ".ssh"), join(homedir(), "Library", "LaunchAgents"), join(homedir(), "Exports", ".hidden")]) {
+      mkdirSync(folder, { recursive: true });
+      expect({ folder, ...(await refusal(create({ ...sms, name: "ui-place", local: folder }))) }).toMatchObject({ folder, status: 400, field: "local" });
+    }
+    const exports = join(homedir(), "Exports");
+    expect((await create({ ...sms, name: "ui-place", local: exports })).status).toBe(201);
+    // An rclone pull deletes what the remote lacks, so its folder stays in the inbox.
+    const rclone = { ...sms, name: "ui-pull", type: "rclone", remote: "drive:Exports" };
+    expect(await refusal(create({ ...rclone, local: join(homedir(), "Pulled") }))).toMatchObject({ status: 400, field: "local" });
+    // With an archive, an rclone source deletes what it imports from the remote, so saving one asks first.
+    expect(await refusal(create({ ...rclone, local: "ui-pull" }))).toMatchObject({ status: 409, field: "confirmFiles", count: 0, deletesFromRemote: true });
+    expect((await create({ ...rclone, local: "ui-pull", confirmFiles: 0 })).status).toBe(201);
+    expect(await refusal(create({ ...rclone, name: "ui-dash", local: "ui-dash", remote: "--config=x:y" }))).toMatchObject({ status: 400, field: "remote" });
+  });
+
+  test("a file in the way of the folder is refused", async () => {
+    writeFileSync(join(base, "ui-file"), "x");
+    expect(await refusal(create({ ...sms, local: "ui-file" }))).toMatchObject({ status: 400, field: "local" });
+    expect(await refusal(create({ ...sms, local: "ui-file/inner" }))).toMatchObject({ status: 400, field: "local" });
+  });
+
+  test("two saves at once can't claim the same folder", async () => {
+    const [first, second] = await Promise.all([create(sms), create({ ...sms, name: "ui-twin" })]);
+    expect([first.status, second.status].sort()).toEqual([201, 400]);
+  });
+
+  test("files already in the folder need their count confirmed", async () => {
+    const folder = join(base, "ui-full");
+    mkdirSync(folder);
+    for (const name of ["a.xml", "b.xml", "notes.txt", ".hidden.xml"]) writeFileSync(join(folder, name), "<smses/>");
+    const body = { ...sms, name: "ui-full", local: "ui-full" };
+    expect(await refusal(create(body))).toMatchObject({ status: 409, field: "confirmFiles", count: 2, deletesFromRemote: false });
+    expect(await refusal(create({ ...body, confirmFiles: 1 }))).toMatchObject({ status: 409, count: 2 });
+    expect((await create({ ...body, confirmFiles: 2 })).status).toBe(201);
+  });
+});
+
+describe("editing a source", () => {
+  async function stored() {
+    const res = await create(sms);
+    expect(res.status).toBe(201);
+    return (await res.json()) as { updatedAt: string };
+  }
+
+  test("a change saves with the version it was made from, and the watcher is told", async () => {
+    const { updatedAt } = await stored();
+    const before = notified;
+    const res = await patch("ui-sms", { ...sms, account: "work", expectedUpdatedAt: updatedAt });
+    expect(res.status).toBe(200);
+    const saved = await res.json();
+    expect(saved.account).toBe("work");
+    expect(saved.updatedAt).not.toBe(updatedAt);
+    expect(notified).toBe(before + 1);
+    expect(await refusal(patch("ui-sms", { ...sms, account: "home", expectedUpdatedAt: updatedAt })))
+      .toMatchObject({ status: 409, field: "expectedUpdatedAt" });
+  });
+
+  test("the name is fixed", async () => {
+    const { updatedAt } = await stored();
+    expect(await refusal(patch("ui-sms", { ...sms, name: "ui-renamed", expectedUpdatedAt: updatedAt })))
+      .toMatchObject({ status: 400, field: "name" });
+    expect((await patch("ui-missing", { ...sms, name: undefined, expectedUpdatedAt: updatedAt })).status).toBe(404);
+  });
+
+  test("the account is locked once a file has been imported, but other fields still change", async () => {
+    const { updatedAt } = await stored();
+    getAppStateDb().run("INSERT INTO processed_files (source, file_path, file_hash, file_size) VALUES ('ui-sms', '/x.xml', 'hash', 1)");
+    const listed = await (await app.request("/api/inbox/sources")).json();
+    expect(listed.sources.find((source: { name: string }) => source.name === "ui-sms")).toMatchObject({ accountLocked: true });
+    expect(await refusal(patch("ui-sms", { ...sms, account: "work", expectedUpdatedAt: updatedAt })))
+      .toMatchObject({ status: 409, field: "account" });
+    const off = await patch("ui-sms", { ...sms, account: " personal ", enabled: false, expectedUpdatedAt: updatedAt });
+    expect(off.status).toBe(200);
+    expect(await off.json()).toMatchObject({ enabled: false, account: "personal" });
+  });
+
+  test("the account can't change while a file is being imported", async () => {
+    const { updatedAt } = await stored();
+    const db = getAppStateDb();
+    db.run("INSERT INTO jobs (kind, source, status, trigger) VALUES ('inbox-process', 'ui-sms', 'running', 'manual')");
+    try {
+      expect(await refusal(patch("ui-sms", { ...sms, account: "work", expectedUpdatedAt: updatedAt })))
+        .toMatchObject({ status: 409, field: "account" });
+    } finally {
+      db.run("DELETE FROM jobs WHERE source = 'ui-sms'");
+    }
+  });
+
+  test("turning a source on with files waiting asks for the count", async () => {
+    const { updatedAt } = await stored();
+    const off = await (await patch("ui-sms", { ...sms, enabled: false, expectedUpdatedAt: updatedAt })).json();
+    mkdirSync(join(base, "ui-sms"), { recursive: true });
+    writeFileSync(join(base, "ui-sms", "c.xml"), "<smses/>");
+    expect(await refusal(patch("ui-sms", { ...sms, enabled: true, expectedUpdatedAt: off.updatedAt })))
+      .toMatchObject({ status: 409, field: "confirmFiles", count: 1 });
+    expect((await patch("ui-sms", { ...sms, enabled: true, confirmFiles: 1, expectedUpdatedAt: off.updatedAt })).status).toBe(200);
+  });
+
+  test("a legacy source with an account its parser ignores can still be turned off", async () => {
+    const legacy = { type: "local", local: join(base, "ui-jellyfin"), parser: "jellyfin-activity", account: "home" };
+    mkdirSync(legacy.local);
+    const db = getAppStateDb();
+    db.run("INSERT INTO inbox_sources (name, config) VALUES ('ui-jellyfin', ?)", [JSON.stringify(legacy)]);
+    db.run("INSERT INTO processed_files (source, file_path, file_hash, file_size) VALUES ('ui-jellyfin', '/x.jsonl', 'hash', 1)");
+    const { sources } = await (await app.request("/api/inbox/sources")).json();
+    const { updatedAt } = sources.find((source: { name: string }) => source.name === "ui-jellyfin");
+    // The form leaves out an account the parser doesn't use.
+    const { account: _, ...fields } = legacy;
+    const res = await patch("ui-jellyfin", { ...fields, enabled: false, expectedUpdatedAt: updatedAt });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ enabled: false, account: "home" });
+  });
+
+  test("the list still loads while config.toml doesn't parse", async () => {
+    const path = process.env.TIMELINE_CONFIG ?? "";
+    const before = await Bun.file(path).text();
+    writeFileSync(path, "[inbox\nbroken = ");
+    try {
+      const res = await app.request("/api/inbox/sources");
+      expect(res.status).toBe(200);
+      expect((await res.json()).ignoredTomlSections).toBe(false);
+    } finally {
+      writeFileSync(path, before);
+    }
+  });
+
+  test("an unchanged legacy value is kept, and only a changed one is checked", async () => {
+    const legacy = { type: "local", local: join(base, "ui-legacy"), parser: "whatsapp-backup", account: "personal", extra: "kept" };
+    mkdirSync(legacy.local);
+    getAppStateDb().run("INSERT INTO inbox_sources (name, config) VALUES ('ui-legacy', ?)", [JSON.stringify(legacy)]);
+    const { sources } = await (await app.request("/api/inbox/sources")).json();
+    const { updatedAt } = sources.find((source: { name: string }) => source.name === "ui-legacy");
+    const res = await patch("ui-legacy", { ...legacy, enabled: false, expectedUpdatedAt: updatedAt });
+    expect(res.status).toBe(200);
+    const row = getAppStateDb().query<{ config: string }, []>("SELECT config FROM inbox_sources WHERE name = 'ui-legacy'").get();
+    expect(JSON.parse(row?.config ?? "{}")).toEqual({ ...legacy, enabled: false });
+  });
+});
+
+describe("account suggestions", () => {
+  test("lists the parser's existing accounts that pass its format", async () => {
+    const db = getDb();
+    const insert = db.prepare("INSERT INTO events (source, source_id, source_account, type, timestamp, raw_data) VALUES ('whatsapp', ?, ?, 'message:dm', '2026-01-01T00:00:00Z', '{}')");
+    insert.run("ui-1", "+447700900123");
+    insert.run("ui-2", "personal");
+    try {
+      const res = await app.request("/api/inbox/accounts?parser=whatsapp-backup");
+      expect(await res.json()).toEqual({ accounts: ["+447700900123"] });
+      expect(await (await app.request("/api/inbox/accounts?parser=jellyfin-activity")).json()).toEqual({ accounts: [] });
+      expect((await app.request("/api/inbox/accounts?parser=nope")).status).toBe(400);
+    } finally {
+      db.run("DELETE FROM events WHERE source = 'whatsapp' AND source_id IN ('ui-1', 'ui-2')");
+    }
+  });
+});
+
+describe("refused requests", () => {
+  test("over Funnel, every inbox source route is refused", async () => {
+    const funnel = { ...JSON_HEADERS, "Tailscale-Funnel-Request": "?1" };
+    for (const [path, method] of [
+      ["/api/inbox/sources", "GET"], ["/api/inbox/accounts?parser=amex", "GET"],
+      ["/api/inbox/sources", "POST"], ["/api/inbox/sources/ui-sms", "PATCH"],
+    ] as const) {
+      const res = await app.request(path, { method, headers: funnel, ...(method === "GET" ? {} : { body: JSON.stringify(sms) }) });
+      expect({ path, method, status: res.status }).toEqual({ path, method, status: 403 });
+    }
+    expect(getAppStateDb().query("SELECT 1 FROM inbox_sources WHERE name = 'ui-sms'").get()).toBeNull();
+  });
+
+  test("a cross-site request can't add or change a source", async () => {
+    const crossSite = { ...JSON_HEADERS, "Sec-Fetch-Site": "cross-site" };
+    expect((await create(sms, crossSite)).status).toBe(403);
+    expect((await patch("ui-sms", sms, crossSite)).status).toBe(403);
+    expect(getAppStateDb().query("SELECT 1 FROM inbox_sources WHERE name = 'ui-sms'").get()).toBeNull();
+  });
+});

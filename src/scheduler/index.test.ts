@@ -142,7 +142,7 @@ describe("scheduler", () => {
       },
     };
     const scheduler = new Scheduler(testConfig(source), { syncSources: [syncSource] });
-    const handler = workerTestHooks.buildHandlers(scheduler, null).sync;
+    const handler = workerTestHooks.buildHandlers(scheduler).sync;
     if (!handler) throw new Error("No sync handler");
     await handler({
       id: 1, kind: "sync", source, payload: {}, dedupeKey: null, status: "running", priority: 0,

@@ -78,8 +78,31 @@ type ParserFunction = (
   context?: ParserContext
 ) => Promise<number | ParserResult>;
 
-const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; load: () => Promise<ParserFunction> }> = {
+/**
+ * How a parser uses its source's `account`: `required` refuses a file without
+ * one, `detected` reads it from the file when left blank, `unused` ignores it.
+ */
+export type InboxAccountRule = "required" | "detected" | "unused";
+
+interface ParserDefinition {
+  /** Shown in the source form's parser list. */
+  label: string;
+  account: InboxAccountRule;
+  /** Normalises a valid account or throws an error explaining the format. */
+  validateAccount?: (account: string) => Promise<string>;
+  /** The event source whose `source_account` values the form suggests. */
+  eventSource?: string;
+  /** Patterns a new source starts with. */
+  defaultPatterns?: string[];
+  tokenEligible: boolean;
+  leavesWaiting?: true;
+  load: () => Promise<ParserFunction>;
+}
+
+const PARSERS: Record<string, ParserDefinition> = {
   "jellyfin-activity": {
+    label: "Jellyfin activity log",
+    account: "unused",
     tokenEligible: false,
     load: async () => {
       const { importActivityFile } = await import("../platforms/jellyfin/activity-import");
@@ -87,6 +110,10 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
     },
   },
   "sms-backup-restore": {
+    label: "SMS Backup & Restore",
+    account: "required",
+    eventSource: "phone",
+    defaultPatterns: ["*.xml"],
     tokenEligible: true,
     load: async () => {
       const module = await import("../platforms/phone/parser");
@@ -94,6 +121,9 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
     },
   },
   "google-takeout": {
+    label: "Google Takeout",
+    account: "detected",
+    defaultPatterns: ["*.zip"],
     tokenEligible: false,
     load: async () => {
       const { processGoogleTakeoutZip } = await import("../platforms/google/takeout/handler");
@@ -105,6 +135,10 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
     },
   },
   "google-timeline": {
+    label: "Google Timeline export",
+    account: "required",
+    eventSource: "google-location",
+    defaultPatterns: ["*.json"],
     tokenEligible: true,
     load: async () => {
       const { importTimelineData } = await import("../platforms/google/location/parser-timeline");
@@ -117,6 +151,10 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
     },
   },
   "claude": {
+    label: "Claude export",
+    account: "required",
+    eventSource: "claude",
+    defaultPatterns: ["*.zip"],
     tokenEligible: false,
     load: async () => {
       const { importClaudeExport, getClaudeSkipReason } = await import("../platforms/claude/parser");
@@ -130,6 +168,10 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
     },
   },
   "amex": {
+    label: "American Express CSV",
+    account: "required",
+    eventSource: "amex",
+    defaultPatterns: ["*.csv"],
     tokenEligible: true,
     load: async () => {
       const { importAmexData } = await import("../platforms/amex/parser");
@@ -142,6 +184,10 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
     },
   },
   "cube-acr": {
+    label: "Cube ACR call recordings",
+    account: "required",
+    eventSource: "call-recordings",
+    defaultPatterns: ["*.amr"],
     tokenEligible: true,
     leavesWaiting: true,
     load: async () => {
@@ -150,10 +196,19 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
     },
   },
   "whatsapp-backup": {
+    label: "WhatsApp encrypted backup",
+    account: "required",
+    validateAccount: async (account) => (await import("../platforms/whatsapp/parser")).normaliseAccount(account),
+    eventSource: "whatsapp",
+    // Only the encrypted backup, so a decrypted database never lands in the inbox or archive.
+    defaultPatterns: ["*.crypt15"],
     tokenEligible: false,
     load: async () => (await import("../platforms/whatsapp/parser")).importBackupFile,
   },
   "auto-detect": {
+    label: "Auto-detect export zip",
+    account: "required",
+    defaultPatterns: ["*.zip"],
     tokenEligible: false,
     load: async () => {
       const { processAutoDetectZip } = await import("./zip-handlers");
@@ -161,6 +216,32 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
     },
   },
 };
+
+/** What the source form and API need to know about a parser. */
+export interface InboxParserInfo {
+  name: string;
+  label: string;
+  account: InboxAccountRule;
+  /** Whether the account has a format beyond being non-empty. */
+  accountFormat: boolean;
+  defaultPatterns: string[];
+  tokenEligible: boolean;
+}
+
+export function listInboxParsers(): InboxParserInfo[] {
+  return Object.entries(PARSERS).map(([name, parser]) => ({
+    name,
+    label: parser.label,
+    account: parser.account,
+    accountFormat: parser.validateAccount !== undefined,
+    defaultPatterns: parser.defaultPatterns ?? [],
+    tokenEligible: parser.tokenEligible,
+  }));
+}
+
+export function inboxParser(name: string): Pick<ParserDefinition, "account" | "validateAccount" | "eventSource" | "defaultPatterns"> | null {
+  return Object.hasOwn(PARSERS, name) ? PARSERS[name] ?? null : null;
+}
 
 export function isTokenEligibleParser(parser: string): boolean {
   return Object.hasOwn(PARSERS, parser) && PARSERS[parser]?.tokenEligible === true;

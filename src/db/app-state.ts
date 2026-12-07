@@ -133,6 +133,19 @@ export function initAppStateDb(db: Database) {
     )
   `);
 
+  // Inbox sources, keyed by the name processed_files and upload tokens use.
+  // `config` is the source's settings as JSON, in the shape [inbox.sources.<name>]
+  // had in config.toml. The rows replace those sections once app_settings holds
+  // INBOX_SOURCES_IMPORTED_KEY (src/inbox/sources-store.ts).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS inbox_sources (
+      name TEXT PRIMARY KEY,
+      config TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+  `);
+
   db.exec(`CREATE INDEX IF NOT EXISTS idx_processed_source ON processed_files(source)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_processed_hash ON processed_files(file_hash)`);
 

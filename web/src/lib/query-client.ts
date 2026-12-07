@@ -80,7 +80,7 @@ function persistQueryClientToLocalStorage() {
     queryClient,
     persister,
     maxAge: PERSISTED_QUERY_MAX_AGE_MS,
-    buster: "v2", // Bump when cache semantics or response shapes change
+    buster: "v3", // Bump when cache semantics or response shapes change
     dehydrateOptions: {
       shouldDehydrateQuery: shouldDehydrateTimelineQuery,
     },

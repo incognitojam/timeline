@@ -187,7 +187,7 @@ function startWorker(fullSync: SyncSource["sync"] = async () => ({
   const scheduler = new Scheduler(config, { syncSources: [fullDiscord] });
   const runner = new JobRunner({
     pollIdleMs: 5, pollActiveMs: 5,
-    handlers: workerTestHooks.buildHandlers(scheduler, null),
+    handlers: workerTestHooks.buildHandlers(scheduler),
   });
   runner.start();
   return runner;

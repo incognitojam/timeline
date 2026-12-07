@@ -35,12 +35,15 @@ import { discordDmsSyncSource } from "../platforms/discord/dm-pass";
 import { discordServersSyncSource } from "../platforms/discord/server-pass";
 import { refreshTargetOf, runRefreshJob } from "../sync/refresh";
 import { lowerThreadToBackground } from "../lib/background-priority";
+import { getAppStateDb } from "../db/app-state";
+import { inboxSourceNeedsSweep, withInboxSources } from "../inbox/sources-store";
 
 interface WorkerMessage {
   type:
     | "status"
     | "init"
     | "sync-config-changed"
+    | "inbox-config-changed"
     | "shutdown";
   details?: Record<string, unknown>;
   config?: ServiceConfig;
@@ -50,6 +53,11 @@ interface WorkerMessage {
 let scheduler: Scheduler | null = null;
 let watcher: InboxWatcher | null = null;
 let runner: JobRunner | null = null;
+/** The config the worker started with; inbox sources are re-read from app-state.db on reload. */
+let startedConfig: { config: ServiceConfig; verbose: boolean } | null = null;
+let inboxReload: Promise<void> = Promise.resolve();
+/** Settles once the init message has been handled; reloads wait for it so they never race startComponents. */
+let initialized: Promise<void> = Promise.resolve();
 let isShuttingDown = false;
 const STOP_TIMEOUT_MS = 30_000;
 
@@ -61,7 +69,6 @@ function sendMessage(message: WorkerMessage): void {
 
 function buildHandlers(
   currentScheduler: Scheduler | null,
-  currentWatcher: InboxWatcher | null
 ): Partial<Record<JobKind, JobHandler>> {
   return {
     sync: async (job, signal, localWork) => {
@@ -81,6 +88,8 @@ function buildHandlers(
       return syncJobResult(result);
     },
     "inbox-process": async (job: Job, signal: AbortSignal) => {
+      // The watcher in force when the job starts: a reload replaces it.
+      const currentWatcher = watcher;
       if (!currentWatcher) {
         throw new Error("Inbox watcher not initialized");
       }
@@ -111,7 +120,10 @@ function buildHandlers(
   };
 }
 
-async function startComponents(config: ServiceConfig, verbose: boolean): Promise<void> {
+async function startComponents(startupConfig: ServiceConfig, verbose: boolean): Promise<void> {
+  // A restarted worker gets the service's startup config; sources edited since live in app-state.db.
+  const config = withInboxSources(getAppStateDb(), startupConfig);
+  startedConfig = { config: startupConfig, verbose };
   try {
     if (config.scheduler.enabled) {
       scheduler = new Scheduler(config, { verbose });
@@ -129,7 +141,7 @@ async function startComponents(config: ServiceConfig, verbose: boolean): Promise
     if (scheduler || watcher) {
       runner = new JobRunner({
         verbose,
-        handlers: buildHandlers(scheduler, watcher),
+        handlers: buildHandlers(scheduler),
         overlapSyncSources: [
           attachmentDescriptionsSyncSource.name,
           discordDmsSyncSource.name,
@@ -143,6 +155,35 @@ async function startComponents(config: ServiceConfig, verbose: boolean): Promise
     await stopComponents(STOP_TIMEOUT_MS);
     throw error;
   }
+}
+
+/**
+ * Restarts the inbox watcher with the stored sources. The new watcher starts
+ * before the old one stops, so a failure leaves the old one watching, and it
+ * takes over files the old one was waiting on to settle. A job already running
+ * finishes with the watcher it started with.
+ */
+async function reloadInboxSources(): Promise<void> {
+  if (!startedConfig?.config.inbox.watch_enabled || isShuttingDown) return;
+  const { verbose } = startedConfig;
+  const next = withInboxSources(getAppStateDb(), startedConfig.config);
+  const previous = watcher;
+  const replacement = new InboxWatcher(next, { verbose });
+  await replacement.start();
+  if (isShuttingDown) {
+    replacement.stop();
+    return;
+  }
+  const before = previous?.sources() ?? {};
+  if (previous) {
+    replacement.adoptPendingFiles(previous);
+    previous.stop();
+  }
+  watcher = replacement;
+  for (const [name, source] of Object.entries(next.inbox.sources)) {
+    if (inboxSourceNeedsSweep(before[name], source)) replacement.enqueueProcess(name, "manual");
+  }
+  console.log("[Worker] Inbox sources reloaded");
 }
 
 async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boolean }> {
@@ -203,7 +244,8 @@ if (parentPort) {
     switch (message.type) {
       case "init": {
         if (message.config) {
-          await initializeWorker(message.config, message.options);
+          initialized = initializeWorker(message.config, message.options);
+          await initialized;
         }
         break;
       }
@@ -223,6 +265,24 @@ if (parentPort) {
             },
           });
         }
+        break;
+      }
+
+      case "inbox-config-changed": {
+        inboxReload = inboxReload.then(async () => {
+          await initialized;
+          try {
+            await reloadInboxSources();
+            sendMessage({ type: "status", details: { status: "inbox-config-changed" } });
+          } catch (error) {
+            console.error("[Worker] Inbox config apply error:", error);
+            sendMessage({
+              type: "status",
+              details: { status: "inbox-config-error", error: error instanceof Error ? error.message : String(error) },
+            });
+          }
+        });
+        await inboxReload;
         break;
       }
 
@@ -260,7 +320,9 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 export const workerTestHooks = {
   buildHandlers,
   startComponents,
+  reloadInboxSources,
   stopComponents,
+  getWatchedSources: () => watcher?.getWatchedDirectories() ?? [],
   getComponentState: () => ({
     schedulerRunning: Boolean(scheduler),
     watcherRunning: Boolean(watcher),
