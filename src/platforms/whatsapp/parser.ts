@@ -617,7 +617,10 @@ export async function importBackupFile(db: Database, path: string, sourceAccount
     return {
       eventsAdded: stats.imported,
       eventsUpdated: stats.updated,
-      metadata: Object.fromEntries(Object.entries(stats.notImported).map(([reason, count]) => [`notImported:${reason}`, count])),
+      metadata: {
+        ...Object.fromEntries(Object.entries(stats.notImported).map(([reason, count]) => [`notImported:${reason}`, count])),
+        ...(stats.disputedLids > 0 ? { disputedLids: stats.disputedLids } : {}),
+      },
     };
   } finally {
     msgstore.close();
