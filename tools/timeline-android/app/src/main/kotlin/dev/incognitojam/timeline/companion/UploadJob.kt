@@ -21,6 +21,7 @@ class UploadJob : JobService() {
     /** The pass stops before its next file; the job runs again later. */
     override fun onStopJob(params: JobParameters): Boolean {
         stopped?.set(true)
+        Uploader.stopBackground()
         return true
     }
 }

@@ -99,10 +99,17 @@ class UploadPassTest {
 
     @Test
     fun anOlderTimelineRefusesOnlyTheLargeFile() {
-        val reply = Response(403, """{"error":"forbidden"}""")
+        val reply = Response(403, """{"error":"forbidden"}""", streamed = true)
         assertEquals(Outcome.TOO_LARGE to null, judge(reply))
         assertEquals("over 5 MiB; update Timeline to send it", detail(reply))
-        assertEquals(Outcome.ERROR to Stop.Rejected, judge(Response(403, """{"error":"login_mismatch"}""")))
+        assertEquals(Outcome.ERROR to Stop.Rejected, judge(Response(403, """{"error":"login_mismatch"}""", streamed = true)))
+        // The same reply to a form upload is a refusal of the token.
+        assertEquals(Outcome.ERROR to Stop.Rejected, judge(Response(403, """{"error":"forbidden"}""")))
+    }
+
+    @Test
+    fun encodesStreamedNames() {
+        assertEquals("/api/inbox/upload/phone-recordings/Zo%C3%AB%20%2B%20Lee_01.amr", streamedPath("Zoë + Lee_01.amr"))
     }
 
     @Test
