@@ -101,6 +101,85 @@ describe("call recording links", () => {
     expect(await links()).toEqual({ Call_1: [] });
   });
 
+  it("links a short recording to the outgoing call nobody answered, dialled as it started", async () => {
+    importRecordings(recording({ start: "2026-06-02T13:00:03+01:00", end: "2026-06-02T13:00:23+01:00" }));
+    const unanswered = call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 0, ["phone:owner", `phone:${ALICE}`]);
+    // Another unanswered call to her, two minutes later, was not this recording.
+    call("phone", "call:outgoing", "2026-06-02T13:02:00+01:00", 0, ["phone:owner", `phone:${ALICE}`]);
+    expect(await links()).toEqual({ Call_1: [unanswered] });
+  });
+
+  it("takes an unanswered call dialled from a second after to eleven seconds before the recording", async () => {
+    const at = (time: string) => {
+      const start = new Date(`2026-06-02T13:${time}+01:00`);
+      return recording({ id: `Call_${time}`, start: start.toISOString(), end: new Date(start.getTime() + 10_000).toISOString() });
+    };
+    // With one second of start precision: 11 s before and 1 s after match, 12 s before and 2 s after don't.
+    importRecordings(at("00:11"), at("01:12"), at("01:59"), at("02:58"));
+    const dialled = ["13:00:00", "13:01:00", "13:02:00", "13:03:00"].map((time) =>
+      call("phone", "call:outgoing", `2026-06-02T${time}+01:00`, 0, ["phone:owner", `phone:${ALICE}`]),
+    );
+    expect(await links()).toEqual({ "Call_00:11": [dialled[0]], "Call_01:12": [], "Call_01:59": [dialled[2]], "Call_02:58": [] });
+  });
+
+  it("links the redial dialled last before a recording over a nearer one dialled within its start precision", async () => {
+    call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 0, ["phone:owner", `phone:${ALICE}`]);
+    const recorded = call("phone", "call:outgoing", "2026-06-02T13:00:01+01:00", 0, ["phone:owner", `phone:${ALICE}`]);
+    call("phone", "call:outgoing", "2026-06-02T13:00:03.500+01:00", 0, ["phone:owner", `phone:${ALICE}`]);
+    importRecordings(recording({ start: "2026-06-02T13:00:03+01:00", end: "2026-06-02T13:00:05+01:00" }));
+    expect(await links()).toEqual({ Call_1: [recorded] });
+  });
+
+  it("matches an unanswered call only when the recording's number is the one dialled, and the recording no longer than a minute", async () => {
+    importRecordings(
+      recording({ id: "Dialler", start: "2026-06-02T13:00:03+01:00", end: "2026-06-02T13:00:20+01:00" }),
+      recording({ id: "Too_long", number: BOB, start: "2026-06-02T13:00:03+01:00", end: "2026-06-02T13:01:03.500+01:00" }),
+    );
+    // Logged on Alice's phone: Alice dialled someone else. And a call to Bob just over a minute before his recording ended.
+    call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 0, [`phone:${ALICE}`, "phone:+447700900999"]);
+    call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 0, ["phone:owner", `phone:${BOB}`]);
+    expect(await links()).toEqual({ Dialler: [], Too_long: [] });
+  });
+
+  it("never gives a short recording a redial dialled after it ended", async () => {
+    importRecordings(
+      recording({ id: "First", start: "2026-06-02T13:00:00+01:00", end: "2026-06-02T13:00:00.500+01:00" }),
+      recording({ id: "Second", start: "2026-06-02T13:00:04+01:00", end: "2026-06-02T13:00:20+01:00" }),
+    );
+    const redial = call("phone", "call:outgoing", "2026-06-02T13:00:01+01:00", 0, ["phone:owner", `phone:${ALICE}`]);
+    expect(await links()).toEqual({ First: [], Second: [redial] });
+  });
+
+  it("matches an unanswered call only to the recording's own number, not another of the same contact's", async () => {
+    db.prepare("INSERT INTO identities (platform, platform_id) VALUES ('phone', ?), ('phone', ?)").run(ALICE, BOB);
+    const contact = createContact(db, "Alice");
+    batchLinkIdentitiesToContact(db, [
+      { platform: "phone", platformId: ALICE, contactId: contact },
+      { platform: "phone", platformId: BOB, contactId: contact },
+    ]);
+    call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 0, ["phone:owner", `phone:${ALICE}`]);
+    importRecordings(recording({ number: BOB, start: "2026-06-02T13:00:05+01:00", end: "2026-06-02T13:00:20+01:00" }));
+    expect(await links()).toEqual({ Call_1: [] });
+  });
+
+  it("prefers an answered call with the caller to an unanswered attempt, as before", async () => {
+    call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 0, ["phone:owner", `phone:${ALICE}`]);
+    const answered = call("phone", "call:outgoing", "2026-06-02T13:00:10+01:00", 30_000, ["phone:owner", `phone:${ALICE}`]);
+    importRecordings(recording({ start: "2026-06-02T13:00:01+01:00", end: "2026-06-02T13:00:03+01:00" }));
+    expect(await links()).toEqual({ Call_1: [answered] });
+  });
+
+  it("matches an unanswered call only to a short phone recording with the same caller", async () => {
+    importRecordings(
+      recording({ id: "Other_person", start: "2026-06-02T13:00:03+01:00", end: "2026-06-02T13:00:20+01:00" }),
+      recording({ id: "Long", number: BOB, start: "2026-06-02T13:00:03+01:00", end: "2026-06-02T13:20:00+01:00" }),
+      recording({ id: "WhatsApp", app: "whatsapp", number: BOB, start: "2026-06-02T13:00:03+01:00", end: "2026-06-02T13:00:20+01:00" }),
+      recording({ id: "No_number", number: null, start: "2026-06-02T13:00:03+01:00", end: "2026-06-02T13:00:20+01:00" }),
+    );
+    call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 0, ["phone:owner", `phone:${BOB}`]);
+    expect(await links()).toEqual({ Other_person: [], Long: [], WhatsApp: [], No_number: [] });
+  });
+
   it("links a recording without a number to the one call that placed it, while it is the only one", async () => {
     const facebook = call("facebook", "message:call", "2026-06-02T13:00:20+01:00", 600_000, ["facebook:alice", "facebook:owner"]);
     importRecordings(recording({ app: "whatsapp", number: null }));

@@ -17,6 +17,11 @@ import { isCallEventType } from "./shared/calls";
 const RECORDING_SOURCE = callRecordingsMeta.sources[0].id;
 /** How long a call may ring before it connects and the recorder starts. */
 export const RING_SLACK_MS = 60_000;
+/**
+ * How long after an outgoing call is dialled the recorder may start. A guess
+ * of a few seconds: no recording of an unanswered call has been timed yet.
+ */
+export const DIAL_LEAD_MS = 10_000;
 /** The furthest a call's start may sit before its recording's (a recorder started late into a call). */
 export const MAX_LEAD_MS = 6 * 60 * 60 * 1000;
 /**
@@ -41,13 +46,16 @@ export interface RecordingSpan {
   start: number;
   end: number;
   pad: number;
+  /** How far the start may be from the real start, in milliseconds. */
+  precision: number;
 }
 
 export function recordingSpan(start: string, end: string | null, precisionS: number): RecordingSpan | null {
   const startMs = Date.parse(start);
   if (Number.isNaN(startMs)) return null;
   const endMs = end ? Date.parse(end) : startMs;
-  return { start: startMs, end: Number.isNaN(endMs) ? startMs : endMs, pad: precisionS * 1000 + RING_SLACK_MS };
+  const precision = precisionS * 1000;
+  return { start: startMs, end: Number.isNaN(endMs) ? startMs : endMs, pad: precision + RING_SLACK_MS, precision };
 }
 
 /** Text bounds on `timestamp` that hold every call that could overlap the span. */
@@ -86,6 +94,33 @@ export function overlappingCalls(events: readonly TimelineEvent[], span: Recordi
     if (!interval || interval[0] > span.end + span.pad || interval[1] < span.start - span.pad) return [];
     return [{ call, gap: Math.abs(interval[0] - span.start) }];
   });
+}
+
+/**
+ * The unanswered outgoing call a recording no longer than a call can ring
+ * recorded: the call log gives such a call no length, but the recorder runs
+ * while it rings. Of the attempts dialled just before the recording started,
+ * the latest; null when there is none or the recording is too long.
+ *
+ * Only for a recording whose number is known, among calls with that number:
+ * by time alone, an unanswered attempt can't be told from the call that
+ * followed it, which may not be in the call log yet.
+ */
+export function unansweredCallFor(callerCalls: readonly TimelineEvent[], span: RecordingSpan): OverlappingCall | null {
+  // The length comes from the audio, so the start's precision doesn't widen it.
+  if (span.end - span.start > RING_SLACK_MS) return null;
+  const attempts = callerCalls.flatMap((call) => {
+    if (call.duration_ms !== 0 || call.type !== "call:outgoing") return [];
+    const dialled = Date.parse(String(call.timestamp));
+    const early = span.start - dialled;
+    // Never dialled after the recording ended: that redial is the next recording's.
+    const inWindow = early >= -span.precision && early <= DIAL_LEAD_MS + span.precision && dialled <= span.end;
+    return inWindow ? [{ call, early }] : [];
+  });
+  // Dialled before the recording started first, then nearest.
+  attempts.sort((a, b) => Number(a.early < 0) - Number(b.early < 0) || Math.abs(a.early) - Math.abs(b.early));
+  const [attempt] = attempts;
+  return attempt ? { call: attempt.call, gap: Math.abs(attempt.early) } : null;
 }
 
 /** The query for call events from any source that could overlap the span; filter its rows with `overlappingCalls`. */
