@@ -12,7 +12,7 @@ import type { JobKind, JobStatus } from "../jobs/types";
 import { clampLimit, clampOffset } from "./query-params";
 
 const VALID_STATUSES: JobStatus[] = ["queued", "running", "succeeded", "failed", "cancelled"];
-const VALID_KINDS: JobKind[] = ["sync", "inbox-process"];
+const VALID_KINDS: JobKind[] = ["sync", "inbox-process", "transcribe"];
 
 export const jobsRoutes = new Hono()
   .get("/api/jobs", (c) => {

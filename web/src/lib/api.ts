@@ -2059,6 +2059,43 @@ export async function fetchTranscriptionStatus(signal: AbortSignal): Promise<Tra
   return parseApiJson<TranscriptionStatus>(res, "Failed to load transcription status");
 }
 
+/** Mirrors `RecordingTranscript` in src/api/transcription.ts. */
+export interface RecordingTranscript {
+  unavailable: string | null;
+  /** `quote` is sent back with the request, which is refused if it has changed. */
+  estimate: { credits: number; withKeyterms: boolean; quote: string };
+  possiblyCharged: boolean;
+  run: {
+    status: "sending" | "done" | "failed" | "interrupted";
+    engine: string;
+    requestedAt: string;
+    finishedAt: string | null;
+    creditsEstimate: number;
+    error: string | null;
+    canRetry: boolean;
+    turns: { speaker: string; start: number; time: string; text: string }[] | null;
+  } | null;
+}
+
+export async function fetchRecordingTranscript(eventId: number, signal: AbortSignal): Promise<RecordingTranscript> {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript`, { signal });
+  return parseApiJson<RecordingTranscript>(res, "Failed to load the transcript");
+}
+
+/** Asks for a paid transcription on the quote the person confirmed. */
+export async function requestTranscription(
+  eventId: number,
+  quote: string,
+  acceptPossibleCharge: boolean,
+): Promise<RecordingTranscript> {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcribe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ quote, acceptPossibleCharge }),
+  });
+  return parseApiJson<RecordingTranscript>(res, "Failed to start transcribing");
+}
+
 export async function fetchNetworkSettings(signal: AbortSignal): Promise<NetworkSettings> {
   const res = await apiFetch(`${API_BASE}/api/settings/network`, { signal });
   return parseApiJson<NetworkSettings>(res, "Failed to load network settings");
@@ -2228,7 +2265,7 @@ export async function saveInboxSource(
 }
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
-export type JobKind = "sync" | "inbox-process";
+export type JobKind = "sync" | "inbox-process" | "transcribe";
 
 export interface Job {
   id: number;

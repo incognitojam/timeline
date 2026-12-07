@@ -529,7 +529,7 @@ For the inbox source, also delete its import records from `app-state.db`, beside
 
 ## Call recordings Setup
 
-Imports calls recorded on Android with Cube ACR. Each recording is one `call-recordings` event with no transcript; its audio is stored in Timeline's media store, so it is backed up to R2 and evicted like other media.
+Imports calls recorded on Android with Cube ACR. Each recording is one `call-recordings` event, with no transcript until you ask for one; its audio is stored in Timeline's media store, so it is backed up to R2 and evicted like other media.
 
 Cube's Google Drive backup puts the `.amr` files in a Drive folder. Add an rclone inbox source for that folder with `parser = "cube-acr"` (example in [`deploy/macos/config.toml.example`](../../deploy/macos/config.toml.example)) and enable **inbox-rclone** on the Sync page; a `type = "local"` source you copy files into works too.
 
@@ -542,6 +542,14 @@ Who a call was with comes from Timeline, never from the recorder. When a phone o
 The inbox-rclone pull for a `cube-acr` source uses `rclone copy` rather than `sync`, so a waiting file stays in the inbox if Cube removes it from Drive. With `archive_path` set, an imported file is moved to the archive and deleted from the Drive folder, as for every rclone inbox source; without it, imported files stay in the inbox and are skipped by hash.
 
 A `type = "local"` `cube-acr` source can also take recordings uploaded with a token (see [Upload from a tailnet device](#upload-from-a-tailnet-device)). Re-sending a file that is still waiting is accepted without rewriting it, and different audio under the name of a waiting or archived file is refused as `filename_in_use`, so a waiting recording is never replaced. Each accepted upload queues a sweep of the source, which retries files still waiting, as does any new file the watcher sees; a local source has no periodic rclone sweep. The 5 MiB request limit caps an upload at about 54 minutes of narrowband AMR at its highest bitrate, less for wideband.
+
+### Transcribing a recording
+
+A recording's card offers **Transcribe**, with an estimate in ElevenLabs credits, once an ElevenLabs API key is set under **Settings → Transcription**. The key is kept like source credentials, write-only, and `ELEVENLABS_API_KEY` in the environment file takes its place. Pressing it shows the estimate and the credits left on your ElevenLabs plan; confirming sends the recording to ElevenLabs Scribe (`api.elevenlabs.io` only) with your name and the other person's, where Timeline knows them, as key terms so Scribe spells them right. The estimate includes the 20% ElevenLabs adds for key terms. The service checks the estimate again and sends nothing when it has changed, when it is more than the plan has left, when the recording is under 10 seconds or silent, or when the recording already has text.
+
+The transcript appears under the player, one line per change of speaker, as "Speaker 1" and "Speaker 2" with the time, and with the model and date it was made with. It is stored as the event's text, so full-text search, the MCP tools and, where [semantic search](embeddings.md) is set up, its embeddings endpoint get it, but it is left out of day summaries and journal questions. Converting the audio needs macOS's `afconvert`, so on Linux the card says transcription needs the macOS service.
+
+A recording is never sent twice by accident. While one request is in flight, further presses are refused. A request that failed before ElevenLabs transcribed anything can be tried again. One that stopped while sending, for example because the service restarted, may have been charged, so the card says so and asks for a second confirmation before paying again.
 
 ## MacBook screen recall
 

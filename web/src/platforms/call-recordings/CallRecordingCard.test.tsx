@@ -1,5 +1,8 @@
-import { fireEvent, render } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render as renderRaw, screen, waitFor } from "@solidjs/testing-library";
+import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
+import type { JSX } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fetchRecordingTranscript, fetchTranscriptionStatus, type RecordingTranscript, requestTranscription } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { clearCache, populateCache } from "../../lib/identities";
 import CallRecordingCard from "./CallRecordingCard";
@@ -8,7 +11,42 @@ const authStatus = vi.hoisted(() => ({ authenticated: true, authEnabled: true })
 vi.mock("../../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/api")>()),
   fetchAuthStatus: vi.fn(async () => ({ ...authStatus })),
+  fetchRecordingTranscript: vi.fn(),
+  fetchTranscriptionStatus: vi.fn(),
+  requestTranscription: vi.fn(),
 }));
+
+function render(ui: () => JSX.Element) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderRaw(() => <QueryClientProvider client={client}>{ui()}</QueryClientProvider>);
+}
+
+function transcript(overrides: Partial<RecordingTranscript> = {}): RecordingTranscript {
+  return { unavailable: null, estimate: { credits: 58, withKeyterms: true, quote: "quote-1" }, possiblyCharged: false, run: null, ...overrides };
+}
+
+const DONE: RecordingTranscript["run"] = {
+  status: "done",
+  engine: "elevenlabs/scribe_v3",
+  requestedAt: "2026-12-07T10:00:00.000Z",
+  finishedAt: "2026-12-07T10:01:00.000Z",
+  creditsEstimate: 58,
+  error: null,
+  canRetry: false,
+  turns: [
+    { speaker: "Speaker 1", start: 0.2, time: "12:11", text: "Hi, it's Alex. Is now a good time?" },
+    { speaker: "Speaker 2", start: 3.1, time: "12:11", text: "Yes, go ahead." },
+  ],
+};
+
+beforeEach(() => {
+  vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript());
+  vi.mocked(fetchTranscriptionStatus).mockResolvedValue({
+    key: { name: "ELEVENLABS_API_KEY", label: "Key", source: "store", updatedAt: "2026-12-01T00:00:00.000Z", origin: null },
+    balance: { remaining: 88_000, limit: 100_000, resetsAt: null },
+    balanceError: null,
+  });
+});
 
 function recordingEvent(overrides: Partial<TimelineEvent> = {}, record: Record<string, unknown> = {}): TimelineEvent {
   return {
@@ -48,7 +86,10 @@ function recordingEvent(overrides: Partial<TimelineEvent> = {}, record: Record<s
 }
 
 describe("CallRecordingCard", () => {
-  afterEach(() => clearCache());
+  afterEach(() => {
+    clearCache();
+    vi.mocked(requestTranscription).mockReset();
+  });
 
   it("shows the call, who it was with, and the app it was in", () => {
     populateCache({ "phone:+447700900123": { name: "John Doe", username: null, contactId: 7, avatarUrl: null, isSelf: false } });
@@ -133,4 +174,73 @@ describe("CallRecordingCard", () => {
     }
   });
 
+  it("transcribes after a confirmation that shows the estimate and the balance", async () => {
+    vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: { ...DONE, status: "sending", turns: null, finishedAt: null } }));
+    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const button = (await view.findByText(/about 58 credits/)).closest("button") as HTMLButtonElement;
+    expect(button.textContent).toBe("Transcribe · about 58 credits");
+    expect(fetchTranscriptionStatus).not.toHaveBeenCalled();
+    fireEvent.click(button);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("about 58 credits");
+    await waitFor(() => expect(dialog.textContent).toContain("88,000"));
+    expect(dialog.textContent).toContain("names of the people on the call");
+    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false));
+    await waitFor(() => expect(view.getByRole("status").textContent).toBe("Transcribing…"));
+  });
+
+  it("shows a finished transcript with its engine and date", async () => {
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
+    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const list = await view.findByRole("list", { name: "Transcript" });
+    expect(list.textContent).toContain("Hi, it's Alex. Is now a good time?");
+    expect(list.textContent).toContain("Speaker 2");
+    expect(view.container.textContent).toContain("Scribe v3 ·");
+    expect(view.queryByRole("button", { name: /Transcribe/ })).toBeNull();
+  });
+
+  it("warns before paying again after an interrupted attempt", async () => {
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({
+      possiblyCharged: true,
+      run: { ...DONE, status: "interrupted", turns: null, canRetry: true, error: "The service stopped while sending; ElevenLabs may have charged for it" },
+    }));
+    vi.mocked(requestTranscription).mockRejectedValue(new Error("What would be sent or charged has changed; check it and confirm again"));
+    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    expect((await view.findByRole("alert")).textContent).toContain("may have charged");
+    fireEvent.click(view.getByRole("button", { name: /Try again/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Pay to transcribe again?");
+    fireEvent.click(screen.getByRole("button", { name: "Pay again" }));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", true));
+    await waitFor(() => expect(dialog.textContent).toContain("What would be sent or charged has changed"));
+  });
+
+  it("says why a recording cannot be transcribed, without a button", async () => {
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ unavailable: "Transcription needs the macOS service" }));
+    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    await waitFor(() => expect(view.container.textContent).toContain("Transcription needs the macOS service."));
+    expect(view.queryByRole("button", { name: /Transcribe/ })).toBeNull();
+  });
+
+  it("keeps the card in place while the dialog loads the balance, and refuses an estimate the plan cannot cover", async () => {
+    const balance = Promise.withResolvers<Awaited<ReturnType<typeof fetchTranscriptionStatus>>>();
+    vi.mocked(fetchTranscriptionStatus).mockReturnValue(balance.promise);
+    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const button = (await view.findByText(/about 58 credits/)).closest("button") as HTMLButtonElement;
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Checking…");
+    expect(view.container.textContent).toContain("Transcribe · about 58 credits");
+
+    balance.resolve({
+      key: { name: "ELEVENLABS_API_KEY", label: "Key", source: "store", updatedAt: null, origin: null },
+      balance: { remaining: 40, limit: 100_000, resetsAt: null },
+      balanceError: null,
+    });
+    await waitFor(() => expect(dialog.textContent).toContain("does not have enough credits"));
+    expect(screen.getByRole("button", { name: "Transcribe" })).toBeDisabled();
+  });
 });

@@ -1,0 +1,530 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { app } from "../../../api/index";
+import { setServiceComponents } from "../../../api/status";
+import { getAppStateDb } from "../../../db/app-state";
+import { enqueueJob } from "../../../jobs/store";
+import { getDb } from "../../../db/schema";
+import { eventsForDayContext } from "../../../summary/day-summary";
+import type { TimelineEvent } from "../../../db/schema";
+import { importRecordingFile } from "../parser";
+import { type AudioTools, setAudioToolsOverride } from "./audio";
+import { runTranscribeJob } from "./job";
+import { renderContent, renderTurns } from "./render";
+import { SILENT_ERROR } from "./store";
+
+const KEY = "planted-scribe-key-5e2a91";
+const OWNER = "Alex Rivera";
+const CALLER = "Jordan Example";
+const NUMBER = "+447700900461";
+const JSON_HEADERS = { "Content-Type": "application/json" };
+const db = getDb();
+let dir: string;
+let file = 0;
+
+/** A 16 kHz mono 16-bit WAV whose samples all have `amplitude`, alternating sign. */
+function wav(seconds: number, amplitude: number): Uint8Array {
+  const samples = seconds * 16_000;
+  const bytes = new Uint8Array(44 + samples * 2);
+  const view = new DataView(bytes.buffer);
+  const text = (at: number, value: string) => bytes.set(new TextEncoder().encode(value), at);
+  text(0, "RIFF");
+  view.setUint32(4, 36 + samples * 2, true);
+  text(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 16_000, true);
+  view.setUint32(28, 32_000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  text(36, "data");
+  view.setUint32(40, samples * 2, true);
+  for (let i = 0; i < samples; i++) view.setInt16(44 + i * 2, i % 2 === 0 ? amplitude : -amplitude, true);
+  return bytes;
+}
+
+/** Stands in for afconvert: "decodes" to a WAV of the given amplitude. */
+function tools(amplitude: number): AudioTools {
+  return {
+    toWav: async (_input, output) => writeFileSync(output, wav(2, amplitude)),
+    toFlac: async (input, output) => writeFileSync(output, readFileSync(input)),
+  };
+}
+
+function amrNb(seconds: number): Uint8Array {
+  const frames = seconds * 50;
+  const bytes = new Uint8Array(6 + frames * 32).fill(file);
+  bytes.set(new TextEncoder().encode("#!AMR\n"), 0);
+  for (let i = 0; i < frames; i++) bytes[6 + i * 32] = 0x3c;
+  return bytes;
+}
+
+/** Imports a synthetic recording with a call from NUMBER and returns its event id. */
+async function recording(seconds = 90): Promise<number> {
+  file++;
+  const path = join(dir, `phone_20261201-10${String(file).padStart(2, "0")}00_07700900461.amr`);
+  writeFileSync(path, amrNb(seconds));
+  const outcome = await importRecordingFile(db, path, {
+    sourceAccount: "owner",
+    importBatch: "transcribe-test",
+    timeZone: "Europe/London",
+    convert: async () => ({ bytes: new TextEncoder().encode(`playable-${file}`), extension: ".m4a", mimeType: "audio/mp4" }),
+  });
+  if (outcome.status !== "imported") throw new Error(`not imported: ${outcome.status}`);
+  return outcome.eventId;
+}
+
+const SCRIBE_RESPONSE = {
+  language_code: "en",
+  text: "Hello, this is Alex. Hi Alex, Jordan here.",
+  words: [
+    { text: "Hello,", start: 0.4, end: 0.8, type: "word", speaker_id: "speaker_0", logprob: -0.1 },
+    { text: " ", start: 0.8, end: 0.9, type: "spacing", speaker_id: "speaker_0" },
+    { text: "this", start: 0.9, end: 1.1, type: "word", speaker_id: "speaker_0" },
+    { text: " ", start: 1.1, end: 1.2, type: "spacing", speaker_id: "speaker_0" },
+    { text: "is", start: 1.2, end: 1.3, type: "word", speaker_id: "speaker_0" },
+    { text: " ", start: 1.3, end: 1.4, type: "spacing", speaker_id: "speaker_0" },
+    { text: "Alex.", start: 1.4, end: 1.8, type: "word", speaker_id: "speaker_0" },
+    { text: " ", start: 1.8, end: 75, type: "spacing", speaker_id: "speaker_0" },
+    { text: "(laughs)", start: 75, end: 75.5, type: "audio_event", speaker_id: "speaker_1" },
+    { text: "Hi", start: 75.5, end: 75.8, type: "word", speaker_id: "speaker_1" },
+    { text: " ", start: 75.8, end: 75.9, type: "spacing", speaker_id: "speaker_1" },
+    { text: "Alex, quokka-marker here.", start: 75.9, end: 77, type: "word", speaker_id: "speaker_1" },
+  ],
+};
+
+interface SentRequest {
+  url: string;
+  key: string | null;
+  fields: Record<string, string[]>;
+  fileName: string | null;
+}
+
+/** A fake ElevenLabs for the job: answers the balance, records what Scribe was sent and answers with `respond`. */
+function fakeScribe(respond: (request: SentRequest) => Response | Promise<Response>, remaining = 50_000) {
+  const sent: SentRequest[] = [];
+  const fetch = async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/v1/user/subscription")) return Response.json({ character_count: 100_000 - remaining, character_limit: 100_000 });
+    const fields: Record<string, string[]> = {};
+    let fileName: string | null = null;
+    for (const [name, value] of (init?.body as FormData).entries() as Iterable<[string, string | File]>) {
+      if (typeof value === "string") (fields[name] ??= []).push(value);
+      else fileName = value.name;
+    }
+    const request = { url, key: new Headers(init?.headers).get("xi-api-key"), fields, fileName };
+    sent.push(request);
+    return respond(request);
+  };
+  return { sent, fetch };
+}
+
+/** Answers the balance route of the API's own fetch. */
+function fakeBalance(remaining: number) {
+  return spyOn(globalThis, "fetch").mockImplementation((async () =>
+    Response.json({ character_count: 100_000 - remaining, character_limit: 100_000 })) as unknown as typeof fetch);
+}
+
+async function getTranscript(eventId: number) {
+  return (await app.request(`/api/call-recordings/${eventId}/transcript`)).json();
+}
+
+async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCharge = false) {
+  return app.request(`/api/call-recordings/${eventId}/transcribe`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ quote, acceptPossibleCharge }),
+  });
+}
+
+async function quoteFor(eventId: number): Promise<string> {
+  return (await getTranscript(eventId)).estimate.quote;
+}
+
+function jobsFor(eventId: number) {
+  return getAppStateDb().prepare("SELECT * FROM jobs WHERE kind = 'transcribe' AND dedupe_key = ?").all(`transcribe:${eventId}`) as {
+    id: number;
+    status: string;
+    payload: string;
+    max_attempts: number;
+    error: string | null;
+  }[];
+}
+
+function runs(eventId: number) {
+  return db.prepare("SELECT * FROM call_transcripts WHERE event_id = ? ORDER BY id").all(eventId) as {
+    id: number;
+    status: string;
+    sent_at: string | null;
+    error: string | null;
+    response: string | null;
+    is_current: number;
+    settings: string;
+  }[];
+}
+
+function content(eventId: number): string | null {
+  return (db.prepare("SELECT content FROM events WHERE id = ?").get(eventId) as { content: string | null }).content;
+}
+
+/** Asks for a transcription at the shown estimate and returns the queued job's run id. */
+async function requestRun(eventId: number, acceptPossibleCharge = false): Promise<number> {
+  const res = await postTranscribe(eventId, await quoteFor(eventId), acceptPossibleCharge);
+  expect(res.status).toBe(202);
+  const job = jobsFor(eventId).find((row) => row.status === "queued");
+  if (!job) throw new Error("no queued job");
+  getAppStateDb().prepare("UPDATE jobs SET status = 'running' WHERE id = ?").run(job.id);
+  return (JSON.parse(job.payload) as { runId: number }).runId;
+}
+
+function finishJobs(eventId: number, status = "succeeded") {
+  getAppStateDb().prepare("UPDATE jobs SET status = ? WHERE dedupe_key = ? AND status IN ('queued', 'running')").run(status, `transcribe:${eventId}`);
+}
+
+const logs: ReturnType<typeof spyOn>[] = [];
+let balanceSpy: ReturnType<typeof fakeBalance> | null = null;
+const previousKey = process.env.ELEVENLABS_API_KEY;
+
+beforeAll(() => {
+  setServiceComponents({ schedulerEnabled: true });
+  const owner = db.prepare("INSERT INTO contacts (display_name, is_self) VALUES (?, 1) RETURNING id").get(OWNER) as { id: number };
+  const caller = db.prepare("INSERT INTO contacts (display_name) VALUES (?) RETURNING id").get(CALLER) as { id: number };
+  db.prepare("INSERT OR IGNORE INTO identities (platform, platform_id, display_name) VALUES ('phone', ?, NULL)").run(NUMBER);
+  db.prepare("UPDATE identities SET contact_id = ? WHERE platform = 'phone' AND platform_id = ?").run(caller.id, NUMBER);
+  db.prepare("INSERT OR IGNORE INTO identities (platform, platform_id, contact_id) VALUES ('phone', 'owner-test', ?)").run(owner.id);
+});
+
+afterAll(() => {
+  setServiceComponents({ schedulerEnabled: false });
+  db.prepare("DELETE FROM contacts WHERE display_name IN (?, ?)").run(OWNER, CALLER);
+  if (previousKey === undefined) delete process.env.ELEVENLABS_API_KEY;
+  else process.env.ELEVENLABS_API_KEY = previousKey;
+});
+
+beforeEach(() => {
+  dir = join(tmpdir(), `transcribe-${randomUUID()}`);
+  mkdirSync(dir, { recursive: true });
+  process.env.ELEVENLABS_API_KEY = KEY;
+  // Credits held back for runs sent recently belong to earlier tests.
+  db.prepare("UPDATE call_transcripts SET sent_at = '2000-01-01T00:00:00.000Z' WHERE sent_at IS NOT NULL").run();
+  setAudioToolsOverride(tools(9_000));
+  balanceSpy = fakeBalance(50_000);
+  logs.push(spyOn(console, "log"), spyOn(console, "error"), spyOn(console, "warn"));
+});
+
+afterEach(() => {
+  // Neither the key nor what the fake Scribe sends back as an error may reach a log line.
+  for (const log of logs.splice(0)) {
+    const text = JSON.stringify(log.mock.calls);
+    log.mockRestore();
+    for (const secret of [KEY, CALLER, OWNER, NUMBER, "07700900461", "quokka-marker"]) expect(text).not.toContain(secret);
+  }
+  balanceSpy?.mockRestore();
+  setAudioToolsOverride(undefined);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("rendering", () => {
+  test("turns follow speaker changes, skip sound tags, and carry the wall-clock time", () => {
+    const turns = renderTurns(SCRIBE_RESPONSE, "2026-12-01T10:00:00.000Z", "Europe/London");
+    expect(turns).toEqual([
+      { speaker: "Speaker 1", start: 0.4, time: "10:00", text: "Hello, this is Alex." },
+      { speaker: "Speaker 2", start: 75.5, time: "10:01", text: "Hi Alex, quokka-marker here." },
+    ]);
+    expect(renderContent(turns)).toBe("10:00 Speaker 1: Hello, this is Alex.\n10:01 Speaker 2: Hi Alex, quokka-marker here.");
+  });
+
+  test("day contexts keep a recording but not its transcript", () => {
+    const events = [
+      { source: "call-recordings", content: "10:00 Speaker 1: quokka-marker", title: "Call" },
+      { source: "phone", content: "2m 0s", title: "Call" },
+      { source: "recall", content: "screen", title: "Capture" },
+    ] as unknown as TimelineEvent[];
+    expect(eventsForDayContext(events).map((event) => [event.source, event.content])).toEqual([
+      ["call-recordings", null],
+      ["phone", "2m 0s"],
+    ]);
+  });
+});
+
+describe("asking for a transcription", () => {
+  test("the estimate uses the key-term rate, and names reach no response", async () => {
+    const eventId = await recording(90);
+    const res = await app.request(`/api/call-recordings/${eventId}/transcript`);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({
+      unavailable: null,
+      estimate: { credits: 35, withKeyterms: true, quote: expect.any(String) },
+      possiblyCharged: false,
+      run: null,
+    });
+    for (const secret of [OWNER, CALLER, KEY]) expect(text).not.toContain(secret);
+  });
+
+  test("a changed quote, a short balance, a short recording, a missing converter or job runner are refused before anything is queued", async () => {
+    const eventId = await recording(90);
+    expect((await postTranscribe(eventId, 35)).status).toBe(409);
+    expect(await (await postTranscribe(eventId, "not-the-quote")).json()).toMatchObject({
+      error: "What would be sent or charged has changed; check it and confirm again",
+    });
+
+    balanceSpy?.mockRestore();
+    balanceSpy = fakeBalance(20);
+    const short = await postTranscribe(eventId, await quoteFor(eventId));
+    expect(short.status).toBe(409);
+    expect((await short.json()).error).toBe("This needs about 35 credits and the plan has 20 left");
+
+    const brief = await recording(6);
+    expect((await getTranscript(brief)).unavailable).toBe("Too short to transcribe");
+    expect((await postTranscribe(brief, await quoteFor(brief))).status).toBe(409);
+
+    setServiceComponents({ schedulerEnabled: false });
+    expect((await getTranscript(eventId)).unavailable).toContain("needs the service's job runner");
+    setServiceComponents({ schedulerEnabled: true });
+    setAudioToolsOverride(null);
+    expect((await getTranscript(eventId)).unavailable).toBe("Transcription needs the macOS service");
+
+    expect(jobsFor(eventId)).toEqual([]);
+    expect(jobsFor(brief)).toEqual([]);
+    expect(runs(eventId)).toEqual([]);
+  });
+
+  test("two presses at once make one run and one single-attempt job", async () => {
+    const eventId = await recording(90);
+    const quote = await quoteFor(eventId);
+    const responses = await Promise.all([postTranscribe(eventId, quote), postTranscribe(eventId, quote), postTranscribe(eventId, quote)]);
+    expect(responses.map((res) => res.status).sort()).toEqual([202, 409, 409]);
+    expect(runs(eventId)).toHaveLength(1);
+    const jobs = jobsFor(eventId);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.max_attempts).toBe(1);
+    expect(JSON.parse(jobs[0]?.payload ?? "{}")).toEqual({ runId: runs(eventId)[0]?.id });
+    expect((await getTranscript(eventId)).run.status).toBe("sending");
+    finishJobs(eventId, "cancelled");
+  });
+
+  test("a press whose balance check outlasts another attempt is refused, so it cannot start a second paid run", async () => {
+    const eventId = await recording(90);
+    const quote = await quoteFor(eventId);
+    // Hold this press's balance answer until another attempt has started and been interrupted.
+    balanceSpy?.mockRestore();
+    const held = Promise.withResolvers<void>();
+    const waiting = Promise.withResolvers<void>();
+    let calls = 0;
+    balanceSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
+      if (++calls === 1) {
+        waiting.resolve();
+        await held.promise;
+      }
+      return Response.json({ character_count: 0, character_limit: 100_000 });
+    }) as unknown as typeof fetch);
+    const late = postTranscribe(eventId, quote);
+    await waiting.promise;
+    const first = await postTranscribe(eventId, quote);
+    expect(first.status).toBe(202);
+    const run = runs(eventId)[0];
+    if (!run) throw new Error("no run");
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ? WHERE id = ?").run(new Date().toISOString(), run.id);
+    finishJobs(eventId, "failed");
+    held.resolve();
+    const res = await late;
+    expect(res.status).toBe(409);
+    expect(runs(eventId)).toHaveLength(1);
+    expect(jobsFor(eventId)).toHaveLength(1);
+  });
+
+  test("two recordings cannot both be accepted against the same credits", async () => {
+    const first = await recording(90);
+    const second = await recording(90);
+    balanceSpy?.mockRestore();
+    balanceSpy = fakeBalance(60);
+    expect((await postTranscribe(first, await quoteFor(first))).status).toBe(202);
+    const refused = await postTranscribe(second, await quoteFor(second));
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toBe("This needs about 35 credits and the plan has 25 left");
+    finishJobs(first, "cancelled");
+  });
+
+  test("a request that would join an earlier run's queued job is refused and leaves no run", async () => {
+    const eventId = await recording(90);
+    enqueueJob({ kind: "transcribe", source: "call-recordings", payload: { runId: -1 }, dedupeKey: `transcribe:${eventId}`, maxAttempts: 1 });
+    const res = await postTranscribe(eventId, await quoteFor(eventId));
+    expect(res.status).toBe(409);
+    expect(runs(eventId)).toEqual([]);
+    finishJobs(eventId, "cancelled");
+  });
+
+  test("names that became known after the quote are not sent on it", async () => {
+    const eventId = await recording(90);
+    db.prepare("UPDATE contacts SET is_self = 0 WHERE display_name = ?").run(OWNER);
+    db.prepare("UPDATE identities SET contact_id = NULL WHERE platform = 'phone' AND platform_id = ?").run(NUMBER);
+    try {
+      const audioOnly = await getTranscript(eventId);
+      expect(audioOnly.estimate.withKeyterms).toBe(false);
+      db.prepare("UPDATE contacts SET is_self = 1 WHERE display_name = ?").run(OWNER);
+      const res = await postTranscribe(eventId, audioOnly.estimate.quote);
+      expect(res.status).toBe(409);
+      expect(runs(eventId)).toEqual([]);
+    } finally {
+      db.prepare("UPDATE contacts SET is_self = 1 WHERE display_name = ?").run(OWNER);
+      const caller = db.prepare("SELECT id FROM contacts WHERE display_name = ?").get(CALLER) as { id: number };
+      db.prepare("UPDATE identities SET contact_id = ? WHERE platform = 'phone' AND platform_id = ?").run(caller.id, NUMBER);
+    }
+  });
+});
+
+describe("the transcribe job", () => {
+  test("sends the audio with the names as key terms, then writes the transcript where search and MCP read it", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
+    finishJobs(eventId);
+
+    expect(scribe.sent).toHaveLength(1);
+    expect(scribe.sent[0]).toMatchObject({ url: "https://api.elevenlabs.io/v1/speech-to-text", key: KEY, fileName: "audio.flac" });
+    expect(scribe.sent[0]?.fields).toMatchObject({
+      model_id: ["scribe_v3"],
+      language_code: ["en"],
+      num_speakers: ["2"],
+      diarize: ["true"],
+      keyterms: [OWNER, CALLER],
+    });
+    expect(content(eventId)).toMatch(/^10:(\d\d) Speaker 1: Hello, this is Alex\.\n10:\d\d Speaker 2: Hi Alex, quokka-marker here\.$/);
+    const found = db.prepare("SELECT rowid FROM events_fts WHERE events_fts MATCH 'quokka'").all() as { rowid: number }[];
+    expect(found.map((row) => row.rowid)).toContain(eventId);
+
+    const transcript = await getTranscript(eventId);
+    expect(transcript.run).toMatchObject({ status: "done", engine: "elevenlabs/scribe_v3", canRetry: false });
+    expect(transcript.run.turns).toHaveLength(2);
+    expect(JSON.stringify(transcript)).not.toContain(OWNER);
+    expect((await postTranscribe(eventId, transcript.estimate.quote)).status).toBe(409);
+  });
+
+  test("a silent recording is refused without sending anything", async () => {
+    setAudioToolsOverride(tools(2));
+    const eventId = await recording(60);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    expect(scribe.sent).toEqual([]);
+    expect(runs(eventId)[0]).toMatchObject({ status: "failed", error: SILENT_ERROR, sent_at: null });
+    expect((await getTranscript(eventId)).run).toMatchObject({ status: "failed", canRetry: false });
+    expect(content(eventId)).toBeNull();
+  });
+
+  test("a refused request fails with fixed text and can be tried again", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() =>
+      Response.json({ detail: { status: "invalid_api_key", message: `Key ${KEY} rejected for ${CALLER} ${NUMBER}` } }, { status: 401 }));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    const [run] = runs(eventId);
+    expect(run?.error).toBe("ElevenLabs refused the API key (HTTP 401, invalid_api_key); nothing was transcribed");
+    const stored = JSON.stringify({ run: { ...run, settings: null }, jobs: jobsFor(eventId), transcript: await getTranscript(eventId) });
+    for (const secret of [KEY, CALLER, NUMBER]) expect(stored).not.toContain(secret);
+    expect((await getTranscript(eventId)).run.canRetry).toBe(true);
+    await requestRun(eventId);
+    expect(runs(eventId).map((row) => [row.status, row.is_current])).toEqual([["failed", 0], ["sending", 1]]);
+    finishJobs(eventId, "cancelled");
+  });
+
+  test("a request that may have been charged needs a second confirmation", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() => new Response("upstream gone", { status: 503 }));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "interrupted" });
+    finishJobs(eventId);
+    expect(await getTranscript(eventId)).toMatchObject({ possiblyCharged: true, run: { status: "interrupted", canRetry: true } });
+    const unconfirmed = await postTranscribe(eventId, await quoteFor(eventId));
+    expect(unconfirmed.status).toBe(409);
+    expect((await unconfirmed.json()).error).toContain("may have been charged");
+    await requestRun(eventId, true);
+    // Cancelling that retry before it sends keeps the warning for the next one.
+    finishJobs(eventId, "cancelled");
+    expect(await getTranscript(eventId)).toMatchObject({ possiblyCharged: true, run: { status: "failed", canRetry: true } });
+    expect((await postTranscribe(eventId, await quoteFor(eventId))).status).toBe(409);
+  });
+
+  test("a crash mid-request is never sent again: the next attempt, or the next look, marks it interrupted", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const stop = new AbortController();
+    const scribe = fakeScribe(() => {
+      stop.abort();
+      throw new DOMException("The operation was aborted.", "AbortError");
+    });
+    await expect(runTranscribeJob(db, runId, stop.signal, { fetch: scribe.fetch })).rejects.toThrow();
+    expect(runs(eventId)[0]).toMatchObject({ status: "sending", sent_at: expect.any(String) });
+    // The runner requeues a stopped job; its next attempt must not send.
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "interrupted" });
+    expect(scribe.sent).toHaveLength(1);
+    finishJobs(eventId);
+
+    // A hard crash leaves the job failed and the run sending: the card settles it.
+    const crashed = await recording(90);
+    const crashedRun = await requestRun(crashed);
+    db.prepare("UPDATE call_transcripts SET sent_at = ? WHERE id = ?").run(new Date().toISOString(), crashedRun);
+    finishJobs(crashed, "failed");
+    expect(await getTranscript(crashed)).toMatchObject({ possiblyCharged: true, run: { status: "interrupted", canRetry: true } });
+
+    // One whose job died before sending was never charged.
+    const unsent = await recording(90);
+    await requestRun(unsent);
+    finishJobs(unsent, "failed");
+    expect(await getTranscript(unsent)).toMatchObject({ possiblyCharged: false, run: { status: "failed", canRetry: true } });
+  });
+
+  test("the paid response is kept when it cannot be rendered, and the event is left as it was", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() => new Response('{"text":"quokka-marker","words":"not a list"}'));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    expect(runs(eventId)[0]).toMatchObject({ status: "failed", response: '{"text":"quokka-marker","words":"not a list"}' });
+    expect(content(eventId)).toBeNull();
+    expect((await getTranscript(eventId)).run.canRetry).toBe(false);
+  });
+
+  test("a recording that gained text meanwhile keeps it", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    db.prepare("UPDATE events SET content = 'imported text' WHERE id = ?").run(eventId);
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    expect(content(eventId)).toBe("imported text");
+    expect(runs(eventId)[0]?.response).not.toBeNull();
+    expect((await getTranscript(eventId)).unavailable).toBe("This recording already has text");
+  });
+
+  test("the balance is read again before sending, and a run the plan can no longer pay for is not sent", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE), 20);
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    expect(scribe.sent).toEqual([]);
+    expect(runs(eventId)[0]).toMatchObject({ status: "failed", sent_at: null, error: "This needs about 35 credits and the plan has 20 left; nothing was sent" });
+    expect((await getTranscript(eventId)).run.canRetry).toBe(true);
+  });
+
+  test("a response that arrives after the run was settled as interrupted still reaches the event", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() => {
+      // The job is reclaimed while the request is out, and the card settles the run.
+      db.prepare("UPDATE call_transcripts SET status = 'interrupted' WHERE id = ?").run(runId);
+      return Response.json(SCRIBE_RESPONSE);
+    });
+    await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch });
+    finishJobs(eventId);
+    expect(runs(eventId)[0]?.status).toBe("done");
+    expect(content(eventId)).toContain("Hello, this is Alex.");
+  });
+});

@@ -950,6 +950,30 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       PRIMARY KEY (source_account, lid_jid, phone_jid)
     )
   `);
+  // One row per paid transcription of a call recording; see
+  // src/platforms/call-recordings/transcribe/store.ts for its life cycle.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS call_transcripts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id INTEGER NOT NULL,
+      audio_sha256 TEXT NOT NULL,
+      engine TEXT NOT NULL,
+      settings JSON NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('sending', 'done', 'failed', 'interrupted')),
+      credits_estimate INTEGER NOT NULL,
+      requested_at TEXT NOT NULL,
+      sent_at TEXT,
+      finished_at TEXT,
+      error TEXT,
+      response JSON,
+      is_current INTEGER NOT NULL DEFAULT 1
+    )
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_call_transcripts_event ON call_transcripts(event_id, id)`);
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_call_transcripts_one_live
+    ON call_transcripts(event_id) WHERE is_current = 1 AND status IN ('sending', 'done')
+  `);
   ensureDiscordAttachmentRetryIndex(db);
 }
 

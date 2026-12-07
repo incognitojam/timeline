@@ -16,7 +16,7 @@ import { getContextLength, getDefaultModel, resolveLanguageModel } from "../llm"
 import {
   STREAM_METADATA_DELIMITER,
   STREAM_KEEPALIVE,
-  SUMMARY_EXCLUDED_SOURCES,
+  eventsForDayContext,
 } from "../summary/day-summary";
 
 export interface JournalQuestionsOptions {
@@ -135,9 +135,7 @@ async function fetchDayEventsRendered(
   date: string,
   model: string,
 ): Promise<DayEventsData | null> {
-  const events = (await getEvents(timelineDb, { date, limit: 10000 })).filter(
-    (e) => !SUMMARY_EXCLUDED_SOURCES.has(e.source),
-  );
+  const events = eventsForDayContext(await getEvents(timelineDb, { date, limit: 10000 }));
   if (events.length === 0) return null;
 
   const groups = groupEvents(events);
