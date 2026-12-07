@@ -3273,13 +3273,13 @@ describe("API Smoke Tests", () => {
       }
     });
 
-    test("GET /api/status/inbox-sources returns sources list", async () => {
-      const res = await app.request("/api/status/inbox-sources");
+    test("GET /api/inbox/sources returns sources and parsers", async () => {
+      const res = await app.request("/api/inbox/sources");
       expect(res.status).toBe(200);
       const json = await res.json();
       expect(json).toHaveProperty("basePath");
-      expect(json).toHaveProperty("sources");
       expect(Array.isArray(json.sources)).toBe(true);
+      expect(json.parsers).toContainEqual(expect.objectContaining({ name: "whatsapp-backup", account: "required", defaultPatterns: ["*.crypt15"] }));
     });
 
     test("POST /api/inbox/upload rejects missing file", async () => {
@@ -3356,8 +3356,9 @@ describe("API Smoke Tests", () => {
         return app.request("/api/inbox/upload", { method: "POST", body });
       };
 
-      writeFileSync(configPath, `[inbox.sources.${source}]\nlocal = "${sourceDir}"\npatterns = ["*", ".upload-*.tmp"]\n`);
+      writeFileSync(configPath, "");
       process.env.TIMELINE_CONFIG = configPath;
+      db.run("INSERT INTO inbox_sources (name, config) VALUES (?, ?)", [source, JSON.stringify({ type: "local", local: sourceDir, parser: "amex", patterns: ["*", ".upload-*.tmp"] })]);
       try {
         const response = await upload();
         expect(response.status).toBe(200);
@@ -3369,6 +3370,15 @@ describe("API Smoke Tests", () => {
         expect(readFileSync(finalPath, "utf8")).toBe(payload);
         expect(readdirSync(sourceDir)).toEqual([filename]);
         expect(await findUnprocessedFiles(db, source, sourceDir)).toEqual([]);
+
+        // A different file under the same name never replaces the one there.
+        const different = new FormData();
+        different.append("file", new File(['{"value":7}'], filename));
+        different.append("source", source);
+        const refused = await app.request("/api/inbox/upload", { method: "POST", body: different });
+        expect(refused.status).toBe(409);
+        expect((await refused.json()).message).toContain("already in this source's folder");
+        expect(readFileSync(finalPath, "utf8")).toBe(payload);
 
         let filesDuringWrite: Awaited<ReturnType<typeof findUnprocessedFiles>> | undefined;
         const writeFailure = spyOn(Bun, "write").mockImplementation(async (destination) => {
@@ -3393,6 +3403,7 @@ describe("API Smoke Tests", () => {
         process.env.TIMELINE_CONFIG = previousConfig;
         db.prepare("DELETE FROM processed_files WHERE source = ?").run(source);
         db.prepare("DELETE FROM jobs WHERE source = ?").run(source);
+        db.prepare("DELETE FROM inbox_sources WHERE name = ?").run(source);
         rmSync(directory, { recursive: true, force: true });
       }
     });

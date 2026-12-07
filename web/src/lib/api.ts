@@ -1885,18 +1885,69 @@ export interface SyncHistoryEntry {
   metadata: string | null;
 }
 
+/** Mirrors `InboxParserInfo` in src/inbox/process.ts. */
+export interface InboxParserInfo {
+  name: string;
+  label: string;
+  account: "required" | "detected" | "unused";
+  accountFormat: boolean;
+  defaultPatterns: string[];
+  tokenEligible: boolean;
+}
+
+/** An inbox source as GET /api/inbox/sources reports it (src/api/inbox-sources.ts). */
 export interface InboxSourceInfo {
   name: string;
+  type: "local" | "rclone";
+  local: string;
+  remote: string | null;
   parser: string;
   account: string | null;
-  patterns: string[];
+  /** Null when every file in the folder is read. */
+  patterns: string[] | null;
   enabled: boolean;
+  /** The folder `local` resolves to. */
+  folder: string;
+  /** Null while the sources are still read from config.toml. */
+  updatedAt: string | null;
+  /** The source has imported a file, so its account can't change. */
+  accountLocked: boolean;
 }
 
 export interface InboxSourcesResponse {
+  /** Whether the sources live in app-state.db yet; until then they can't be edited. */
+  imported: boolean;
+  /** config.toml still has [inbox.sources.*] sections, which are ignored. */
+  ignoredTomlSections: boolean;
+  /** The worker's last failure to apply a change, if the latest one failed. */
+  reloadError: string | null;
   basePath: string;
   archivePath: string | null;
+  watchEnabled: boolean;
+  parsers: InboxParserInfo[];
   sources: InboxSourceInfo[];
+}
+
+export interface InboxSourceFields {
+  type: "local" | "rclone";
+  local: string;
+  remote?: string;
+  parser: string;
+  account?: string;
+  patterns?: string[];
+  enabled: boolean;
+}
+
+/** A refused save. `confirmFiles` carries how many files the save would import and archive. */
+export class InboxSourceSaveError extends Error {
+  constructor(
+    message: string,
+    readonly field: string | null,
+    readonly confirmFiles: { count: number; archivePath: string; deletesFromRemote: boolean } | null,
+  ) {
+    super(message);
+    this.name = "InboxSourceSaveError";
+  }
 }
 
 interface SyncSourceConfigFieldBase {
@@ -2120,8 +2171,41 @@ export async function fetchSyncHistory(options: {
 }
 
 export async function fetchInboxSources(signal: AbortSignal): Promise<InboxSourcesResponse> {
-  const res = await apiFetch(`${API_BASE}/api/status/inbox-sources`, { signal });
-  return res.json();
+  const res = await apiFetch(`${API_BASE}/api/inbox/sources`, { signal });
+  return parseApiJson(res, "Failed to load inbox sources");
+}
+
+export async function fetchInboxAccounts(parser: string, signal: AbortSignal): Promise<string[]> {
+  const res = await apiFetch(`${API_BASE}/api/inbox/accounts?${new URLSearchParams({ parser })}`, { signal });
+  return (await parseApiJson<{ accounts: string[] }>(res, "Failed to load accounts")).accounts;
+}
+
+/** Adds a source, or with `expectedUpdatedAt` replaces an existing source's fields. */
+export async function saveInboxSource(
+  request: { name: string; fields: InboxSourceFields; expectedUpdatedAt?: string; confirmFiles?: number },
+): Promise<InboxSourceInfo> {
+  const { name, fields, expectedUpdatedAt, confirmFiles } = request;
+  const editing = expectedUpdatedAt !== undefined;
+  const res = await apiFetch(
+    editing ? `${API_BASE}/api/inbox/sources/${encodeURIComponent(name)}` : `${API_BASE}/api/inbox/sources`,
+    {
+      method: editing ? "PATCH" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...(editing ? { expectedUpdatedAt } : { name }), ...fields, confirmFiles }),
+    },
+  );
+  const data = await res.json() as Record<string, unknown>;
+  if (!res.ok) {
+    const confirm = data.field === "confirmFiles" && typeof data.count === "number"
+      ? { count: data.count, archivePath: String(data.archivePath ?? ""), deletesFromRemote: data.deletesFromRemote === true }
+      : null;
+    throw new InboxSourceSaveError(
+      typeof data.error === "string" ? data.error : "Failed to save the inbox source",
+      typeof data.field === "string" ? data.field : null,
+      confirm,
+    );
+  }
+  return data as unknown as InboxSourceInfo;
 }
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";

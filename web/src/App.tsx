@@ -12,6 +12,7 @@ import DiscordServerView from "./platforms/discord/DiscordServerView";
 import EvalView from "./components/EvalView";
 import EventRedirect from "./components/EventRedirect";
 import HealthDashboard from "./components/HealthDashboard";
+import InboxSourceView from "./components/InboxSourceView";
 import Layout from "./components/Layout";
 import McpSessionDetailView from "./components/McpSessionDetailView";
 import McpSessionsView from "./components/McpSessionsView";
@@ -136,6 +137,8 @@ const preloadSync: RoutePreloadFunc = () => {
   ]);
 };
 
+const preloadInboxSource: RoutePreloadFunc = () => queryClient.prefetchQuery(queryOptions.inboxSources());
+
 const preloadSettings: RoutePreloadFunc = () => {
   return Promise.all([
     queryClient.prefetchQuery(queryOptions.serviceStatus()),
@@ -215,6 +218,7 @@ export default function App() {
       <Route path="/sync" component={suspenseRoute(SyncView, "sync")} preload={preloadSync} />
       <Route path={ROUTES.SETTINGS} component={suspenseRoute(SettingsView, "settings")} preload={preloadSettings} />
       <Route path="/sync/:source" component={suspenseRoute(SyncSourceDetailView, "sync source")} preload={preloadSyncSource} />
+      <Route path="/sync/inbox/:name" component={suspenseRoute(InboxSourceView, "inbox source")} preload={preloadInboxSource} />
       <Route path="/attachments" component={suspenseRoute(AttachmentsView, "attachments")} preload={preloadAttachments} />
       <Route path="/eval" component={suspenseRoute(EvalView, "eval")} preload={preloadEval} />
       <Route path="/mcp-sessions" component={suspenseRoute(McpSessionsView, "MCP sessions")} preload={preloadMcpSessions} />

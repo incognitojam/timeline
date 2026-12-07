@@ -69,7 +69,7 @@ function changeError(error: unknown): string | null {
   return typeof error === "string" ? error : null;
 }
 
-function ConfigurationRow(props: {
+export function ConfigurationRow(props: {
   changed: boolean;
   source: string;
   align?: "center" | "start";
@@ -93,7 +93,7 @@ function ConfigurationRow(props: {
   );
 }
 
-function SettingRowLabel(props: {
+export function SettingRowLabel(props: {
   label: string;
   description?: JSX.Element;
   showRequired: boolean;
@@ -128,7 +128,7 @@ function SettingRowLabel(props: {
   );
 }
 
-function StagedToggle(props: {
+export function StagedToggle(props: {
   label: string;
   checked: boolean;
   disabled: boolean;
@@ -180,7 +180,7 @@ function RemoveOverrideButton(props: {
   );
 }
 
-const secondaryButtonClass =
+export const secondaryButtonClass =
   "rounded-sm border border-border px-2.5 py-1 text-sm transition-colors enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 function boundOrigin(source: SyncSourceInfo, secret: SyncSourceSecretInfo): string | null {

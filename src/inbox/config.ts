@@ -7,7 +7,9 @@
 import { join } from "path";
 import { homedir } from "os";
 import { loadConfig as loadServiceConfig, expandPath } from "../config";
-import type { InboxSourceConfig, InboxConfig as ServiceInboxConfig } from "../config/types";
+import type { InboxSourceConfig } from "../config/types";
+import { getAppStateDb } from "../db/app-state";
+import { resolveInboxSources } from "./sources-store";
 
 // Re-export types
 export type { InboxSourceConfig } from "../config/types";
@@ -40,12 +42,13 @@ export function resolveSourcePath(config: InboxConfig, source: InboxSourceConfig
 }
 
 /**
- * Load inbox configuration from unified config (TOML)
+ * Load inbox configuration: config.toml's [inbox] settings, with the sources
+ * in force (see resolveInboxSources).
  */
 export async function loadConfig(): Promise<InboxConfig> {
   const serviceConfig = await loadServiceConfig();
   return {
-    sources: serviceConfig.inbox.sources,
+    sources: resolveInboxSources(getAppStateDb(), serviceConfig.inbox.sources),
     inbox_path: serviceConfig.inbox.base_path,
     archive_path: serviceConfig.inbox.archive_path,
   };

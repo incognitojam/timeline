@@ -19,6 +19,7 @@ export const SMALL_TABLES: Record<string, string> = {
   render_sweep_state: "One row per render-sweep source.",
   file_import_epochs: "One row per importing source/account.",
   sync_sources: "One row per registered sync source.",
+  inbox_sources: "One row per inbox source the owner has set up.",
   app_settings: "One row per application setting.",
   upload_tokens: "One row per operator-issued upload token.",
   "mcp_tokens": "One row per operator-issued MCP token.",

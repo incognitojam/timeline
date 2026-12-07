@@ -9,9 +9,14 @@
 
 import { Worker } from "worker_threads";
 import { assertApiAuthConfigured } from "./api/auth";
-import { markDatabaseInitializedByService, setSyncConfigChangedNotifier } from "./api/service-control";
+import {
+  markDatabaseInitializedByService,
+  setInboxConfigChangedNotifier,
+  setInboxReloadError,
+  setSyncConfigChangedNotifier,
+} from "./api/service-control";
 import { setServiceComponents } from "./api/status";
-import type { ServiceConfig } from "./config";
+import { resolveSourcePath, type ServiceConfig } from "./config";
 import { normalizeStoredPackagedSyncPaths } from "./config/packaged-sync-paths";
 import { getAppStateDb } from "./db/app-state";
 import { getDb, initDb } from "./db/schema";
@@ -19,12 +24,13 @@ import { failAllRunningJobs, reclaimExpiredLeases } from "./jobs/store";
 import { buildMediaStore } from "./media/storage";
 import { getPackagedResourceRoot, getSchedulerWorkerPath, markPackagedServiceHealthy } from "./runtime-paths";
 import { gracefullyStopWorker } from "./scheduler/worker-control";
+import { importTomlInboxSourcesOnce, withInboxSources } from "./inbox/sources-store";
 import { importTomlSyncSourcesIfEmpty } from "./sync/config";
 import { cleanupOrphanedSyncLogs } from "./sync/log";
 import { SYNC_SOURCES } from "./sync/sources";
 
 export async function runService(
-  config: ServiceConfig,
+  tomlConfig: ServiceConfig,
   options: { verbose: boolean },
 ): Promise<void> {
   const { verbose } = options;
@@ -34,16 +40,24 @@ export async function runService(
   // is missing or the encryption key fails its self-test. Building the store
   // runs those checks now, rather than starting "healthy" and only erroring on
   // the first attachment. No-op for the default local-only backend.
-  await buildMediaStore(config.media);
+  await buildMediaStore(tomlConfig.media);
 
   if (verbose) {
     console.log("Config loaded:");
-    console.log(`  Database: ${config.database.path}`);
-    console.log(`  Server: ${config.server.host}:${config.server.port}`);
+    console.log(`  Database: ${tomlConfig.database.path}`);
+    console.log(`  Server: ${tomlConfig.server.host}:${tomlConfig.server.port}`);
   }
 
-  // Clean up any orphaned sync log entries from previous runs
   const appDb = getAppStateDb();
+  // A failed copy leaves the TOML sources in force (see withInboxSources), so
+  // the service keeps its sources and the next start tries again.
+  try {
+    importTomlInboxSourcesOnce(appDb, tomlConfig.inbox.sources);
+  } catch (error) {
+    console.error("Could not copy [inbox.sources.*] into app-state.db; using config.toml's sources until the next start:", error);
+  }
+  const config = withInboxSources(appDb, tomlConfig);
+
   importTomlSyncSourcesIfEmpty(
     appDb,
     config,
@@ -81,7 +95,7 @@ export async function runService(
   const workerStates = new WeakMap<Worker, { exited: boolean }>();
 
   const getInboxDirectories = (cfg: ServiceConfig): string[] =>
-    Object.values(cfg.inbox.sources || {}).map((s) => `${cfg.inbox.base_path}/${s.local}`);
+    Object.values(cfg.inbox.sources || {}).map((s) => resolveSourcePath(cfg, s));
 
   let restartAttempt = 0;
   const RESTART_BACKOFF_BASE_MS = 1_000;
@@ -97,6 +111,15 @@ export async function runService(
     newWorker.on("message", (message) => {
       if (message?.type === "status" && message?.details?.status === "ready") {
         restartAttempt = 0;
+        // A worker that started read every source afresh.
+        setInboxReloadError(null);
+      }
+      if (message?.type === "status" && message?.details?.status === "inbox-config-changed") {
+        setInboxReloadError(null);
+        setServiceComponents({ watchedDirectories: getInboxDirectories(withInboxSources(appDb, tomlConfig)) });
+      }
+      if (message?.type === "status" && message?.details?.status === "inbox-config-error") {
+        setInboxReloadError(String(message.details.error ?? "Unknown error"));
       }
       if (verbose) {
         console.log(`Worker message: ${message.type}`, message.details || "");
@@ -299,6 +322,9 @@ export async function runService(
     if (worker) {
       worker.postMessage({ type: "sync-config-changed" });
     }
+  });
+  setInboxConfigChangedNotifier(() => {
+    worker?.postMessage({ type: "inbox-config-changed" });
   });
 
   // Import API module - this starts the server (also triggers initProviders)

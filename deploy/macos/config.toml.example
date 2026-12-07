@@ -4,10 +4,10 @@
 # localhost, with the scheduler and inbox watcher OFF, so a fresh install does
 # not sync, watch, or reach out to anything until you have configured it.
 #
-# To start pulling data: keep the bootstrap [sync.<source>] examples you want
-# for the first service startup, keep any [inbox.sources.<name>] sections you
-# need, put credentials in ~/.config/timeline/env, flip the toggles below to
-# true, then restart:
+# To start pulling data: keep the bootstrap [sync.<source>] and
+# [inbox.sources.<name>] examples you want for the first service startup, put
+# credentials in ~/.config/timeline/env, flip the toggles below to true, then
+# restart:
 # launchctl kickstart -k gui/$(id -u)/dev.incognitojam.timeline-service
 
 [server]
@@ -107,7 +107,7 @@ default_interval = "1h"
 stagger = true
 
 [inbox]
-# Flip to true once you've added [inbox.sources.*].
+# Flip to true to watch inbox sources' folders.
 watch_enabled = false
 # Base directory for inbox sources
 base_path = "~/timeline-inbox"
@@ -242,7 +242,10 @@ interval = "12h"
 
 # ============================================================================
 # Inbox Sources
-# Define file drop zones for importing data exports
+# Bootstrap only: the first service startup copies these sections into
+# app-state.db, and ignores them from then on. After that, add and edit inbox
+# sources on the web app's Sync page (see docs/user/source-setup.md, "Inbox
+# sources").
 # ============================================================================
 
 [inbox.sources.google-takeout]

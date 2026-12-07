@@ -9,7 +9,7 @@
  */
 
 import { constants } from "node:fs";
-import { open, mkdir, rename, rm, type FileHandle } from "fs/promises";
+import { link, open, mkdir, rm, type FileHandle } from "fs/promises";
 import { Hono, type Context } from "hono";
 import { basename, join } from "path";
 import { loadConfig, parseInterval, resolveSourcePath } from "../config";
@@ -17,6 +17,7 @@ import { getAppStateDb } from "../db/app-state";
 import type { ServiceConfig } from "../config/types";
 import { tokenSourceEligible } from "./upload-tokens";
 import { isHiddenInboxFile } from "../inbox/filename";
+import { withInboxSources } from "../inbox/sources-store";
 import { enqueueJob, listJobs } from "../jobs/store";
 import type { TimelineServiceStatus } from "../shared/version";
 import { SYNC_SOURCES } from "../sync/sources";
@@ -107,6 +108,11 @@ export function setServiceComponents(options: {
   if (options.config) startupConfig = options.config;
   if (options.watcherEnabled !== undefined) watcherEnabled = options.watcherEnabled;
   if (options.watchedDirectories) watchedDirectories = options.watchedDirectories;
+}
+
+/** The config the service started with, or undefined when the API runs on its own. */
+export function getStartupConfig(): ServiceConfig | undefined {
+  return startupConfig;
 }
 
 export interface LastSyncRun {
@@ -407,23 +413,6 @@ export const statusRoutes = new Hono()
     return c.redirect("/status");
   })
 
-  // Configured inbox sources for upload UI
-  .get("/api/status/inbox-sources", async (c) => {
-    const config = await loadConfig();
-    const sources = Object.entries(config.inbox.sources).map(([name, src]) => ({
-      name,
-      parser: src.parser,
-      account: src.account ?? null,
-      patterns: src.patterns ?? ["*"],
-      enabled: src.enabled !== false,
-    }));
-    return c.json({
-      basePath: config.inbox.base_path,
-      archivePath: config.inbox.archive_path ?? null,
-      sources,
-    });
-  })
-
   // File upload to inbox
   .post("/api/inbox/upload", async (c) => {
     if (!watcherEnabled) return watcherDisabled(c);
@@ -495,8 +484,11 @@ async function uploadTarget(c: Context, sourceName: string, filename: string): P
   }
 
   const scope = c.get("uploadSources");
-  const config = scope ? startupConfig : await loadConfig();
-  if (!config) throw new Error("Watcher startup configuration is missing");
+  // A token upload goes where the running watcher looks: [inbox] as the service
+  // started with it, and the sources in force now.
+  const baseConfig = scope ? startupConfig : await loadConfig();
+  if (!baseConfig) throw new Error("Watcher startup configuration is missing");
+  const config = withInboxSources(getAppStateDb(), baseConfig);
   if (scope) {
     if (!scope.includes(sourceName)) return c.json({ error: "source_out_of_scope" }, 403);
     if (!await tokenSourceEligible(config, sourceName)) return c.json({ error: "source_not_token_eligible" }, 403);
@@ -540,33 +532,44 @@ async function uploadTarget(c: Context, sourceName: string, filename: string): P
 /**
  * Writes an upload to a hidden temporary file beside its destination, then publishes it, and
  * enqueues an inbox-process job directly so uploads do not depend on a separate fs.watch event.
- * A token upload never replaces a different file of the same name in the inbox or archive.
+ * An upload never replaces a different file of the same name in the source's folder, which may hold
+ * the owner's other files; a token upload doesn't in the archive either.
  */
 async function storeUpload(c: Context, target: UploadTarget, write: (path: string) => Promise<void>) {
   const { scope, config, sourceName, filename, targetDir } = target;
   const targetPath = join(targetDir, filename);
   const tempPath = join(targetDir, `.upload-${crypto.randomUUID()}.tmp`);
   const publish = async () => {
-    if (scope && config.inbox.archive_path) {
-      let identical = false;
-      for (const path of [targetPath, join(config.inbox.archive_path, sourceName, filename)]) {
-        const result = await compareStoredUpload(path, tempPath);
-        if (result === "conflict") return false;
-        if (result === "equal") identical = true;
-      }
-      if (identical) return true;
+    const stored = scope && config.inbox.archive_path ? [targetPath, join(config.inbox.archive_path, sourceName, filename)] : [targetPath];
+    let identical = false;
+    for (const path of stored) {
+      const result = await compareStoredUpload(path, tempPath);
+      if (result === "conflict") return false;
+      if (result === "equal") identical = true;
     }
-    await rename(tempPath, targetPath);
+    if (identical) return true;
+    // A link never replaces a file another writer, such as Taildrop, put there since the check.
+    try {
+      await link(tempPath, targetPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      return (await compareStoredUpload(targetPath, tempPath)) === "equal";
+    }
     return true;
   };
   let accepted;
   try {
     await write(tempPath);
-    accepted = scope ? await publishInOrder(targetDir, publish) : await publish();
+    accepted = await publishInOrder(targetDir, publish);
   } finally {
     await rm(tempPath, { force: true });
   }
-  if (!accepted) return c.json({ error: "filename_in_use" }, 409);
+  if (!accepted) {
+    return c.json({
+      error: "filename_in_use",
+      ...(scope ? {} : { success: false, message: `A different file named "${filename}" is already in this source's folder; rename yours and upload it again` }),
+    }, 409);
+  }
 
   const outcome = enqueueJob({
     kind: "inbox-process",

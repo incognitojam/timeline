@@ -70,7 +70,7 @@ If you need a starter config, copy
 
 The macOS template ships with the scheduler and inbox watcher off. To start
 pulling data, keep any bootstrap `[sync.*]` examples you want for the one-time
-import, keep the `[inbox.sources.*]` sections you need, put credentials in
+import, keep any bootstrap `[inbox.sources.*]` examples you want, put credentials in
 `~/.config/timeline/env` (see [Secrets](#secrets)), set `scheduler.enabled =
 true` (and `inbox.watch_enabled = true` if using inboxes), then restart:
 `launchctl kickstart -k gui/$(id -u)/dev.incognitojam.timeline-service`.
@@ -80,6 +80,8 @@ from the web UI's Sync page. Sources with no saved settings, such as ones added
 by an update, are listed under **Not set up** there; turning one on from its
 page saves its settings and moves it to the main list. `config.toml` `[sync.*]`
 sections left behind are ignored and logged as a warning until removed.
+Inbox sources move the same way and are edited on the same page; see
+[Inbox sources](source-setup.md#inbox-sources).
 
 ## Secrets
 

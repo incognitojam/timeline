@@ -91,7 +91,9 @@ Environment Variables:
 
   if (tokenCommand === "upload-token") {
     const { runUploadTokenCommand } = await import("./api/upload-tokens");
-    await runUploadTokenCommand(config, process.argv.slice(3));
+    const { getAppStateDb } = await import("./db/app-state");
+    const { withInboxSources } = await import("./inbox/sources-store");
+    await runUploadTokenCommand(withInboxSources(getAppStateDb(), config), process.argv.slice(3));
     return;
   }
   if (tokenCommand === "mcp-token") {

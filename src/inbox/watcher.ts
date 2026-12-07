@@ -7,7 +7,7 @@
 
 import { watch, type FSWatcher } from "fs";
 import { mkdir, stat } from "fs/promises";
-import { join } from "path";
+import { basename, join } from "path";
 import type { ServiceConfig, InboxSourceConfig } from "../config";
 import { resolveSourcePath } from "../config";
 import { processSource, type ProcessResult } from "./process";
@@ -115,6 +115,27 @@ export class InboxWatcher {
     this.isStarted = false;
   }
 
+  /** The sources this watcher was built with. */
+  sources(): Record<string, InboxSourceConfig> {
+    return this.config.inbox.sources;
+  }
+
+  /**
+   * Takes over the files another watcher was waiting on to settle, for sources
+   * this watcher still watches in the same folder.
+   */
+  adoptPendingFiles(previous: InboxWatcher): void {
+    for (const [key, pending] of previous.pendingFiles) {
+      const sourceName = key.slice(0, key.indexOf(":"));
+      const before = previous.config.inbox.sources[sourceName];
+      const after = this.config.inbox.sources[sourceName];
+      if (!before || !after || after.enabled === false || !this.watchers.has(sourceName)) continue;
+      if (resolveSourcePath(previous.config, before) !== resolveSourcePath(this.config, after)) continue;
+      if (!this.matchesPatterns(basename(pending.path), after.patterns || ["*"])) continue;
+      this.pendingFiles.set(key, { ...pending });
+    }
+  }
+
   /**
    * Get list of watched directories
    */
@@ -155,6 +176,11 @@ export class InboxWatcher {
     const sourceConfig = this.config.inbox.sources[sourceName];
     if (!sourceConfig) {
       throw new Error(`Unknown inbox source: ${sourceName}`);
+    }
+    // A job queued before the source was turned off reads nothing: turning a
+    // source off is how its folder is left alone.
+    if (sourceConfig.enabled === false) {
+      return { source: sourceName, filesProcessed: 0, filesSkipped: 0, filesWaiting: 0, callsAdded: 0, eventsAdded: 0, errors: [] };
     }
 
     const inboxConfig: InboxConfig = {

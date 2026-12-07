@@ -241,7 +241,7 @@ Automated data syncing from API-based sources. Structure: `config.ts`, `types.ts
 
 Run as a unified service: `bun run service` (or `TIMELINE_CONFIG=/path/to/config.toml bun run service`).
 
-**Configuration** (`~/.config/timeline/config.toml`): Bootstrap TOML with `[server]`, `[database]`, `[scheduler]`, `[media]`, `[backup.r2]`, `[llm]`, and `[inbox]` sections. Sync-source settings live in `app-state.db` after the one-time `[sync.*]` import. `config.toml` is read once at startup; restart the service to apply bootstrap changes.
+**Configuration** (`~/.config/timeline/config.toml`): Bootstrap TOML with `[server]`, `[database]`, `[scheduler]`, `[media]`, `[backup.r2]`, `[llm]`, and `[inbox]` sections. Sync-source and inbox-source settings live in `app-state.db` after the one-time `[sync.*]` and `[inbox.sources.*]` imports (`src/inbox/sources-store.ts`). `config.toml` is read once at startup; restart the service to apply bootstrap changes.
 
 ### MCP Server
 

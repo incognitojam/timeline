@@ -6,8 +6,8 @@
  * up and runs the configured parser. Sources whose parser can leave files
  * waiting are swept after every pull as well.
  *
- * Enable by adding a [sync.inbox-rclone] block to config.toml and defining one
- * or more [inbox.sources.<name>] entries with type = "rclone".
+ * Enable by turning on inbox-rclone on the Sync page and adding one or more
+ * inbox sources whose files arrive from rclone.
  */
 
 import type { InboxSourceConfig } from "../../config";
@@ -35,7 +35,7 @@ export const inboxRcloneSyncSource: SyncSource = {
     const inbox = await loadInboxConfig();
     const sources = getRcloneInboxSources(inbox);
     if (sources.length === 0) {
-      return 'No rclone inbox sources configured. Add [inbox.sources.<name>] with type = "rclone".';
+      return "No rclone inbox sources configured. Add one on the Sync page, under Inbox Sources.";
     }
     if (!(await checkRclone())) {
       return "rclone is not installed or not on PATH.";
