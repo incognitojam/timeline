@@ -169,6 +169,37 @@ test("the upload body limit precedes multipart parsing", async () => {
   expect(res.status).toBe(413);
 });
 
+// An HTTP client sends Content-Length for a body of known size; an in-process Request does not.
+function put(path: string, body: string | Uint8Array | ReadableStream, headers: Record<string, string> = {}) {
+  const length = typeof body === "string" ? new TextEncoder().encode(body).length : body instanceof Uint8Array ? body.length : undefined;
+  return request("/api/inbox/upload/" + path, { method: "PUT", body, headers: length === undefined ? headers : { "Content-Length": String(length), ...headers } });
+}
+
+test("a streamed upload over the multipart limit publishes like a form upload", async () => {
+  const contents = new Uint8Array(6 * 1024 * 1024).map((_, i) => i % 251);
+  const res = await put("calls/large.xml", contents);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ success: true, filename: "large.xml", jobId: expect.any(Number) });
+  expect(new Uint8Array(await Bun.file(join(dir, "calls", "large.xml")).arrayBuffer())).toEqual(contents);
+  expect((await put("calls/large.xml", contents)).status).toBe(200);
+  const changed = contents.slice();
+  changed[changed.length - 1] ^= 1;
+  expect((await put("calls/large.xml", changed)).status).toBe(409);
+  expect(readdirSync(join(dir, "calls")).filter(name => name.startsWith("."))).toEqual([]);
+});
+
+test("a streamed upload is checked before its body is read", async () => {
+  const tooLarge = await put("calls/huge.xml", "x", { "Content-Length": String(100 * 1024 * 1024 + 1) });
+  expect(tooLarge.status).toBe(413);
+  const stream = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(3)); c.close(); } });
+  expect((await put("calls/chunked.xml", stream)).status).toBe(411);
+  expect(await (await put("other/x.xml", "<calls/>")).json()).toEqual({ error: "source_out_of_scope" });
+  for (const name of ["a%2Fb.xml", ".hidden.xml", "calls.txt"]) expect((await put("calls/" + name, "<calls/>")).status).toBe(400);
+  const cookieless = await app.request("/api/inbox/upload/calls/x.xml", { method: "PUT", body: "<calls/>" }, { peerAddress: "127.0.0.1" });
+  expect(cookieless.status).toBe(401);
+  expect(readdirSync(join(dir, "calls"))).not.toContain("huge.xml");
+});
+
 test("password login issues a usable cookie", async () => {
   const res = await app.request("/api/auth/status", { headers: { Authorization: "Basic " + btoa(":" + process.env.AUTH_PASSWORD) } });
   const cookie = res.headers.get("set-cookie")?.split(";")[0];
