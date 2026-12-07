@@ -172,7 +172,7 @@ test("the upload body limit precedes multipart parsing", async () => {
 });
 
 // An HTTP client sends Content-Length for a body of known size; an in-process Request does not.
-function put(path: string, body: string | Uint8Array | ReadableStream, headers: Record<string, string> = {}) {
+function put(path: string, body: BodyInit, headers: Record<string, string> = {}) {
   const length = typeof body === "string" ? new TextEncoder().encode(body).length : body instanceof Uint8Array ? body.length : undefined;
   return request("/api/inbox/upload/" + path, { method: "PUT", body, headers: length === undefined ? headers : { "Content-Length": String(length), ...headers } });
 }
