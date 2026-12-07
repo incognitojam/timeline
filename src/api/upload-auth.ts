@@ -67,6 +67,10 @@ export const uploadAuth: MiddlewareHandler<{ Bindings: { peerAddress?: string } 
     c.set("uploadSources", sources);
     const limited = await limitBody(c, next);
     if (limited) return limited;
+  } else if (c.req.method === "PUT" && c.req.path.startsWith("/api/inbox/upload/")) {
+    // The route streams the body to disk and enforces its own limit.
+    c.set("uploadSources", sources);
+    await next();
   } else {
     return c.json({ error: "forbidden" }, 403);
   }

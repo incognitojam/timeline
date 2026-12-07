@@ -9,8 +9,8 @@
  */
 
 import { constants } from "node:fs";
-import { open, mkdir, rename, rm } from "fs/promises";
-import { Hono } from "hono";
+import { open, mkdir, rename, rm, type FileHandle } from "fs/promises";
+import { Hono, type Context } from "hono";
 import { basename, join } from "path";
 import { loadConfig, parseInterval, resolveSourcePath } from "../config";
 import { getAppStateDb } from "../db/app-state";
@@ -28,7 +28,11 @@ import { runningVersionInfo } from "../version";
 import { getSourceFreshness } from "./source-freshness";
 import { getStorageStatus } from "./storage-status";
 
-async function compareStoredUpload(path: string, file: File): Promise<"missing" | "equal" | "conflict"> {
+/** Streamed token uploads stay under Bun's default 128 MiB request limit. */
+export const STREAMED_UPLOAD_MAX_BYTES = 100 * 1024 * 1024;
+
+/** Compares an upload, already written to [candidate], with a stored file a chunk at a time. */
+async function compareStoredUpload(path: string, candidate: string): Promise<"missing" | "equal" | "conflict"> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     if (error.code === "ELOOP") return null;
@@ -36,14 +40,32 @@ async function compareStoredUpload(path: string, file: File): Promise<"missing" 
   });
   if (handle === undefined) return "missing";
   if (handle === null) return "conflict";
+  const upload = await open(candidate, "r");
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size !== file.size) return "conflict";
-    const stored = await handle.readFile();
-    return stored.equals(Buffer.from(await file.arrayBuffer())) ? "equal" : "conflict";
+    if (!info.isFile() || info.size !== (await upload.stat()).size) return "conflict";
+    const stored = Buffer.alloc(1024 * 1024);
+    const uploaded = Buffer.alloc(stored.length);
+    for (let position = 0; position < info.size; position += stored.length) {
+      const length = Math.min(stored.length, info.size - position);
+      const [a, b] = await Promise.all([readFully(handle, stored, length, position), readFully(upload, uploaded, length, position)]);
+      if (a !== length || b !== length || !stored.subarray(0, length).equals(uploaded.subarray(0, length))) return "conflict";
+    }
+    return "equal";
   } finally {
-    await handle.close();
+    await Promise.all([handle.close(), upload.close()]);
   }
+}
+
+/** Reads [length] bytes at [position], or fewer only at the end of the file. */
+async function readFully(handle: FileHandle, buffer: Buffer, length: number, position: number): Promise<number> {
+  let total = 0;
+  while (total < length) {
+    const { bytesRead } = await handle.read(buffer, total, length - total, position + total);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  return total;
 }
 
 // Each token upload checks the inbox and archive and publishes before the next upload for that source.
@@ -404,10 +426,7 @@ export const statusRoutes = new Hono()
 
   // File upload to inbox
   .post("/api/inbox/upload", async (c) => {
-    if (!watcherEnabled) {
-      return c.json({ success: false, message: "Inbox watcher is not enabled — uploaded files would not be processed" }, 400);
-    }
-
+    if (!watcherEnabled) return watcherDisabled(c);
     const body = await c.req.parseBody();
     const file = body.file;
     const sourceName = body.source;
@@ -420,100 +439,149 @@ export const statusRoutes = new Hono()
       return c.json({ success: false, message: "Missing source parameter" }, 400);
     }
 
-    // Validate filename
-    const filename = basename(file.name);
-    if (!filename || filename.includes("..") || isHiddenInboxFile(filename)) {
-      return c.json({ success: false, message: "Invalid filename" }, 400);
-    }
-
     // 500MB limit
     if (file.size > 500 * 1024 * 1024) {
       return c.json({ success: false, message: "File too large (max 500MB)" }, 400);
     }
 
-    const scope = c.get("uploadSources");
-    const config = scope ? startupConfig : await loadConfig();
-    if (!config) throw new Error("Watcher startup configuration is missing");
-    if (scope) {
-      if (!scope.includes(sourceName)) return c.json({ error: "source_out_of_scope" }, 403);
-      if (!await tokenSourceEligible(config, sourceName)) return c.json({ error: "source_not_token_eligible" }, 403);
+    const target = await uploadTarget(c, sourceName, basename(file.name));
+    if (target instanceof Response) return target;
+    return storeUpload(c, target, (path) => Bun.write(path, file).then(() => {}));
+  })
+
+  // Token uploads larger than the multipart route's request limit, streamed to disk
+  .put("/api/inbox/upload/:source/:filename", async (c) => {
+    if (!c.get("uploadSources")) return c.json({ error: "token_required" }, 403);
+    if (!watcherEnabled) return watcherDisabled(c);
+    const declared = c.req.header("Content-Length");
+    if (!declared || !/^\d+$/.test(declared) || c.req.header("Transfer-Encoding")) {
+      return c.json({ error: "length_required" }, 411);
     }
-    const sourceConfig = config.inbox.sources[sourceName];
-    if (!sourceConfig) {
-      return c.json({ success: false, message: `Unknown inbox source: ${sourceName}` }, 400);
-    }
-
-    if (sourceConfig.enabled === false) {
-      return c.json({ success: false, message: `Inbox source "${sourceName}" is disabled` }, 400);
-    }
-
-    // Validate filename against source patterns
-    const patterns = sourceConfig.patterns ?? ["*"];
-    const matchesPattern = patterns.some((pattern) => {
-      if (scope && !new Bun.Glob(pattern).match(basename(filename))) return false;
-      const regex = new RegExp(
-        "^" +
-          pattern
-            .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-            .replace(/\*/g, ".*")
-            .replace(/\?/g, ".") +
-          "$",
-        "i"
-      );
-      return regex.test(basename(filename));
-    });
-    if (!matchesPattern) {
-      return c.json(
-        { success: false, message: `File "${basename(filename)}" does not match accepted patterns: ${patterns.join(", ")}` },
-        400
-      );
-    }
-
-    // Resolve target directory and ensure it exists
-    const targetDir = resolveSourcePath(config, sourceConfig);
-    await mkdir(targetDir, { recursive: true });
-
-    // Write file, then enqueue an inbox-process job directly so uploads do not
-    // depend on a separate fs.watch event.
-    const targetPath = join(targetDir, basename(filename));
-    const publish = async () => {
-      if (scope && config.inbox.archive_path) {
-        let identical = false;
-        for (const path of [targetPath, join(config.inbox.archive_path, sourceName, filename)]) {
-          const result = await compareStoredUpload(path, file);
-          if (result === "conflict") return false;
-          if (result === "equal") identical = true;
-        }
-        if (identical) return true;
-      }
-
-      const tempPath = join(targetDir, `.upload-${crypto.randomUUID()}.tmp`);
+    const length = Number(declared);
+    if (length > STREAMED_UPLOAD_MAX_BYTES) return c.json({ error: "upload_too_large" }, 413);
+    const target = await uploadTarget(c, c.req.param("source"), c.req.param("filename"));
+    if (target instanceof Response) return target;
+    return storeUpload(c, target, async (path) => {
+      const handle = await open(path, "wx");
+      let written = 0;
       try {
-        await Bun.write(tempPath, file);
-        await rename(tempPath, targetPath);
-      } catch (error) {
-        await rm(tempPath, { force: true });
-        throw error;
+        for await (const chunk of c.req.raw.body ?? []) {
+          written += chunk.length;
+          if (written > length) break;
+          // A write may take only part of a chunk.
+          for (let offset = 0; offset < chunk.length;) {
+            const { bytesWritten } = await handle.write(chunk, offset);
+            if (bytesWritten === 0) throw new Error("Upload write made no progress");
+            offset += bytesWritten;
+          }
+        }
+      } finally {
+        await handle.close();
       }
-      return true;
-    };
-    const accepted = scope ? await publishInOrder(targetDir, publish) : await publish();
-    if (!accepted) return c.json({ error: "filename_in_use" }, 409);
-
-    const outcome = enqueueJob({
-      kind: "inbox-process",
-      source: sourceName as string,
-      dedupeKey: `inbox-process:${sourceName}`,
-      trigger: "upload",
-    });
-
-    return c.json({
-      success: true,
-      filename: basename(filename),
-      jobId: outcome.jobId,
-      deduped: outcome.deduped,
-      message: outcome.deduped
-        ? `File uploaded; processing already queued (job #${outcome.jobId})`
-        : `File uploaded; processing queued (job #${outcome.jobId})`,
+      if (written !== length) throw new Error(`Upload body was ${written} bytes, not ${length}`);
     });
   });
+
+function watcherDisabled(c: Context) {
+  return c.json({ success: false, message: "Inbox watcher is not enabled — uploaded files would not be processed" }, 400);
+}
+
+interface UploadTarget { scope?: string[]; config: ServiceConfig; sourceName: string; filename: string; targetDir: string }
+
+/** Checks an upload's source and name, and makes the source's directory; a refusal comes back as a response. */
+async function uploadTarget(c: Context, sourceName: string, filename: string): Promise<UploadTarget | Response> {
+  if (!filename || basename(filename) !== filename || filename.includes("..") || isHiddenInboxFile(filename)) {
+    return c.json({ success: false, message: "Invalid filename" }, 400);
+  }
+
+  const scope = c.get("uploadSources");
+  const config = scope ? startupConfig : await loadConfig();
+  if (!config) throw new Error("Watcher startup configuration is missing");
+  if (scope) {
+    if (!scope.includes(sourceName)) return c.json({ error: "source_out_of_scope" }, 403);
+    if (!await tokenSourceEligible(config, sourceName)) return c.json({ error: "source_not_token_eligible" }, 403);
+  }
+  const sourceConfig = config.inbox.sources[sourceName];
+  if (!sourceConfig) {
+    return c.json({ success: false, message: `Unknown inbox source: ${sourceName}` }, 400);
+  }
+
+  if (sourceConfig.enabled === false) {
+    return c.json({ success: false, message: `Inbox source "${sourceName}" is disabled` }, 400);
+  }
+
+  // Validate filename against source patterns
+  const patterns = sourceConfig.patterns ?? ["*"];
+  const matchesPattern = patterns.some((pattern) => {
+    if (scope && !new Bun.Glob(pattern).match(filename)) return false;
+    const regex = new RegExp(
+      "^" +
+        pattern
+          .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+          .replace(/\*/g, ".*")
+          .replace(/\?/g, ".") +
+        "$",
+      "i"
+    );
+    return regex.test(filename);
+  });
+  if (!matchesPattern) {
+    return c.json(
+      { success: false, message: `File "${filename}" does not match accepted patterns: ${patterns.join(", ")}` },
+      400
+    );
+  }
+
+  const targetDir = resolveSourcePath(config, sourceConfig);
+  await mkdir(targetDir, { recursive: true });
+  return { scope, config, sourceName, filename, targetDir };
+}
+
+/**
+ * Writes an upload to a hidden temporary file beside its destination, then publishes it, and
+ * enqueues an inbox-process job directly so uploads do not depend on a separate fs.watch event.
+ * A token upload never replaces a different file of the same name in the inbox or archive.
+ */
+async function storeUpload(c: Context, target: UploadTarget, write: (path: string) => Promise<void>) {
+  const { scope, config, sourceName, filename, targetDir } = target;
+  const targetPath = join(targetDir, filename);
+  const tempPath = join(targetDir, `.upload-${crypto.randomUUID()}.tmp`);
+  const publish = async () => {
+    if (scope && config.inbox.archive_path) {
+      let identical = false;
+      for (const path of [targetPath, join(config.inbox.archive_path, sourceName, filename)]) {
+        const result = await compareStoredUpload(path, tempPath);
+        if (result === "conflict") return false;
+        if (result === "equal") identical = true;
+      }
+      if (identical) return true;
+    }
+    await rename(tempPath, targetPath);
+    return true;
+  };
+  let accepted;
+  try {
+    await write(tempPath);
+    accepted = scope ? await publishInOrder(targetDir, publish) : await publish();
+  } finally {
+    await rm(tempPath, { force: true });
+  }
+  if (!accepted) return c.json({ error: "filename_in_use" }, 409);
+
+  const outcome = enqueueJob({
+    kind: "inbox-process",
+    source: sourceName,
+    dedupeKey: `inbox-process:${sourceName}`,
+    trigger: "upload",
+  });
+
+  return c.json({
+    success: true,
+    filename,
+    jobId: outcome.jobId,
+    deduped: outcome.deduped,
+    message: outcome.deduped
+      ? `File uploaded; processing already queued (job #${outcome.jobId})`
+      : `File uploaded; processing queued (job #${outcome.jobId})`,
+  });
+}
