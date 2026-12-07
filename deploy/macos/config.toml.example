@@ -285,7 +285,7 @@ patterns = ["*.csv"]
 # type = "local"
 # local = "whatsapp"
 # parser = "whatsapp-backup"
-# account = "+447700900000"  # the account your phone and google-messages events use
+# account = "+447700900000"  # your own number as + and digits; a label like "personal" is refused
 # patterns = ["*.crypt15"]
 
 # Example: rclone source for cloud sync
