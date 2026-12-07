@@ -957,3 +957,67 @@ test("Memory scrolls the window and returns to where it was left", async ({ page
   await expect.poll(scrollY).toBe(left);
   expect(unexpectedRequests).toEqual([]);
 });
+
+/** One second of a mono 8 kHz 16-bit tone, as a WAV file. */
+function toneWav(): Buffer {
+  const rate = 8000;
+  const data = Buffer.alloc(rate * 2);
+  for (let i = 0; i < rate; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / rate) * 6000), i * 2);
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
+test("plays a call recording from its timeline card", async ({ page }) => {
+  const recording = timelineEvent({
+    id: 9_001,
+    source: "call-recordings",
+    type: "recording:unknown",
+    timestamp: `${TEST_DATE}T10:00:00.000Z`,
+    end_timestamp: `${TEST_DATE}T10:00:01.000Z`,
+    duration_ms: 1_000,
+    title: "Alice",
+    raw_data: JSON.stringify({
+      file: "phone_20250115-100000.amr",
+      app: "phone",
+      recorded_at: "20250115-100000",
+      time_zone: "UTC",
+      start_precision_s: 1,
+      contact: null,
+      number: null,
+      codec: "AMR-NB",
+      playable: true,
+      unplayable_reason: null,
+    }),
+  });
+  const audioRequests: string[] = [];
+  const unexpectedRequests = await installApiMock(page, async (route, url) => {
+    if (await fulfillTimelineReads(route, url, [recording])) return true;
+    if (url.pathname === `/api/call-recordings/${recording.id}/audio`) {
+      audioRequests.push(url.pathname);
+      await route.fulfill({ body: toneWav(), contentType: "audio/wav" });
+      return true;
+    }
+    return false;
+  });
+
+  await page.goto(`/?date=${TEST_DATE}`);
+  const audio = page.locator(`#event-${recording.id} audio`);
+  await expect(audio).toBeVisible();
+  // preload="none": nothing is fetched until the recording is played.
+  expect(audioRequests).toEqual([]);
+  await audio.evaluate((element: HTMLAudioElement) => element.play());
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0);
+  expect(unexpectedRequests).toEqual([]);
+});

@@ -1,10 +1,11 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, createMemo, createSignal, onMount } from "solid-js";
 import { sourceLabel } from "@shared/sources";
 import { readRecording, recordingAppLabel } from "@platforms/call-recordings/shared/recording";
+import { fetchAuthStatus, signalAuthRequired } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { getSourceColorStyle } from "../../lib/source-styles";
 import { extractIdentifiers, getResolvedNameOr } from "../../lib/identities";
-import { formatDuration, formatTime } from "../../lib/format";
+import { formatShortDuration, formatTime } from "../../lib/format";
 import SourceIcon from "../../components/SourceIcon";
 
 interface Props {
@@ -36,6 +37,22 @@ export default function CallRecordingCard(props: Props) {
     return people.length === 1 ? (people[0] ?? null) : null;
   };
   const name = () => getResolvedNameOr(counterparty(), props.event.title ?? "Unknown caller");
+  /** Set when the audio failed to load, such as while the service was down; trying again mounts a new player. */
+  const [loadFailed, setLoadFailed] = createSignal(false);
+  let retried = false;
+  const retry = () => {
+    retried = true;
+    setLoadFailed(false);
+  };
+  const audioFailed = () => {
+    setLoadFailed(true);
+    // The browser fetches the audio itself, so a lapsed session shows up only as a failed load.
+    fetchAuthStatus()
+      .then((status) => {
+        if (status.authEnabled && !status.authenticated) signalAuthRequired();
+      })
+      .catch(() => {}); // The service is unreachable: the message and its retry cover that.
+  };
   const callLabel = () => {
     const app = recording()?.app;
     return app ? `${recordingAppLabel(app)} call` : "Call";
@@ -68,7 +85,7 @@ export default function CallRecordingCard(props: Props) {
               <span class="text-xs text-muted-foreground">
                 {callLabel()}
                 <Show when={props.event.duration_ms}>
-                  {(ms) => <>{" "}&bull; {formatDuration(ms())}</>}
+                  {(ms) => <>{" "}&bull; {formatShortDuration(ms())}</>}
                 </Show>
               </span>
             </div>
@@ -99,7 +116,7 @@ export default function CallRecordingCard(props: Props) {
                   <SourceIcon source={call.source} class="w-3 h-3" />
                   <span>
                     {sourceLabel(call.source)} &bull; {callTypeLabel(call.type)}
-                    <Show when={call.duration_ms}>{(ms) => <> &bull; {formatDuration(ms())}</>}</Show>
+                    <Show when={call.duration_ms}>{(ms) => <> &bull; {formatShortDuration(ms())}</>}</Show>
                   </span>
                 </button>
               )}
@@ -118,12 +135,33 @@ export default function CallRecordingCard(props: Props) {
                 </Show>
               }
             >
-              <audio
-                class="mt-2 w-full max-w-md h-8"
-                controls
-                preload="none"
-                src={`/api/call-recordings/${props.event.id}/audio`}
-              />
+              <Show
+                when={!loadFailed()}
+                fallback={
+                  <p role="status" class="text-xs text-muted-foreground mt-1">
+                    The recording's audio didn't load.{" "}
+                    <button type="button" class="font-medium hover:text-primary hover:underline" onClick={retry}>
+                      Try again
+                    </button>
+                  </p>
+                }
+              >
+                <audio
+                  ref={(el) =>
+                    onMount(() => {
+                      // Solid clones this element from a template, so it starts out in the template's
+                      // window-less document. Chromium refuses a source set there and doesn't retry
+                      // once the element is on the page, so the source is set only now.
+                      el.setAttribute("src", `/api/call-recordings/${props.event.id}/audio`);
+                      if (retried) el.focus();
+                    })
+                  }
+                  class="mt-2 w-full max-w-md h-8"
+                  controls
+                  preload="none"
+                  onError={audioFailed}
+                />
+              </Show>
             </Show>
           </div>
         </div>
