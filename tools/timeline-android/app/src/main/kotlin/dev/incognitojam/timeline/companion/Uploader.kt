@@ -16,6 +16,7 @@ import android.provider.DocumentsContract.Document
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.atomic.AtomicBoolean
@@ -212,27 +213,32 @@ object Uploader {
     private fun sendRecording(context: Context, server: String, secret: String, tree: Uri, file: Recording): Response {
         val document = DocumentsContract.buildDocumentUriUsingTree(tree, file.id)
         // Fixed-length streaming throws if the file no longer has the size it was settled at.
-        return post(server, secret, SOURCE, file.name, file.size) { out ->
-            context.contentResolver.openInputStream(document)!!.use { it.copyTo(out) }
-        }
+        val copy = { out: OutputStream -> context.contentResolver.openInputStream(document)!!.use { it.copyTo(out); Unit } }
+        if (!streamed(file)) return post(server, secret, SOURCE, file.name, file.size, copy)
+        val path = listOf(SOURCE, file.name).joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        return upload("$server/api/inbox/upload/$path", secret, "PUT", "application/octet-stream", file.size, copy)
     }
 
     private fun post(server: String, secret: String, source: String, name: String, size: Long, write: (OutputStream) -> Unit): Response {
         val body = Multipart(source, name)
-        val connection = URL("$server/api/inbox/upload").openConnection() as HttpURLConnection
+        return upload("$server/api/inbox/upload", secret, "POST", body.contentType, body.length(size)) { out ->
+            out.write(body.head)
+            write(out)
+            out.write(body.tail)
+        }
+    }
+
+    private fun upload(url: String, secret: String, method: String, type: String, length: Long, write: (OutputStream) -> Unit): Response {
+        val connection = URL(url).openConnection() as HttpURLConnection
         try {
-            connection.requestMethod = "POST"
+            connection.requestMethod = method
             connection.connectTimeout = 15_000
             connection.readTimeout = 60_000
             connection.doOutput = true
             connection.setRequestProperty("Authorization", "Bearer $secret")
-            connection.setRequestProperty("Content-Type", body.contentType)
-            connection.setFixedLengthStreamingMode(body.length(size))
-            connection.outputStream.use { out ->
-                out.write(body.head)
-                write(out)
-                out.write(body.tail)
-            }
+            connection.setRequestProperty("Content-Type", type)
+            connection.setFixedLengthStreamingMode(length)
+            connection.outputStream.use(write)
             return read(connection)
         } finally {
             connection.disconnect()

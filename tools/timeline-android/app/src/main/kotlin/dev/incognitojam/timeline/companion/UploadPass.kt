@@ -5,8 +5,11 @@ import java.io.IOException
 /** The inbox source the Mac's configuration names for recordings (see docs/user/source-setup.md). */
 const val SOURCE = "phone-recordings"
 
-/** The service refuses token upload requests larger than this. */
+/** The service refuses form uploads larger than this; a larger file is streamed instead. */
 const val MAX_REQUEST_BYTES = 5L * 1024 * 1024
+
+/** The service refuses streamed uploads larger than this. */
+const val MAX_STREAMED_BYTES = 100L * 1024 * 1024
 
 /** A file must have been left alone this long before it is uploaded. */
 const val SETTLE_MILLIS = 2 * 60 * 1000L
@@ -103,8 +106,7 @@ fun runPass(
         when {
             !Multipart.sendable(file.name) -> results += FileResult(file.name, Outcome.ERROR, "name has a quote or line break")
             !settled(file, again, time) -> results += FileResult(file.name, Outcome.WAITING)
-            Multipart(SOURCE, again.name).length(again.size) > MAX_REQUEST_BYTES ->
-                results += FileResult(file.name, Outcome.TOO_LARGE, "${again.size / 1024} KiB")
+            again.size > MAX_STREAMED_BYTES -> results += FileResult(file.name, Outcome.TOO_LARGE, "${again.size / 1024} KiB")
             else -> ready += again
         }
     }
@@ -125,6 +127,9 @@ fun runPass(
     return PassReport(results, 0)
 }
 
+/** Whether [file] goes as a streamed upload, since a form upload of it would be over the limit. */
+fun streamed(file: Recording) = Multipart(SOURCE, file.name).length(file.size) > MAX_REQUEST_BYTES
+
 /** How an upload's reply counts, and the [Stop] it calls for when it is not about this file. */
 fun judge(response: Response): Pair<Outcome, Stop?> {
     val code = response.code
@@ -133,6 +138,8 @@ fun judge(response: Response): Pair<Outcome, Stop?> {
         code == 409 -> Outcome.CONFLICT to null
         code == 413 -> Outcome.TOO_LARGE to null
         code == 400 -> Outcome.ERROR to null
+        // A Timeline without the streamed route refuses the token on any other path.
+        code == 403 && PATH_REFUSED.containsMatchIn(response.body) -> Outcome.TOO_LARGE to null
         code == 401 || code == 403 -> Outcome.ERROR to Stop.Rejected
         // The service always sends seconds; an hour is its whole window otherwise.
         code == 429 -> Outcome.ERROR to Stop.RateLimited(response.retryAfter?.trim()?.toLongOrNull() ?: 3600)
@@ -140,7 +147,11 @@ fun judge(response: Response): Pair<Outcome, Stop?> {
     }
 }
 
-fun detail(response: Response) = "HTTP ${response.code} ${response.body.take(200)}".trim()
+fun detail(response: Response) =
+    if (response.code == 403 && PATH_REFUSED.containsMatchIn(response.body)) "over 5 MiB; update Timeline to send it"
+    else "HTTP ${response.code} ${response.body.take(200)}".trim()
+
+private val PATH_REFUSED = Regex(""""error"\s*:\s*"forbidden"""")
 
 /** The upload endpoint's acknowledgement; any other 2xx (a login page, a wrong address) is not one. */
 private val ACCEPTED = Regex(""""success"\s*:\s*true""")
