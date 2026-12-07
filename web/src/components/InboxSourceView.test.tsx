@@ -202,8 +202,20 @@ describe("editing an inbox source", () => {
       fields: expect.objectContaining({ type: "rclone", remote: "drive:SMS", local: "/srv/data/.rclone/sms", enabled: false }),
     })));
 
+    // The save reloads the list; the form then shows the source as saved, still carried.
+    setInboxData(inbox({ sources: [{ ...carried, enabled: false, updatedAt: "2026-12-02T00:00:00.000Z" }] }));
+    expect(view.getByText(/To move it, enter a/)).toBeInTheDocument();
+
     input(view.getByLabelText, "Folder", "sms");
     expect(view.queryByText(/To move it, enter a/)).not.toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(testState.save).toHaveBeenLastCalledWith(expect.objectContaining({
+      fields: expect.objectContaining({ local: "sms" }),
+      expectedUpdatedAt: "2026-12-02T00:00:00.000Z",
+    })));
+    setInboxData(inbox({ sources: [{ ...carried, enabled: false, local: "sms", folder: "/srv/inbox/sms", updatedAt: "2026-12-03T00:00:00.000Z" }] }));
+    expect(view.getByLabelText("Folder")).toHaveValue("sms");
+    expect(view.getByText(/A folder name; the folder is in/)).toBeInTheDocument();
   });
 
   it("locks the account once the source has imported a file, and says why", () => {

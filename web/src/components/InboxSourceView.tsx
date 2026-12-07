@@ -63,14 +63,19 @@ function draftFrom(source: InboxSourceInfo | null, parsers: InboxParserInfo[]): 
   };
 }
 
-/** `stored` keeps the source's patterns as they are when the field wasn't edited, since one may hold a comma. */
-function fieldsFrom(draft: Draft, parser: InboxParserInfo | undefined, stored: { text: string; patterns: string[] } | null): InboxSourceFields {
+/** `stored` keeps the source's patterns and folder as they are when unedited: a pattern may hold a comma, a folder from config.toml a space. */
+function fieldsFrom(
+  draft: Draft,
+  parser: InboxParserInfo | undefined,
+  stored: { text: string; patterns: string[]; local: string } | null,
+): InboxSourceFields {
   const patterns = stored && draft.patterns === stored.text
     ? stored.patterns
     : draft.patterns.split(",").map((pattern) => pattern.trim()).filter(Boolean);
   return {
     type: draft.type,
-    local: draft.local.trim(),
+    // An unchanged folder goes back exactly as stored, even one copied from config.toml.
+    local: stored && draft.local === stored.local ? stored.local : draft.local.trim(),
     ...(draft.type === "rclone" ? { remote: draft.remote.trim() } : {}),
     parser: draft.parser,
     ...(parser?.account === "unused" ? {} : { account: draft.account.trim() }),
@@ -346,7 +351,7 @@ export default function InboxSourceView() {
     try {
       const saved = await save.mutateAsync({
         name: isNew() ? draft.name.trim() : routeName(),
-        fields: fieldsFrom(draft, parser(), storedPatterns()),
+        fields: fieldsFrom(draft, parser(), storedFields()),
         ...(version ? { expectedUpdatedAt: version } : {}),
         ...(confirmFiles === undefined ? {} : { confirmFiles }),
       });
@@ -373,9 +378,9 @@ export default function InboxSourceView() {
     const isName = (local: string) => !/[\\/~]/.test(local) && !local.startsWith(".");
     return current && !isName(current.local) && draft.local === current.local ? current.folder : null;
   };
-  const storedPatterns = () => {
+  const storedFields = () => {
     const current = source();
-    return current ? { text: (current.patterns ?? []).join(", "), patterns: current.patterns ?? [] } : null;
+    return current ? { text: (current.patterns ?? []).join(", "), patterns: current.patterns ?? [], local: current.local } : null;
   };
   const fieldError = (field: string) => (error()?.field === field ? error()?.message ?? null : null);
   // A refusal is shown beside its field when that field is on screen, and in the save bar otherwise.

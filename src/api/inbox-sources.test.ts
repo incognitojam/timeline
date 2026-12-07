@@ -91,10 +91,12 @@ describe("adding a source", () => {
   test("a folder is only ever a folder name in the inbox", async () => {
     mkdirSync(join(dir, "elsewhere"), { recursive: true });
     symlinkSync(join(dir, "elsewhere"), join(base, "ui-link"));
+    symlinkSync(base, join(base, "ui-loop"));
+    symlinkSync(join(dir, "not-yet"), join(base, "ui-dangling"));
     writeFileSync(join(base, "ui-file"), "x");
     const folders = [
       `${homedir()}/`, "~/exports", base, join(base, "ui-absolute"), archive, dirname(config.database.path),
-      "../outside", "a/b", "a/../b", "..", ".hidden", "ui-link", "ui-file",
+      "../outside", "a/b", "a/../b", "..", ".hidden", "ui-folder ", "ui-link", "ui-loop", "ui-dangling", "ui-file",
     ];
     for (const local of folders) {
       expect({ local, ...(await refusal(create({ ...sms, local }))) }).toMatchObject({ local, status: 400, field: "local" });
@@ -250,6 +252,15 @@ describe("editing a source", () => {
       res = await patch("ui-carried", { ...legacy, patterns: ["sms-*.xml"], confirmFiles: 0, expectedUpdatedAt: (await version()).updatedAt });
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ local: hidden, patterns: ["sms-*.xml"] });
+
+      // A folder kept from config.toml goes back exactly as stored, odd spacing and all.
+      const spaced = `${hidden} `;
+      mkdirSync(spaced, { recursive: true });
+      db.run("UPDATE inbox_sources SET config = json_set(config, '$.local', ?) WHERE name = 'ui-carried'", [spaced]);
+      res = await patch("ui-carried", { ...legacy, local: spaced, patterns: ["sms-*.xml"], enabled: false, expectedUpdatedAt: (await version()).updatedAt });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ local: spaced, enabled: false });
+      db.run("UPDATE inbox_sources SET config = json_set(config, '$.local', ?, '$.enabled', json('true')) WHERE name = 'ui-carried'", [hidden]);
 
       // Moving it, or making it a local source, means an inbox folder name.
       const current = { ...legacy, patterns: ["sms-*.xml"] };

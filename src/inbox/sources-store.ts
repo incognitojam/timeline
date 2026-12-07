@@ -9,7 +9,7 @@
  */
 
 import type { BigIntStats } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { resolveSourcePath } from "../config";
 import type { InboxSourceConfig, ServiceConfig } from "../config/types";
@@ -290,11 +290,14 @@ export function parseInboxSourceFields(body: Record<string, unknown>): InboxSour
   if (account !== undefined && typeof account !== "string") throw new InboxSourceError("Account must be text", "account");
   const enabled = body.enabled ?? true;
   if (typeof enabled !== "boolean") throw new InboxSourceError("Enabled must be true or false", "enabled");
+  requireString(body.local, "local", "Folder");
+  // As given, untrimmed: a folder copied from config.toml is compared with it exactly.
+  const local = body.local as string;
   const remote = parseRemote(type, body.remote);
   const patterns = parsePatterns(body.patterns);
   return {
     type,
-    local: requireString(body.local, "local", "Folder"),
+    local,
     ...(remote === undefined ? {} : { remote }),
     parser,
     ...(account === undefined ? {} : { account: account.trim() }),
@@ -340,18 +343,19 @@ export async function checkInboxFolder(
   name: string,
   local: string,
 ): Promise<void> {
-  if (!FOLDER_NAME.test(local) || local.endsWith(".")) {
+  if (!FOLDER_NAME.test(local) || local.endsWith(".") || local.endsWith(" ")) {
     throw new InboxSourceError(`Give a folder name, such as whatsapp; it is a folder in ${config.inbox.base_path}`, "local");
   }
-  const folder = await folderIdentity(join(config.inbox.base_path, local)).catch((error) => {
-    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") throw new InboxSourceError("A file is in the way of this folder; choose another name", "local");
+  const entry = join(config.inbox.base_path, local);
+  // A link could lead anywhere, including back to the inbox itself, or later.
+  const linked = await lstat(entry).then((stats) => stats.isSymbolicLink(), (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return false;
+    if (error.code === "ENOTDIR") throw new InboxSourceError("A file is in the way of this folder; choose another name", "local");
     throw error;
   });
+  if (linked) throw new InboxSourceError("That name is a link in the inbox, not a folder; choose another", "local");
+  const folder = await folderIdentity(entry);
   if (folder.stats && !folder.stats.isDirectory()) throw new InboxSourceError("That name is a file in the inbox, not a folder; choose another", "local");
-  // A symlink in the inbox could lead anywhere.
-  if (!contains((await folderIdentity(config.inbox.base_path)).path, folder.path)) {
-    throw new InboxSourceError("That name leads out of the inbox; choose another", "local");
-  }
 
   const guarded: [string, string][] = [
     [dirname(resolve(config.database.path)), "Timeline's data folder"],

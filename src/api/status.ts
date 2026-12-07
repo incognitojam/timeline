@@ -9,7 +9,7 @@
  */
 
 import { constants } from "node:fs";
-import { open, mkdir, rename, rm, type FileHandle } from "fs/promises";
+import { link, open, mkdir, rm, type FileHandle } from "fs/promises";
 import { Hono, type Context } from "hono";
 import { basename, join } from "path";
 import { loadConfig, parseInterval, resolveSourcePath } from "../config";
@@ -548,7 +548,13 @@ async function storeUpload(c: Context, target: UploadTarget, write: (path: strin
       if (result === "equal") identical = true;
     }
     if (identical) return true;
-    await rename(tempPath, targetPath);
+    // A link never replaces a file another writer, such as Taildrop, put there since the check.
+    try {
+      await link(tempPath, targetPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      return (await compareStoredUpload(targetPath, tempPath)) === "equal";
+    }
     return true;
   };
   let accepted;
