@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -352,5 +353,50 @@ func TestSessionEventsDebugLogsEnumsOnly(t *testing.T) {
 		append(msg("INCOMING_COMPLETE", "incoming"), msg("OUTGOING_COMPLETE", "outgoing")...)...)
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("records = %v, want %v", got, want)
+	}
+}
+
+func TestLockSessionExcludesASecondHolder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), sessionLockFile)
+	first, err := lockSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockSession(path); !errors.Is(err, errSessionBusy) {
+		t.Fatalf("second lock: got %v, want errSessionBusy", err)
+	}
+	first.Close()
+	again, err := lockSession(path)
+	if err != nil {
+		t.Fatalf("lock after release: %v", err)
+	}
+	again.Close()
+}
+
+// TestCommandRefusesLockedSession runs the binary's main in a child process
+// while this process holds the lock: dump must exit before it reads
+// session.json (there is none here) or connects.
+func TestCommandRefusesLockedSession(t *testing.T) {
+	if os.Getenv("TIMELINE_GMESSAGES_MAIN") == "1" {
+		os.Args = []string{"timeline-gmessages", "dump"}
+		main()
+		return
+	}
+	dir := t.TempDir()
+	held, err := lockSession(filepath.Join(dir, sessionLockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestCommandRefusesLockedSession$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TIMELINE_GMESSAGES_MAIN=1")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("got %v, want exit status 1; output:\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "is using this session") || strings.Contains(string(out), sessionFile+" not found") {
+		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
