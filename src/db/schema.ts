@@ -940,14 +940,12 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
     )
   `);
   // Every WhatsApp LID ↔ number pair each account's databases have shown,
-  // kept because a later database can drop or contradict one. `settled` is
-  // the owner's verdict on a disputed pair: 1 right, -1 wrong.
+  // kept because a later database can drop or contradict one.
   db.exec(`
     CREATE TABLE IF NOT EXISTS whatsapp_lid_map (
       source_account TEXT NOT NULL,
       lid_jid TEXT NOT NULL,
       phone_jid TEXT NOT NULL,
-      settled INTEGER NOT NULL DEFAULT 0,
       first_seen TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (source_account, lid_jid, phone_jid)
     )

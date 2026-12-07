@@ -249,22 +249,6 @@ describe("whatsapp parser", () => {
       }
     });
 
-    it("follows the owner's settlement of a dispute, across replays", () => {
-      run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
-      const disputed = () => snapshot(ALICE_LID, ["K1", "K2"], { [ALICE_LID]: BOB });
-      expect(run(disputed())).toMatchObject({ disputedLids: 1, imported: 0 });
-      // Alice's LID now belongs to Bob's number.
-      db.exec(`UPDATE whatsapp_lid_map SET settled = 1 WHERE phone_jid = '${BOB}'`);
-      // The LID's stored message moves to the settled number, and the new one lands there.
-      expect(run(disputed())).toMatchObject({ disputedLids: 0, updated: 1, imported: 1 });
-      // A replay of the first backup doesn't reopen it.
-      expect(run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }))).toMatchObject({ disputedLids: 0, imported: 0, updated: 0 });
-      expect(rows().map((r) => [r.source_id, r.conversation_id])).toEqual([
-        ["+447700900002:0:K1", "+447700900002"],
-        ["+447700900002:1:K2", "+447700900002"],
-      ]);
-    });
-
     it("a group sender by number, mapped LID, unmapped LID and number again", () => {
       const group = (sender: string, lidMap: Record<string, string> = {}, keyId = "K1") =>
         buildMsgstore({

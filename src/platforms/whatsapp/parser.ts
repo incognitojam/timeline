@@ -147,34 +147,28 @@ interface Resolved {
 /**
  * The account's LID ↔ number mappings. Every pair a database has shown is
  * stored, since a later database can drop one or contradict it (after a number
- * change, say). A LID resolves to a number only when the owner has settled that
- * pair, or when it is the LID's only number and that number's only LID;
- * otherwise it is disputed and never resolves.
+ * change, say). A LID resolves to a number only when that is the LID's only
+ * number and the number's only LID; otherwise it is disputed and never
+ * resolves. Pairs are never removed, so once a LID resolves it can only
+ * become disputed, never resolve to another number.
  */
 class JidMap {
   private readonly lidToPhone = new Map<string, string>();
   private readonly phoneToLid = new Map<string, string>();
   private readonly disputed = new Set<string>();
 
-  constructor(pairs: readonly { lid_jid: string; phone_jid: string; settled: number }[]) {
+  constructor(pairs: readonly { lid_jid: string; phone_jid: string }[]) {
     const phonesOf = new Map<string, Set<string>>();
     const lidsOf = new Map<string, Set<string>>();
-    const settledLid = new Map<string, string>();
-    const settledPhone = new Map<string, string>();
-    for (const { lid_jid: lid, phone_jid: phone, settled } of pairs) {
+    for (const { lid_jid: lid, phone_jid: phone } of pairs) {
       if (!phonesOf.has(lid)) phonesOf.set(lid, new Set());
       if (!lidsOf.has(phone)) lidsOf.set(phone, new Set());
       phonesOf.get(lid)?.add(phone);
       lidsOf.get(phone)?.add(lid);
-      if (settled === 1) {
-        settledLid.set(lid, phone);
-        settledPhone.set(phone, lid);
-      }
     }
     for (const [lid, phones] of phonesOf) {
-      const only = phones.size === 1 ? [...phones][0] : undefined;
-      const phone = settledLid.get(lid) ?? (only && lidsOf.get(only)?.size === 1 ? only : undefined);
-      if (phone && (settledPhone.get(phone) ?? lid) === lid) {
+      const phone = phones.size === 1 ? [...phones][0] : undefined;
+      if (phone && lidsOf.get(phone)?.size === 1) {
         this.lidToPhone.set(lid, phone);
         this.phoneToLid.set(phone, lid);
       } else {
@@ -386,8 +380,7 @@ const MESSAGES_SQL = `
 /**
  * Store the snapshot's LID ↔ number pairs for the account, then resolve them
  * together with every pair stored before, so nothing is moved on a mapping
- * that the evidence as a whole contradicts. Pairs the owner marked wrong
- * (`settled = -1`) are left out.
+ * that the evidence as a whole contradicts.
  */
 function learnMappings(db: Database, msgstore: Database, account: string): JidMap {
   const insert = db.prepare("INSERT OR IGNORE INTO whatsapp_lid_map (source_account, lid_jid, phone_jid) VALUES (?, ?, ?)");
@@ -400,15 +393,14 @@ function learnMappings(db: Database, msgstore: Database, account: string): JidMa
     if (typeof lid === "string" && LID.test(lid) && typeof phone === "string" && phoneNumberFromJid(phone)) insert.run(account, lid, phone);
   }
   const stored = db
-    .query("SELECT lid_jid, phone_jid, settled FROM whatsapp_lid_map WHERE source_account = ? AND settled >= 0")
-    .all(account) as { lid_jid: string; phone_jid: string; settled: number }[];
+    .query("SELECT lid_jid, phone_jid FROM whatsapp_lid_map WHERE source_account = ?")
+    .all(account) as { lid_jid: string; phone_jid: string }[];
   return new JidMap(stored);
 }
 
 /**
- * Stored events whose chat or sender is a LID that now resolves to a number
- * other than the one stored (none, or the one before the owner settled a
- * dispute), moved to it whether or not this snapshot still holds the message. A
+ * Stored events whose chat or sender was an unmapped LID that now resolves,
+ * moved to the number whether or not this snapshot still holds the message. A
  * one-to-one message takes the number's source_id; if a snapshot that knew
  * only the number already stored it there, the LID copy is dropped. Only ids
  * are collected up front, so memory doesn't grow with message history.
