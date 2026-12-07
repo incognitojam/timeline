@@ -24,7 +24,7 @@ export const MAX_LEAD_MS = 6 * 60 * 60 * 1000;
  * indexed text range is widened by the largest one; overlap is then checked
  * on parsed instants.
  */
-const MAX_OFFSET_MS = 14 * 60 * 60 * 1000;
+export const MAX_OFFSET_MS = 14 * 60 * 60 * 1000;
 
 /** `isCallEventType` as SQL on `events.type`, so ordinary messages are never loaded. */
 export function callTypeClause(alias = ""): string {

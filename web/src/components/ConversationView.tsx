@@ -247,8 +247,10 @@ export default function ConversationView() {
     return { startId: s.firstEventId, endId: s.lastEventId };
   });
 
-  const mergeAttachments = (next: Record<string, Attachment[]> | undefined) => {
+  const [callRecordings, setCallRecordings] = createSignal<Record<string, TimelineEvent[]>>({});
+  const mergePageExtras = (next: Record<string, Attachment[]> | undefined, recordings?: Record<string, TimelineEvent[]>) => {
     setAttachments((prev) => ({ ...prev, ...(next ?? {}) }));
+    setCallRecordings((prev) => ({ ...prev, ...(recordings ?? {}) }));
   };
   const attachmentsForEvent = (eventId: number): Attachment[] =>
     attachments()[String(eventId)] ?? [];
@@ -291,7 +293,7 @@ export default function ConversationView() {
     );
     if (key === conversationKey()) {
       populateCacheFromParticipants(data.participants);
-      mergeAttachments(data.attachments as Record<string, Attachment[]>);
+      mergePageExtras(data.attachments as Record<string, Attachment[]>, data.callRecordings);
     }
     return {
       items: data.events as TimelineEvent[],
@@ -306,6 +308,7 @@ export default function ConversationView() {
     loadInitial: async () => {
       const key = conversationKey();
       setAttachments({});
+      setCallRecordings({});
       setConversationTitle(null);
       const targetEventId = replyJump()?.eventId ?? highlightEventId();
 
@@ -323,6 +326,7 @@ export default function ConversationView() {
           setConversationTitle(data.title);
           populateCacheFromParticipants(data.participants);
           setAttachments((data.attachments as Record<string, Attachment[]>) || {});
+          setCallRecordings(data.callRecordings ?? {});
         }
         return {
           items: data.events as TimelineEvent[],
@@ -340,6 +344,7 @@ export default function ConversationView() {
         setConversationTitle(data.title);
         populateCacheFromParticipants(data.participants);
         setAttachments((data.attachments as Record<string, Attachment[]>) || {});
+        setCallRecordings(data.callRecordings ?? {});
       }
       return {
         items: reverseEventsChronologically(data.events),
@@ -360,7 +365,7 @@ export default function ConversationView() {
       }));
       if (key === conversationKey()) {
         populateCacheFromParticipants(data.participants);
-        mergeAttachments(data.attachments as Record<string, Attachment[]>);
+        mergePageExtras(data.attachments as Record<string, Attachment[]>, data.callRecordings);
       }
       return {
         items: reverseEventsChronologically(data.events),
@@ -815,6 +820,7 @@ export default function ConversationView() {
                                 event={event}
                                 conversationSource={source()}
                                 attachments={attachmentsForEvent(event.id)}
+                                recordings={callRecordings()[String(event.id)]}
                                 showSenderHeader={showSenderHeader()}
                                 density="full"
                                 highlighted={isTargetEvent()}

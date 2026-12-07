@@ -3,6 +3,7 @@ import { parseDiscordPoll } from "@platforms/discord/shared/forward";
 import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Attachment } from "../../lib/api";
+import RecordingPlayer from "../../platforms/call-recordings/RecordingPlayer";
 import {
   getConversationContent,
   getDiscordAttachments,
@@ -53,6 +54,8 @@ export interface ConversationMessageProps {
   event: TimelineEvent;
   conversationSource: string;
   attachments: Attachment[];
+  /** Recordings of this call, played under it. */
+  recordings?: readonly TimelineEvent[];
   showSenderHeader: boolean;
   density: "full" | "compact";
   highlighted: boolean;
@@ -332,6 +335,9 @@ export function ConversationMessage(props: ConversationMessageProps): JSX.Elemen
             <Show when={props.attachments.length > 0}>
               <AttachmentPreview attachments={props.attachments} />
             </Show>
+            <For each={props.recordings ?? []}>
+              {(recording) => <RecordingPlayer recording={recording} />}
+            </For>
             <Show when={props.attachments.length > 0 ? null : discordAttachments()}>
               {(attachments) => <DiscordAttachmentFallback attachments={attachments()} />}
             </Show>

@@ -2085,6 +2085,42 @@ describe("API Smoke Tests", () => {
       }
     });
 
+    test("GET /api/conversation and /api/conversation/around return each call's recordings", async () => {
+      const { getDb, initDb } = await import("../db/schema");
+      const dir = mkdtempSync(join(tmpdir(), "api-call-conversation-"));
+      const db = getDb();
+      try {
+        initDb(db);
+        const id = await importRecording(db, dir, "phone_20990401-100020_07700900123.amr");
+        const call = db.prepare(`
+          INSERT INTO events (source, source_id, source_account, type, timestamp, duration_ms, title, people, raw_data, conversation_id)
+          VALUES ('phone', 'api-conversation-call', 'api-test', 'call:outgoing', '2099-04-01T10:00:00.000Z', 300000, 'John Doe',
+                  '["phone:api-test","phone:+447700900123"]', '{"number":"+447700900123"}', '+447700900123')
+          RETURNING id`).get() as { id: number };
+        db.prepare(`
+          INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, people, raw_data, conversation_id)
+          VALUES ('phone', 'api-conversation-sms', 'api-test', 'sms:received', '2099-04-01T11:00:00.000Z', 'John Doe', 'Thanks',
+                  '["phone:+447700900123"]', '{}', '+447700900123')`).run();
+
+        const conversationId = encodeURIComponent("+447700900123");
+        for (const path of [
+          `/api/conversation?source=phone&conversationId=${conversationId}`,
+          `/api/conversation/around?source=phone&conversationId=${conversationId}&eventId=${call.id}`,
+        ]) {
+          const res = await app.request(path);
+          expect(res.status).toBe(200);
+          const body = await res.json() as { callRecordings: Record<string, Array<{ id: number }>> };
+          expect(Object.fromEntries(Object.entries(body.callRecordings).map(([callId, recordings]) => [callId, recordings.map((r) => r.id)])))
+            .toEqual({ [String(call.id)]: [id] });
+        }
+      } finally {
+        db.prepare("DELETE FROM attachments WHERE source = 'call-recordings'").run();
+        db.prepare("DELETE FROM events WHERE source = 'call-recordings' OR source_id LIKE 'api-conversation-%'").run();
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     test("GET /api/call-recordings/:id/audio serves a recording's playable copy", async () => {
       const { getDb, initDb } = await import("../db/schema");
       const dir = mkdtempSync(join(tmpdir(), "api-call-audio-"));
