@@ -11,10 +11,13 @@ import type { Database } from "bun:sqlite";
 import type { TimelineEvent } from "../../db/schema";
 import { DECLARED_SOURCES } from "../../shared/sources";
 import { getDiscordCallDetails } from "../discord/shared/call";
+import { phoneMeta } from "../phone/meta";
 import { callRecordingsMeta } from "./meta";
 import { isCallEventType } from "./shared/calls";
 
 const RECORDING_SOURCE = callRecordingsMeta.sources[0].id;
+/** The phone's call log, kept by the same clock as the recorder on that phone. */
+const CALL_LOG_SOURCE = phoneMeta.sources[0].id;
 /** How long a call may ring before it connects and the recorder starts. */
 export const RING_SLACK_MS = 60_000;
 /**
@@ -84,6 +87,19 @@ export interface OverlappingCall {
   call: TimelineEvent;
   /** How far the call's start is from the recording's. */
   gap: number;
+  /**
+   * For a call in the phone's call log, whether it lies wholly before or after
+   * the recording, reaching it only through the allowances.
+   */
+  outside?: boolean;
+  /**
+   * For a call in the phone's call log, whether it overlaps the recording by
+   * more than the allowances and for most of its length, so surely is a call
+   * the recording recorded. Other sources' clocks may differ from the phone's
+   * by more than that; a short overlap can come from a recording whose file
+   * name was read in another time zone, an hour or more out.
+   */
+  certain?: boolean;
 }
 
 /** The connected call events among `events` that overlap the span. */
@@ -92,8 +108,22 @@ export function overlappingCalls(events: readonly TimelineEvent[], span: Recordi
     if (call.source === RECORDING_SOURCE || !isCallEventType(call.type)) return [];
     const interval = callInterval(call);
     if (!interval || interval[0] > span.end + span.pad || interval[1] < span.start - span.pad) return [];
-    return [{ call, gap: Math.abs(interval[0] - span.start) }];
+    const gap = Math.abs(interval[0] - span.start);
+    if (call.source !== CALL_LOG_SOURCE) return [{ call, gap }];
+    const overlap = Math.min(interval[1], span.end) - Math.max(interval[0], span.start);
+    return [{ call, gap, outside: overlap < 0, certain: overlap > span.pad && overlap * 2 > span.end - span.start }];
   });
+}
+
+/**
+ * Of the calls given to one numbered recording, all of them, unless one
+ * surely is its call: then not those wholly before or after it, such as a
+ * redial or a call back that only the allowances reach. For use after each
+ * call has gone to its nearest recording, so it only drops a call from a
+ * recording given several.
+ */
+export function recordedCalls<T extends OverlappingCall>(matches: readonly T[]): T[] {
+  return matches.some((match) => match.certain) ? matches.filter((match) => !match.outside) : [...matches];
 }
 
 /**

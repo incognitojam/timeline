@@ -65,6 +65,12 @@ export function parseRecordingName(fileName: string): RecordingName | null {
 
 /** The instant a wall-clock time names in `timeZone`. */
 export function zonedInstant(local: RecordingName["local"], timeZone: string): Date {
+  const wall = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second);
+  return new Date(wall - offsetAt(timeZone, wall - offsetAt(timeZone, wall)));
+}
+
+/** The time zone's UTC offset at an instant, in milliseconds. */
+function offsetAt(timeZone: string, instant: number): number {
   const format = new Intl.DateTimeFormat("en-GB", {
     timeZone,
     hourCycle: "h23",
@@ -75,10 +81,15 @@ export function zonedInstant(local: RecordingName["local"], timeZone: string): D
     minute: "2-digit",
     second: "2-digit",
   });
-  const offsetAt = (instant: number) => {
-    const p = Object.fromEntries(format.formatToParts(instant).map((part) => [part.type, Number(part.value)]));
-    return Date.UTC(p.year ?? 0, (p.month ?? 1) - 1, p.day, p.hour, p.minute, p.second) - instant;
-  };
-  const wall = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second);
-  return new Date(wall - offsetAt(wall - offsetAt(wall)));
+  const p = Object.fromEntries(format.formatToParts(instant).map((part) => [part.type, Number(part.value)]));
+  return Date.UTC(p.year ?? 0, (p.month ?? 1) - 1, p.day, p.hour, p.minute, p.second) - instant;
+}
+
+/**
+ * Whether the time zone's clocks change within a few hours of an instant, so
+ * a start read from a file name's local time may be an hour out.
+ */
+export function nearClockChange(instant: number, timeZone: string): boolean {
+  const hours = 3 * 60 * 60 * 1000;
+  return offsetAt(timeZone, instant - hours) !== offsetAt(timeZone, instant + hours);
 }
