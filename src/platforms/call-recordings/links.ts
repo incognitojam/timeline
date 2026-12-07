@@ -15,7 +15,8 @@
 import { buildHiddenEventClause } from "../../db/events";
 import type { QueryExecutor } from "../../db/pool";
 import type { TimelineEvent } from "../../db/schema";
-import { callsDuringQuery, callTypeClause, candidateRange, MAX_LEAD_MS, MAX_OFFSET_MS, type OverlappingCall, overlappingCalls, RING_SLACK_MS, type RecordingSpan, recordingSpan, unansweredCallFor } from "./match";
+import { callsDuringQuery, callTypeClause, candidateRange, MAX_LEAD_MS, MAX_OFFSET_MS, type OverlappingCall, overlappingCalls, RING_SLACK_MS, type RecordingSpan, recordedCalls, recordingSpan, unansweredCallFor } from "./match";
+import { nearClockChange } from "./filename";
 import { EVENT_SOURCE } from "./parser";
 import { isCallEventType } from "./shared/calls";
 import { readRecording } from "./shared/recording";
@@ -88,7 +89,57 @@ async function candidatesFor(db: QueryExecutor, recording: RecordingEvent, peopl
   if (!span) return [];
   const caller = record.number ? (JSON.parse(recording.people ?? "[]") as string[])[0] : undefined;
   const calls = caller ? await callsWithCaller(db, caller, record.app, span, people, hidden) : await soleCall(db, span, hidden);
-  return calls.map((match) => ({ ...match, recordingId: recording.id, sole: !caller }));
+  // Near a clock change, or in a time zone this runtime doesn't know, the start
+  // read from the file name may be an hour out, so no call is sure.
+  const unsure = calls.some((match) => match.certain) && !isClear(span.start, record.time_zone);
+  return calls.map((match) => ({ ...match, recordingId: recording.id, sole: !caller, ...(unsure ? { certain: false } : {}) }));
+}
+
+function isClear(start: number, timeZone: string): boolean {
+  try {
+    return !nearClockChange(start, timeZone);
+  } catch {
+    return false;
+  }
+}
+
+interface Lookup {
+  people: Map<string, string[]>;
+  /** Leaves out calls with a hidden contact, unless they show. */
+  hidden: string;
+  /** Leaves them out always, so a call can drop another only where the day view would see it too. */
+  dayHidden: string;
+}
+
+/**
+ * The calls a numbered recording keeps of those it was given: `recordedCalls`,
+ * as long as a call that surely is its own is visible on the day view and no
+ * other numbered recording that started as near could take it. Otherwise,
+ * that call may be the other recording's, which this lookup wasn't given, so
+ * all of them.
+ */
+async function keptCalls(db: QueryExecutor, recordingId: number, calls: Candidate[], lookup: Lookup): Promise<Candidate[]> {
+  const pruned = recordedCalls(calls);
+  if (pruned.length === calls.length) return calls;
+  for (const { call, certain, gap } of pruned) {
+    if (!certain || !(await db.get(`SELECT e.id FROM events e WHERE e.id = ? ${lookup.dayHidden}`, call.id))) continue;
+    // The importer stores recording starts as UTC ISO strings, so a text range finds them.
+    const start = Date.parse(String(call.timestamp));
+    const rivals = await db.query<RecordingEvent>(
+      "SELECT id, timestamp, end_timestamp, people, raw_data FROM events WHERE source = ? AND id != ? AND timestamp >= ? AND timestamp <= ?",
+      EVENT_SOURCE,
+      recordingId,
+      new Date(start - gap).toISOString(),
+      new Date(start + gap).toISOString(),
+    );
+    let rivalled = false;
+    for (const rival of rivals) {
+      const taken = await candidatesFor(db, rival, lookup.people, lookup.hidden);
+      if (taken.some((candidate) => !candidate.sole && candidate.call.id === call.id && candidate.gap <= gap)) rivalled = true;
+    }
+    if (!rivalled) return pruned;
+  }
+  return calls;
 }
 
 /**
@@ -96,14 +147,17 @@ async function candidatesFor(db: QueryExecutor, recording: RecordingEvent, peopl
  * Recordings with no matching call are left out. A recording without a number
  * keeps the one call that placed it. Otherwise a call goes to the numbered
  * recording that started nearest to it, so back-to-back calls with one person
- * pair up; two recordings of one call can therefore both show it. Calls with
+ * pair up; two recordings of one call can therefore both show it. Of the
+ * calls a numbered recording is given, `keptCalls` drops the next or
+ * previous call when another surely is its own, so it doesn't show that call
+ * while the call's own recording hasn't arrived. Calls with
  * a hidden contact stay out unless `showHidden`, for a conversation opened directly.
  */
 export async function findCallLinks(db: QueryExecutor, recordings: readonly RecordingEvent[], showHidden = false): Promise<Map<number, TimelineEvent[]>> {
-  const people = new Map<string, string[]>();
-  const hidden = showHidden ? "" : await buildHiddenEventClause(db, "e");
+  const dayHidden = await buildHiddenEventClause(db, "e");
+  const lookup: Lookup = { people: new Map(), hidden: showHidden ? "" : dayHidden, dayHidden };
   const candidates: Candidate[] = [];
-  for (const recording of recordings) candidates.push(...(await candidatesFor(db, recording, people, hidden)));
+  for (const recording of recordings) candidates.push(...(await candidatesFor(db, recording, lookup.people, lookup.hidden)));
 
   const nearest = new Map<number, Candidate>();
   for (const candidate of candidates) {
@@ -111,8 +165,12 @@ export async function findCallLinks(db: QueryExecutor, recordings: readonly Reco
     const current = nearest.get(candidate.call.id);
     if (!current || candidate.gap < current.gap) nearest.set(candidate.call.id, candidate);
   }
+  const given = new Map<number, Candidate[]>();
+  for (const candidate of nearest.values()) given.set(candidate.recordingId, [...(given.get(candidate.recordingId) ?? []), candidate]);
+  const kept: Candidate[] = [];
+  for (const [recordingId, calls] of given) kept.push(...(await keptCalls(db, recordingId, calls, lookup)));
   const links = new Map<number, TimelineEvent[]>();
-  for (const { call, recordingId } of [...candidates.filter((candidate) => candidate.sole), ...nearest.values()]) {
+  for (const { call, recordingId } of [...candidates.filter((candidate) => candidate.sole), ...kept]) {
     const linked = links.get(recordingId) ?? [];
     if (linked.length === 0) links.set(recordingId, linked);
     linked.push(call);

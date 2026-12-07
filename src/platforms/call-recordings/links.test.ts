@@ -6,6 +6,7 @@ import { batchLinkIdentitiesToContact } from "../../db/identities";
 import { createContact } from "../../db/contacts";
 import { invalidateHiddenClauseCaches } from "../../db/events";
 import { findCallLinks, findCallRecordings } from "./links";
+import { zonedInstant } from "./filename";
 import { isCallEventType } from "./shared/calls";
 import { EVENT_SOURCE } from "./parser";
 import type { StoredRecording } from "./shared/recording";
@@ -198,6 +199,192 @@ describe("call recording links", () => {
     const first = call("phone", "call:outgoing", "2026-06-02T13:00:05+01:00", 600_000, ["phone:owner", `phone:${ALICE}`]);
     const callback = call("phone", "call:incoming", "2026-06-02T13:10:50+01:00", 250_000, [`phone:${ALICE}`, "phone:owner"]);
     expect(await links()).toEqual({ Call_1: [first], Call_2: [callback] });
+  });
+
+  // Back-to-back calls with one number, as the call log stores them: the second
+  // dialled or ringing 19 s after the first ended, each recording starting a few
+  // seconds after its call did.
+  describe.each([
+    ["a redial straight after hanging up", "call:outgoing", "call:outgoing"],
+    ["a dropped call they call back", "call:outgoing", "call:incoming"],
+    ["a dropped call called back", "call:incoming", "call:outgoing"],
+  ])("back-to-back calls: %s", (_, firstType, secondType) => {
+    const people = (type: string) => (type === "call:incoming" ? [`phone:${ALICE}`, "phone:owner"] : ["phone:owner", `phone:${ALICE}`]);
+    const firstRecording = recording({ id: "First", start: "2026-06-02T20:40:03+01:00", end: "2026-06-02T21:51:53+01:00" });
+    const secondRecording = recording({ id: "Second", start: "2026-06-02T21:52:15+01:00", end: "2026-06-02T22:22:36+01:00" });
+    function calls(): [number, number] {
+      return [
+        call("phone", firstType, "2026-06-02T20:39:58+01:00", 4_314_000, people(firstType)),
+        call("phone", secondType, "2026-06-02T21:52:11+01:00", 1_825_000, people(secondType)),
+      ];
+    }
+
+    it("links only the first recording's own call", async () => {
+      importRecordings(firstRecording);
+      const [first] = calls();
+      expect(await links()).toEqual({ First: [first] });
+    });
+
+    it("links only the second recording's own call", async () => {
+      importRecordings(secondRecording);
+      const [, second] = calls();
+      expect(await links()).toEqual({ Second: [second] });
+    });
+
+    it("links each recording to its own call, from either side", async () => {
+      importRecordings(firstRecording, secondRecording);
+      const [first, second] = calls();
+      expect(await links()).toEqual({ First: [first], Second: [second] });
+      const ids = Object.fromEntries((db.prepare("SELECT id, source_id FROM events WHERE source = ?").all(EVENT_SOURCE) as { id: number; source_id: string }[]).map((r) => [r.source_id, r.id]));
+      const events = db.prepare("SELECT * FROM events WHERE id IN (?, ?) ORDER BY id").all(first, second) as TimelineEvent[];
+      const found = await findCallRecordings(wrapDatabase(db), events);
+      expect(Object.fromEntries([...found].map(([callId, recordings]) => [callId, recordings.map((r) => r.id)]))).toEqual({ [first]: [ids.First], [second]: [ids.Second] });
+    });
+  });
+
+  it("still links a call that ended while it rang, before the recorder started, when nothing else explains the recording", async () => {
+    importRecordings(recording({ start: "2026-06-02T13:00:40+01:00", end: "2026-06-02T13:00:50+01:00" }));
+    const logged = call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 10_000, ["phone:owner", `phone:${ALICE}`]);
+    expect(await links()).toEqual({ Call_1: [logged] });
+  });
+
+  // Dialled 13:00:00, rang 40 s, talked 10 s: the log ends it at 13:00:10 and the
+  // audio runs 13:00:40–13:00:50. Neither call surely is the recording's, so
+  // until the call back's own recording arrives, it shows both.
+  it.each(["13:00:49.999", "13:00:50.000", "13:00:50.500"])("shows a ringing call and a call back at %s with its recording until the call back's arrives", async (at) => {
+    const rang = call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 10_000, ["phone:owner", `phone:${ALICE}`]);
+    const next = call("phone", "call:incoming", `2026-06-02T${at}+01:00`, 30_000, [`phone:${ALICE}`, "phone:owner"]);
+    importRecordings(recording({ id: "Rang", start: "2026-06-02T13:00:40+01:00", end: "2026-06-02T13:00:50+01:00" }));
+    expect(await links()).toEqual({ Rang: [rang, next] });
+    importRecordings(recording({ id: "Next", start: "2026-06-02T13:00:55+01:00", end: "2026-06-02T13:01:25+01:00" }));
+    expect(await links()).toEqual({ Rang: [rang], Next: [next] });
+  });
+
+  it("shows a call logged a few seconds late and the previous call with its recording until the previous call's arrives", async () => {
+    const first = call("phone", "call:outgoing", "2026-06-02T12:59:45+01:00", 10_000, ["phone:owner", `phone:${ALICE}`]);
+    const late = call("phone", "call:incoming", "2026-06-02T13:00:05+01:00", 4_000, [`phone:${ALICE}`, "phone:owner"]);
+    importRecordings(recording({ id: "Late", start: "2026-06-02T13:00:00+01:00", end: "2026-06-02T13:00:04+01:00" }));
+    expect(await links()).toEqual({ Late: [first, late] });
+    const events = db.prepare("SELECT * FROM events WHERE id IN (?, ?)").all(first, late) as TimelineEvent[];
+    expect((await findCallRecordings(wrapDatabase(db), events)).get(late)?.map((r) => r.source_id)).toEqual(["Late"]);
+    importRecordings(recording({ id: "First", start: "2026-06-02T12:59:45+01:00", end: "2026-06-02T12:59:55+01:00" }));
+    expect(await links()).toEqual({ Late: [late], First: [first] });
+    const found = await findCallRecordings(wrapDatabase(db), events);
+    expect([first, late].map((id) => found.get(id)?.map((r) => r.source_id))).toEqual([["First"], ["Late"]]);
+  });
+
+  it.each([
+    [61_000, "keeps"],
+    [61_001, "drops"],
+  ])("with a call overlapping the recording by %i ms, %s the call back just after it", async (overlapMs, verdict) => {
+    // The recording runs 13:00:00–13:02:00; the call it surely recorded overlaps its last overlapMs.
+    importRecordings(recording({ start: "2026-06-02T13:00:00+01:00", end: "2026-06-02T13:02:00+01:00" }));
+    const end = Date.parse("2026-06-02T13:02:00+01:00");
+    const own = call("phone", "call:outgoing", new Date(end - overlapMs).toISOString(), overlapMs, ["phone:owner", `phone:${ALICE}`]);
+    const back = call("phone", "call:incoming", "2026-06-02T13:02:20+01:00", 60_000, [`phone:${ALICE}`, "phone:owner"]);
+    expect(await links()).toEqual({ Call_1: verdict === "keeps" ? [own, back] : [own] });
+  });
+
+  it("never drops a call from another source, whose clock may differ from the phone's", async () => {
+    db.prepare("INSERT INTO identities (platform, platform_id) VALUES ('phone', ?), ('facebook', 'alice')").run(ALICE);
+    const alice = createContact(db, "Alice");
+    batchLinkIdentitiesToContact(db, [{ platform: "phone", platformId: ALICE, contactId: alice }, { platform: "facebook", platformId: "alice", contactId: alice }]);
+    importRecordings(recording({}));
+    // Facebook's log ends it 5 s before the recording starts, a call log row spans the recording.
+    const facebook = call("facebook", "message:call", "2026-06-02T12:50:25+01:00", 600_000, ["facebook:alice", "facebook:owner"]);
+    const logged = call("phone", "call:outgoing", "2026-06-02T13:00:05+01:00", 600_000, ["phone:owner", `phone:${ALICE}`]);
+    expect(await links()).toEqual({ Call_1: [facebook, logged] });
+  });
+
+  it("keeps the call after a recording when the call it surely recorded may be another recording's", async () => {
+    // A runs 23:58–00:04 and has two recordings; B starts just after both end.
+    importRecordings(
+      recording({ id: "R1", start: "2026-06-02T23:58:00Z", end: "2026-06-03T00:04:00Z" }),
+      recording({ id: "R2", start: "2026-06-03T00:00:00Z", end: "2026-06-03T00:04:00Z" }),
+    );
+    const a = call("phone", "call:outgoing", "2026-06-02T23:58:00Z", 360_000, ["phone:owner", `phone:${ALICE}`]);
+    const b = call("phone", "call:incoming", "2026-06-03T00:04:05Z", 300_000, [`phone:${ALICE}`, "phone:owner"]);
+    // The new day's view is given only R2.
+    const r2 = db.prepare("SELECT * FROM events WHERE source_id = 'R2'").all() as TimelineEvent[];
+    expect((await findCallLinks(wrapDatabase(db), r2)).get(r2[0]?.id ?? 0)?.map((c) => c.id)).toEqual([a, b]);
+    const events = db.prepare("SELECT * FROM events WHERE id = ?").all(b) as TimelineEvent[];
+    expect((await findCallRecordings(wrapDatabase(db), events)).get(b)?.map((r) => r.source_id)).toEqual(["R2"]);
+  });
+
+  it("never drops a call for a recording that started as the clocks went back, whose start may be an hour out", async () => {
+    // Called at the first 01:10 on 25 October (00:10Z); the file name's 01:10 reads as the second (01:10Z).
+    const start = zonedInstant({ year: 2026, month: 10, day: 25, hour: 1, minute: 10, second: 0 }, "Europe/London");
+    expect(start.toISOString()).toBe("2026-10-25T01:10:00.000Z");
+    const own = call("phone", "call:outgoing", "2026-10-25T00:10:00Z", 3_595_000, ["phone:owner", `phone:${ALICE}`]);
+    const back = call("phone", "call:incoming", "2026-10-25T01:10:15Z", 300_000, [`phone:${ALICE}`, "phone:owner"]);
+    importRecordings(recording({ start: start.toISOString(), end: "2026-10-25T02:09:55Z" }));
+    expect(await links()).toEqual({ Call_1: [own, back] });
+  });
+
+  it("drops a call only for a call that is sure and on the day view, so a hidden call doesn't change the conversation", async () => {
+    importRecordings(recording({ start: "2026-06-02T13:00:00+01:00", end: "2026-06-02T13:10:00+01:00" }));
+    db.prepare("INSERT INTO identities (platform, platform_id) VALUES ('phone', ?)").run(BOB);
+    const hiddenId = createContact(db, "Bob");
+    batchLinkIdentitiesToContact(db, [{ platform: "phone", platformId: BOB, contactId: hiddenId }]);
+    db.prepare("UPDATE contacts SET hidden = 1 WHERE id = ?").run(hiddenId);
+    invalidateHiddenClauseCaches();
+    try {
+      // A group call with Alice and hidden Bob spans the recording; Alice calls back just after.
+      // Outside any conversation, the call is filed under everyone on it, so the day view hides it.
+      const group = call("phone", "call:outgoing", "2026-06-02T12:59:55+01:00", 600_000, ["phone:owner", `phone:${ALICE}`, `phone:${BOB}`]);
+      db.prepare("UPDATE events SET conversation_id = NULL WHERE id = ?").run(group);
+      const back = call("phone", "call:incoming", "2026-06-02T13:10:19+01:00", 60_000, [`phone:${ALICE}`, "phone:owner"]);
+      expect(await links()).toEqual({ Call_1: [back] });
+      const events = db.prepare("SELECT * FROM events WHERE id = ?").all(back) as TimelineEvent[];
+      expect((await findCallRecordings(wrapDatabase(db), events)).get(back)?.map((r) => r.source_id)).toEqual(["Call_1"]);
+    } finally {
+      invalidateHiddenClauseCaches();
+    }
+  });
+
+  it("drops the call back even when another person's recording started nearer the call", async () => {
+    const own = call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 600_000, ["phone:owner", `phone:${ALICE}`]);
+    const back = call("phone", "call:incoming", "2026-06-02T13:10:24+01:00", 60_000, [`phone:${ALICE}`, "phone:owner"]);
+    importRecordings(
+      recording({ id: "Alice", start: "2026-06-02T13:00:05+01:00", end: "2026-06-02T13:10:05+01:00" }),
+      recording({ id: "Bob", number: BOB, start: "2026-06-02T12:59:57+01:00", end: "2026-06-02T13:05:00+01:00" }),
+      recording({ id: "WA", app: "whatsapp", number: null, start: "2026-06-02T12:59:58+01:00", end: "2026-06-02T13:01:00+01:00" }),
+    );
+    const alice = db.prepare("SELECT * FROM events WHERE source_id = 'Alice'").all() as TimelineEvent[];
+    expect((await findCallLinks(wrapDatabase(db), alice)).get(alice[0]?.id ?? 0)?.map((c) => c.id)).toEqual([own]);
+    void back;
+  });
+
+  it("never drops a call for a recording whose file name was read in another time zone, so starts an hour out", async () => {
+    // Recorded 13:00–13:59:50 in Paris (12:00Z), imported on a London host as 13:00Z; Alice calls back at 13:00:10Z.
+    const own = call("phone", "call:outgoing", "2026-01-10T12:00:00Z", 3_590_000, ["phone:owner", `phone:${ALICE}`]);
+    const back = call("phone", "call:incoming", "2026-01-10T13:00:10Z", 300_000, [`phone:${ALICE}`, "phone:owner"]);
+    importRecordings(recording({ start: "2026-01-10T13:00:00Z", end: "2026-01-10T13:59:50Z" }));
+    expect(await links()).toEqual({ Call_1: [own, back] });
+  });
+
+  it("links a recording stored with a time zone this runtime doesn't know, without dropping calls", async () => {
+    importRecordings(recording({}), recording({ id: "Next", start: "2026-06-02T13:11:00+01:00", end: "2026-06-02T13:15:00+01:00" }));
+    db.prepare("UPDATE events SET raw_data = json_set(raw_data, '$.time_zone', 'Unknown/Zone') WHERE source_id = 'Call_1'").run();
+    const own = call("phone", "call:outgoing", "2026-06-02T13:00:05+01:00", 600_000, ["phone:owner", `phone:${ALICE}`]);
+    const back = call("phone", "call:incoming", "2026-06-02T13:10:50+01:00", 250_000, [`phone:${ALICE}`, "phone:owner"]);
+    expect(await links()).toEqual({ Call_1: [own], Next: [back] });
+    importRecordings(recording({ id: "Lone", number: BOB, start: "2026-06-02T14:00:05+01:00", end: "2026-06-02T14:10:05+01:00" }));
+    db.prepare("UPDATE events SET raw_data = json_set(raw_data, '$.time_zone', 'Unknown/Zone') WHERE source_id = 'Lone'").run();
+    const bob = call("phone", "call:outgoing", "2026-06-02T14:00:00+01:00", 600_000, ["phone:owner", `phone:${BOB}`]);
+    const bobBack = call("phone", "call:incoming", "2026-06-02T14:10:20+01:00", 60_000, [`phone:${BOB}`, "phone:owner"]);
+    expect((await links()).Lone).toEqual([bob, bobBack]);
+  });
+
+  it("leaves a recording without a number unlinked when a second call reaches it, even one during it", async () => {
+    // Imported from the one call then near it, which rang before the recorder started.
+    const rang = call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 10_000, ["phone:owner", `phone:${ALICE}`]);
+    importRecordings(recording({ app: "whatsapp", number: null, start: "2026-06-02T13:00:40+01:00", end: "2026-06-02T13:00:50+01:00" }));
+    expect(await links()).toEqual({ Call_1: [rang] });
+    const other = call("discord", "message:dm:call", "2026-06-02T13:00:48+01:00", 60_000, ["discord:bob", "discord:owner"]);
+    expect(await links()).toEqual({ Call_1: [] });
+    const events = db.prepare("SELECT * FROM events WHERE id = ?").all(other) as TimelineEvent[];
+    expect((await findCallRecordings(wrapDatabase(db), events)).size).toBe(0);
   });
 
   it("leaves a recording whose caller had no call standalone", async () => {
