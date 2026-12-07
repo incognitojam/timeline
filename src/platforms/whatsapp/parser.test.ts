@@ -249,6 +249,29 @@ describe("whatsapp parser", () => {
       }
     });
 
+    it("never merges a LID's message into a different one that shares its key under the mapped number", () => {
+      const at = (chat: string, timestamp: number, text: string, lidMap: Record<string, string> = {}) =>
+        buildMsgstore({ chats: [{ jid: chat }], messages: [{ chat, fromMe: false, keyId: "K1", timestamp, text }], lidMap });
+      run(at(DAVE_LID, T0, "under the LID"));
+      run(at(DAVE, T0 + 60_000, "under the number"));
+      // A mapping-only backup maps the LID to that number: the two messages differ in time, so both stay.
+      run(buildMsgstore({ chats: [], messages: [], lidMap: { [DAVE_LID]: DAVE } }));
+      expect(rows().map((r) => r.content)).toEqual(["under the LID", "under the number"]);
+      // The LID's message arriving under the mapping is counted, not lost into the other.
+      expect(run(at(DAVE_LID, T0, "under the LID", { [DAVE_LID]: DAVE })).notImported).toEqual({ "key-collision": 1 });
+      expect(rows()).toHaveLength(2);
+    });
+
+    it("doesn't import a disputed LID's stored message again when it comes back under the other number", () => {
+      const Q = "447700900006@s.whatsapp.net";
+      run(snapshot(DAVE_LID, ["K1"], { [DAVE_LID]: DAVE }));
+      run(buildMsgstore({ chats: [], messages: [], lidMap: { [DAVE_LID]: Q } }));
+      expect(run(snapshot(Q, ["K1"]))).toMatchObject({ imported: 0, existing: 1 });
+      expect(rows().map((r) => r.source_id)).toEqual(["+447700900004:0:K1"]);
+      // A different message under that number is still imported.
+      expect(run(snapshot(Q, ["K1", "K2"]))).toMatchObject({ imported: 1 });
+    });
+
     it("a group sender by number, mapped LID, unmapped LID and number again", () => {
       const group = (sender: string, lidMap: Record<string, string> = {}, keyId = "K1") =>
         buildMsgstore({

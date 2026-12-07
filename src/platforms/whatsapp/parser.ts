@@ -156,10 +156,11 @@ class JidMap {
   private readonly lidToPhone = new Map<string, string>();
   private readonly phoneToLid = new Map<string, string>();
   private readonly disputed = new Set<string>();
+  private readonly phonesOf = new Map<string, Set<string>>();
+  private readonly lidsOf = new Map<string, Set<string>>();
 
   constructor(pairs: readonly { lid_jid: string; phone_jid: string }[]) {
-    const phonesOf = new Map<string, Set<string>>();
-    const lidsOf = new Map<string, Set<string>>();
+    const { phonesOf, lidsOf } = this;
     for (const { lid_jid: lid, phone_jid: phone } of pairs) {
       if (!phonesOf.has(lid)) phonesOf.set(lid, new Set());
       if (!lidsOf.has(phone)) lidsOf.set(phone, new Set());
@@ -188,6 +189,16 @@ class JidMap {
 
   get disputedCount(): number {
     return this.disputed.size;
+  }
+
+  /** Other numbers a disputed LID of this number was also mapped to: where an earlier import may have stored its messages. */
+  otherNumbersOf(phoneJid: string): string[] {
+    const others = new Set<string>();
+    for (const lid of this.lidsOf.get(phoneJid) ?? []) {
+      if (!this.disputed.has(lid)) continue;
+      for (const phone of this.phonesOf.get(lid) ?? []) if (phone !== phoneJid) others.add(phone);
+    }
+    return [...others];
   }
 
   resolve(jid: string | null): Resolved | null {
@@ -305,7 +316,15 @@ interface MessageEvent {
   content: string;
   people: string[];
   parties: Party[];
-  rawData: { chat_phone_jid: string | null; sender_phone_jid: string | null } & Record<string, unknown>;
+  rawData: {
+    chat_jid: string;
+    chat_lid_jid: string | null;
+    chat_phone_jid: string | null;
+    sender_phone_jid: string | null;
+    from_me: number | null;
+    key_id: string | null;
+    timestamp: number | null;
+  } & Record<string, unknown>;
   conversationId: string;
 }
 
@@ -315,6 +334,14 @@ function forms<P extends "chat" | "sender">(prefix: P, resolved: Resolved | null
     [`${prefix}_lid_jid`]: resolved?.lidJid ?? null,
     [`${prefix}_phone_jid`]: resolved?.phoneJid ?? null,
   } as Record<`${P}_lid_jid` | `${P}_phone_jid`, string | null>;
+}
+
+/** The sender first, then the owner, then the chat's other person when the owner sent it. */
+function participants(chat: Party | null, sender: Party | null, owner: string): { people: string[]; parties: Party[] } {
+  return {
+    people: sender ? [sender.identifier, owner] : [owner, ...(chat ? [chat.identifier] : [])],
+    parties: [chat, sender].filter((party): party is Party => party !== null),
+  };
 }
 
 /** The event a row becomes, or why it is not imported. */
@@ -359,8 +386,7 @@ function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | s
     timestamp: new Date(row.timestamp as number).toISOString(),
     title: chat ? chat.label : row.chat_subject?.trim() || chatJid,
     content: row.text_data as string,
-    people: sender ? [sender.identifier, owner] : [owner, ...(chat ? [chat.identifier] : [])],
-    parties: [chat, sender].filter((party): party is Party => party !== null),
+    ...participants(chat, sender, owner),
     rawData,
     conversationId,
   };
@@ -430,6 +456,7 @@ function upgradeStoredEvents(
   const read = db.prepare("SELECT raw_data FROM events WHERE id = ?");
   const move = db.prepare("UPDATE OR IGNORE events SET source_id = ?, title = ?, people = ?, raw_data = ?, conversation_id = ? WHERE id = ?");
   const drop = db.prepare("DELETE FROM events WHERE id = ?");
+  const same = sameMessageQuery(db);
   let upgraded = 0;
   for (const id of ids) {
     const { raw_data } = read.get(id) as { raw_data: string };
@@ -438,10 +465,24 @@ function upgradeStoredEvents(
     if (typeof event === "string") continue;
     for (const party of event.parties) identities.set(party.identifier, party.identity);
     const fields = [event.sourceId, event.title, JSON.stringify(event.people), JSON.stringify(event.rawData), event.conversationId] as const;
-    if (move.run(...fields, id).changes === 0) drop.run(id);
+    if (move.run(...fields, id).changes === 0) {
+      // The number's chat already holds this key. Only the same message (same
+      // time) is a copy; anything else stays where it is.
+      if (!same.get(EVENT_SOURCE, event.sourceId, account, raw.timestamp)) continue;
+      drop.run(id);
+    }
     upgraded++;
   }
   return upgraded;
+}
+
+/**
+ * Whether the event stored under a source_id is the same message: message
+ * keys are per chat, so a key alone can't tell when a mapping was wrong. An
+ * edit keeps the time, so the time, not the text, decides.
+ */
+function sameMessageQuery(db: Database) {
+  return db.prepare("SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ? AND raw_data->>'$.timestamp' = ?");
 }
 
 /** `+447700900000`, the label the phone and google-messages sources use. The value is never echoed: it is a phone number. */
@@ -485,10 +526,23 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
     const jids = learnMappings(db, msgstore, account);
     stats.disputedLids = jids.disputedCount;
     stats.updated += upgradeStoredEvents(db, account, owner, jids, identities);
+    const same = sameMessageQuery(db);
+    // A one-to-one message by number may already be stored under a number a
+    // now-disputed LID was mapped to before.
+    const storedUnderOtherNumber = (event: MessageEvent) =>
+      event.type === "message:dm" &&
+      phoneNumberFromJid(event.rawData.chat_jid) !== null &&
+      jids
+        .otherNumbersOf(event.rawData.chat_jid)
+        .some((other) => same.get(EVENT_SOURCE, `${phoneNumberFromJid(other)}:${event.rawData.from_me}:${event.rawData.key_id}`, account, event.rawData.timestamp));
     for (const row of msgstore.query(MESSAGES_SQL).iterate() as IterableIterator<MessageRow>) {
       const event = toEvent(row, owner, jids);
       if (typeof event === "string") {
         notImported(event);
+        continue;
+      }
+      if (storedUnderOtherNumber(event)) {
+        stats.existing++;
         continue;
       }
       for (const party of event.parties) identities.set(party.identifier, party.identity);
@@ -497,6 +551,7 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       const key = [EVENT_SOURCE, event.sourceId, account] as const;
       const inserted = insert.run(...key, event.type, event.timestamp, event.title, event.content, peopleJson, rawJson, options.importBatch, event.conversationId);
       if (inserted.changes > 0) stats.imported++;
+      else if (event.rawData.chat_lid_jid === event.rawData.chat_jid && !same.get(...key, event.rawData.timestamp)) notImported("key-collision");
       else if (reconcile.run(event.title, peopleJson, rawJson, event.conversationId, ...key, event.rawData.chat_phone_jid, event.rawData.sender_phone_jid).changes > 0) stats.updated++;
       else stats.existing++;
     }
