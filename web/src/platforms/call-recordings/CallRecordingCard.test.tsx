@@ -84,7 +84,7 @@ describe("CallRecordingCard", () => {
       <CallRecordingCard event={recordingEvent()} linkedCalls={[call]} onOpenConversation={onOpenConversation} />
     ));
     const row = getByTitle("Open the conversation this call belongs to");
-    expect(row.textContent).toContain("Outgoing call");
+    expect(row.textContent).toBe("Phone • Outgoing call • 2m");
     fireEvent.click(row);
     expect(onOpenConversation).toHaveBeenCalledWith(call);
   });

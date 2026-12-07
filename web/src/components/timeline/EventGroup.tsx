@@ -20,6 +20,7 @@ import SourceIcon from "../SourceIcon";
 import { getSenderLabel, getDisplayName, getResolvedIdentity } from "../../lib/identities";
 import { getSessionAlbumArts, getEventAlbumArt, isSpotifyEvent } from "../../platforms/spotify/art";
 import { formatDuration, formatTime } from "../../lib/format";
+import { callSummary } from "../../lib/calls";
 import { getConversationContent } from "../../lib/conversation";
 import { discordMentionsToPlainText } from "../../platforms/discord/mentions";
 import { viewerTimeZone } from "../../platforms/discord/timestamps";
@@ -155,6 +156,8 @@ export default function EventGroup(props: Props) {
 
   // A count and a time range add nothing for a lone message.
   const isSingleMessage = () => isConversation() && props.group.events.length === 1;
+  // A lone call reads as the call it was, not as a conversation.
+  const loneCall = () => (isSingleMessage() ? callSummary(props.group.events[0]) : null);
 
   // Check if group contains highlighted event
   const containsHighlighted = () =>
@@ -274,7 +277,7 @@ export default function EventGroup(props: Props) {
                 {sourceLabel(props.group.source)}
               </span>
               <span class="text-xs text-muted-foreground">
-                {props.group.type === "conversation" ? props.group.type : props.group.summary}
+                {loneCall() ?? (props.group.type === "conversation" ? props.group.type : props.group.summary)}
                 {/* For friends sources, add clickable participant name */}
                 <Show when={props.group.source === "spotify-friends" && props.group.participants?.[0]}>
                   {" "}&bull;{" "}

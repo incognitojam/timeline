@@ -40,6 +40,20 @@ function makeMessage(overrides: Partial<TimelineEvent>): TimelineEvent {
 describe("EventGroup conversation cards", () => {
   afterEach(clearCache);
 
+  it("heads a lone call with the call it was rather than as a conversation", () => {
+    const groups = groupEvents([makeMessage({
+      source: "phone",
+      type: "call:outgoing",
+      duration_ms: 0,
+      title: "Alice",
+      people: JSON.stringify(["phone:owner", "phone:+447700900123"]),
+      conversation_id: "+447700900123",
+    })]);
+    const { container } = render(() => <EventGroup group={groups[0]} />);
+    expect(container.textContent).toContain("Outgoing call • no answer");
+    expect(container.textContent).not.toContain("conversation");
+  });
+
   it.each([1, 7])("shows a DM name once for %i messages and still opens the conversation", (count) => {
     populateCacheFromParticipants({
       "discord:alice": { name: "Alice", contactId: null, avatarUrl: null, isSelf: false },

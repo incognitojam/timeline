@@ -7,7 +7,8 @@ import { Database } from "../../db/sqlite";
 import { initDb } from "../../db/schema";
 import { readAmr } from "./amr";
 import { parseRecordingName, zonedInstant } from "./filename";
-import { callTypeClause, isCallEventType } from "./match";
+import { callTypeClause } from "./match";
+import { isCallEventType } from "./shared/calls";
 import { type Converter, EVENT_SOURCE, type ImportOptions, importRecordingFile } from "./parser";
 import { readRecording } from "./shared/recording";
 
