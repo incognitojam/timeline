@@ -1,14 +1,24 @@
-import { useNetworkSettings, useReleaseStatus, useServiceStatus, useUpdateNetworkSettings } from "../lib/queries";
+import {
+  useNetworkSettings,
+  useReleaseStatus,
+  useServiceStatus,
+  useTranscriptionKeySaver,
+  useTranscriptionStatus,
+  useUpdateNetworkSettings,
+} from "../lib/queries";
 import { IconSettings } from "../ui/icons";
 import NetworkSettingsCard from "./NetworkSettingsCard";
 import ServiceVersionCard from "./ServiceVersionCard";
 import ReleaseCard from "./ReleaseCard";
+import TranscriptionSettingsCard from "./TranscriptionSettingsCard";
 
 export default function SettingsView() {
   const statusQuery = useServiceStatus();
   const releaseQuery = useReleaseStatus();
   const networkQuery = useNetworkSettings();
   const updateNetwork = useUpdateNetworkSettings();
+  const transcriptionQuery = useTranscriptionStatus();
+  const saveTranscriptionKey = useTranscriptionKeySaver();
 
   return (
     <div class="h-full overflow-auto">
@@ -60,6 +70,20 @@ export default function SettingsView() {
               saving={updateNetwork.isPending}
               saveError={updateNetwork.error}
               onSave={(settings) => updateNetwork.mutateAsync(settings)}
+            />
+          </section>
+          <section
+            aria-labelledby="settings-transcription-heading"
+            class="grid gap-4 border-t border-border pt-6 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] md:gap-8"
+          >
+            <div class="min-w-0">
+              <h2 id="settings-transcription-heading" class="text-sm font-medium text-foreground">Transcription</h2>
+              <p class="mt-1 text-xs text-muted-foreground">ElevenLabs Scribe, for transcribing call recordings.</p>
+            </div>
+            <TranscriptionSettingsCard
+              status={transcriptionQuery.data}
+              loadError={transcriptionQuery.error}
+              onSaveKey={saveTranscriptionKey}
             />
           </section>
           <section

@@ -11,15 +11,21 @@ import { getAppStateDb } from "../db/app-state";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../sync/config";
 import { SYNC_SOURCES } from "../sync/sources";
 import type { SyncSource, SyncSourceSecret } from "../sync/types";
+import { TRANSCRIPTION_SECRET } from "./transcription";
 import { notifySyncConfigChanged } from "./service-control";
 
-const DECLARED = new Map<string, { source: SyncSource; secret: SyncSourceSecret }>();
-for (const source of SYNC_SOURCES) {
-  for (const secret of source.secrets ?? []) {
-    if (DECLARED.has(secret.name)) throw new Error(`Secret ${secret.name} is declared by two sync sources`);
-    DECLARED.set(secret.name, { source, secret });
-  }
+/** Secrets a feature reads rather than a sync source: never bound to a URL setting. */
+const FEATURE_SECRETS: readonly SyncSourceSecret[] = [TRANSCRIPTION_SECRET];
+
+const DECLARED = new Map<string, { source: SyncSource | null; secret: SyncSourceSecret }>();
+function declare(secret: SyncSourceSecret, source: SyncSource | null): void {
+  if (DECLARED.has(secret.name)) throw new Error(`Secret ${secret.name} is declared twice`);
+  DECLARED.set(secret.name, { source, secret });
 }
+for (const source of SYNC_SOURCES) {
+  for (const secret of source.secrets ?? []) declare(secret, source);
+}
+for (const secret of FEATURE_SECRETS) declare(secret, null);
 
 /** The origin of the URL setting a secret is bound to: undefined when unbound, null when that setting has none. */
 export function boundOrigin(secret: SyncSourceSecret, settings: Record<string, unknown>): string | null | undefined {
@@ -34,8 +40,9 @@ export function boundOrigin(secret: SyncSourceSecret, settings: Record<string, u
   }
 }
 
-function storedSettings(source: string): Record<string, unknown> {
-  const row = getSyncSourceRow(source, getAppStateDb());
+function storedSettings(source: SyncSource | null): Record<string, unknown> {
+  if (!source) return {};
+  const row = getSyncSourceRow(source.name, getAppStateDb());
   return row ? parseSyncSourceSettings(row) : {};
 }
 
@@ -64,6 +71,15 @@ export function forgetRebasedSecrets(source: SyncSource, settings: Record<string
   }
 }
 
+function isHeaderValue(value: string): boolean {
+  try {
+    new Headers({ "x-secret": value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function createSecretRoutes() {
   return new Hono()
     .put("/api/secrets/:name", async (c) => {
@@ -75,13 +91,13 @@ export function createSecretRoutes() {
       const body = await c.req.json().catch(() => null) as { value?: unknown; origin?: unknown } | null;
       const value = typeof body?.value === "string" ? body.value.trim() : "";
       // Secrets go into request headers, which can't carry control characters.
-      if (value === "" || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) {
-        return c.json({ error: "value must be one line of text, at most 4096 characters", field: "value" }, 400);
+      if (value === "" || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value) || !isHeaderValue(value)) {
+        return c.json({ error: "value must be one line of plain text, at most 4096 characters", field: "value" }, 400);
       }
 
-      const settings = storedSettings(entry.source.name);
+      const settings = storedSettings(entry.source);
       const origin = boundOrigin(entry.secret, settings);
-      const setting = entry.source.configSchema?.find((field) => field.key === entry.secret.boundTo)?.label ?? entry.secret.boundTo;
+      const setting = entry.source?.configSchema?.find((field) => field.key === entry.secret.boundTo)?.label ?? entry.secret.boundTo;
       if (origin === null) {
         return c.json({ error: `Save the ${setting} first`, field: "value" }, 400);
       }
@@ -102,7 +118,7 @@ export function createSecretRoutes() {
       }
       deleteSecret(entry.secret.name);
       notifySyncConfigChanged();
-      const origin = boundOrigin(entry.secret, storedSettings(entry.source.name));
+      const origin = boundOrigin(entry.secret, storedSettings(entry.source));
       return c.json(getSecretStatus(entry.secret.name, { origin: origin ?? undefined }));
     });
 }

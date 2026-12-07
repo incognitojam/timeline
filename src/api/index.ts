@@ -48,6 +48,7 @@ import { createSyncSourceRoutes } from "./sync-sources";
 import { createInboxSourceRoutes } from "./inbox-sources";
 import { importTomlInboxSourcesOnce } from "../inbox/sources-store";
 import { createSecretRoutes } from "./secrets";
+import { createTranscriptionRoutes } from "./transcription";
 import { isDatabaseInitializedByService } from "./service-control";
 import { AsyncTtlCache } from "./async-ttl-cache";
 import {
@@ -470,6 +471,7 @@ app.route("/", evalRoutes);
 app.route("/", createSyncSourceRoutes(apiConfig.scheduler.default_interval));
 app.route("/", createInboxSourceRoutes(readDb));
 app.route("/", createSecretRoutes());
+app.route("/", createTranscriptionRoutes());
 app.route("/", createRemoteAgentsRoutes());
 app.route("/", createSettingsRoutes());
 app.route("/", createReleaseRoutes({

@@ -64,6 +64,7 @@ import {
   fetchAttachments,
   fetchAttachmentsStats,
   fetchNetworkSettings,
+  fetchTranscriptionStatus,
   fetchReleaseStatus,
   fetchContact,
   fetchContactConversations,
@@ -115,7 +116,7 @@ import {
   fetchSyncSources,
   fetchRemoteAgentsSsh,
   generateRemoteAgentsKey,
-  saveSyncSourceSecret,
+  saveSecret,
   testRemoteAgentsConnection,
   trustRemoteAgentsHost,
   fetchTrackedPlaylists,
@@ -245,6 +246,7 @@ export const queryKeys = {
   serviceStatus: () => ["serviceStatus"] as const,
   releaseStatus: () => ["releaseStatus"] as const,
   networkSettings: () => ["networkSettings"] as const,
+  transcriptionStatus: () => ["transcriptionStatus"] as const,
   syncSources: () => ["syncSources"] as const,
   remoteAgentsSsh: () => ["remoteAgentsSsh"] as const,
   syncHistoryRoot: () => ["syncHistory"] as const,
@@ -722,6 +724,15 @@ export const queryOptions = {
     defineQueryOptions({
       queryKey: queryKeys.releaseStatus(),
       queryFn: ({ signal }) => fetchReleaseStatus(signal),
+      staleTime: 60_000,
+      retry: false,
+    }),
+
+  transcriptionStatus: () =>
+    defineQueryOptions({
+      queryKey: queryKeys.transcriptionStatus(),
+      queryFn: ({ signal }) => fetchTranscriptionStatus(signal),
+      // Each read asks ElevenLabs for the balance.
       staleTime: 60_000,
       retry: false,
     }),
@@ -2427,7 +2438,7 @@ export function useSyncSourceSecretSaver() {
   const queryClient = useQueryClient();
   return async (name: string, value: string | null, origin: string | null) => {
     try {
-      await saveSyncSourceSecret(name, value, origin);
+      await saveSecret(name, value, origin);
     } finally {
       queryClient.invalidateQueries({ queryKey: queryKeys.syncSources() });
       queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });
@@ -2461,6 +2472,22 @@ export function useTestRemoteAgentsConnection() {
 
 export function useTrustRemoteAgentsHost() {
   return useRemoteAgentsMutation((fingerprint: string) => trustRemoteAgentsHost(fingerprint));
+}
+
+export function useTranscriptionStatus() {
+  return createQuery(() => queryOptions.transcriptionStatus());
+}
+
+/** Saves or removes the ElevenLabs key; feature secrets are bound to no server. */
+export function useTranscriptionKeySaver() {
+  const queryClient = useQueryClient();
+  return async (name: string, value: string | null) => {
+    try {
+      await saveSecret(name, value, null);
+    } finally {
+      queryClient.invalidateQueries({ queryKey: queryKeys.transcriptionStatus() });
+    }
+  };
 }
 
 export function useUpdateNetworkSettings() {

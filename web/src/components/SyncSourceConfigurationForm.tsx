@@ -214,25 +214,28 @@ function secretDescription(secret: SyncSourceSecretInfo, boundLabel: string | un
 }
 
 /**
- * A credential row: write-only, saved on its own rather than with the form,
- * since the API never returns the value to stage. It is sent with the origin
- * of the saved URL it is for, so the server refuses it if that has changed.
+ * A write-only credential: its label and description, then Set, or Replace
+ * and Remove. It is saved on its own rather than with any surrounding form,
+ * since the API never returns the value to stage. Place it in a two-column
+ * grid such as ConfigurationRow.
  */
-function SecretRow(props: {
-  source: SyncSourceInfo;
-  secret: SyncSourceSecretInfo;
+export function SecretField(props: {
+  id: string;
+  label: string;
+  description: JSX.Element;
+  source: "environment" | "store" | null;
+  canSet: boolean;
   disabled: boolean;
-  /** The URL setting it is bound to has an unsaved edit in the form. */
-  boundEdited: boolean;
+  /** Blocks setting and replacing, but not removing. */
+  setBlocked?: boolean;
+  /** Saves the value, or removes the secret for null. */
+  onSave: (value: string | null) => Promise<void>;
 }) {
-  const save = useSyncSourceSecretSaver();
   const [editing, setEditing] = createSignal(false);
   const [value, setValue] = createSignal("");
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  const id = () => `sync-secret-${props.secret.name}`;
-  const boundLabel = () => props.source.settingsSchema.find((field) => field.key === props.secret.boundTo)?.label;
-  const blocked = () => props.disabled || pending() || props.boundEdited;
+  const blocked = () => props.disabled || pending() || props.setBlocked === true;
 
   function close() {
     setEditing(false);
@@ -244,7 +247,7 @@ function SecretRow(props: {
     setError(null);
     setPending(true);
     try {
-      await save(props.secret.name, next, boundOrigin(props.source, props.secret));
+      await props.onSave(next);
       close();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Failed to save");
@@ -254,31 +257,31 @@ function SecretRow(props: {
   }
 
   return (
-    <ConfigurationRow changed={false} source={props.source.name}>
+    <>
       <SettingRowLabel
-        for={editing() ? id() : undefined}
-        label={props.secret.label}
-        description={secretDescription(props.secret, boundLabel(), props.boundEdited)}
+        for={editing() ? props.id : undefined}
+        label={props.label}
+        description={props.description}
         showRequired={false}
         error={error()}
-        errorId={`${id()}-error`}
+        errorId={`${props.id}-error`}
       />
       <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-self-end">
         <Switch>
           <Match when={editing()}>
             <input
-              id={id()}
+              id={props.id}
               type="password"
               autocomplete="off"
               class="w-full rounded-sm border border-border bg-background px-2 py-1.5 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50 sm:w-64"
               value={value()}
               disabled={pending()}
               aria-invalid={error() !== null || undefined}
-              aria-describedby={error() === null ? undefined : `${id()}-error`}
+              aria-describedby={error() === null ? undefined : `${props.id}-error`}
               ref={(element) => queueMicrotask(() => element.focus())}
               onInput={(event) => setValue(event.currentTarget.value)}
               onKeyDown={(event) => {
-                // Enter saves this secret, not the surrounding form.
+                // Enter saves this secret, not a surrounding form.
                 if (event.key === "Enter") {
                   event.preventDefault();
                   if (value().trim() !== "" && !blocked()) void submit(value());
@@ -293,16 +296,16 @@ function SecretRow(props: {
               disabled={value().trim() === "" || blocked()}
               onClick={() => void submit(value())}
             >
-              Save {props.secret.label.toLowerCase()}
+              Save {props.label.toLowerCase()}
             </button>
             <button type="button" class={secondaryButtonClass} disabled={pending()} onClick={close}>
               Cancel
             </button>
           </Match>
-          <Match when={props.secret.source === "environment"}>
+          <Match when={props.source === "environment"}>
             <span class="text-sm text-muted-foreground">Set</span>
           </Match>
-          <Match when={props.secret.source === "store"}>
+          <Match when={props.source === "store"}>
             <span aria-hidden="true" class="font-mono text-sm tracking-widest text-muted-foreground">••••••••</span>
             <button type="button" class={secondaryButtonClass} disabled={blocked()} onClick={() => setEditing(true)}>
               Replace
@@ -311,18 +314,48 @@ function SecretRow(props: {
               Remove
             </button>
           </Match>
-          <Match when={props.secret.source === null}>
+          <Match when={props.source === null}>
             <button
               type="button"
               class={secondaryButtonClass}
-              disabled={blocked() || !props.secret.canSet}
+              disabled={blocked() || !props.canSet}
               onClick={() => setEditing(true)}
             >
-              Set {props.secret.label.toLowerCase()}
+              Set {props.label.toLowerCase()}
             </button>
           </Match>
         </Switch>
       </div>
+    </>
+  );
+}
+
+/**
+ * A source's credential row, sent with the origin of the saved URL it is for,
+ * so the server refuses it if that has changed.
+ */
+function SecretRow(props: {
+  source: SyncSourceInfo;
+  secret: SyncSourceSecretInfo;
+  disabled: boolean;
+  /** The URL setting it is bound to has an unsaved edit in the form. */
+  boundEdited: boolean;
+}) {
+  const save = useSyncSourceSecretSaver();
+  const boundLabel = () => props.source.settingsSchema.find((field) => field.key === props.secret.boundTo)?.label;
+
+  return (
+    <ConfigurationRow changed={false} source={props.source.name}>
+      <SecretField
+        id={`sync-secret-${props.secret.name}`}
+        label={props.secret.label}
+        description={secretDescription(props.secret, boundLabel(), props.boundEdited)}
+        source={props.secret.source}
+        canSet={props.secret.canSet}
+        disabled={props.disabled}
+        setBlocked={props.boundEdited}
+        onSave={(value) => save(props.secret.name, value, boundOrigin(props.source, props.secret))}
+      />
     </ConfigurationRow>
   );
 }
