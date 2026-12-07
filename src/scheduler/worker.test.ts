@@ -82,6 +82,7 @@ describe("scheduler worker component startup", () => {
       schedulerRunning: false,
       watcherRunning: false,
       runnerRunning: false,
+      googleMessagesLiveRunning: false,
     });
   });
 

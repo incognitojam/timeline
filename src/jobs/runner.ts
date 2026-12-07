@@ -49,6 +49,8 @@ export interface RunnerOptions {
    * one, and coordinates its own local phases using the handler's guard.
    */
   overlapSyncSources?: readonly string[];
+  /** Serial jobs hold this for their whole run; other components share it. */
+  localWork?: LocalWorkGate;
 }
 
 /** Resolved runner settings (defaults applied), shared by the loop and reclaim fibers. */
@@ -225,7 +227,7 @@ type RunnerRuntime = ManagedRuntime.ManagedRuntime<JobStore | Handlers, never>;
 export class JobRunner {
   private readonly config: RunnerConfig;
   private readonly handlers: Partial<Record<JobKind, JobHandler>>;
-  private readonly localWork = new LocalWorkGate();
+  private readonly localWork: LocalWorkGate;
   private readonly laneWork: LaneWork;
 
   private running = false;
@@ -242,6 +244,7 @@ export class JobRunner {
       verbose: options.verbose ?? false,
       overlapSyncSources: options.overlapSyncSources ?? [],
     };
+    this.localWork = options.localWork ?? new LocalWorkGate();
     this.laneWork = new Map(this.config.overlapSyncSources.map((source) => [source, new LocalWorkGate()]));
     this.handlers = options.handlers;
   }
