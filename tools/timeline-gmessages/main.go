@@ -94,7 +94,7 @@ dump flags:
   -media DIR        Download message media into DIR (default: skip media)
   -existing-media PATH  JSON manifest of stored attachments to verify and reuse
   -conversation ID  Read one native conversation with its current participants and folder
-  -folder inbox|archive|spam|all   Which folders to dump (default all, including spam & blocked)
+  -folder LIST      Comma-separated inbox|archive|spam, or all (default all; spam includes blocked)
 
 Files (in the working directory):
   cookies.txt   INPUT for pair: paste of devtools "Copy as cURL" (or Cookie header, or JSON)
@@ -178,7 +178,7 @@ func runDump(log zerolog.Logger, args []string) error {
 	mediaDir := fs.String("media", "", "download media into this directory (default: skip)")
 	existingMediaPath := fs.String("existing-media", "", "JSON file of stored full-size media candidates by message ID and media ID")
 	target := fs.String("conversation", "", "read only this native conversation ID")
-	folderArg := fs.String("folder", "all", "inbox|archive|spam|all")
+	folderArg := fs.String("folder", "all", "comma-separated inbox|archive|spam, or all")
 	sinceMs := fs.Int64("since", 0, "only emit messages at/after this Unix-ms timestamp; skip conversations idle before it (0 = everything)")
 	cursorsPath := fs.String("cursors", "", "JSON object of conversation id -> Unix-ms cursor, overriding -since per conversation (\"-\" = stdin)")
 	listUntilMs := fs.Int64("list-until", 0, "stop listing a folder after a page entirely older than this Unix-ms timestamp (0 = list everything)")
@@ -870,22 +870,27 @@ func messageKind(t int64) string {
 }
 
 func parseFolders(arg string) ([]gmproto.ListConversationsRequest_Folder, error) {
-	switch strings.ToLower(arg) {
-	case "inbox":
-		return []gmproto.ListConversationsRequest_Folder{gmproto.ListConversationsRequest_INBOX}, nil
-	case "archive":
-		return []gmproto.ListConversationsRequest_Folder{gmproto.ListConversationsRequest_ARCHIVE}, nil
-	case "spam":
-		return []gmproto.ListConversationsRequest_Folder{gmproto.ListConversationsRequest_SPAM_BLOCKED}, nil
-	case "all", "":
+	if arg == "" || strings.EqualFold(arg, "all") {
 		return []gmproto.ListConversationsRequest_Folder{
 			gmproto.ListConversationsRequest_INBOX,
 			gmproto.ListConversationsRequest_ARCHIVE,
 			gmproto.ListConversationsRequest_SPAM_BLOCKED,
 		}, nil
-	default:
-		return nil, fmt.Errorf("invalid folder %q (want inbox|archive|spam|all)", arg)
 	}
+	var folders []gmproto.ListConversationsRequest_Folder
+	for _, name := range strings.Split(arg, ",") {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "inbox":
+			folders = append(folders, gmproto.ListConversationsRequest_INBOX)
+		case "archive":
+			folders = append(folders, gmproto.ListConversationsRequest_ARCHIVE)
+		case "spam":
+			folders = append(folders, gmproto.ListConversationsRequest_SPAM_BLOCKED)
+		default:
+			return nil, fmt.Errorf("invalid folder %q (want a comma-separated list of inbox|archive|spam, or all)", arg)
+		}
+	}
+	return folders, nil
 }
 
 // ---- session/cookie persistence -------------------------------------------
