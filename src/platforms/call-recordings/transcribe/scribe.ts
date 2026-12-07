@@ -31,6 +31,7 @@ export class ScribeError extends Error {
 const KNOWN_ERROR_CODES = new Set([
   "invalid_api_key",
   "missing_permissions",
+  "insufficient_permissions",
   "quota_exceeded",
   "invalid_request",
   "too_many_concurrent_requests",
@@ -47,9 +48,13 @@ async function errorCode(response: Response): Promise<string | null> {
   }
 }
 
-async function responseError(response: Response): Promise<ScribeError> {
+async function responseError(response: Response, permission: string): Promise<ScribeError> {
   const code = await errorCode(response);
   const suffix = code ? `, ${code}` : "";
+  // A restricted key without the permission is refused with 401 too, but the key itself is fine.
+  if (code === "missing_permissions" || code === "insufficient_permissions") {
+    return new ScribeError(`The ElevenLabs key does not have ${permission} access (HTTP ${response.status}${suffix})`, response.status);
+  }
   if (response.status === 401) return new ScribeError(`ElevenLabs refused the API key (HTTP 401${suffix})`, 401);
   return new ScribeError(`ElevenLabs returned an error (HTTP ${response.status}${suffix})`, response.status);
 }
@@ -60,8 +65,12 @@ export function apiKey(): string {
   return key;
 }
 
-/** Sends one request to ElevenLabs. A failure to connect becomes a ScribeError with no status. */
-export async function elevenLabsRequest(path: string, init: RequestInit, fetchFn: Fetch = fetch): Promise<Response> {
+/**
+ * Sends one request to ElevenLabs. A failure to connect becomes a ScribeError
+ * with no status. `permission` is the key permission the request needs, as
+ * ElevenLabs names it when creating a key.
+ */
+export async function elevenLabsRequest(path: string, permission: string, init: RequestInit, fetchFn: Fetch = fetch): Promise<Response> {
   const headers = new Headers(init.headers);
   try {
     headers.set("xi-api-key", apiKey());
@@ -77,7 +86,7 @@ export async function elevenLabsRequest(path: string, init: RequestInit, fetchFn
     if (init.signal?.aborted) throw error;
     throw new ScribeError("Could not reach ElevenLabs", null);
   }
-  if (!response.ok) throw await responseError(response);
+  if (!response.ok) throw await responseError(response, permission);
   return response;
 }
 
@@ -91,7 +100,7 @@ export interface Balance {
 
 /** The plan's credits left, from `GET /v1/user/subscription`. */
 export async function balance(fetchFn: Fetch = fetch, signal?: AbortSignal): Promise<Balance> {
-  const response = await elevenLabsRequest("/v1/user/subscription", { method: "GET", signal }, fetchFn);
+  const response = await elevenLabsRequest("/v1/user/subscription", "User read", { method: "GET", signal }, fetchFn);
   const body = (await response.json().catch(() => null)) as {
     character_count?: unknown;
     character_limit?: unknown;
@@ -158,6 +167,6 @@ export async function transcribe(
   form.append("file", new File([Bun.file(path)], "audio.flac", { type: "audio/flac" }));
   // `timeout: false` lifts Bun's own limit on a quiet response, leaving the explicit one.
   const init = { method: "POST", body: form, signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), timeout: false };
-  const response = await elevenLabsRequest("/v1/speech-to-text", init as RequestInit, fetchFn);
+  const response = await elevenLabsRequest("/v1/speech-to-text", "Speech to Text", init as RequestInit, fetchFn);
   return response.text();
 }

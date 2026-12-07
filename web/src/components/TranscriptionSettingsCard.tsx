@@ -2,9 +2,21 @@ import { Match, Show, Switch } from "solid-js";
 import type { TranscriptionStatus } from "../lib/api";
 import { SecretField } from "./SyncSourceConfigurationForm";
 
+const CREATE_KEY_URL = "https://elevenlabs.io/app/developers/api-keys";
+
 const ROW = "grid grid-cols-1 gap-3 px-4 py-3 sm:grid-cols-[minmax(12rem,1fr)_minmax(12rem,auto)] sm:items-center sm:gap-6";
 
 function keyDescription(key: TranscriptionStatus["key"]) {
+  return (
+    <>
+      {keySource(key)}{" "}
+      <a class="underline hover:text-foreground" href={CREATE_KEY_URL} target="_blank" rel="noopener noreferrer">Create a key</a>{" "}
+      with Speech to Text and User read access.
+    </>
+  );
+}
+
+function keySource(key: TranscriptionStatus["key"]) {
   switch (key.source) {
     case "environment":
       return <>{key.description} Set in the environment file. Remove <span class="font-mono">{key.name}</span> there to change it here.</>;
