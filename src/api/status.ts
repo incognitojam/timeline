@@ -9,7 +9,7 @@
  */
 
 import { constants } from "node:fs";
-import { open, mkdir, rename, rm } from "fs/promises";
+import { open, mkdir, rename, rm, type FileHandle } from "fs/promises";
 import { Hono, type Context } from "hono";
 import { basename, join } from "path";
 import { loadConfig, parseInterval, resolveSourcePath } from "../config";
@@ -47,13 +47,25 @@ async function compareStoredUpload(path: string, candidate: string): Promise<"mi
     const stored = Buffer.alloc(1024 * 1024);
     const uploaded = Buffer.alloc(stored.length);
     for (let position = 0; position < info.size; position += stored.length) {
-      const [a, b] = await Promise.all([handle.read(stored, 0, stored.length, position), upload.read(uploaded, 0, uploaded.length, position)]);
-      if (a.bytesRead !== b.bytesRead || !stored.subarray(0, a.bytesRead).equals(uploaded.subarray(0, b.bytesRead))) return "conflict";
+      const length = Math.min(stored.length, info.size - position);
+      const [a, b] = await Promise.all([readFully(handle, stored, length, position), readFully(upload, uploaded, length, position)]);
+      if (a !== length || b !== length || !stored.subarray(0, length).equals(uploaded.subarray(0, length))) return "conflict";
     }
     return "equal";
   } finally {
     await Promise.all([handle.close(), upload.close()]);
   }
+}
+
+/** Reads [length] bytes at [position], or fewer only at the end of the file. */
+async function readFully(handle: FileHandle, buffer: Buffer, length: number, position: number): Promise<number> {
+  let total = 0;
+  while (total < length) {
+    const { bytesRead } = await handle.read(buffer, total, length - total, position + total);
+    if (bytesRead === 0) break;
+    total += bytesRead;
+  }
+  return total;
 }
 
 // Each token upload checks the inbox and archive and publishes before the next upload for that source.
@@ -456,7 +468,12 @@ export const statusRoutes = new Hono()
         for await (const chunk of c.req.raw.body ?? []) {
           written += chunk.length;
           if (written > length) break;
-          await handle.write(chunk);
+          // A write may take only part of a chunk.
+          for (let offset = 0; offset < chunk.length;) {
+            const { bytesWritten } = await handle.write(chunk, offset);
+            if (bytesWritten === 0) throw new Error("Upload write made no progress");
+            offset += bytesWritten;
+          }
         }
       } finally {
         await handle.close();

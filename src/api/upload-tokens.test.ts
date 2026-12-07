@@ -1,8 +1,10 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config";
+import { getAppStateDb } from "../db/app-state";
 import { app } from "./index";
 import { setServiceComponents } from "./status";
 
@@ -197,7 +199,50 @@ test("a streamed upload is checked before its body is read", async () => {
   for (const name of ["a%2Fb.xml", ".hidden.xml", "calls.txt"]) expect((await put("calls/" + name, "<calls/>")).status).toBe(400);
   const cookieless = await app.request("/api/inbox/upload/calls/x.xml", { method: "PUT", body: "<calls/>" }, { peerAddress: "127.0.0.1" });
   expect(cookieless.status).toBe(401);
+  const login = await app.request("/api/auth/status", { headers: { Authorization: "Basic " + btoa(":" + process.env.AUTH_PASSWORD) } });
+  const cookie = login.headers.get("set-cookie")?.split(";")[0] ?? "";
+  const browser = await app.request("/api/inbox/upload/calls/x.xml", { method: "PUT", body: "<calls/>", headers: { Cookie: cookie, "Content-Length": "8" } });
+  expect(await browser.json()).toEqual({ error: "token_required" });
   expect(readdirSync(join(dir, "calls"))).not.toContain("huge.xml");
+});
+
+test("an interrupted streamed upload leaves nothing behind", async () => {
+  const jobs = () => getAppStateDb().query("SELECT COUNT(*) AS n FROM jobs").get() as { n: number };
+  const before = jobs().n;
+  const short = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(10)); c.close(); } });
+  const failing = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(10)); c.error(new Error("connection reset")); } });
+  for (const [name, body] of [["short.xml", short], ["reset.xml", failing]] as const) {
+    expect((await put("calls/" + name, body, { "Content-Length": "20" })).status).toBe(500);
+    expect(readdirSync(join(dir, "calls")).filter(file => file === name || file.startsWith("."))).toEqual([]);
+  }
+  expect(jobs().n).toBe(before);
+});
+
+test("a streamed upload survives partial disk writes", async () => {
+  const probe = await open(join(dir, "probe"), "w");
+  const prototype = Object.getPrototypeOf(probe);
+  await probe.close();
+  const write = prototype.write;
+  // Each write takes at most 7 bytes of what it is given.
+  const partial = spyOn(prototype, "write").mockImplementation(function (this: unknown, buffer: Uint8Array, offset = 0) {
+    return write.call(this, buffer, offset, Math.min(7, buffer.length - offset));
+  });
+  try {
+    const contents = new TextEncoder().encode("<calls>" + "x".repeat(100) + "</calls>");
+    expect((await put("calls/partial.xml", contents)).status).toBe(200);
+    expect(partial.mock.calls.length).toBeGreaterThan(10);
+    expect(new Uint8Array(await Bun.file(join(dir, "calls", "partial.xml")).arrayBuffer())).toEqual(contents);
+  } finally { partial.mockRestore(); }
+});
+
+test("the request log names the streamed route, not the file", async () => {
+  const log = spyOn(console, "log");
+  try {
+    await put("calls/phone_20260101-120000__447700900999.xml", "<calls/>");
+    const lines = log.mock.calls.map(call => String(call[0])).filter(line => line.includes("request.complete"));
+    expect(lines.some(line => line.includes('"path":"/api/inbox/upload/:source/:filename"'))).toBe(true);
+    expect(lines.some(line => line.includes("447700900999"))).toBe(false);
+  } finally { log.mockRestore(); }
 });
 
 test("password login issues a usable cookie", async () => {

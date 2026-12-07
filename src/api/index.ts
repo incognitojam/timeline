@@ -381,6 +381,12 @@ app.use("*", timing());
 const SLOW_REQUEST_MS = 100;
 let activeApiRequests = 0;
 
+// Streamed upload paths carry file names, such as a call recording's number, so only the route is logged.
+function logPath(path: string, isApiRequest: boolean): string {
+  if (path.startsWith("/api/inbox/upload/")) return "/api/inbox/upload/:source/:filename";
+  return isApiRequest || ["/mcp", "/status", "/status.md"].includes(path) ? path : "[non-API route]";
+}
+
 // Log structured API request completions to journald-friendly stdout.
 app.use("*", async (c, next) => {
   const isApiRequest = c.req.path.startsWith("/api/");
@@ -403,7 +409,7 @@ app.use("*", async (c, next) => {
           timestamp: new Date().toISOString(),
           event: "request.complete",
           method: c.req.method,
-          path: isApiRequest || ["/mcp", "/status", "/status.md"].includes(url.pathname) ? url.pathname : "[non-API route]",
+          path: logPath(url.pathname, isApiRequest),
           queryKeys: querySummary.queryKeys,
           query: querySummary.query,
           status: c.res.status,
