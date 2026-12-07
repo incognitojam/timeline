@@ -105,7 +105,7 @@ import { getMediaStore, readOrRestore } from "../media/storage";
 import { streamDaySummary, SUMMARY_EXCLUDED_SOURCES } from "../summary/day-summary";
 import { waitForModels, initProviders, getDefaultModel, getVisionAvailability, resolveLanguageModel } from "../llm";
 import { recordingAudioResponse } from "../platforms/call-recordings/audio";
-import { findCallLinks } from "../platforms/call-recordings/links";
+import { findCallLinks, findCallRecordings } from "../platforms/call-recordings/links";
 import { EVENT_SOURCE as CALL_RECORDINGS_SOURCE } from "../platforms/call-recordings/parser";
 import type { EventParticipant } from "../shared/types";
 import { type ConversationRangeExportFormat, parseConversationRangeExportFormat } from "../shared/conversation-export";
@@ -1762,7 +1762,12 @@ app.get("/api/conversation", async (c) => {
     return result;
   });
 
-  return c.json({ events: responseEvents, count: events.length, nextCursor, attachments, participants, ...metadata });
+  // Each call's recordings, so the conversation can play them as the day view does.
+  const callRecordings = Object.fromEntries(
+    await withServerTiming(c, "conversation.recordings", "Call Recordings", () => findCallRecordings(readDb, events)),
+  );
+
+  return c.json({ events: responseEvents, count: events.length, nextCursor, attachments, participants, callRecordings, ...metadata });
 });
 
 app.post("/api/conversation/export-range", async (c) => {
@@ -1864,7 +1869,9 @@ app.get("/api/conversation/around", async (c) => {
     };
   }
 
-  return c.json({ ...result, events: responseEvents, attachments, participants, ...metadata });
+  const callRecordings = Object.fromEntries(await findCallRecordings(readDb, result.events));
+
+  return c.json({ ...result, events: responseEvents, attachments, participants, callRecordings, ...metadata });
 });
 
 app.get("/api/conversation/stats", async (c) => {

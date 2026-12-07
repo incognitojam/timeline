@@ -274,6 +274,8 @@ export interface ConversationResponse {
   title: string;
   events: TimelineEvent[];
   attachments?: Record<string, Attachment[]>;
+  /** Each call's recordings, keyed by call event id. */
+  callRecordings?: Record<string, TimelineEvent[]>;
   nextCursor: string | null;
   participants?: Record<string, EventParticipant>;
   server: ConversationServerBreadcrumb | null;
@@ -283,6 +285,8 @@ export interface ConversationAroundResponse {
   title: string;
   events: TimelineEvent[];
   attachments?: Record<string, Attachment[]>;
+  /** Each call's recordings, keyed by call event id. */
+  callRecordings?: Record<string, TimelineEvent[]>;
   hasBefore: boolean;
   hasAfter: boolean;
   beforeCursor: string | null;

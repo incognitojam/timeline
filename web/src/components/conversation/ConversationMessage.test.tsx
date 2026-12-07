@@ -264,4 +264,28 @@ describe("ConversationMessage", () => {
       "opacity-70",
     );
   });
+
+  it("plays a call's recording under it", () => {
+    const call = makeEvent({ source: "phone", type: "call:outgoing", content: "5m 0s", duration_ms: 300_000 });
+    const recording = makeEvent({
+      id: 7,
+      source: "call-recordings",
+      type: "recording:unknown",
+      raw_data: JSON.stringify({ file: "phone_20260714-090005.amr", app: "phone", playable: true, unplayable_reason: null }),
+    });
+    const { container } = render(() => (
+      <ConversationMessage
+        event={call}
+        conversationSource="phone"
+        attachments={[]}
+        recordings={[recording]}
+        showSenderHeader
+        density="full"
+        highlighted={false}
+        onPersonClick={() => undefined}
+        onReplyJump={() => false}
+      />
+    ));
+    expect(container.querySelector("audio")?.getAttribute("src")).toBe("/api/call-recordings/7/audio");
+  });
 });

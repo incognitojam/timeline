@@ -5,7 +5,7 @@ import { initDb, type TimelineEvent } from "../../db/schema";
 import { batchLinkIdentitiesToContact } from "../../db/identities";
 import { createContact } from "../../db/contacts";
 import { invalidateHiddenClauseCaches } from "../../db/events";
-import { findCallLinks } from "./links";
+import { findCallLinks, findCallRecordings } from "./links";
 import { isCallEventType } from "./shared/calls";
 import { EVENT_SOURCE } from "./parser";
 import type { StoredRecording } from "./shared/recording";
@@ -185,6 +185,32 @@ describe("call recording links", () => {
       recording({ id: "WA_1", app: "whatsapp", number: null, start: "2026-06-02T13:01:00+01:00" }),
     );
     expect(await links()).toEqual({ Cube_1: [logged], WA_1: [logged] });
+  });
+
+  it("finds each call's recordings from the call's side, a long recording that began hours before included", async () => {
+    importRecordings(recording({ app: "whatsapp", number: null, start: "2026-06-02T00:00:00Z", end: "2026-06-02T22:00:00Z" }));
+    const facebook = call("facebook", "message:call", "2026-06-02T21:00:00Z", 600_000, ["facebook:alice", "facebook:owner"]);
+    const recordingId = (db.prepare("SELECT id FROM events WHERE source = ?").get(EVENT_SOURCE) as { id: number }).id;
+    const events = db.prepare("SELECT * FROM events WHERE id = ?").all(facebook) as TimelineEvent[];
+    const found = await findCallRecordings(wrapDatabase(db), events);
+    expect([...found].map(([callId, recordings]) => [callId, recordings.map((r) => r.id)])).toEqual([[facebook, [recordingId]]]);
+  });
+
+  it("finds a hidden contact's recordings for their conversation, which is opened directly", async () => {
+    importRecordings(recording({ number: BOB }));
+    const logged = call("phone", "call:outgoing", "2026-06-02T13:00:05+01:00", 600_000, ["phone:owner", `phone:${BOB}`]);
+    db.prepare("INSERT INTO identities (platform, platform_id) VALUES ('phone', ?)").run(BOB);
+    const hiddenId = createContact(db, "Bob");
+    batchLinkIdentitiesToContact(db, [{ platform: "phone", platformId: BOB, contactId: hiddenId }]);
+    db.prepare("UPDATE contacts SET hidden = 1 WHERE id = ?").run(hiddenId);
+    invalidateHiddenClauseCaches();
+    try {
+      expect(await links()).toEqual({ Call_1: [] });
+      const events = db.prepare("SELECT * FROM events WHERE id = ?").all(logged) as TimelineEvent[];
+      expect((await findCallRecordings(wrapDatabase(db), events)).get(logged)?.length).toBe(1);
+    } finally {
+      invalidateHiddenClauseCaches();
+    }
   });
 });
 
