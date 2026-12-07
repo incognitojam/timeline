@@ -90,6 +90,7 @@ function source(overrides?: Partial<SchedulerSourceStatus>): SchedulerSourceStat
     intervalMs: 1_800_000,
     lastRun: null,
     nextRunAt: null,
+    live: null,
     ...overrides,
   };
 }
@@ -321,6 +322,20 @@ describe("SyncView source actions", () => {
     expect(getByRole("link", { name: "View Backup sync details" })).toHaveAttribute("href", "/sync/backup");
     expect(queryByRole("link", { name: "View Google Takeout sync details" })).not.toBeInTheDocument();
     expect(getByRole("cell", { name: /Google Takeout/ })).toBeInTheDocument();
+  });
+
+  it("shows a live source's connection on its card", () => {
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    testState.syncSources = [syncSource({ name: "google-messages" })];
+    const { getByText } = renderWith([
+      source({ source: "google-messages", live: { state: "live", since: minutesAgo(30), lastPushAt: minutesAgo(5) } }),
+    ]);
+    expect(getByText("Live updates: live, last push 5m ago")).toBeInTheDocument();
+  });
+
+  it("shows nothing about live updates for a polled source", () => {
+    const { queryByText } = renderWith(source());
+    expect(queryByText(/Live updates/)).not.toBeInTheDocument();
   });
 
   it("shows proper names for built-in upload parsers", () => {

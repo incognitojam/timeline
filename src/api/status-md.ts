@@ -12,6 +12,7 @@ import { openReadonlyTimelineDb } from "../db/readonly";
 import { listJobs } from "../jobs/store";
 import { getRecentSyncLogs } from "../sync/log";
 import { FOUND_NOTHING_NEW_SQL, foundNothingNew } from "../shared/sync-outcome";
+import { describeLiveStatus } from "../shared/live-status";
 import {
   describeQuiet,
   QUIET_RULE_SUMMARY,
@@ -93,6 +94,12 @@ function formatRelative(isoDate: string): string {
   }
 
   return isPast ? `${value}${unit} ago` : `in ${value}${unit}`;
+}
+
+/** A line per source holding a live connection, after a blank line. */
+function liveSourceLines(sources: SchedulerSourceStatus[]): string[] {
+  const lines = sources.flatMap((s) => (s.live ? [`- **${s.source}** live updates: ${describeLiveStatus(s.live, formatRelative)}`] : []));
+  return lines.length > 0 ? ["", ...lines] : [];
 }
 
 /**
@@ -663,6 +670,7 @@ export async function generateStatusMarkdown(options: StatusMarkdownOptions = {}
         `| ${s.source} | ${formatInterval(s.intervalMs)} | ${lastRunStr} | ${nextRunStr} | ${actionLink} |`
       );
     }
+    lines.push(...liveSourceLines(data.schedulerSources));
   } else {
     lines.push("*Scheduler not enabled*");
   }

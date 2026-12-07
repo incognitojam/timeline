@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { getAppStateDb } from "../db/app-state";
+import { deleteSyncState, getAppStateDb, setSyncState } from "../db/app-state";
 import { getDb } from "../db/schema";
 import { upsertSyncSourcePatch } from "../sync/config";
 import { recordSkippedSync } from "../sync/log";
 import { seed } from "../testing/seed";
 import { app } from "./index";
+import { setServiceComponents } from "./status";
 
 it("reports the latest processed file type in inbox status", async () => {
   const db = getAppStateDb();
@@ -201,5 +202,32 @@ describe("retired source freshness", () => {
       expect(markdown).toMatch(new RegExp(`\\| ${source} \\| .* \\| \\*\\*Quiet\\*\\*:`));
     }
     expect(getAppStateDb().query("SELECT enabled FROM sync_sources WHERE source = 'steam-friends'").get()).toEqual({ enabled: 1 });
+  });
+});
+
+describe("/status.md live sources", () => {
+  afterEach(() => {
+    setServiceComponents({ schedulerEnabled: false });
+    const appDb = getAppStateDb();
+    appDb.prepare("DELETE FROM sync_sources WHERE source = 'google-messages'").run();
+    deleteSyncState(appDb, "google-messages:live");
+  });
+
+  it("says how a live source's connection is doing, and nothing once it is gone", async () => {
+    setServiceComponents({ schedulerEnabled: true });
+    const appDb = getAppStateDb();
+    upsertSyncSourcePatch("google-messages", { enabled: true, settings: { account: "Owner", live: true } }, appDb);
+    const now = Date.now();
+    setSyncState(appDb, "google-messages:live", { connection: { state: "reconnecting", since: now - 120_000 }, heartbeatAt: now, lastPushAt: now - 600_000 });
+
+    const body = await (await app.request("/status.md")).text();
+    expect(body).toContain("- **google-messages** live updates: reconnecting, started 2m ago");
+
+    const status = await (await app.request("/api/status")).json();
+    const source = status.scheduler.sources.find((s: { source: string }) => s.source === "google-messages");
+    expect(source.live).toEqual({ state: "reconnecting", since: new Date(now - 120_000).toISOString(), lastPushAt: new Date(now - 600_000).toISOString() });
+
+    setSyncState(appDb, "google-messages:live", {});
+    expect(await (await app.request("/status.md")).text()).not.toContain("live updates");
   });
 });
