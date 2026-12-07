@@ -24,10 +24,12 @@ export const EVENT_SOURCE = "whatsapp";
 
 /** Every `(table, column)` the importer reads. */
 export const REQUIRED_COLUMNS = {
-  message: ["chat_row_id", "from_me", "key_id", "sender_jid_row_id", "timestamp", "text_data", "message_type", "status"],
-  chat: ["_id", "jid_row_id", "subject"],
+  message: ["_id", "chat_row_id", "from_me", "key_id", "sender_jid_row_id", "timestamp", "text_data", "message_type", "status"],
+  chat: ["_id", "jid_row_id", "subject", "ephemeral_expiration"],
   jid: ["_id", "raw_string"],
   jid_map: ["lid_row_id", "jid_row_id"],
+  /** A row for each message sent while disappearing messages were on. */
+  message_ephemeral: ["message_row_id"],
 } as const satisfies Record<string, readonly string[]>;
 
 export const TEXT_MESSAGE_TYPE = 0;
@@ -113,11 +115,42 @@ interface MessageRow {
   message_type: number | null;
   status: number | null;
   chat_jid: string | null;
-  chat_phone_jid: string | null;
   chat_subject: string | null;
+  chat_expiration: unknown;
   sender_jid: string | null;
-  sender_phone_jid: string | null;
+  disappearing: number;
 }
+
+/** A JID with whichever of its phone and LID forms are known. */
+interface Resolved {
+  jid: string;
+  phoneJid: string | null;
+  lidJid: string | null;
+}
+
+/**
+ * The phone's LID ↔ number mappings. A snapshot can lack a mapping an earlier
+ * one had, so those already stored are kept and the snapshot's own win.
+ */
+class JidMap {
+  private readonly lidToPhone = new Map<string, string>();
+  private readonly phoneToLid = new Map<string, string>();
+
+  add(lid: unknown, phone: unknown): void {
+    if (typeof lid !== "string" || !LID.test(lid) || !phoneNumberFromJid(phone)) return;
+    this.lidToPhone.set(lid, phone as string);
+    this.phoneToLid.set(phone as string, lid);
+  }
+
+  resolve(jid: string | null): Resolved | null {
+    if (jid === null) return null;
+    if (LID.test(jid)) return { jid, phoneJid: this.lidToPhone.get(jid) ?? null, lidJid: jid };
+    if (phoneNumberFromJid(jid)) return { jid, phoneJid: jid, lidJid: this.phoneToLid.get(jid) ?? null };
+    return { jid, phoneJid: null, lidJid: null };
+  }
+}
+
+const LID = /^\d+@lid$/;
 
 interface Party {
   identifier: string;
@@ -126,8 +159,8 @@ interface Party {
 }
 
 /** A person by their number when the phone knows it, else by their LID. */
-function partyFor(jid: string | null, phoneJid: string | null): Party | null {
-  const phone = phoneNumberFromJid(phoneJid) ?? phoneNumberFromJid(jid);
+function partyFor(resolved: Resolved | null): Party | null {
+  const phone = phoneNumberFromJid(resolved?.phoneJid);
   if (phone) {
     return {
       identifier: formatIdentifier(PHONE_IDENTITY_PLATFORM, phone),
@@ -135,13 +168,12 @@ function partyFor(jid: string | null, phoneJid: string | null): Party | null {
       label: phone,
     };
   }
-  const lid = jid ? /^(\d+)@lid$/.exec(jid) : null;
-  if (!lid) return null;
-  const platformId = `lid:${lid[1]}`;
+  if (!resolved?.lidJid) return null;
+  const platformId = `lid:${resolved.lidJid.slice(0, -"@lid".length)}`;
   return {
     identifier: formatIdentifier(EVENT_SOURCE, platformId),
     identity: { platform: EVENT_SOURCE, platformId },
-    label: jid as string,
+    label: resolved.lidJid,
   };
 }
 
@@ -163,33 +195,51 @@ function leftOutChat(jid: string): string {
   return "other";
 }
 
-/** Why a row is not a text message to import, or null when it is. */
-function skipReason(row: MessageRow): string | null {
+/** WhatsApp launched in 2009; an earlier time is a timestamp in seconds or garbage. */
+const EARLIEST_TIMESTAMP = Date.UTC(2009, 0, 1);
+
+/** Why a row's chat, or its place in it, keeps it out, or null when neither does. */
+function chatSkipReason(row: MessageRow): string | null {
   if (row.chat_jid === null) return "no-chat";
   const kind = chatKind(row.chat_jid);
   if (!kind) return `chat:${leftOutChat(row.chat_jid)}`;
+  // The owner chose not to keep what senders meant to disappear: nothing from
+  // a chat with the timer on now, nor any message sent while it was on.
+  if (typeof row.chat_expiration === "number" && row.chat_expiration > 0) return "disappearing:chat";
+  if (row.disappearing) return "disappearing:message";
   if (row.status === SYSTEM_STATUS) return "system";
+  return null;
+}
+
+function validTimestamp(timestamp: unknown): boolean {
+  return (
+    typeof timestamp === "number" &&
+    Number.isSafeInteger(timestamp) &&
+    timestamp >= EARLIEST_TIMESTAMP &&
+    !Number.isNaN(new Date(timestamp).getTime())
+  );
+}
+
+/** Why a row is not a text message to import, or null when it is. */
+function skipReason(row: MessageRow): string | null {
+  const chatReason = chatSkipReason(row);
+  if (chatReason) return chatReason;
   if (row.message_type !== TEXT_MESSAGE_TYPE) {
     if (typeof row.message_type !== "number" || !Number.isSafeInteger(row.message_type)) return "type:invalid";
     const named = SKIPPED_MESSAGE_TYPES[row.message_type];
     return named ? `type:${named}` : `type:unknown:${row.message_type}`;
   }
-  if (typeof row.text_data !== "string" || row.text_data === "") return "no-text";
+  if (typeof row.text_data !== "string" || row.text_data.trim() === "") return "no-text";
   if (typeof row.key_id !== "string" || row.key_id === "") return "no-key";
   if (row.from_me !== 0 && row.from_me !== 1) return "invalid-direction";
-  if (
-    typeof row.timestamp !== "number" ||
-    !Number.isSafeInteger(row.timestamp) ||
-    row.timestamp <= 0 ||
-    Number.isNaN(new Date(row.timestamp).getTime())
-  ) {
-    return "invalid-timestamp";
-  }
+  if (!validTimestamp(row.timestamp)) return "invalid-timestamp";
   return null;
 }
 
 interface MessageEvent {
   sourceId: string;
+  /** The id a one-to-one message had when only its chat's LID was known, while that is a different id. */
+  lidSourceId: string | null;
   type: string;
   timestamp: string;
   title: string;
@@ -200,17 +250,27 @@ interface MessageEvent {
   conversationId: string;
 }
 
+/** The forms of a chat or sender stored with each event, so a later import can resolve a LID an older snapshot can't. */
+function forms<P extends "chat" | "sender">(prefix: P, resolved: Resolved | null) {
+  return {
+    [`${prefix}_lid_jid`]: resolved?.lidJid ?? null,
+    [`${prefix}_phone_jid`]: resolved?.phoneJid ?? null,
+  } as Record<`${P}_lid_jid` | `${P}_phone_jid`, string | null>;
+}
+
 /** The event a row becomes, or why it is not imported. */
-function toEvent(row: MessageRow, owner: string): MessageEvent | string {
+function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | string {
   const reason = skipReason(row);
   if (reason) return reason;
   const chatJid = row.chat_jid as string;
   const kind = chatKind(chatJid);
   const fromMe = row.from_me === 1;
-  const chat = kind === "dm" ? partyFor(chatJid, row.chat_phone_jid) : null;
+  const chatResolved = kind === "dm" ? jids.resolve(chatJid) : null;
+  const chat = partyFor(chatResolved);
   if (kind === "dm" && !chat) return "unsupported-jid";
+  const senderResolved = kind === "group" && !fromMe ? jids.resolve(row.sender_jid) : null;
   // In a group the sender is on the row; in a one-to-one chat it is the chat.
-  const sender = fromMe ? null : kind === "group" ? partyFor(row.sender_jid, row.sender_phone_jid) : chat;
+  const sender = fromMe ? null : kind === "group" ? partyFor(senderResolved) : chat;
   if (!fromMe && !sender) return "no-sender";
 
   const rawData = {
@@ -221,15 +281,22 @@ function toEvent(row: MessageRow, owner: string): MessageEvent | string {
     message_type: row.message_type,
     status: row.status,
     chat_jid: chatJid,
-    chat_phone_jid: row.chat_phone_jid,
+    ...forms("chat", chatResolved),
     chat_subject: row.chat_subject,
     sender_jid: row.sender_jid,
-    sender_phone_jid: row.sender_phone_jid,
+    ...forms("sender", senderResolved),
   };
   const conversationId = extractConversationId(EVENT_SOURCE, rawData);
-  if (!conversationId) throw new Error(`No conversation id for WhatsApp chat ${chatJid}`);
+  if (!conversationId) throw new Error("No conversation id for a WhatsApp chat");
+  // WhatsApp keys a message by chat, direction and id, but one chat can appear
+  // as its number in one snapshot and its LID in the next. Keying on the
+  // conversation id, the number whenever it is known, keeps one message one event.
+  const messageKey = `${row.from_me}:${row.key_id}`;
+  const sourceId = `${conversationId}:${messageKey}`;
+  const lidSourceId = chatResolved?.lidJid && chatResolved.phoneJid ? `${chatResolved.lidJid}:${messageKey}` : null;
   return {
-    sourceId: `${chatJid}:${row.from_me}:${row.key_id}`,
+    sourceId,
+    lidSourceId,
     type: `message:${kind}`,
     timestamp: new Date(row.timestamp as number).toISOString(),
     title: chat ? chat.label : row.chat_subject?.trim() || chatJid,
@@ -243,32 +310,66 @@ function toEvent(row: MessageRow, owner: string): MessageEvent | string {
 
 const MESSAGES_SQL = `
   SELECT m.from_me, m.key_id, m.timestamp, m.text_data, m.message_type, m.status,
-    chat_jid.raw_string AS chat_jid, chat_phone.raw_string AS chat_phone_jid, c.subject AS chat_subject,
-    sender_jid.raw_string AS sender_jid, sender_phone.raw_string AS sender_phone_jid
+    chat_jid.raw_string AS chat_jid, c.subject AS chat_subject, c.ephemeral_expiration AS chat_expiration,
+    sender_jid.raw_string AS sender_jid,
+    EXISTS (SELECT 1 FROM message_ephemeral e WHERE e.message_row_id = m._id) AS disappearing
   FROM message m
   LEFT JOIN chat c ON c._id = m.chat_row_id
   LEFT JOIN jid chat_jid ON chat_jid._id = c.jid_row_id
-  LEFT JOIN jid_map chat_map ON chat_map.lid_row_id = c.jid_row_id
-  LEFT JOIN jid chat_phone ON chat_phone._id = chat_map.jid_row_id
   LEFT JOIN jid sender_jid ON sender_jid._id = m.sender_jid_row_id
-  LEFT JOIN jid_map sender_map ON sender_map.lid_row_id = m.sender_jid_row_id
-  LEFT JOIN jid sender_phone ON sender_phone._id = sender_map.jid_row_id
 `;
 
+/** Mappings stored with earlier imports, then the snapshot's own. */
+function loadJidMap(db: Database, msgstore: Database, account: string): JidMap {
+  const jids = new JidMap();
+  const stored = db.query(`
+    SELECT raw_data->>'$.chat_lid_jid' AS lid, raw_data->>'$.chat_phone_jid' AS phone FROM events
+    WHERE source = ? AND source_account = ? AND raw_data->>'$.chat_lid_jid' IS NOT NULL AND raw_data->>'$.chat_phone_jid' IS NOT NULL
+    UNION
+    SELECT raw_data->>'$.sender_lid_jid', raw_data->>'$.sender_phone_jid' FROM events
+    WHERE source = ? AND source_account = ? AND raw_data->>'$.sender_lid_jid' IS NOT NULL AND raw_data->>'$.sender_phone_jid' IS NOT NULL
+  `).all(EVENT_SOURCE, account, EVENT_SOURCE, account) as { lid: string; phone: string }[];
+  for (const { lid, phone } of stored) jids.add(lid, phone);
+  const mapped = msgstore.query(`
+    SELECT lid.raw_string AS lid, phone.raw_string AS phone FROM jid_map map
+    JOIN jid lid ON lid._id = map.lid_row_id
+    JOIN jid phone ON phone._id = map.jid_row_id
+  `).all() as { lid: unknown; phone: unknown }[];
+  for (const { lid, phone } of mapped) jids.add(lid, phone);
+  return jids;
+}
+
+/** `+447700900000`, the label the phone and google-messages sources use. The value is never echoed: it is a phone number. */
+export function normaliseAccount(account: string): string {
+  const trimmed = account.trim();
+  if (!/^\+\d{7,15}$/.test(trimmed)) {
+    throw new Error("WhatsApp account must be the owner's number as + and digits, like +447700900000, as the phone and google-messages sources use");
+  }
+  return trimmed;
+}
+
 export function importMsgstore(db: Database, msgstore: Database, options: ImportOptions): ImportStats {
-  if (options.sourceAccount.trim() === "") throw new Error("WhatsApp import requires an account");
+  const account = normaliseAccount(options.sourceAccount);
   assertSupportedSchema(msgstore);
 
   const stats: ImportStats = { imported: 0, existing: 0, updated: 0, identities: 0, notImported: {} };
   const identities = new Map<string, UpsertIdentityOptions>();
-  const owner = formatIdentifier(PHONE_IDENTITY_PLATFORM, options.sourceAccount);
-  identities.set(owner, { platform: PHONE_IDENTITY_PLATFORM, platformId: options.sourceAccount });
+  const owner = formatIdentifier(PHONE_IDENTITY_PLATFORM, account);
+  identities.set(owner, { platform: PHONE_IDENTITY_PLATFORM, platformId: account });
+  const jids = loadJidMap(db, msgstore, account);
   const insert = db.prepare(`
     INSERT OR IGNORE INTO events (
       source, source_id, source_account, type, timestamp,
       title, content, people, raw_data, import_batch, conversation_id
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+  // A message first imported under its chat's unmapped LID moves to the number.
+  const moveFromLid = db.prepare(`
+    UPDATE OR IGNORE events SET source_id = ?, title = ?, people = ?, raw_data = ?, conversation_id = ?
+    WHERE source = ? AND source_id = ? AND source_account = ?
+  `);
+  // Only when the number was already stored too, from a snapshot that knew it without the LID.
+  const dropLidCopy = db.prepare("DELETE FROM events WHERE source = ? AND source_id = ? AND source_account = ?");
   // Only a LID the phone has since mapped to a number updates a stored row:
   // an older snapshot replayed later never undoes the mapping, and a group
   // rename leaves earlier messages under the subject they were imported with.
@@ -284,7 +385,7 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
 
   db.transaction(() => {
     for (const row of msgstore.query(MESSAGES_SQL).iterate() as IterableIterator<MessageRow>) {
-      const event = toEvent(row, owner);
+      const event = toEvent(row, owner, jids);
       if (typeof event === "string") {
         notImported(event);
         continue;
@@ -292,20 +393,18 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       for (const party of event.parties) identities.set(party.identifier, party.identity);
       const peopleJson = JSON.stringify(event.people);
       const rawJson = JSON.stringify(event.rawData);
-      const key = [EVENT_SOURCE, event.sourceId, options.sourceAccount] as const;
-      const inserted = insert.run(
-        ...key,
-        event.type,
-        event.timestamp,
-        event.title,
-        event.content,
-        peopleJson,
-        rawJson,
-        options.importBatch,
-        event.conversationId,
-      );
+      const fields = [event.title, peopleJson, rawJson, event.conversationId] as const;
+      if (event.lidSourceId) {
+        const lidKey = [EVENT_SOURCE, event.lidSourceId, account] as const;
+        if (moveFromLid.run(event.sourceId, ...fields, ...lidKey).changes > 0 || dropLidCopy.run(...lidKey).changes > 0) {
+          stats.updated++;
+          continue;
+        }
+      }
+      const key = [EVENT_SOURCE, event.sourceId, account] as const;
+      const inserted = insert.run(...key, event.type, event.timestamp, event.title, event.content, peopleJson, rawJson, options.importBatch, event.conversationId);
       if (inserted.changes > 0) stats.imported++;
-      else if (reconcile.run(event.title, peopleJson, rawJson, event.conversationId, ...key, event.rawData.chat_phone_jid, event.rawData.sender_phone_jid).changes > 0) stats.updated++;
+      else if (reconcile.run(...fields, ...key, event.rawData.chat_phone_jid, event.rawData.sender_phone_jid).changes > 0) stats.updated++;
       else stats.existing++;
     }
   })();

@@ -91,7 +91,8 @@ function allowedEmail(value: string): boolean {
   const local = value.slice(0, at);
   const domain = value.slice(at + 1).toLowerCase();
   // WhatsApp addresses: a phone JID carries the number, a group JID a random id.
-  if (domain === "s.whatsapp.net") return /^\d+$/.test(local) && allowedExamplePhone(`+${local}`);
+  // `0@s.whatsapp.net` is WhatsApp's own system sender, not a person.
+  if (domain === "s.whatsapp.net") return local === "0" || (/^\d+$/.test(local) && allowedExamplePhone(`+${local}`));
   if (domain === "g.us") return SYNTHETIC_WHATSAPP_GROUPS.has(local);
   return domain === "example.com" ||
     domain === "example.net" ||

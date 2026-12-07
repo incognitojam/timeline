@@ -490,7 +490,7 @@ Conversations show each message's reactions and who added them. A sidecar built 
 
 Imports text messages from every one-to-one chat and group in WhatsApp's Android message database, `msgstore.db`. Statuses, Channels and broadcast lists are left out, and so are media, reactions, calls and system messages for now. A text reply is imported as a plain message, without the message it quotes. Messages land under the `whatsapp` source as `message:dm` and `message:group`. People use the same `phone:+44…` identities as the other phone sources. Someone the phone knows only by their privacy id (LID) becomes `whatsapp:lid:<id>`, which you can link to a contact. One-to-one chats key on the number, the same way the `phone` source does; groups key on their group id. Group names come from the database, but contact names don't: they come from the contacts Timeline already has.
 
-Each database is a full snapshot. Importing a newer one adds only the messages not imported before, so import as often as you like. When a newer one maps a LID to a number, earlier one-to-one messages with that person move to their number and its conversation, and their earlier group messages take the number as sender. Run the import from a checkout, with the same account label your `phone` or `google-messages` events use, so your own messages land under the same identity:
+Each database is a full snapshot. Importing a newer one adds only the messages not imported before, so import as often as you like. A message is imported once, whether a snapshot names its chat by number or by LID. When a newer snapshot maps a LID to a number, earlier one-to-one messages with that person move to their number and its conversation, and their earlier group messages take the number as sender; replaying an older snapshot doesn't undo that. Run the import from a checkout. The account is your own number as `+` and digits, the same label your `phone` or `google-messages` events use, so your own messages land under the same identity; anything else is refused:
 
 ```bash
 bun run src/platforms/whatsapp/parser.ts ./msgstore.db +447700900000
@@ -502,7 +502,19 @@ WhatsApp doesn't document its database. The importer checks that every column it
 bun run src/platforms/whatsapp/parser.ts --inspect ./msgstore.db
 ```
 
-Chats with disappearing messages switched on are still imported.
+Messages in a chat with disappearing messages switched on aren't imported, and neither is any message sent while the timer was on, even after it is switched off. Messages imported before the timer was switched on stay. Both are counted as `disappearing:chat` and `disappearing:message`.
+
+To undo WhatsApp imports, stop the service and back up `timeline.db`, then note when the first WhatsApp import ran with `SELECT min(imported_at) FROM events WHERE source = 'whatsapp'`, and run this with Timeline's SQLite (the system `sqlite3` may lack the FTS5 module the delete triggers need), for example from `bun repl` with `src/db/sqlite.ts`:
+
+```sql
+DELETE FROM events WHERE source = 'whatsapp';
+DELETE FROM identities WHERE platform = 'whatsapp';
+-- Numbers only WhatsApp brought in. Identities don't record which source created them, so this goes by time.
+DELETE FROM identities
+WHERE platform = 'phone' AND event_count = 0 AND contact_id IS NULL AND first_seen >= '<that time>';
+```
+
+Deleting the events removes them from search, conversations and people counts through the database's triggers. If semantic search is set up, the text of those messages also stays in `embeddings.db` until removed there: the `event` documents whose `source_key` is a deleted event's id (list them with `SELECT id FROM events WHERE source = 'whatsapp'` before deleting), and the `conversation-window` documents whose `source_key` starts with `["whatsapp",`, each with its rows in `embedding_vectors`, `embedding_document_events`, `conversation_windows` and the model's `vec_model_<n>` or `vec_model_<n>_window` table, plus `conversation_window_pending` rows for those conversations. Search never shows a deleted event, so this only matters for what stays on disk.
 
 ## Call recordings Setup
 

@@ -86,9 +86,9 @@ describe("whatsapp parser", () => {
     expect(
       rows().map((r) => [r.source_id, r.type, r.title, r.content, JSON.parse(r.people), r.conversation_id]),
     ).toEqual([
-      [`${ALICE}:0:3EB00001`, "message:dm", "+447700900001", "hi from Alice", ["phone:+447700900001", `phone:${OWNER}`], "+447700900001"],
-      [`${ALICE}:1:3EB00002`, "message:dm", "+447700900001", "hi Alice", [`phone:${OWNER}`, "phone:+447700900001"], "+447700900001"],
-      [`${BOB_LID}:0:3EB00003`, "message:dm", "+447700900002", "Bob via LID", ["phone:+447700900002", `phone:${OWNER}`], "+447700900002"],
+      [`+447700900001:0:3EB00001`, "message:dm", "+447700900001", "hi from Alice", ["phone:+447700900001", `phone:${OWNER}`], "+447700900001"],
+      [`+447700900001:1:3EB00002`, "message:dm", "+447700900001", "hi Alice", [`phone:${OWNER}`, "phone:+447700900001"], "+447700900001"],
+      [`+447700900002:0:3EB00003`, "message:dm", "+447700900002", "Bob via LID", ["phone:+447700900002", `phone:${OWNER}`], "+447700900002"],
       [`${CAROL_LID}:0:3EB00004`, "message:dm", CAROL_LID, "Carol, unmapped", ["whatsapp:lid:100000000000003", `phone:${OWNER}`], CAROL_LID],
       [`${GROUP}:0:3EB00005`, "message:group", "Book club", "chapter 3?", ["phone:+447700900001", `phone:${OWNER}`], GROUP],
       [`${GROUP}:0:3EB00006`, "message:group", "Book club", "yes", ["phone:+447700900002", `phone:${OWNER}`], GROUP],
@@ -126,15 +126,120 @@ describe("whatsapp parser", () => {
     expect(stats).toMatchObject({ imported: 1, updated: 2, existing: 6 });
     const carol = rows().filter((r) => r.content.startsWith("Carol"));
     expect(carol.map((r) => [r.source_id, r.title, r.conversation_id, JSON.parse(r.people)[0]])).toEqual([
-      [`${CAROL_LID}:0:3EB00004`, "+447700900003", "+447700900003", "phone:+447700900003"],
-      [`${CAROL_LID}:0:3EB00014`, "+447700900003", "+447700900003", "phone:+447700900003"],
+      ["+447700900003:0:3EB00004", "+447700900003", "+447700900003", "phone:+447700900003"],
+      ["+447700900003:0:3EB00014", "+447700900003", "+447700900003", "phone:+447700900003"],
     ]);
     const group = rows().find((r) => r.content === "same");
     expect(group && [group.title, JSON.parse(group.people)[0]]).toEqual(["Book club", "phone:+447700900003"]);
     expect(run(buildMsgstore(later))).toMatchObject({ imported: 0, updated: 0, existing: 9 });
-    // Replaying the older, unmapped snapshot leaves the mapping in place.
+    // Replaying the older, unmapped snapshot finds the stored mapping: nothing is added or undone.
     expect(run(buildMsgstore(first))).toMatchObject({ imported: 0, updated: 0, existing: 8 });
+    expect(rows()).toHaveLength(9);
     expect(new Set(rows().filter((r) => r.content.startsWith("Carol")).map((r) => r.conversation_id))).toEqual(new Set(["+447700900003"]));
+  });
+
+  describe("keeps one event per message when a chat or sender changes form between snapshots", () => {
+    const ALICE_LID = "100000000000001@lid";
+    const DAVE = "447700900004@s.whatsapp.net";
+    const DAVE_LID = "100000000000004@lid";
+    const dm = (chat: string, ...keys: string[]): FixtureMessage[] =>
+      keys.map((keyId, i) => ({ chat, fromMe: i % 2 === 1, keyId, timestamp: T0 + i * 1000, text: `message ${keyId}` }));
+    const snapshot = (chat: string, keys: string[], lidMap: Record<string, string> = {}): Database =>
+      buildMsgstore({ chats: [{ jid: chat }], messages: dm(chat, ...keys), lidMap });
+    const ids = () => rows().map((r) => [r.source_id, r.conversation_id, JSON.parse(r.people)]);
+
+    it("number, then LID", () => {
+      run(snapshot(ALICE, ["K1", "K2"]));
+      expect(run(snapshot(ALICE_LID, ["K1", "K2", "K3"], { [ALICE_LID]: ALICE }))).toMatchObject({ imported: 1, existing: 2 });
+      expect(ids()).toEqual([
+        ["+447700900001:0:K1", "+447700900001", ["phone:+447700900001", `phone:${OWNER}`]],
+        ["+447700900001:1:K2", "+447700900001", [`phone:${OWNER}`, "phone:+447700900001"]],
+        ["+447700900001:0:K3", "+447700900001", ["phone:+447700900001", `phone:${OWNER}`]],
+      ]);
+    });
+
+    it("mapped LID, then number", () => {
+      run(snapshot(ALICE_LID, ["K1", "K2"], { [ALICE_LID]: ALICE }));
+      expect(run(snapshot(ALICE, ["K1", "K2"]))).toMatchObject({ imported: 0, existing: 2 });
+      expect(rows().map((r) => r.source_id)).toEqual(["+447700900001:0:K1", "+447700900001:1:K2"]);
+    });
+
+    it("unmapped LID, then number with the mapping, then the unmapped snapshot again", () => {
+      const unmapped = () => snapshot(DAVE_LID, ["K1", "K2"]);
+      run(unmapped());
+      expect(rows().map((r) => r.source_id)).toEqual([`${DAVE_LID}:0:K1`, `${DAVE_LID}:1:K2`]);
+      expect(run(snapshot(DAVE, ["K1", "K2"], { [DAVE_LID]: DAVE }))).toMatchObject({ imported: 0, updated: 2, existing: 0 });
+      const moved = ids();
+      expect(moved).toEqual([
+        ["+447700900004:0:K1", "+447700900004", ["phone:+447700900004", `phone:${OWNER}`]],
+        ["+447700900004:1:K2", "+447700900004", [`phone:${OWNER}`, "phone:+447700900004"]],
+      ]);
+      // The older snapshot resolves through the mapping already stored.
+      expect(run(unmapped())).toMatchObject({ imported: 0, updated: 0, existing: 2 });
+      expect(ids()).toEqual(moved);
+    });
+
+    it("unmapped LID, then number with no mapping, then a snapshot that maps them", () => {
+      run(snapshot(DAVE_LID, ["K1"]));
+      // Nothing links the two forms yet, so the message is stored under each.
+      run(snapshot(DAVE, ["K1"]));
+      expect(rows().map((r) => r.source_id)).toEqual([`${DAVE_LID}:0:K1`, "+447700900004:0:K1"]);
+      expect(run(snapshot(DAVE_LID, ["K1"], { [DAVE_LID]: DAVE }))).toMatchObject({ imported: 0, updated: 1 });
+      expect(rows().map((r) => r.source_id)).toEqual(["+447700900004:0:K1"]);
+    });
+
+    it("a group sender by number, mapped LID, unmapped LID and number again", () => {
+      const group = (sender: string, lidMap: Record<string, string> = {}, keyId = "K1") =>
+        buildMsgstore({
+          chats: [{ jid: GROUP, subject: "Book club" }],
+          messages: [{ chat: GROUP, fromMe: false, sender, keyId, timestamp: T0, text: "hello" }],
+          lidMap,
+        });
+      run(group(ALICE));
+      run(group(ALICE_LID, { [ALICE_LID]: ALICE }));
+      run(group(ALICE_LID));
+      run(group(ALICE));
+      expect(ids()).toEqual([[`${GROUP}:0:K1`, GROUP, ["phone:+447700900001", `phone:${OWNER}`]]]);
+    });
+
+    it("a group sender by unmapped LID, then by number", () => {
+      run(buildMsgstore({ chats: [{ jid: GROUP }], messages: [{ chat: GROUP, fromMe: false, sender: DAVE_LID, keyId: "K1", timestamp: T0, text: "hi" }] }));
+      expect(ids()).toEqual([[`${GROUP}:0:K1`, GROUP, ["whatsapp:lid:100000000000004", `phone:${OWNER}`]]]);
+      // The message key is the same message, so its sender is the same person.
+      run(buildMsgstore({ chats: [{ jid: GROUP }], messages: [{ chat: GROUP, fromMe: false, sender: DAVE, keyId: "K1", timestamp: T0, text: "hi" }] }));
+      expect(ids()).toEqual([[`${GROUP}:0:K1`, GROUP, ["phone:+447700900004", `phone:${OWNER}`]]]);
+    });
+  });
+
+  it("leaves out chats with disappearing messages on and messages sent while they were", () => {
+    const counts = run(
+      buildMsgstore({
+        chats: [{ jid: ALICE }, { jid: BOB, disappearingSeconds: 604800 }],
+        messages: [
+          { chat: ALICE, fromMe: false, keyId: "K1", timestamp: T0, text: "kept" },
+          { chat: ALICE, fromMe: false, keyId: "K2", timestamp: T0 + 1, text: "sent with the timer on", disappearing: true },
+          { chat: BOB, fromMe: false, keyId: "K3", timestamp: T0 + 2, text: "before the timer" },
+          { chat: BOB, fromMe: true, keyId: "K4", timestamp: T0 + 3, text: "after the timer", disappearing: true },
+        ],
+      }),
+    );
+    expect(counts).toMatchObject({ imported: 1, notImported: { "disappearing:message": 1, "disappearing:chat": 2 } });
+    expect(rows().map((r) => r.content)).toEqual(["kept"]);
+  });
+
+  it("counts blank text, WhatsApp's own JID and timestamps in seconds as not imported", () => {
+    const counts = run(
+      buildMsgstore({
+        chats: [{ jid: ALICE }, { jid: "0@s.whatsapp.net" }],
+        messages: [
+          { chat: ALICE, fromMe: false, keyId: "K1", timestamp: T0, text: " \n\t" },
+          { chat: ALICE, fromMe: false, keyId: "K2", timestamp: Math.floor(T0 / 1000), text: "in seconds" },
+          { chat: "0@s.whatsapp.net", fromMe: false, keyId: "K3", timestamp: T0, text: "from WhatsApp" },
+        ],
+      }),
+    );
+    expect(counts).toMatchObject({ imported: 0, notImported: { "no-text": 1, "invalid-timestamp": 1, "unsupported-jid": 1 } });
+    expect(db.prepare("SELECT platform_id FROM identities").all()).toEqual([{ platform_id: OWNER }]);
   });
 
   it("counts rows with an invalid direction, timestamp or type, or an unknown chat kind, by fixed reasons", () => {
@@ -158,8 +263,21 @@ describe("whatsapp parser", () => {
     expect(rows()).toHaveLength(0);
   });
 
-  it("requires an account", () => {
-    expect(() => importMsgstore(db, buildMsgstore(store()), { sourceAccount: " ", importBatch: "test" })).toThrow("requires an account");
+  it("takes the account only as + and digits, trimmed, without echoing it", () => {
+    for (const account of [" ", "447700900000", "+44 7700 900000", "+447700900000x"]) {
+      let message = "";
+      try {
+        importMsgstore(db, buildMsgstore(store()), { sourceAccount: account, importBatch: "test" });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toContain("WhatsApp account must be the owner's number as + and digits");
+      expect(message).not.toContain("7700 900000");
+    }
+    expect(rows()).toHaveLength(0);
+    importMsgstore(db, buildMsgstore(store()), { sourceAccount: `${OWNER} `, importBatch: "test" });
+    expect(run(buildMsgstore(store()))).toMatchObject({ imported: 0, existing: 8 });
+    expect(db.prepare("SELECT DISTINCT source_account FROM events").all()).toEqual([{ source_account: OWNER }]);
   });
 
   it("inspects shape only: version, tables, columns and counts, never content or numbers", () => {
@@ -169,10 +287,11 @@ describe("whatsapp parser", () => {
     expect(report).toBe(
       [
         "user_version: 7",
-        "chat (6 rows): _id, jid_row_id, subject",
+        "chat (6 rows): _id, jid_row_id, subject, ephemeral_expiration",
         "jid (7 rows): _id, raw_string",
         "jid_map (1 rows): lid_row_id, jid_row_id",
-        "message (13 rows): chat_row_id, from_me, key_id, sender_jid_row_id, timestamp, text_data, message_type, status",
+        "message (13 rows): _id, chat_row_id, from_me, key_id, sender_jid_row_id, timestamp, text_data, message_type, status",
+        "message_ephemeral (0 rows): message_row_id",
         "missing for import: none",
       ].join("\n"),
     );
