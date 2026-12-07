@@ -107,7 +107,6 @@ class MainActivity : Activity() {
             .setMessage("Recordings will be uploaded to ${Uri.parse(server).authority}, with the token from this link.")
             .setPositiveButton("Use") { _, _ ->
                 url.setText(server)
-                saveSettings()
                 saveToken(secret)
             }
             .setNegativeButton("Cancel", null)
@@ -151,7 +150,8 @@ class MainActivity : Activity() {
                 check.status = status
                 check.connected = connected
                 check.done = true
-                if (!isDestroyed) connection.text = status
+                // The screen that started the check may have been recreated since.
+                shown?.connection?.text = status
             }
         }.start()
     }
@@ -159,11 +159,15 @@ class MainActivity : Activity() {
     /** Saves the clipboard's token; one already saved is replaced only once the owner agrees. */
     private fun pasteToken() {
         val clipboard = getSystemService(ClipboardManager::class.java)
-        val clip = clipboard.primaryClip
-        val pasted = uploadToken(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this))
+        fun clipText() = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+        val text = clipText()
+        val pasted = uploadToken(text)
         val saved = prefs.getString("token", "")!!
-        // The token is a secret, so it doesn't stay on the clipboard once saved.
-        val save = { secret: String -> saveToken(secret); clipboard.clearPrimaryClip() }
+        // The token is a secret, so it doesn't stay on the clipboard once saved; anything copied since does.
+        val save = { secret: String ->
+            saveToken(secret)
+            if (clipText() == text) clipboard.clearPrimaryClip()
+        }
         when {
             pasted == null -> report.text = "The clipboard doesn't hold an upload token (tlu_…)."
             saved.isEmpty() || saved == pasted -> save(pasted)
@@ -191,8 +195,9 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Saves [secret] with the address on screen in one edit, so a pass or check never pairs it with the old one. */
     private fun saveToken(secret: String) {
-        prefs.edit().putString("token", secret).apply()
+        saveSettings(secret)
         showToken()
         checkConnection()
     }
@@ -204,10 +209,11 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        shown = this
         Uploader.onFinished = { uploaded ->
             showState()
-            // A status from before the upload, such as a refusal since fixed, would be stale.
-            if (uploaded && lastCheck?.connected != true) {
+            // A problem shown from before the upload, such as a refusal since fixed, would be stale.
+            if (uploaded && lastCheck?.let { it.done && !it.connected } == true) {
                 lastCheck = null
                 checkConnection()
             }
@@ -220,6 +226,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        if (shown === this) shown = null
         Uploader.onFinished = null
     }
 
@@ -254,9 +261,11 @@ class MainActivity : Activity() {
         showState()
     }
 
-    private fun saveSettings() {
+    private fun saveSettings(secret: String? = null) {
         val typed = url.text.toString().trim()
-        prefs.edit().putString("url", origin(typed) ?: typed).apply()
+        val edit = prefs.edit().putString("url", origin(typed) ?: typed)
+        if (secret != null) edit.putString("token", secret)
+        edit.apply()
     }
 
     private fun showState() {
@@ -316,5 +325,8 @@ class MainActivity : Activity() {
 
         /** The newest check, kept across recreated screens; touched on the main thread only. */
         private var lastCheck: Check? = null
+
+        /** The started screen, which shows a check's result; main thread only. */
+        private var shown: MainActivity? = null
     }
 }
