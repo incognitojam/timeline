@@ -191,14 +191,14 @@ class JidMap {
     return this.disputed.size;
   }
 
-  /** Other numbers a disputed LID of this number was also mapped to: where an earlier import may have stored its messages. */
-  otherNumbersOf(phoneJid: string): string[] {
-    const others = new Set<string>();
+  /** Each disputed LID of this number with another number it was mapped to: where an earlier import may have stored that LID's messages. */
+  otherNumbersOf(phoneJid: string): { lid: string; phone: string }[] {
+    const others: { lid: string; phone: string }[] = [];
     for (const lid of this.lidsOf.get(phoneJid) ?? []) {
       if (!this.disputed.has(lid)) continue;
-      for (const phone of this.phonesOf.get(lid) ?? []) if (phone !== phoneJid) others.add(phone);
+      for (const phone of this.phonesOf.get(lid) ?? []) if (phone !== phoneJid) others.push({ lid, phone });
     }
-    return [...others];
+    return others;
   }
 
   resolve(jid: string | null): Resolved | null {
@@ -527,14 +527,19 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
     stats.disputedLids = jids.disputedCount;
     stats.updated += upgradeStoredEvents(db, account, owner, jids, identities);
     const same = sameMessageQuery(db);
-    // A one-to-one message by number may already be stored under a number a
-    // now-disputed LID was mapped to before.
+    // A one-to-one message by number may already be stored from that chat's
+    // LID, under another number the now-disputed LID was mapped to before.
+    const fromLid = db.prepare(
+      "SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ? AND raw_data->>'$.timestamp' = ? AND raw_data->>'$.chat_jid' = ?",
+    );
     const storedUnderOtherNumber = (event: MessageEvent) =>
       event.type === "message:dm" &&
       phoneNumberFromJid(event.rawData.chat_jid) !== null &&
       jids
         .otherNumbersOf(event.rawData.chat_jid)
-        .some((other) => same.get(EVENT_SOURCE, `${phoneNumberFromJid(other)}:${event.rawData.from_me}:${event.rawData.key_id}`, account, event.rawData.timestamp));
+        .some(({ lid, phone }) =>
+          fromLid.get(EVENT_SOURCE, `${phoneNumberFromJid(phone)}:${event.rawData.from_me}:${event.rawData.key_id}`, account, event.rawData.timestamp, lid),
+        );
     for (const row of msgstore.query(MESSAGES_SQL).iterate() as IterableIterator<MessageRow>) {
       const event = toEvent(row, owner, jids);
       if (typeof event === "string") {

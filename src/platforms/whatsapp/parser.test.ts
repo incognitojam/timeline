@@ -272,6 +272,15 @@ describe("whatsapp parser", () => {
       expect(run(snapshot(Q, ["K1", "K2"]))).toMatchObject({ imported: 1 });
     });
 
+    it("imports a message by number that shares key and time with one stored from the other number's own chat", () => {
+      const Q = "447700900006@s.whatsapp.net";
+      run(snapshot(DAVE, ["K1"]));
+      run(buildMsgstore({ chats: [], messages: [], lidMap: { [DAVE_LID]: DAVE } }));
+      run(buildMsgstore({ chats: [], messages: [], lidMap: { [DAVE_LID]: Q } }));
+      expect(run(snapshot(Q, ["K1"]))).toMatchObject({ imported: 1 });
+      expect(rows().map((r) => r.source_id)).toEqual(["+447700900004:0:K1", "+447700900006:0:K1"]);
+    });
+
     it("a group sender by number, mapped LID, unmapped LID and number again", () => {
       const group = (sender: string, lidMap: Record<string, string> = {}, keyId = "K1") =>
         buildMsgstore({
