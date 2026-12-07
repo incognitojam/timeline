@@ -81,7 +81,7 @@ describe("whatsapp parser", () => {
       existing: 0,
       updated: 0,
       identities: 4,
-      mappingConflicts: 0,
+      disputedLids: 0,
       notImported: { "type:image": 1, "type:unknown:99": 1, system: 1, "chat:broadcast": 1, "chat:newsletter": 1 },
     });
     expect(
@@ -211,7 +211,7 @@ describe("whatsapp parser", () => {
     it("keeps stored messages and skips new ones when a LID changes number", () => {
       run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
       const stats = run(snapshot(ALICE_LID, ["K1", "K2"], { [ALICE_LID]: BOB }));
-      expect(stats).toMatchObject({ mappingConflicts: 1, imported: 0, notImported: { "lid-disputed": 2 } });
+      expect(stats).toMatchObject({ disputedLids: 1, imported: 0, notImported: { "lid-disputed": 2 } });
       expect(ids()).toEqual([["+447700900001:0:K1", "+447700900001", ["phone:+447700900001", `phone:${OWNER}`]]]);
       // The older backup again, and the same messages under Bob's number, change nothing already stored.
       run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
@@ -227,9 +227,42 @@ describe("whatsapp parser", () => {
           lidMap: { [DAVE_LID]: ALICE },
         }),
       );
-      expect(stats).toMatchObject({ mappingConflicts: 1, imported: 1, notImported: { "lid-disputed": 1 } });
+      expect(stats).toMatchObject({ disputedLids: 2, imported: 1, notImported: { "lid-disputed": 1 } });
       expect(run(snapshot(ALICE_LID, ["K4"]))).toMatchObject({ imported: 0, notImported: { "lid-disputed": 1 } });
       expect(rows().map((r) => r.source_id)).toEqual(["+447700900001:0:K1", "+447700900001:0:K3"]);
+    });
+
+    it("moves nothing onto a number another LID also claims, in either order or across backups", () => {
+      const P = "447700900005@s.whatsapp.net";
+      const Q = "447700900006@s.whatsapp.net";
+      const A_LID = "100000000000005@lid";
+      const B_LID = "100000000000006@lid";
+      const empty = (lidMap: Record<string, string>) => buildMsgstore({ chats: [], messages: [], lidMap });
+      const orders: Record<string, string>[][] = [[{ [A_LID]: Q, [B_LID]: Q }], [{ [B_LID]: Q, [A_LID]: Q }], [{ [A_LID]: Q }, { [B_LID]: Q }]];
+      for (const later of orders) {
+        db.exec("DELETE FROM events; DELETE FROM whatsapp_lid_map");
+        run(empty({ [A_LID]: P }));
+        run(snapshot(B_LID, ["K1"]));
+        const stats = later.map((lidMap) => run(empty(lidMap))).at(-1);
+        expect(stats).toMatchObject({ updated: 0, disputedLids: 2 });
+        expect(rows().map((r) => r.source_id)).toEqual([`${B_LID}:0:K1`]);
+      }
+    });
+
+    it("follows the owner's settlement of a dispute, across replays", () => {
+      run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
+      const disputed = () => snapshot(ALICE_LID, ["K1", "K2"], { [ALICE_LID]: BOB });
+      expect(run(disputed())).toMatchObject({ disputedLids: 1, imported: 0 });
+      // Alice's LID now belongs to Bob's number.
+      db.exec(`UPDATE whatsapp_lid_map SET settled = 1 WHERE phone_jid = '${BOB}'`);
+      // The LID's stored message moves to the settled number, and the new one lands there.
+      expect(run(disputed())).toMatchObject({ disputedLids: 0, updated: 1, imported: 1 });
+      // A replay of the first backup doesn't reopen it.
+      expect(run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }))).toMatchObject({ disputedLids: 0, imported: 0, updated: 0 });
+      expect(rows().map((r) => [r.source_id, r.conversation_id])).toEqual([
+        ["+447700900002:0:K1", "+447700900002"],
+        ["+447700900002:1:K2", "+447700900002"],
+      ]);
     });
 
     it("a group sender by number, mapped LID, unmapped LID and number again", () => {
@@ -275,6 +308,18 @@ describe("whatsapp parser", () => {
     const msgstore = buildMsgstore({ chats: [{ jid: ALICE }], messages: [{ chat: ALICE, fromMe: false, keyId: "K1", timestamp: T0, text: "hi" }] });
     msgstore.exec("UPDATE chat SET ephemeral_expiration = '86400'");
     expect(run(msgstore)).toMatchObject({ imported: 0, notImported: { "disappearing:invalid": 1 } });
+  });
+
+  it("names the non-text types public references identify, and counts the rest as unknown", () => {
+    const messages: FixtureMessage[] = [3, 4, 7, 9, 16, 118].map((messageType, i) => ({ chat: ALICE, fromMe: false, keyId: `K${i}`, timestamp: T0, text: null, messageType }));
+    expect(run(buildMsgstore({ chats: [{ jid: ALICE }], messages })).notImported).toEqual({
+      "type:video": 1,
+      "type:contact-card": 1,
+      "type:system": 1,
+      "type:document": 1,
+      "type:live-location": 1,
+      "type:unknown:118": 1,
+    });
   });
 
   it("counts blank text, WhatsApp's own JID and timestamps in seconds as not imported", () => {

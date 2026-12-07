@@ -939,20 +939,19 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       checked_at   TEXT NOT NULL      -- ISO 8601: when created_at was last computed
     )
   `);
-  // WhatsApp LID ↔ number mappings each account's backups have shown, kept
-  // because a later backup can drop one. A LID that backups have mapped to
-  // different numbers, or that shares a number with another LID, is disputed.
+  // Every WhatsApp LID ↔ number pair each account's databases have shown,
+  // kept because a later database can drop or contradict one. `settled` is
+  // the owner's verdict on a disputed pair: 1 right, -1 wrong.
   db.exec(`
     CREATE TABLE IF NOT EXISTS whatsapp_lid_map (
       source_account TEXT NOT NULL,
       lid_jid TEXT NOT NULL,
       phone_jid TEXT NOT NULL,
-      disputed INTEGER NOT NULL DEFAULT 0,
+      settled INTEGER NOT NULL DEFAULT 0,
       first_seen TEXT NOT NULL DEFAULT (datetime('now')),
-      PRIMARY KEY (source_account, lid_jid)
+      PRIMARY KEY (source_account, lid_jid, phone_jid)
     )
   `);
-  db.exec("CREATE INDEX IF NOT EXISTS idx_whatsapp_lid_map_phone ON whatsapp_lid_map(source_account, phone_jid)");
   ensureDiscordAttachmentRetryIndex(db);
 }
 

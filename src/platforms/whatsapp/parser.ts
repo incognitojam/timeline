@@ -35,12 +35,24 @@ export const REQUIRED_COLUMNS = {
 export const TEXT_MESSAGE_TYPE = 0;
 /** `message.status` of system rows (joins, renames, security-code changes). */
 export const SYSTEM_STATUS = 6;
-/** Non-text `message_type` codes the reference names; skipped by name. Any other code counts as unknown. */
+/**
+ * Non-text `message_type` codes public references name; skipped by name. Any
+ * other code counts as unknown. 1, 2, 5, 15 and 20 come from
+ * WhatsApp-Chat-Exporter; 3, 4, 7, 9 and 16 from Belkasoft's and The Binary
+ * Hick's write-ups of the Android schema, which agree. An image's caption is
+ * in `text_data` (WhatsApp-Chat-Exporter), so media captions are left for the
+ * media slice rather than imported as bare text.
+ */
 export const SKIPPED_MESSAGE_TYPES: Readonly<Record<number, string>> = {
   1: "image",
   2: "audio",
+  3: "video",
+  4: "contact-card",
   5: "location",
+  7: "system",
+  9: "document",
   15: "deleted",
+  16: "live-location",
   20: "sticker",
 };
 
@@ -103,8 +115,8 @@ export interface ImportStats {
   /** Already imported, but whose sender or chat now resolves differently (a LID the phone has since mapped to a number). */
   updated: number;
   identities: number;
-  /** LID ↔ number mappings that contradict one already stored. Messages that need either are skipped as `lid-disputed`. */
-  mappingConflicts: number;
+  /** LIDs whose number the stored mappings disagree on. Messages that need one are skipped as `lid-disputed`. */
+  disputedLids: number;
   /** Rows not imported, by reason (`type:image`, `type:unknown:<code>`, `chat:broadcast`, …). */
   notImported: Record<string, number>;
 }
@@ -132,19 +144,56 @@ interface Resolved {
   disputed?: true;
 }
 
-/** The account's undisputed LID ↔ number mappings, one number per LID and one LID per number (see learnMappings). */
+/**
+ * The account's LID ↔ number mappings. Every pair a database has shown is
+ * stored, since a later database can drop one or contradict it (after a number
+ * change, say). A LID resolves to a number only when the owner has settled that
+ * pair, or when it is the LID's only number and that number's only LID;
+ * otherwise it is disputed and never resolves.
+ */
 class JidMap {
   private readonly lidToPhone = new Map<string, string>();
   private readonly phoneToLid = new Map<string, string>();
   private readonly disputed = new Set<string>();
 
-  add(lid: string, phone: string, disputed: boolean): void {
-    if (disputed) {
-      this.disputed.add(lid);
-      return;
+  constructor(pairs: readonly { lid_jid: string; phone_jid: string; settled: number }[]) {
+    const phonesOf = new Map<string, Set<string>>();
+    const lidsOf = new Map<string, Set<string>>();
+    const settledLid = new Map<string, string>();
+    const settledPhone = new Map<string, string>();
+    for (const { lid_jid: lid, phone_jid: phone, settled } of pairs) {
+      if (!phonesOf.has(lid)) phonesOf.set(lid, new Set());
+      if (!lidsOf.has(phone)) lidsOf.set(phone, new Set());
+      phonesOf.get(lid)?.add(phone);
+      lidsOf.get(phone)?.add(lid);
+      if (settled === 1) {
+        settledLid.set(lid, phone);
+        settledPhone.set(phone, lid);
+      }
     }
-    this.lidToPhone.set(lid, phone);
-    this.phoneToLid.set(phone, lid);
+    for (const [lid, phones] of phonesOf) {
+      const only = phones.size === 1 ? [...phones][0] : undefined;
+      const phone = settledLid.get(lid) ?? (only && lidsOf.get(only)?.size === 1 ? only : undefined);
+      if (phone && (settledPhone.get(phone) ?? lid) === lid) {
+        this.lidToPhone.set(lid, phone);
+        this.phoneToLid.set(phone, lid);
+      } else {
+        this.disputed.add(lid);
+      }
+    }
+  }
+
+  get hasMappings(): boolean {
+    return this.lidToPhone.size > 0;
+  }
+
+  /** The number a LID resolves to, if it does. */
+  phoneOf(lid: string | null): string | undefined {
+    return lid === null ? undefined : this.lidToPhone.get(lid);
+  }
+
+  get disputedCount(): number {
+    return this.disputed.size;
   }
 
   resolve(jid: string | null): Resolved | null {
@@ -335,54 +384,31 @@ const MESSAGES_SQL = `
 `;
 
 /**
- * Store the snapshot's LID ↔ number mappings for the account and load every
- * one stored. Snapshots can drop a mapping an earlier one had, so mappings are
- * kept across imports. A mapping that contradicts a stored one (the LID with
- * another number, or the number with another LID, as after a number change)
- * marks every LID involved as disputed: stored messages stay as they are, and
- * messages that need a disputed LID are skipped until the owner resolves it.
+ * Store the snapshot's LID ↔ number pairs for the account, then resolve them
+ * together with every pair stored before, so nothing is moved on a mapping
+ * that the evidence as a whole contradicts. Pairs the owner marked wrong
+ * (`settled = -1`) are left out.
  */
-function learnMappings(db: Database, msgstore: Database, account: string): { jids: JidMap; conflicts: number; learned: string[] } {
-  const byLid = db.prepare("SELECT phone_jid FROM whatsapp_lid_map WHERE source_account = ? AND lid_jid = ?");
-  const byPhone = db.prepare("SELECT lid_jid FROM whatsapp_lid_map WHERE source_account = ? AND phone_jid = ? AND lid_jid <> ?");
-  const insert = db.prepare("INSERT INTO whatsapp_lid_map (source_account, lid_jid, phone_jid, disputed) VALUES (?, ?, ?, ?)");
-  const dispute = db.prepare("UPDATE whatsapp_lid_map SET disputed = 1 WHERE source_account = ? AND (lid_jid = ? OR phone_jid = ?)");
-  let conflicts = 0;
-  const learned: string[] = [];
+function learnMappings(db: Database, msgstore: Database, account: string): JidMap {
+  const insert = db.prepare("INSERT OR IGNORE INTO whatsapp_lid_map (source_account, lid_jid, phone_jid) VALUES (?, ?, ?)");
   const pairs = msgstore.query(`
     SELECT lid.raw_string AS lid, phone.raw_string AS phone FROM jid_map map
     JOIN jid lid ON lid._id = map.lid_row_id
     JOIN jid phone ON phone._id = map.jid_row_id
   `).all() as { lid: unknown; phone: unknown }[];
   for (const { lid, phone } of pairs) {
-    if (typeof lid !== "string" || !LID.test(lid) || typeof phone !== "string" || !phoneNumberFromJid(phone)) continue;
-    const stored = byLid.get(account, lid) as { phone_jid: string } | null;
-    const lidTaken = stored !== null && stored.phone_jid !== phone;
-    const phoneTaken = byPhone.get(account, phone, lid) !== null;
-    if (!lidTaken && !phoneTaken) {
-      if (!stored) {
-        insert.run(account, lid, phone, 0);
-        learned.push(lid);
-      }
-      continue;
-    }
-    conflicts++;
-    if (!stored) insert.run(account, lid, phone, 1);
-    dispute.run(account, lid, phone);
+    if (typeof lid === "string" && LID.test(lid) && typeof phone === "string" && phoneNumberFromJid(phone)) insert.run(account, lid, phone);
   }
-  const jids = new JidMap();
-  const rows = db.query("SELECT lid_jid, phone_jid, disputed FROM whatsapp_lid_map WHERE source_account = ?").all(account) as {
-    lid_jid: string;
-    phone_jid: string;
-    disputed: number;
-  }[];
-  for (const row of rows) jids.add(row.lid_jid, row.phone_jid, row.disputed === 1);
-  return { jids, conflicts, learned };
+  const stored = db
+    .query("SELECT lid_jid, phone_jid, settled FROM whatsapp_lid_map WHERE source_account = ? AND settled >= 0")
+    .all(account) as { lid_jid: string; phone_jid: string; settled: number }[];
+  return new JidMap(stored);
 }
 
 /**
- * Stored events whose chat or sender is a LID this import first mapped, moved
- * to the number whether or not this snapshot still holds the message. A
+ * Stored events whose chat or sender is a LID that now resolves to a number
+ * other than the one stored (none, or the one before the owner settled a
+ * dispute), moved to it whether or not this snapshot still holds the message. A
  * one-to-one message takes the number's source_id; if a snapshot that knew
  * only the number already stored it there, the LID copy is dropped. Only ids
  * are collected up front, so memory doesn't grow with message history.
@@ -392,22 +418,28 @@ function upgradeStoredEvents(
   account: string,
   owner: string,
   jids: JidMap,
-  learned: string[],
   identities: Map<string, UpsertIdentityOptions>,
 ): number {
-  if (learned.length === 0) return 0;
-  const lids = JSON.stringify(learned);
-  const ids = db.query(`
-    SELECT id FROM events
-    WHERE source = ? AND source_account = ?
-      AND ((raw_data->>'$.chat_phone_jid' IS NULL AND raw_data->>'$.chat_jid' IN (SELECT value FROM json_each(?)))
-        OR (raw_data->>'$.sender_phone_jid' IS NULL AND raw_data->>'$.sender_jid' IN (SELECT value FROM json_each(?))))
-  `).all(EVENT_SOURCE, account, lids, lids) as { id: number }[];
+  if (!jids.hasMappings) return 0;
+  const stale = (jid: string | null, phone: string | null) => {
+    const resolved = jids.phoneOf(jid);
+    return resolved !== undefined && resolved !== phone;
+  };
+  const ids: number[] = [];
+  const stored = db.query(`
+    SELECT id, raw_data->>'$.chat_jid' AS chat, raw_data->>'$.chat_phone_jid' AS chat_phone,
+      raw_data->>'$.sender_jid' AS sender, raw_data->>'$.sender_phone_jid' AS sender_phone
+    FROM events WHERE source = ? AND source_account = ?
+  `);
+  type Forms = { id: number; chat: string | null; chat_phone: string | null; sender: string | null; sender_phone: string | null };
+  for (const row of stored.iterate(EVENT_SOURCE, account) as IterableIterator<Forms>) {
+    if (stale(row.chat, row.chat_phone) || stale(row.sender, row.sender_phone)) ids.push(row.id);
+  }
   const read = db.prepare("SELECT raw_data FROM events WHERE id = ?");
   const move = db.prepare("UPDATE OR IGNORE events SET source_id = ?, title = ?, people = ?, raw_data = ?, conversation_id = ? WHERE id = ?");
   const drop = db.prepare("DELETE FROM events WHERE id = ?");
   let upgraded = 0;
-  for (const { id } of ids) {
+  for (const id of ids) {
     const { raw_data } = read.get(id) as { raw_data: string };
     const raw = JSON.parse(raw_data) as MessageRow;
     const event = toEvent({ ...raw, chat_expiration: 0, disappearing: 0 }, owner, jids);
@@ -433,7 +465,7 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
   const account = normaliseAccount(options.sourceAccount);
   assertSupportedSchema(msgstore);
 
-  const stats: ImportStats = { imported: 0, existing: 0, updated: 0, identities: 0, mappingConflicts: 0, notImported: {} };
+  const stats: ImportStats = { imported: 0, existing: 0, updated: 0, identities: 0, disputedLids: 0, notImported: {} };
   const identities = new Map<string, UpsertIdentityOptions>();
   const owner = formatIdentifier(PHONE_IDENTITY_PLATFORM, account);
   identities.set(owner, { platform: PHONE_IDENTITY_PLATFORM, platformId: account });
@@ -458,9 +490,9 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
   };
 
   db.transaction(() => {
-    const { jids, conflicts, learned } = learnMappings(db, msgstore, account);
-    stats.mappingConflicts = conflicts;
-    stats.updated += upgradeStoredEvents(db, account, owner, jids, learned, identities);
+    const jids = learnMappings(db, msgstore, account);
+    stats.disputedLids = jids.disputedCount;
+    stats.updated += upgradeStoredEvents(db, account, owner, jids, identities);
     for (const row of msgstore.query(MESSAGES_SQL).iterate() as IterableIterator<MessageRow>) {
       const event = toEvent(row, owner, jids);
       if (typeof event === "string") {
@@ -515,7 +547,7 @@ function runCli(args: string[]): void {
     console.log(`  Already present: ${stats.existing}`);
     console.log(`  Updated: ${stats.updated}`);
     console.log(`  Identities: ${stats.identities}`);
-    if (stats.mappingConflicts > 0) console.log(`  Contradicting LID mappings: ${stats.mappingConflicts}`);
+    if (stats.disputedLids > 0) console.log(`  Disputed LIDs (see the WhatsApp setup docs): ${stats.disputedLids}`);
     for (const [reason, count] of Object.entries(stats.notImported).sort()) console.log(`  Not imported (${reason}): ${count}`);
     msgstore.close();
     db.close();
