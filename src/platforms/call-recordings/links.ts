@@ -7,14 +7,15 @@
  * up without re-linking anything on sync.
  *
  * A recording with a number links to overlapping calls involving the same
- * person (the same identifier, or any identity of the same contact). One
+ * person (the same identifier, or any identity of the same contact), or
+ * when there are none, to the unanswered call it recorded. One
  * without a number was imported from the one call it overlapped, and links to
  * that call while it is still the only one; see `match.ts` for the overlap rule.
  */
 import { buildHiddenEventClause } from "../../db/events";
 import type { QueryExecutor } from "../../db/pool";
 import type { TimelineEvent } from "../../db/schema";
-import { callsDuringQuery, callTypeClause, candidateRange, MAX_LEAD_MS, MAX_OFFSET_MS, type OverlappingCall, overlappingCalls, RING_SLACK_MS, type RecordingSpan, recordingSpan } from "./match";
+import { callsDuringQuery, callTypeClause, candidateRange, MAX_LEAD_MS, MAX_OFFSET_MS, type OverlappingCall, overlappingCalls, RING_SLACK_MS, type RecordingSpan, recordingSpan, unansweredCallFor } from "./match";
 import { EVENT_SOURCE } from "./parser";
 import { isCallEventType } from "./shared/calls";
 import { readRecording } from "./shared/recording";
@@ -41,8 +42,12 @@ async function samePerson(db: QueryExecutor, identifier: string): Promise<string
   return [...new Set([identifier, ...rows.map((row) => row.identifier)])];
 }
 
-/** Calls involving a numbered recording's caller that overlap it, leaving out those `hidden` excludes. */
-async function callsWithCaller(db: QueryExecutor, caller: string, span: RecordingSpan, people: Map<string, string[]>, hidden: string): Promise<OverlappingCall[]> {
+/**
+ * Calls involving a numbered recording's caller that overlap it, or for a
+ * phone recording with none, the unanswered attempt it recorded. Calls that
+ * `hidden` excludes stay out.
+ */
+async function callsWithCaller(db: QueryExecutor, caller: string, app: string, span: RecordingSpan, people: Map<string, string[]>, hidden: string): Promise<OverlappingCall[]> {
   let identifiers = people.get(caller);
   if (!identifiers) {
     identifiers = await samePerson(db, caller);
@@ -58,7 +63,12 @@ async function callsWithCaller(db: QueryExecutor, caller: string, span: Recordin
     to,
     EVENT_SOURCE,
   );
-  return overlappingCalls(calls, span);
+  const connected = overlappingCalls(calls, span);
+  // An unanswered attempt must have dialled the recording's own number, not another of the
+  // contact's; the call log stores an outgoing call's people as [sender, recipient].
+  const toNumber = calls.filter((call) => (JSON.parse(call.people ?? "[]") as string[])[1] === caller);
+  const unanswered = connected.length === 0 && app === "phone" ? unansweredCallFor(toNumber, span) : null;
+  return unanswered ? [unanswered] : connected;
 }
 
 /** The one call a recording without a number overlaps, unless `hidden` excludes it; none if several. */
@@ -77,7 +87,7 @@ async function candidatesFor(db: QueryExecutor, recording: RecordingEvent, peopl
   const span = recordingSpan(String(recording.timestamp), recording.end_timestamp ? String(recording.end_timestamp) : null, record.start_precision_s);
   if (!span) return [];
   const caller = record.number ? (JSON.parse(recording.people ?? "[]") as string[])[0] : undefined;
-  const calls = caller ? await callsWithCaller(db, caller, span, people, hidden) : await soleCall(db, span, hidden);
+  const calls = caller ? await callsWithCaller(db, caller, record.app, span, people, hidden) : await soleCall(db, span, hidden);
   return calls.map((match) => ({ ...match, recordingId: recording.id, sole: !caller }));
 }
 
