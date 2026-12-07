@@ -5,6 +5,7 @@ import { fetchAuthStatus, signalAuthRequired } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { getSourceColorStyle } from "../../lib/source-styles";
 import { extractIdentifiers, getResolvedNameOr } from "../../lib/identities";
+import { callSummary } from "../../lib/calls";
 import { formatShortDuration, formatTime } from "../../lib/format";
 import SourceIcon from "../../components/SourceIcon";
 
@@ -15,13 +16,6 @@ interface Props {
   isHighlighted?: boolean;
   onPersonClick?: (identifier: string, source: string, e: MouseEvent) => void;
   onOpenConversation?: (event: TimelineEvent) => void;
-}
-
-/** "Outgoing call" for `call:outgoing`; "Call" for a message-style call such as `message:dm:call`. */
-function callTypeLabel(type: string): string {
-  if (!type.startsWith("call:")) return "Call";
-  const kind = type.slice("call:".length);
-  return `${kind.charAt(0).toUpperCase()}${kind.slice(1)} call`;
 }
 
 /** A recorded call: who, when, how long, and its audio. */
@@ -115,8 +109,7 @@ export default function CallRecordingCard(props: Props) {
                 >
                   <SourceIcon source={call.source} class="w-3 h-3" />
                   <span>
-                    {sourceLabel(call.source)} &bull; {callTypeLabel(call.type)}
-                    <Show when={call.duration_ms}>{(ms) => <> &bull; {formatShortDuration(ms())}</>}</Show>
+                    {sourceLabel(call.source)} &bull; {callSummary(call)}
                   </span>
                 </button>
               )}

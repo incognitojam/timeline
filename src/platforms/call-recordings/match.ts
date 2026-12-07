@@ -12,6 +12,7 @@ import type { TimelineEvent } from "../../db/schema";
 import { DECLARED_SOURCES } from "../../shared/sources";
 import { getDiscordCallDetails } from "../discord/shared/call";
 import { callRecordingsMeta } from "./meta";
+import { isCallEventType } from "./shared/calls";
 
 const RECORDING_SOURCE = callRecordingsMeta.sources[0].id;
 /** How long a call may ring before it connects and the recorder starts. */
@@ -24,11 +25,6 @@ export const MAX_LEAD_MS = 6 * 60 * 60 * 1000;
  * on parsed instants.
  */
 const MAX_OFFSET_MS = 14 * 60 * 60 * 1000;
-
-/** Call events from any source: `call:*` (phone, Skype logs) and `…:call` messages (Facebook, Skype, Discord). */
-export function isCallEventType(type: string): boolean {
-  return type.startsWith("call:") || type.endsWith(":call");
-}
 
 /** `isCallEventType` as SQL on `events.type`, so ordinary messages are never loaded. */
 export function callTypeClause(alias = ""): string {

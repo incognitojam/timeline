@@ -6,7 +6,7 @@ import { batchLinkIdentitiesToContact } from "../../db/identities";
 import { createContact } from "../../db/contacts";
 import { invalidateHiddenClauseCaches } from "../../db/events";
 import { findCallLinks } from "./links";
-import { isCallEventType } from "./match";
+import { isCallEventType } from "./shared/calls";
 import { EVENT_SOURCE } from "./parser";
 import type { StoredRecording } from "./shared/recording";
 
