@@ -67,6 +67,7 @@ import {
   fetchTranscriptionStatus,
   fetchRecordingTranscript,
   requestTranscription,
+  nameTranscriptSpeakers,
   fetchReleaseStatus,
   fetchContact,
   fetchContactConversations,
@@ -2517,6 +2518,25 @@ export function useRequestTranscription() {
       // A refusal can carry a new estimate, and a run spends credits.
       queryClient.invalidateQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
       queryClient.invalidateQueries({ queryKey: queryKeys.transcriptionStatus() });
+    },
+  }));
+}
+
+export function useNameTranscriptSpeakers() {
+  const queryClient = useQueryClient();
+  return createMutation(() => ({
+    mutationFn: (request: { eventId: number; names: Record<string, string>; previous: Record<string, string> }) =>
+      nameTranscriptSpeakers(request.eventId, request.names, request.previous),
+    onSuccess: async (transcript, request) => {
+      // A load already in flight would put the names from before back.
+      await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
+      queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
+      // Search results hold the event's text, which now carries the new names.
+      queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
+    },
+    onError: (_error, request) => {
+      // A refusal for a stale view: show the names as they are now.
+      queryClient.invalidateQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
     },
   }));
 }
