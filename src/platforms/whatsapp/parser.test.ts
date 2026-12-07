@@ -410,11 +410,11 @@ describe("whatsapp parser", () => {
     expect(report).not.toContain("Book club");
   });
 
-  it("refuses a file that is not a database without SQLite's error text", () => {
-    expect(() => openMsgstore("package.json")).toThrow(/^Not a readable SQLite database$/);
+  it("refuses a file that is not a database without SQLite's error text", async () => {
+    await expect(openMsgstore("package.json")).rejects.toThrow(/^Not a readable SQLite database$/);
   });
 
-  it("does not repeat the path of a file it cannot find", () => {
-    expect(() => openMsgstore(".scratch/+447700900000/msgstore.db")).toThrow(/^WhatsApp database file not found$/);
+  it("does not repeat the path of a file it cannot find", async () => {
+    await expect(openMsgstore(".scratch/+447700900000/msgstore.db")).rejects.toThrow(/^WhatsApp database file not found$/);
   });
 });

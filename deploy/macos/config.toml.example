@@ -278,6 +278,16 @@ parser = "amex"
 account = "personal"
 patterns = ["*.csv"]
 
+# WhatsApp's encrypted Android backup, copied from the phone by hand under a
+# dated name (msgstore-YYYY-MM-DD.db.crypt15). Needs WHATSAPP_BACKUP_KEY in
+# ~/.config/timeline/env (see docs/user/source-setup.md, "WhatsApp Setup").
+# [inbox.sources.whatsapp]
+# type = "local"
+# local = "whatsapp"
+# parser = "whatsapp-backup"
+# account = "+447700900000"  # the account your phone and google-messages events use
+# patterns = ["*.crypt15"]
+
 # Example: rclone source for cloud sync
 # A non-empty patterns list limits pulls to matches relative to the source root.
 # Patterns go to rclone's --include. Check rclone's filter syntax for globs beyond *.

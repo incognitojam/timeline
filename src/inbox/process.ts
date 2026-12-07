@@ -149,6 +149,10 @@ const PARSERS: Record<string, { tokenEligible: boolean; leavesWaiting?: true; lo
       return processRecordingFile;
     },
   },
+  "whatsapp-backup": {
+    tokenEligible: false,
+    load: async () => (await import("../platforms/whatsapp/parser")).importBackupFile,
+  },
   "auto-detect": {
     tokenEligible: false,
     load: async () => {
