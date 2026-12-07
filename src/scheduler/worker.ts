@@ -37,6 +37,8 @@ import { refreshTargetOf, runRefreshJob } from "../sync/refresh";
 import { lowerThreadToBackground } from "../lib/background-priority";
 import { getAppStateDb } from "../db/app-state";
 import { inboxSourceNeedsSweep, withInboxSources } from "../inbox/sources-store";
+import { getDb } from "../db/schema";
+import { runTranscribeJob } from "../platforms/call-recordings/transcribe/job";
 
 interface WorkerMessage {
   type:
@@ -116,6 +118,16 @@ function buildHandlers(
         eventsAdded: result.eventsAdded,
         errors: result.errors,
       };
+    },
+    transcribe: async (job: Job, signal: AbortSignal) => {
+      const runId = job.payload.runId;
+      if (typeof runId !== "number") throw new Error("transcribe job is missing `runId`");
+      const db = getDb();
+      try {
+        return await runTranscribeJob(db, runId, signal);
+      } finally {
+        db.close();
+      }
     },
   };
 }

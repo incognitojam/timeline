@@ -65,6 +65,8 @@ import {
   fetchAttachmentsStats,
   fetchNetworkSettings,
   fetchTranscriptionStatus,
+  fetchRecordingTranscript,
+  requestTranscription,
   fetchReleaseStatus,
   fetchContact,
   fetchContactConversations,
@@ -247,6 +249,7 @@ export const queryKeys = {
   releaseStatus: () => ["releaseStatus"] as const,
   networkSettings: () => ["networkSettings"] as const,
   transcriptionStatus: () => ["transcriptionStatus"] as const,
+  recordingTranscript: (eventId: number) => ["recordingTranscript", eventId] as const,
   syncSources: () => ["syncSources"] as const,
   remoteAgentsSsh: () => ["remoteAgentsSsh"] as const,
   syncHistoryRoot: () => ["syncHistory"] as const,
@@ -2474,8 +2477,9 @@ export function useTrustRemoteAgentsHost() {
   return useRemoteAgentsMutation((fingerprint: string) => trustRemoteAgentsHost(fingerprint));
 }
 
-export function useTranscriptionStatus() {
-  return createQuery(() => queryOptions.transcriptionStatus());
+/** Each fetch asks ElevenLabs for the balance, so a confirmation fetches it only while open. */
+export function useTranscriptionStatus(enabled: () => boolean = () => true) {
+  return createQuery(() => ({ ...queryOptions.transcriptionStatus(), enabled: enabled() }));
 }
 
 /** Saves or removes the ElevenLabs key; feature secrets are bound to no server. */
@@ -2488,6 +2492,33 @@ export function useTranscriptionKeySaver() {
       queryClient.invalidateQueries({ queryKey: queryKeys.transcriptionStatus() });
     }
   };
+}
+
+const TRANSCRIBING_REFETCH_MS = 3_000;
+
+export function useRecordingTranscript(eventId: () => number) {
+  return createQuery(() => ({
+    queryKey: queryKeys.recordingTranscript(eventId()),
+    queryFn: ({ signal }) => fetchRecordingTranscript(eventId(), signal),
+    staleTime: 5 * 60_000,
+    refetchInterval: (query) => (query.state.data?.run?.status === "sending" ? TRANSCRIBING_REFETCH_MS : false),
+  }));
+}
+
+export function useRequestTranscription() {
+  const queryClient = useQueryClient();
+  return createMutation(() => ({
+    mutationFn: (request: { eventId: number; quote: string; acceptPossibleCharge: boolean }) =>
+      requestTranscription(request.eventId, request.quote, request.acceptPossibleCharge),
+    onSuccess: (transcript, request) => {
+      queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
+    },
+    onSettled: (_data, _error, request) => {
+      // A refusal can carry a new estimate, and a run spends credits.
+      queryClient.invalidateQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
+      queryClient.invalidateQueries({ queryKey: queryKeys.transcriptionStatus() });
+    },
+  }));
 }
 
 export function useUpdateNetworkSettings() {

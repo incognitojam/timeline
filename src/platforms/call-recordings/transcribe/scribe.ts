@@ -109,3 +109,55 @@ export async function balance(fetchFn: Fetch = fetch, signal?: AbortSignal): Pro
     resetsAt: reset && !Number.isNaN(reset.getTime()) ? reset.toISOString() : null,
   };
 }
+
+/** The Scribe model every new run uses. Changing it re-transcribes nothing; each run records its own. */
+export const SCRIBE_MODEL = "scribe_v3";
+
+/** What a run sends besides the audio, stored with the run. */
+export interface ScribeSettings {
+  model_id: string;
+  language_code: string;
+  num_speakers: number;
+  diarize: boolean;
+  tag_audio_events: boolean;
+  timestamps_granularity: "word";
+  /** Names of the people on the call, which Scribe otherwise mishears. */
+  keyterms: string[];
+}
+
+export function scribeSettings(keyterms: string[]): ScribeSettings {
+  return {
+    model_id: SCRIBE_MODEL,
+    language_code: "en",
+    num_speakers: 2,
+    diarize: true,
+    tag_audio_events: false,
+    timestamps_granularity: "word",
+    keyterms,
+  };
+}
+
+/**
+ * Sends the audio file at `path` to Scribe and returns the response body
+ * as received, unparsed, so it can be saved before anything reads it.
+ */
+export async function transcribe(
+  path: string,
+  settings: ScribeSettings,
+  signal: AbortSignal,
+  timeoutMs: number,
+  fetchFn: Fetch = fetch,
+): Promise<string> {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(settings)) {
+    if (Array.isArray(value)) for (const item of value) form.append(name, item);
+    else form.append(name, String(value));
+  }
+  // A Bun.file part streams from disk. Wrapped, so the upload is named
+  // audio.flac rather than after the local path.
+  form.append("file", new File([Bun.file(path)], "audio.flac", { type: "audio/flac" }));
+  // `timeout: false` lifts Bun's own limit on a quiet response, leaving the explicit one.
+  const init = { method: "POST", body: form, signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), timeout: false };
+  const response = await elevenLabsRequest("/v1/speech-to-text", init as RequestInit, fetchFn);
+  return response.text();
+}

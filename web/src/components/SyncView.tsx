@@ -47,6 +47,7 @@ function jobSource(job: Job): string {
 function jobActivityLabel(job: Job): string {
   if (job.kind === "sync") return "Sync";
   if (job.kind === "inbox-process") return "Inbox";
+  if (job.kind === "transcribe") return "Transcribe";
   return job.kind;
 }
 

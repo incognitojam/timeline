@@ -103,7 +103,7 @@ import {
   generateAttachmentDescription,
 } from "../media/describe-attachments";
 import { getMediaStore, readOrRestore } from "../media/storage";
-import { streamDaySummary, SUMMARY_EXCLUDED_SOURCES } from "../summary/day-summary";
+import { eventsForDayContext, streamDaySummary } from "../summary/day-summary";
 import { waitForModels, initProviders, getDefaultModel, getVisionAvailability, resolveLanguageModel } from "../llm";
 import { recordingAudioResponse } from "../platforms/call-recordings/audio";
 import { findCallLinks, findCallRecordings } from "../platforms/call-recordings/links";
@@ -471,7 +471,7 @@ app.route("/", evalRoutes);
 app.route("/", createSyncSourceRoutes(apiConfig.scheduler.default_interval));
 app.route("/", createInboxSourceRoutes(readDb));
 app.route("/", createSecretRoutes());
-app.route("/", createTranscriptionRoutes());
+app.route("/", createTranscriptionRoutes(db));
 app.route("/", createRemoteAgentsRoutes());
 app.route("/", createSettingsRoutes());
 app.route("/", createReleaseRoutes({
@@ -1305,9 +1305,7 @@ app.get("/api/journal/:date", async (c) => {
   let contextGroups: Record<string, { id: string; source: string; label: string; summary: string; eventCount: number; timeRange: { start: string | null; end: string | null }; participants?: string[] }> = {};
   if (allCitedGroupIds.size > 0) {
     // Re-derive groups from day events
-    const dayEvents = (await getEvents(readDb, { date, limit: 10000 })).filter(
-      (e) => !SUMMARY_EXCLUDED_SOURCES.has(e.source),
-    );
+    const dayEvents = eventsForDayContext(await getEvents(readDb, { date, limit: 10000 }));
     const { groupEvents } = await import("../shared/grouping");
     const groups = groupEvents(dayEvents);
     for (const group of groups) {

@@ -27,7 +27,20 @@ import { getContextLength, getDefaultModel, resolveLanguageModel } from "../llm"
  * - spotify-friends / steam-friends: other people's activity, not the user's day.
  *   steam-friends no longer syncs, but databases keep its existing events.
  */
-export const SUMMARY_EXCLUDED_SOURCES = new Set(["recall", "spotify-friends", "steam-friends"]);
+const SUMMARY_EXCLUDED_SOURCES = new Set(["recall", "spotify-friends", "steam-friends"]);
+
+/**
+ * Sources whose events stay in those contexts without their content: a call
+ * recording shows the call happened, but its transcript stays out.
+ */
+const SUMMARY_CONTENT_EXCLUDED_SOURCES = new Set(["call-recordings"]);
+
+/** A day's events as LLM contexts built from it may see them. */
+export function eventsForDayContext<T extends Pick<TimelineEvent, "source" | "content">>(events: readonly T[]): T[] {
+  return events
+    .filter((event) => !SUMMARY_EXCLUDED_SOURCES.has(event.source))
+    .map((event) => (SUMMARY_CONTENT_EXCLUDED_SOURCES.has(event.source) ? { ...event, content: null } : event));
+}
 
 /**
  * Calculate token threshold based on model context window.
@@ -235,8 +248,7 @@ export function streamDaySummary(
       }
 
       // Fetch events for the day
-      const events = (await getEvents(timelineDb, { date, limit: 10000 }))
-        .filter(e => !SUMMARY_EXCLUDED_SOURCES.has(e.source));
+      const events = eventsForDayContext(await getEvents(timelineDb, { date, limit: 10000 }));
 
       if (events.length === 0) {
         await write("No events found for this day.");

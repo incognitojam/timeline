@@ -6,7 +6,7 @@
  * job runner in the scheduler worker thread.
  */
 
-export type JobKind = "sync" | "inbox-process";
+export type JobKind = "sync" | "inbox-process" | "transcribe";
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 

@@ -1009,6 +1009,12 @@ test("plays a call recording from its timeline card", async ({ page }) => {
       await route.fulfill({ body: toneWav(), contentType: "audio/wav" });
       return true;
     }
+    if (url.pathname === `/api/call-recordings/${recording.id}/transcript`) {
+      await route.fulfill({
+        json: { unavailable: "Too short to transcribe", estimate: { credits: 1, withKeyterms: false, quote: "quote" }, possiblyCharged: false, run: null },
+      });
+      return true;
+    }
     return false;
   });
 

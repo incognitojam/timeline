@@ -92,6 +92,11 @@ let startupConfig: ServiceConfig | undefined;
 let watcherEnabled: boolean = false;
 let watchedDirectories: string[] = [];
 
+/** Whether the service's worker runs jobs: it starts its job runner with the scheduler or the inbox watcher. */
+export function isJobRunnerRunning(): boolean {
+  return schedulerEnabled || watcherEnabled;
+}
+
 /**
  * Set service state for status API
  * Called by service.ts after components are initialized

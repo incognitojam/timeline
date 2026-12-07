@@ -1,4 +1,4 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, Show, Suspense, createMemo } from "solid-js";
 import { sourceLabel } from "@shared/sources";
 import { readRecording, recordingAppLabel } from "@platforms/call-recordings/shared/recording";
 import type { TimelineEvent } from "../../lib/types";
@@ -8,6 +8,7 @@ import { callSummary } from "../../lib/calls";
 import { formatShortDuration, formatTime } from "../../lib/format";
 import SourceIcon from "../../components/SourceIcon";
 import RecordingPlayer from "./RecordingPlayer";
+import RecordingTranscript from "./RecordingTranscript";
 
 interface Props {
   event: TimelineEvent;
@@ -100,6 +101,12 @@ export default function CallRecordingCard(props: Props) {
             </For>
 
             <RecordingPlayer recording={props.event} />
+
+
+            {/* Its own boundary, so loading a transcript never suspends the timeline around it. */}
+            <Suspense>
+              <RecordingTranscript eventId={props.event.id} durationMs={props.event.duration_ms} />
+            </Suspense>
           </div>
         </div>
       </div>
