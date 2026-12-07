@@ -3,6 +3,7 @@ package dev.incognitojam.timeline.companion
 import android.app.Activity
 import android.Manifest
 import android.app.AlertDialog
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
@@ -27,7 +28,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { Uploader.prefs(this) }
     private lateinit var connection: TextView
     private lateinit var url: EditText
-    private lateinit var token: EditText
+    private lateinit var token: TextView
     private lateinit var folder: TextView
     private lateinit var pick: Button
     private lateinit var upload: Button
@@ -48,12 +49,12 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(prefs.getString("url", ""))
         })
-        add(TextView(this).apply { text = "Upload token" })
-        token = add(EditText(this).apply {
-            hint = "tlu_…"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.getString("token", ""))
-        })
+        token = add(TextView(this))
+        val tokenButtons = add(LinearLayout(this))
+        for ((label, action) in listOf("Paste token" to ::pasteToken, "Edit token" to ::editToken)) {
+            tokenButtons.addView(Button(this).apply { text = label; setOnClickListener { action() } },
+                LinearLayout.LayoutParams(0, -2, 1f))
+        }
         folder = add(TextView(this))
         pick = add(Button(this).apply {
             text = "Pick Cube folder"
@@ -106,9 +107,8 @@ class MainActivity : Activity() {
             .setMessage("Recordings will be uploaded to ${Uri.parse(server).authority}, with the token from this link.")
             .setPositiveButton("Use") { _, _ ->
                 url.setText(server)
-                token.setText(secret)
                 saveSettings()
-                checkConnection()
+                saveToken(secret)
             }
             .setNegativeButton("Cancel", null)
             .setOnDismissListener { pendingLink = null }
@@ -156,9 +156,62 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** Saves the clipboard's token; one already saved is replaced only once the owner agrees. */
+    private fun pasteToken() {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        val clip = clipboard.primaryClip
+        val pasted = uploadToken(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this))
+        val saved = prefs.getString("token", "")!!
+        // The token is a secret, so it doesn't stay on the clipboard once saved.
+        val save = { secret: String -> saveToken(secret); clipboard.clearPrimaryClip() }
+        when {
+            pasted == null -> report.text = "The clipboard doesn't hold an upload token (tlu_…)."
+            saved.isEmpty() || saved == pasted -> save(pasted)
+            else -> AlertDialog.Builder(this)
+                .setMessage("Replace the saved token with the one on the clipboard?")
+                .setPositiveButton("Replace") { _, _ -> save(pasted) }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    /** Asks for a new token; the saved one is never shown, and stays unless a new one is saved. */
+    private fun editToken() {
+        val field = EditText(this).apply {
+            hint = "tlu_…"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Upload token")
+            .setView(field)
+            .setPositiveButton("Save") { _, _ ->
+                uploadToken(field.text)?.let(::saveToken) ?: run { report.text = "That isn't an upload token (tlu_…); the saved one is unchanged." }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun saveToken(secret: String) {
+        prefs.edit().putString("token", secret).apply()
+        showToken()
+        checkConnection()
+    }
+
+    private fun showToken() {
+        val saved = prefs.getString("token", "")!!
+        token.text = "Upload token: " + if (saved.isEmpty()) "none" else maskedToken(saved)
+    }
+
     override fun onStart() {
         super.onStart()
-        Uploader.onFinished = ::showState
+        Uploader.onFinished = { uploaded ->
+            showState()
+            // A status from before the upload, such as a refusal since fixed, would be stale.
+            if (uploaded && lastCheck?.connected != true) {
+                lastCheck = null
+                checkConnection()
+            }
+        }
         // An update or a force stop cancels the job; opening the app brings it back.
         if (Uploader.problem(prefs) == null && prefs.contains("report")) Uploader.schedule(this)
         showState()
@@ -203,10 +256,7 @@ class MainActivity : Activity() {
 
     private fun saveSettings() {
         val typed = url.text.toString().trim()
-        prefs.edit()
-            .putString("url", origin(typed) ?: typed)
-            .putString("token", token.text.toString().trim())
-            .apply()
+        prefs.edit().putString("url", origin(typed) ?: typed).apply()
     }
 
     private fun showState() {
@@ -215,6 +265,7 @@ class MainActivity : Activity() {
         pick.isEnabled = !running
         report.text = if (running) "Uploading…" else prefs.getString("report", "")
         background.text = backgroundStatus()
+        showToken()
         val tree = prefs.getString("folder", null)
         folder.text = "Folder: " + (tree?.let { Uri.parse(it).lastPathSegment } ?: "none picked")
         val names = Uploader.uploaded(prefs).names()

@@ -78,6 +78,22 @@ class ConnectionTest {
     }
 
     @Test
+    fun acceptsOnlyTokens() {
+        assertEquals("tlu_abc-DEF_123", uploadToken("  tlu_abc-DEF_123\n"))
+        assertNull(uploadToken("tlu_abc DEF"))
+        assertNull(uploadToken("https://mac.example.ts.net"))
+        assertNull(uploadToken(""))
+        assertNull(uploadToken(null))
+        assertNull(parseSetupLink("timeline-companion://setup?url=https://mac.example.ts.net&token=x"))
+    }
+
+    @Test
+    fun showsOnlyTheTokensEnd() {
+        assertEquals("saved, ending …_123", maskedToken("tlu_abcdefghijk_123"))
+        assertEquals("saved", maskedToken("tlu_x"))
+    }
+
+    @Test
     fun acceptsOnlyBareOrigins() {
         assertEquals("https://mac.example.ts.net", origin("https://Mac.example.ts.net/"))
         assertEquals("http://10.0.2.2:3918", origin("http://10.0.2.2:3918"))

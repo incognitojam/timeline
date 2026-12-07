@@ -66,9 +66,16 @@ fun parseSetupLink(link: String): Pair<String, String>? {
     if (pairs.map { it.first }.let { it.size != it.toSet().size }) return null
     val params = pairs.toMap()
     val server = origin(params["url"] ?: return null) ?: return null
-    val token = params["token"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val token = uploadToken(params["token"]) ?: return null
     return server to token
 }
+
+/** [text] trimmed, if it is an upload token; tokens are `tlu_` and URL-safe base64. */
+fun uploadToken(text: CharSequence?): String? =
+    text?.trim()?.toString()?.takeIf { Regex("tlu_[A-Za-z0-9_-]+").matches(it) }
+
+/** How a saved token is shown: enough to tell two apart, never the whole secret. */
+fun maskedToken(token: String) = if (token.length < 12) "saved" else "saved, ending …${token.takeLast(4)}"
 
 /** `scheme://host[:port]` for an http(s) address with nothing else in it, or null. */
 fun origin(address: String): String? {

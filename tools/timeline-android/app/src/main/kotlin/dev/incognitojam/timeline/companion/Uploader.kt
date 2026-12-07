@@ -29,8 +29,8 @@ private const val BACKOFF_MILLIS = 5 * 60 * 1000L
 object Uploader {
     private val busy = AtomicBoolean(false)
 
-    /** Called on the main thread after every pass. */
-    var onFinished: (() -> Unit)? = null
+    /** Called on the main thread after every pass, with whether it uploaded anything. */
+    var onFinished: ((uploaded: Boolean) -> Unit)? = null
 
     val running get() = busy.get()
 
@@ -78,12 +78,14 @@ object Uploader {
         if (!busy.compareAndSet(false, true)) return true
         val prefs = prefs(context)
         var stop: Stop? = null
+        var uploaded = false
         try {
             // Checked after taking the pass, so a manual pass that just set a hold counts.
             if (background && !hold(prefs).allowsBackground(System.currentTimeMillis())) return false
             val text = try {
                 val result = pass(context, prefs, cancelled)
                 stop = result.stop
+                uploaded = result.results.any { it.outcome == Outcome.UPLOADED }
                 val held = hold(prefs).after(result.stop, System.currentTimeMillis())
                 prefs.edit().putBoolean("rejected", held.rejected).putLong("paused_until", held.pausedUntil).commit()
                 describe(result)
@@ -95,7 +97,7 @@ object Uploader {
             prefs.edit().putString("report", "$label pass at $time\n$text").commit()
         } finally {
             busy.set(false)
-            Handler(Looper.getMainLooper()).post { onFinished?.invoke() }
+            Handler(Looper.getMainLooper()).post { onFinished?.invoke(uploaded) }
         }
         return stop == Stop.Failed
     }
