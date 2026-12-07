@@ -11,7 +11,15 @@ import {
   IconSlideshow,
   IconTableChart,
 } from "../ui/icons";
-import { formatDateSeparator, formatRelativeDate, getFileIcon, getInitials, guildAcronym } from "./format";
+import { formatDateSeparator, formatRelativeDate, formatShortDuration, getFileIcon, getInitials, guildAcronym } from "./format";
+
+describe("formatShortDuration", () => {
+  it("counts seconds under a minute and defers to formatDuration from there", () => {
+    expect(formatShortDuration(20_400)).toBe("20s");
+    expect(formatShortDuration(60_000)).toBe("1m");
+    expect(formatShortDuration(3_900_000)).toBe("1h 5m");
+  });
+});
 
 describe("getFileIcon", () => {
   it("prefers MIME types when selecting media and PDF icons", () => {

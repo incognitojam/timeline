@@ -4,6 +4,12 @@ import type { TimelineEvent } from "../../lib/types";
 import { clearCache, populateCache } from "../../lib/identities";
 import CallRecordingCard from "./CallRecordingCard";
 
+const authStatus = vi.hoisted(() => ({ authenticated: true, authEnabled: true }));
+vi.mock("../../lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/api")>()),
+  fetchAuthStatus: vi.fn(async () => ({ ...authStatus })),
+}));
+
 function recordingEvent(overrides: Partial<TimelineEvent> = {}, record: Record<string, unknown> = {}): TimelineEvent {
   return {
     id: 1,
@@ -47,8 +53,13 @@ describe("CallRecordingCard", () => {
   it("shows the call, who it was with, and the app it was in", () => {
     populateCache({ "phone:+447700900123": { name: "John Doe", username: null, contactId: 7, avatarUrl: null, isSelf: false } });
     const { getByText, container } = render(() => <CallRecordingCard event={recordingEvent()} />);
-    expect(container.textContent).toContain("Phone call");
+    expect(container.textContent).toContain("Phone call • 2m");
     expect(getByText("John Doe", { selector: "button" })).toBeTruthy();
+  });
+
+  it("gives a recording under a minute in seconds", () => {
+    const { container } = render(() => <CallRecordingCard event={recordingEvent({ duration_ms: 20_400 })} />);
+    expect(container.textContent).toContain("Phone call • 20s");
   });
 
   it("names a recording placed by its call from the call's title, not its first person", () => {
@@ -88,4 +99,38 @@ describe("CallRecordingCard", () => {
     expect(amrOnly.container.querySelector("audio")).toBeNull();
     expect(amrOnly.container.textContent).toContain("Can't be played in a browser: afconvert is only available on macOS");
   });
+
+  it("says when the audio didn't load, and offers a new player that takes focus", () => {
+    const { container, getByRole } = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const audio = container.querySelector("audio");
+    if (!audio) throw new Error("no player");
+    fireEvent.error(audio);
+    expect(container.querySelector("audio")).toBeNull();
+    expect(getByRole("status").textContent).toContain("The recording's audio didn't load.");
+    // jsdom can't focus <audio controls>; browsers can.
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    fireEvent.click(getByRole("button", { name: "Try again" }));
+    const again = container.querySelector("audio");
+    expect(again).not.toBe(audio);
+    expect(again?.getAttribute("src")).toBe("/api/call-recordings/1/audio");
+    expect(focus.mock.contexts).toEqual([again]);
+    focus.mockRestore();
+  });
+
+  it("asks for the password when the audio failed because the session lapsed", async () => {
+    authStatus.authenticated = false;
+    const authRequired = vi.fn();
+    window.addEventListener("auth:required", authRequired);
+    try {
+      const { container } = render(() => <CallRecordingCard event={recordingEvent()} />);
+      const audio = container.querySelector("audio");
+      if (!audio) throw new Error("no player");
+      fireEvent.error(audio);
+      await vi.waitFor(() => expect(authRequired).toHaveBeenCalledOnce());
+    } finally {
+      window.removeEventListener("auth:required", authRequired);
+      authStatus.authenticated = true;
+    }
+  });
+
 });

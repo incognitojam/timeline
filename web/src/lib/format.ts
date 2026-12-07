@@ -21,6 +21,11 @@ export function formatDuration(ms: number): string {
   return `${minutes}m`;
 }
 
+/** `formatDuration`, but in seconds under a minute, where it would read "0m". */
+export function formatShortDuration(ms: number): string {
+  return ms < 60_000 ? `${Math.round(ms / 1000)}s` : formatDuration(ms);
+}
+
 /** Clock time in the viewer's locale ("08:52", "08:52 AM"). Empty for null. */
 export function formatTime(ts: string | Date | null): string {
   if (!ts) return "";

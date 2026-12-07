@@ -109,12 +109,14 @@ async function apiFetch(url: string, options?: RequestInit): Promise<Response> {
     credentials: "include",
   });
 
-  // Dispatch event on 401 so App.tsx can show login form
-  if (res.status === 401 && typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("auth:required"));
-  }
+  if (res.status === 401) signalAuthRequired();
 
   return res;
+}
+
+/** Ask the layout to show its login form. */
+export function signalAuthRequired(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("auth:required"));
 }
 
 async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T> {
