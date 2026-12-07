@@ -125,7 +125,7 @@ async function editedSource(
       409,
     );
   }
-  if (fields.local !== before.local || fields.type !== before.type) await checkInboxFolder(config, name, fields.local, fields.type);
+  if (fields.local !== before.local || fields.type !== before.type) await checkInboxFolder(config, name, fields.local);
   return withFields(before, fields, account);
 }
 
@@ -202,7 +202,7 @@ export function createInboxSourceRoutes(timelineDb: QueryExecutor) {
         name = validateNewInboxSourceName(body.name, Object.keys(config.inbox.sources));
         const fields = parseInboxSourceFields(body);
         const account = await checkInboxAccount(fields.parser, fields.account);
-        await checkInboxFolder(config, name, fields.local, fields.type);
+        await checkInboxFolder(config, name, fields.local);
         const patterns = fields.patterns ?? inboxParser(fields.parser)?.defaultPatterns;
         source = withFields({}, { ...fields, patterns }, account);
       } catch (error) {

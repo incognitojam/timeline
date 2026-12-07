@@ -158,6 +158,9 @@ describe("editing an inbox source", () => {
     expect(view.getByRole("heading", { name: "sms" })).toBeInTheDocument();
     expect(view.queryByLabelText("Name")).not.toBeInTheDocument();
     expect(view.getByLabelText("Folder")).toHaveValue("sms");
+    // Not the first parser in the list, which a select shows when its value is set before its options.
+    expect(view.getByLabelText("Parser")).toHaveValue("sms-backup-restore");
+    expect((view.getByRole("option", { name: "SMS Backup & Restore" }) as HTMLOptionElement).selected).toBe(true);
     expect(view.getByRole("button", { name: "Save changes" })).toBeDisabled();
 
     fireEvent.click(view.getByRole("switch", { name: "Enabled" }));
@@ -183,6 +186,24 @@ describe("editing an inbox source", () => {
 
     fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
     expect(view.getByLabelText("Account")).toHaveValue("home");
+  });
+
+  it("shows a carried-over folder outside the inbox, keeps it on save, and moves it only when given a name", async () => {
+    const carried = source({ type: "rclone", remote: "drive:SMS", local: "/srv/data/.rclone/sms", folder: "/srv/data/.rclone/sms" });
+    setInboxData(inbox({ sources: [carried] }));
+    testState.save.mockResolvedValue(carried);
+    const view = render(() => <InboxSourceView />);
+    expect(view.getByText("/srv/data/.rclone/sms")).toBeInTheDocument();
+    expect(view.getByText(/To move it, enter a/)).toBeInTheDocument();
+
+    fireEvent.click(view.getByRole("switch", { name: "Enabled" }));
+    fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(testState.save).toHaveBeenCalledWith(expect.objectContaining({
+      fields: expect.objectContaining({ type: "rclone", remote: "drive:SMS", local: "/srv/data/.rclone/sms", enabled: false }),
+    })));
+
+    input(view.getByLabelText, "Folder", "sms");
+    expect(view.queryByText(/To move it, enter a/)).not.toBeInTheDocument();
   });
 
   it("locks the account once the source has imported a file, and says why", () => {

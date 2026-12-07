@@ -10,9 +10,8 @@
 
 import type { BigIntStats } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { expandPath, resolveSourcePath } from "../config";
+import { dirname, join, resolve, sep } from "node:path";
+import { resolveSourcePath } from "../config";
 import type { InboxSourceConfig, ServiceConfig } from "../config/types";
 import type { Database } from "../db/sqlite";
 import { isHiddenInboxFile } from "./filename";
@@ -325,71 +324,44 @@ export async function checkInboxAccount(parser: string, account: string | undefi
   }
 }
 
-/**
- * Where a folder chosen in the browser may be. Saving a source lets the browser
- * upload files into its folder, the archive move files out of it, and an rclone
- * pull delete files in it that the remote lacks, so the folder has to be
- * somewhere the owner keeps exports: inside the inbox, or for files arriving
- * by hand, inside the home folder but outside its hidden folders and Library.
- * Sources copied from config.toml keep their folders until the folder is changed.
- */
-async function checkFolderPlace(config: Pick<ServiceConfig, "inbox">, folder: string, type: InboxSourceConfig["type"]): Promise<void> {
-  const base = (await folderIdentity(config.inbox.base_path)).path;
-  if (contains(base, folder)) return;
-  if (type === "rclone") {
-    throw new InboxSourceError(`An rclone source's folder has to be inside ${config.inbox.base_path}, because a pull removes files the remote doesn't have`, "local");
-  }
-  const home = (await folderIdentity(homedir())).path;
-  const parts = contains(home, folder) ? folder.slice(home.length).split(sep).filter(Boolean) : [];
-  // macOS folders are usually case-insensitive, and a folder still to be created isn't resolved.
-  if (parts.length === 0 || parts[0]?.toLowerCase() === "library" || parts.some((part) => part.startsWith("."))) {
-    throw new InboxSourceError(`Choose a folder inside ${config.inbox.base_path}, or one in your home folder outside its hidden folders and Library`, "local");
-  }
-}
+/** A folder name for a source's folder inside the inbox: no path, no leading dot. */
+const FOLDER_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$/;
 
 /**
- * Refuses a folder that would sweep up files Timeline or the user keep
- * elsewhere: the home folder, the inbox base itself, the archive, the data
- * and media folders, or another source's folder.
+ * Refuses any folder but a new or existing subfolder of the inbox. Saving a
+ * source lets the browser upload files into its folder, the archive move files
+ * out of it, and an rclone pull delete files in it that the remote lacks, so a
+ * folder chosen here is always one the inbox owns. Within the inbox it still
+ * can't be, or hold, the archive, data or media folder, or another source's.
+ * Sources copied from config.toml keep their folders until the folder changes.
  */
 export async function checkInboxFolder(
   config: Pick<ServiceConfig, "inbox" | "database" | "media">,
   name: string,
   local: string,
-  type: InboxSourceConfig["type"],
 ): Promise<void> {
-  const expanded = expandPath(local);
-  if (isAbsolute(expanded)) {
-    const folder = await stat(expanded).catch(missing);
-    if (!folder?.isDirectory()) {
-      throw new InboxSourceError(`${expanded} doesn't exist or isn't a folder; create it first, or give a folder name to use one inside the inbox`, "local");
-    }
-  } else if (expanded.split(/[\\/]/).some((part) => part === "" || part === "." || part === "..")) {
-    throw new InboxSourceError("Give a folder name inside the inbox, or a full path starting with / or ~/", "local");
+  if (!FOLDER_NAME.test(local) || local.endsWith(".")) {
+    throw new InboxSourceError(`Give a folder name, such as whatsapp; it is a folder in ${config.inbox.base_path}`, "local");
   }
-
-  const folder = await folderIdentity(resolveSourcePath(config as ServiceConfig, { local } as InboxSourceConfig)).catch((error) => {
-    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") throw new InboxSourceError("A file is in the way of this folder; choose another", "local");
+  const folder = await folderIdentity(join(config.inbox.base_path, local)).catch((error) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOTDIR") throw new InboxSourceError("A file is in the way of this folder; choose another name", "local");
     throw error;
   });
-  if (folder.stats && !folder.stats.isDirectory()) throw new InboxSourceError("This is a file, not a folder; choose another", "local");
-  await checkFolderPlace(config, folder.path, type);
+  if (folder.stats && !folder.stats.isDirectory()) throw new InboxSourceError("That name is a file in the inbox, not a folder; choose another", "local");
+  // A symlink in the inbox could lead anywhere.
+  if (!contains((await folderIdentity(config.inbox.base_path)).path, folder.path)) {
+    throw new InboxSourceError("That name leads out of the inbox; choose another", "local");
+  }
 
-  const guarded: [string, string, "inside" | "overlap"][] = [
-    [homedir(), "your home folder", "inside"],
-    [config.inbox.base_path, "the inbox folder itself", "inside"],
-    [dirname(resolve(config.database.path)), "Timeline's data folder", "overlap"],
-    [config.media.path, "the media folder", "overlap"],
+  const guarded: [string, string][] = [
+    [dirname(resolve(config.database.path)), "Timeline's data folder"],
+    [config.media.path, "the media folder"],
   ];
-  if (config.inbox.archive_path) guarded.push([config.inbox.archive_path, "the archive folder", "overlap"]);
-  for (const [path, label, rule] of guarded) {
-    const other = await folderIdentity(path);
-    // "inside": the folder may sit inside this one, but can't be it or hold it.
-    const refused = rule === "inside"
-      ? contains(folder.path, other.path) ||
-        (folder.stats !== undefined && other.stats !== undefined && folder.stats.dev === other.stats.dev && folder.stats.ino === other.stats.ino)
-      : await foldersOverlap(folder, other);
-    if (refused) throw new InboxSourceError(`This folder would include ${label}; choose another`, "local");
+  if (config.inbox.archive_path) guarded.push([config.inbox.archive_path, "the archive folder"]);
+  for (const [path, label] of guarded) {
+    if (await foldersOverlap(folder, await folderIdentity(path))) {
+      throw new InboxSourceError(`This folder would include ${label}; choose another`, "local");
+    }
   }
 
   const overlapping = await overlappingInboxSources(config, name, { local });

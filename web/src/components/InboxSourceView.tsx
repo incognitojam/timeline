@@ -107,6 +107,8 @@ function SourceFields(props: {
   accounts: string[];
   editable: boolean;
   basePath: string;
+  /** Where a source copied from config.toml keeps its folder, while that is still something other than a folder name. */
+  carriedFolder: string | null;
   onParserChange: (parser: string) => void;
 }) {
   return (
@@ -150,7 +152,9 @@ function SourceFields(props: {
           value={props.draft.parser}
           onChange={(event) => props.onParserChange(event.currentTarget.value)}
         >
-          <For each={props.parsers}>{(option) => <option value={option.name}>{option.label}</option>}</For>
+          <For each={props.parsers}>
+            {(option) => <option value={option.name} selected={option.name === props.draft.parser}>{option.label}</option>}
+          </For>
         </select>
       </div>
     </ConfigurationRow>
@@ -225,7 +229,19 @@ function SourceFields(props: {
       <SettingRowLabel
         label="Folder"
         for="inbox-folder"
-        description={<>A name makes a folder in <span class="font-mono">{props.basePath}</span>. A full path must already exist, in the inbox or your home folder.</>}
+        description={
+          <Show
+            when={props.carriedFolder}
+            fallback={<>A folder name; the folder is in <span class="font-mono">{props.basePath}</span>.</>}
+          >
+            {(folder) => (
+              <>
+                Kept from <span class="font-mono">config.toml</span>: <span class="font-mono">{folder()}</span>. To move it, enter a
+                folder name; the folder is in <span class="font-mono">{props.basePath}</span>.
+              </>
+            )}
+          </Show>
+        }
         showRequired={false}
         error={props.fieldError("local")}
       />
@@ -351,6 +367,12 @@ export default function InboxSourceView() {
     }
   }
 
+  // Sources copied from config.toml may keep a path for a folder; anything saved here is a folder name.
+  const carriedFolder = () => {
+    const current = source();
+    const isName = (local: string) => !/[\\/~]/.test(local) && !local.startsWith(".");
+    return current && !isName(current.local) && draft.local === current.local ? current.folder : null;
+  };
   const storedPatterns = () => {
     const current = source();
     return current ? { text: (current.patterns ?? []).join(", "), patterns: current.patterns ?? [] } : null;
@@ -450,6 +472,7 @@ export default function InboxSourceView() {
                     accounts={accountsQuery.data ?? []}
                     editable={editable()}
                     basePath={loaded().basePath}
+                    carriedFolder={carriedFolder()}
                     onParserChange={changeParser}
                   />
                 </fieldset>

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig, type ServiceConfig } from "../config";
@@ -88,52 +88,38 @@ describe("adding a source", () => {
     expect(await refusal(create({ ...sms, name: "new" }))).toMatchObject({ status: 400, field: "name" });
   });
 
-  test("folders that would sweep up other files are refused", async () => {
+  test("a folder is only ever a folder name in the inbox", async () => {
+    mkdirSync(join(dir, "elsewhere"), { recursive: true });
+    symlinkSync(join(dir, "elsewhere"), join(base, "ui-link"));
+    writeFileSync(join(base, "ui-file"), "x");
     const folders = [
-      `${homedir()}/`,
-      base,
-      dir,
-      archive,
-      join(archive, "inside"),
-      "../outside",
-      "a/../b",
-      join(dir, "missing"),
-      config.media.path,
-      dirname(config.database.path),
+      `${homedir()}/`, "~/exports", base, join(base, "ui-absolute"), archive, dirname(config.database.path),
+      "../outside", "a/b", "a/../b", "..", ".hidden", "ui-link", "ui-file",
     ];
-    mkdirSync(archive, { recursive: true });
-    mkdirSync(join(archive, "inside"), { recursive: true });
     for (const local of folders) {
       expect({ local, ...(await refusal(create({ ...sms, local }))) }).toMatchObject({ local, status: 400, field: "local" });
     }
+  });
 
+  test("a folder name can't be another source's folder, or the archive when that sits in the inbox", async () => {
     expect((await create(sms)).status).toBe(201);
-    mkdirSync(join(base, "ui-sms", "nested"), { recursive: true });
-    for (const local of ["ui-sms", "ui-sms/nested", join(base, "ui-sms", "nested")]) {
+    for (const local of ["ui-sms", "UI-SMS"]) {
       expect(await refusal(create({ ...sms, name: "ui-other", local }))).toMatchObject({ status: 400, field: "local" });
+    }
+    config.inbox.archive_path = join(base, "ui-archive");
+    try {
+      expect(await refusal(create({ ...sms, name: "ui-other", local: "ui-archive" }))).toMatchObject({ status: 400, field: "local" });
+    } finally {
+      config.inbox.archive_path = archive;
     }
   });
 
-  test("a folder chosen here must be in the inbox, or in the home folder outside hidden folders and Library", async () => {
-    for (const folder of [join(dir, "elsewhere"), join(homedir(), ".ssh"), join(homedir(), "Library", "LaunchAgents"), join(homedir(), "Exports", ".hidden")]) {
-      mkdirSync(folder, { recursive: true });
-      expect({ folder, ...(await refusal(create({ ...sms, name: "ui-place", local: folder }))) }).toMatchObject({ folder, status: 400, field: "local" });
-    }
-    const exports = join(homedir(), "Exports");
-    expect((await create({ ...sms, name: "ui-place", local: exports })).status).toBe(201);
-    // An rclone pull deletes what the remote lacks, so its folder stays in the inbox.
+  test("an rclone source follows the same rule, and asks before deleting what it imports from the remote", async () => {
     const rclone = { ...sms, name: "ui-pull", type: "rclone", remote: "drive:Exports" };
     expect(await refusal(create({ ...rclone, local: join(homedir(), "Pulled") }))).toMatchObject({ status: 400, field: "local" });
-    // With an archive, an rclone source deletes what it imports from the remote, so saving one asks first.
     expect(await refusal(create({ ...rclone, local: "ui-pull" }))).toMatchObject({ status: 409, field: "confirmFiles", count: 0, deletesFromRemote: true });
     expect((await create({ ...rclone, local: "ui-pull", confirmFiles: 0 })).status).toBe(201);
     expect(await refusal(create({ ...rclone, name: "ui-dash", local: "ui-dash", remote: "--config=x:y" }))).toMatchObject({ status: 400, field: "remote" });
-  });
-
-  test("a file in the way of the folder is refused", async () => {
-    writeFileSync(join(base, "ui-file"), "x");
-    expect(await refusal(create({ ...sms, local: "ui-file" }))).toMatchObject({ status: 400, field: "local" });
-    expect(await refusal(create({ ...sms, local: "ui-file/inner" }))).toMatchObject({ status: 400, field: "local" });
   });
 
   test("two saves at once can't claim the same folder", async () => {
@@ -238,6 +224,44 @@ describe("editing a source", () => {
       expect((await res.json()).ignoredTomlSections).toBe(false);
     } finally {
       writeFileSync(path, before);
+    }
+  });
+
+  test("a carried-over rclone source outside the inbox keeps its folder until the folder is changed", async () => {
+    // As in config.toml before the move: a hidden folder under Timeline's data folder.
+    const hidden = join(dirname(config.database.path), ".rclone", "sms");
+    mkdirSync(hidden, { recursive: true });
+    const legacy = { type: "rclone", remote: "drive:SMS", local: hidden, parser: "sms-backup-restore", account: "personal", patterns: ["*.xml"] };
+    const db = getAppStateDb();
+    db.run("INSERT INTO inbox_sources (name, config) VALUES ('ui-carried', ?)", [JSON.stringify(legacy)]);
+    db.run("INSERT INTO processed_files (source, file_path, file_hash, file_size) VALUES ('ui-carried', '/x.xml', 'hash', 1)");
+    const version = async () => {
+      const { sources } = await (await app.request("/api/inbox/sources")).json();
+      return sources.find((source: { name: string }) => source.name === "ui-carried");
+    };
+    try {
+      expect(await version()).toMatchObject({ local: hidden, folder: hidden, type: "rclone", enabled: true });
+
+      // Off and on again, and other fields, without moving it.
+      let res = await patch("ui-carried", { ...legacy, enabled: false, expectedUpdatedAt: (await version()).updatedAt });
+      expect(res.status).toBe(200);
+      res = await patch("ui-carried", { ...legacy, enabled: true, confirmFiles: 0, expectedUpdatedAt: (await version()).updatedAt });
+      expect(res.status).toBe(200);
+      res = await patch("ui-carried", { ...legacy, patterns: ["sms-*.xml"], confirmFiles: 0, expectedUpdatedAt: (await version()).updatedAt });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ local: hidden, patterns: ["sms-*.xml"] });
+
+      // Moving it, or making it a local source, means an inbox folder name.
+      const current = { ...legacy, patterns: ["sms-*.xml"] };
+      expect(await refusal(patch("ui-carried", { ...current, local: join(hidden, "..", "other"), expectedUpdatedAt: (await version()).updatedAt })))
+        .toMatchObject({ status: 400, field: "local" });
+      expect(await refusal(patch("ui-carried", { ...current, type: "local", remote: undefined, expectedUpdatedAt: (await version()).updatedAt })))
+        .toMatchObject({ status: 400, field: "local" });
+      res = await patch("ui-carried", { ...current, local: "ui-carried", confirmFiles: 0, expectedUpdatedAt: (await version()).updatedAt });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ local: "ui-carried", folder: join(base, "ui-carried") });
+    } finally {
+      rmSync(join(dirname(config.database.path), ".rclone"), { recursive: true, force: true });
     }
   });
 
