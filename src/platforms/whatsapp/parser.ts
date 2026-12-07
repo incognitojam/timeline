@@ -103,6 +103,8 @@ export interface ImportStats {
   /** Already imported, but whose sender or chat now resolves differently (a LID the phone has since mapped to a number). */
   updated: number;
   identities: number;
+  /** LID ↔ number mappings ignored because they contradict one already stored. */
+  mappingConflicts: number;
   /** Rows not imported, by reason (`type:image`, `type:unknown:<code>`, `chat:broadcast`, …). */
   notImported: Record<string, number>;
 }
@@ -128,10 +130,7 @@ interface Resolved {
   lidJid: string | null;
 }
 
-/**
- * The phone's LID ↔ number mappings. A snapshot can lack a mapping an earlier
- * one had, so those already stored are kept and the snapshot's own win.
- */
+/** The account's LID ↔ number mappings, one number per LID and one LID per number (see learnMappings). */
 class JidMap {
   private readonly lidToPhone = new Map<string, string>();
   private readonly phoneToLid = new Map<string, string>();
@@ -203,12 +202,24 @@ function chatSkipReason(row: MessageRow): string | null {
   if (row.chat_jid === null) return "no-chat";
   const kind = chatKind(row.chat_jid);
   if (!kind) return `chat:${leftOutChat(row.chat_jid)}`;
-  // The owner chose not to keep what senders meant to disappear: nothing from
-  // a chat with the timer on now, nor any message sent while it was on.
-  if (typeof row.chat_expiration === "number" && row.chat_expiration > 0) return "disappearing:chat";
-  if (row.disappearing) return "disappearing:message";
+  const disappearing = disappearingReason(row);
+  if (disappearing) return disappearing;
   if (row.status === SYSTEM_STATUS) return "system";
   return null;
+}
+
+/**
+ * The owner chose not to keep what senders meant to disappear: nothing from a
+ * chat with the timer on now, nor any message sent while it was on. A timer
+ * that isn't 0, NULL or a positive number of seconds is not understood, so
+ * its chat is left out rather than imported.
+ */
+function disappearingReason(row: MessageRow): string | null {
+  const timer = row.chat_expiration;
+  if (timer !== null && timer !== 0) {
+    return typeof timer === "number" && Number.isSafeInteger(timer) && timer > 0 ? "disappearing:chat" : "disappearing:invalid";
+  }
+  return row.disappearing ? "disappearing:message" : null;
 }
 
 function validTimestamp(timestamp: unknown): boolean {
@@ -238,8 +249,6 @@ function skipReason(row: MessageRow): string | null {
 
 interface MessageEvent {
   sourceId: string;
-  /** The id a one-to-one message had when only its chat's LID was known, while that is a different id. */
-  lidSourceId: string | null;
   type: string;
   timestamp: string;
   title: string;
@@ -293,10 +302,8 @@ function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | s
   // conversation id, the number whenever it is known, keeps one message one event.
   const messageKey = `${row.from_me}:${row.key_id}`;
   const sourceId = `${conversationId}:${messageKey}`;
-  const lidSourceId = chatResolved?.lidJid && chatResolved.phoneJid ? `${chatResolved.lidJid}:${messageKey}` : null;
   return {
     sourceId,
-    lidSourceId,
     type: `message:${kind}`,
     timestamp: new Date(row.timestamp as number).toISOString(),
     title: chat ? chat.label : row.chat_subject?.trim() || chatJid,
@@ -312,31 +319,65 @@ const MESSAGES_SQL = `
   SELECT m.from_me, m.key_id, m.timestamp, m.text_data, m.message_type, m.status,
     chat_jid.raw_string AS chat_jid, c.subject AS chat_subject, c.ephemeral_expiration AS chat_expiration,
     sender_jid.raw_string AS sender_jid,
-    EXISTS (SELECT 1 FROM message_ephemeral e WHERE e.message_row_id = m._id) AS disappearing
+    m._id IN (SELECT message_row_id FROM message_ephemeral) AS disappearing
   FROM message m
   LEFT JOIN chat c ON c._id = m.chat_row_id
   LEFT JOIN jid chat_jid ON chat_jid._id = c.jid_row_id
   LEFT JOIN jid sender_jid ON sender_jid._id = m.sender_jid_row_id
 `;
 
-/** Mappings stored with earlier imports, then the snapshot's own. */
-function loadJidMap(db: Database, msgstore: Database, account: string): JidMap {
-  const jids = new JidMap();
-  const stored = db.query(`
-    SELECT raw_data->>'$.chat_lid_jid' AS lid, raw_data->>'$.chat_phone_jid' AS phone FROM events
-    WHERE source = ? AND source_account = ? AND raw_data->>'$.chat_lid_jid' IS NOT NULL AND raw_data->>'$.chat_phone_jid' IS NOT NULL
-    UNION
-    SELECT raw_data->>'$.sender_lid_jid', raw_data->>'$.sender_phone_jid' FROM events
-    WHERE source = ? AND source_account = ? AND raw_data->>'$.sender_lid_jid' IS NOT NULL AND raw_data->>'$.sender_phone_jid' IS NOT NULL
-  `).all(EVENT_SOURCE, account, EVENT_SOURCE, account) as { lid: string; phone: string }[];
-  for (const { lid, phone } of stored) jids.add(lid, phone);
-  const mapped = msgstore.query(`
+/**
+ * Store the snapshot's LID ↔ number mappings for the account and load every
+ * one stored. Snapshots can drop a mapping an earlier one had, so mappings are
+ * kept across imports. The first mapping of a LID, or of a number, stands: a
+ * later one that contradicts it is ignored and counted, so no stored message
+ * is ever moved or deleted on an ambiguous mapping.
+ */
+function learnMappings(db: Database, msgstore: Database, account: string): { jids: JidMap; conflicts: number } {
+  const insert = db.prepare("INSERT OR IGNORE INTO whatsapp_lid_map (source_account, lid_jid, phone_jid) VALUES (?, ?, ?)");
+  const known = db.prepare("SELECT 1 FROM whatsapp_lid_map WHERE source_account = ? AND lid_jid = ? AND phone_jid = ?");
+  let conflicts = 0;
+  const pairs = msgstore.query(`
     SELECT lid.raw_string AS lid, phone.raw_string AS phone FROM jid_map map
     JOIN jid lid ON lid._id = map.lid_row_id
     JOIN jid phone ON phone._id = map.jid_row_id
   `).all() as { lid: unknown; phone: unknown }[];
-  for (const { lid, phone } of mapped) jids.add(lid, phone);
-  return jids;
+  for (const { lid, phone } of pairs) {
+    if (typeof lid !== "string" || !LID.test(lid) || typeof phone !== "string" || !phoneNumberFromJid(phone)) continue;
+    if (insert.run(account, lid, phone).changes === 0 && !known.get(account, lid, phone)) conflicts++;
+  }
+  const jids = new JidMap();
+  const stored = db.query("SELECT lid_jid, phone_jid FROM whatsapp_lid_map WHERE source_account = ?").all(account) as { lid_jid: string; phone_jid: string }[];
+  for (const { lid_jid, phone_jid } of stored) jids.add(lid_jid, phone_jid);
+  return { jids, conflicts };
+}
+
+/**
+ * Stored events whose chat or sender was an unmapped LID, moved to the number
+ * now that a mapping is known, whether or not this snapshot still holds the
+ * message. A one-to-one message takes the number's source_id; if a snapshot
+ * that knew only the number already stored it there, the LID copy is dropped.
+ */
+function upgradeStoredEvents(db: Database, account: string, owner: string, jids: JidMap): number {
+  const unresolved = db.query(`
+    SELECT id, source_id, raw_data FROM events
+    WHERE source = ? AND source_account = ?
+      AND ((raw_data->>'$.chat_phone_jid' IS NULL AND raw_data->>'$.chat_jid' LIKE '%@lid')
+        OR (raw_data->>'$.sender_phone_jid' IS NULL AND raw_data->>'$.sender_jid' LIKE '%@lid'))
+  `).all(EVENT_SOURCE, account) as { id: number; source_id: string; raw_data: string }[];
+  const move = db.prepare("UPDATE OR IGNORE events SET source_id = ?, title = ?, people = ?, raw_data = ?, conversation_id = ? WHERE id = ?");
+  const drop = db.prepare("DELETE FROM events WHERE id = ?");
+  let upgraded = 0;
+  for (const stored of unresolved) {
+    const raw = JSON.parse(stored.raw_data) as MessageRow & { chat_phone_jid: string | null; sender_phone_jid: string | null };
+    const event = toEvent({ ...raw, chat_expiration: 0, disappearing: 0 }, owner, jids);
+    if (typeof event === "string") continue;
+    if (event.rawData.chat_phone_jid === raw.chat_phone_jid && event.rawData.sender_phone_jid === raw.sender_phone_jid) continue;
+    const fields = [event.sourceId, event.title, JSON.stringify(event.people), JSON.stringify(event.rawData), event.conversationId] as const;
+    if (move.run(...fields, stored.id).changes === 0) drop.run(stored.id);
+    upgraded++;
+  }
+  return upgraded;
 }
 
 /** `+447700900000`, the label the phone and google-messages sources use. The value is never echoed: it is a phone number. */
@@ -352,27 +393,20 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
   const account = normaliseAccount(options.sourceAccount);
   assertSupportedSchema(msgstore);
 
-  const stats: ImportStats = { imported: 0, existing: 0, updated: 0, identities: 0, notImported: {} };
+  const stats: ImportStats = { imported: 0, existing: 0, updated: 0, identities: 0, mappingConflicts: 0, notImported: {} };
   const identities = new Map<string, UpsertIdentityOptions>();
   const owner = formatIdentifier(PHONE_IDENTITY_PLATFORM, account);
   identities.set(owner, { platform: PHONE_IDENTITY_PLATFORM, platformId: account });
-  const jids = loadJidMap(db, msgstore, account);
   const insert = db.prepare(`
     INSERT OR IGNORE INTO events (
       source, source_id, source_account, type, timestamp,
       title, content, people, raw_data, import_batch, conversation_id
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  // A message first imported under its chat's unmapped LID moves to the number.
-  const moveFromLid = db.prepare(`
-    UPDATE OR IGNORE events SET source_id = ?, title = ?, people = ?, raw_data = ?, conversation_id = ?
-    WHERE source = ? AND source_id = ? AND source_account = ?
-  `);
-  // Only when the number was already stored too, from a snapshot that knew it without the LID.
-  const dropLidCopy = db.prepare("DELETE FROM events WHERE source = ? AND source_id = ? AND source_account = ?");
-  // Only a LID the phone has since mapped to a number updates a stored row:
-  // an older snapshot replayed later never undoes the mapping, and a group
-  // rename leaves earlier messages under the subject they were imported with.
+  // A stored row whose sender the snapshot now names by number, with no
+  // mapping to its LID, takes the number. An older snapshot replayed later
+  // never undoes that, and a group rename leaves earlier messages under the
+  // subject they were imported with.
   const reconcile = db.prepare(`
     UPDATE events SET title = ?, people = ?, raw_data = ?, conversation_id = ?
     WHERE source = ? AND source_id = ? AND source_account = ?
@@ -384,6 +418,9 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
   };
 
   db.transaction(() => {
+    const { jids, conflicts } = learnMappings(db, msgstore, account);
+    stats.mappingConflicts = conflicts;
+    stats.updated += upgradeStoredEvents(db, account, owner, jids);
     for (const row of msgstore.query(MESSAGES_SQL).iterate() as IterableIterator<MessageRow>) {
       const event = toEvent(row, owner, jids);
       if (typeof event === "string") {
@@ -393,18 +430,10 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       for (const party of event.parties) identities.set(party.identifier, party.identity);
       const peopleJson = JSON.stringify(event.people);
       const rawJson = JSON.stringify(event.rawData);
-      const fields = [event.title, peopleJson, rawJson, event.conversationId] as const;
-      if (event.lidSourceId) {
-        const lidKey = [EVENT_SOURCE, event.lidSourceId, account] as const;
-        if (moveFromLid.run(event.sourceId, ...fields, ...lidKey).changes > 0 || dropLidCopy.run(...lidKey).changes > 0) {
-          stats.updated++;
-          continue;
-        }
-      }
       const key = [EVENT_SOURCE, event.sourceId, account] as const;
       const inserted = insert.run(...key, event.type, event.timestamp, event.title, event.content, peopleJson, rawJson, options.importBatch, event.conversationId);
       if (inserted.changes > 0) stats.imported++;
-      else if (reconcile.run(...fields, ...key, event.rawData.chat_phone_jid, event.rawData.sender_phone_jid).changes > 0) stats.updated++;
+      else if (reconcile.run(event.title, peopleJson, rawJson, event.conversationId, ...key, event.rawData.chat_phone_jid, event.rawData.sender_phone_jid).changes > 0) stats.updated++;
       else stats.existing++;
     }
   })();

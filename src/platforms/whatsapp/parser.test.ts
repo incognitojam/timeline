@@ -81,6 +81,7 @@ describe("whatsapp parser", () => {
       existing: 0,
       updated: 0,
       identities: 4,
+      mappingConflicts: 0,
       notImported: { "type:image": 1, "type:unknown:99": 1, system: 1, "chat:broadcast": 1, "chat:newsletter": 1 },
     });
     expect(
@@ -123,7 +124,7 @@ describe("whatsapp parser", () => {
     later.messages = [...later.messages, msg({ chat: CAROL_LID, fromMe: false, text: "Carol again" })];
     const stats = run(buildMsgstore(later));
     // Carol's DM message and her group message.
-    expect(stats).toMatchObject({ imported: 1, updated: 2, existing: 6 });
+    expect(stats).toMatchObject({ imported: 1, updated: 2, existing: 8 });
     const carol = rows().filter((r) => r.content.startsWith("Carol"));
     expect(carol.map((r) => [r.source_id, r.title, r.conversation_id, JSON.parse(r.people)[0]])).toEqual([
       ["+447700900003:0:3EB00004", "+447700900003", "+447700900003", "phone:+447700900003"],
@@ -168,7 +169,7 @@ describe("whatsapp parser", () => {
       const unmapped = () => snapshot(DAVE_LID, ["K1", "K2"]);
       run(unmapped());
       expect(rows().map((r) => r.source_id)).toEqual([`${DAVE_LID}:0:K1`, `${DAVE_LID}:1:K2`]);
-      expect(run(snapshot(DAVE, ["K1", "K2"], { [DAVE_LID]: DAVE }))).toMatchObject({ imported: 0, updated: 2, existing: 0 });
+      expect(run(snapshot(DAVE, ["K1", "K2"], { [DAVE_LID]: DAVE }))).toMatchObject({ imported: 0, updated: 2, existing: 2 });
       const moved = ids();
       expect(moved).toEqual([
         ["+447700900004:0:K1", "+447700900004", ["phone:+447700900004", `phone:${OWNER}`]],
@@ -186,6 +187,31 @@ describe("whatsapp parser", () => {
       expect(rows().map((r) => r.source_id)).toEqual([`${DAVE_LID}:0:K1`, "+447700900004:0:K1"]);
       expect(run(snapshot(DAVE_LID, ["K1"], { [DAVE_LID]: DAVE }))).toMatchObject({ imported: 0, updated: 1 });
       expect(rows().map((r) => r.source_id)).toEqual(["+447700900004:0:K1"]);
+    });
+
+    it("number, then mapped LID, then the LID unmapped", () => {
+      run(snapshot(ALICE, ["K1"]));
+      run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
+      expect(run(snapshot(ALICE_LID, ["K1"]))).toMatchObject({ imported: 0, existing: 1 });
+      expect(rows().map((r) => r.source_id)).toEqual(["+447700900001:0:K1"]);
+    });
+
+    it("moves stored messages a later snapshot no longer holds once it maps their LID", () => {
+      run(snapshot(DAVE_LID, ["K1"]));
+      run(buildMsgstore({ chats: [{ jid: GROUP }], messages: [{ chat: GROUP, fromMe: false, sender: DAVE_LID, keyId: "G1", timestamp: T0, text: "hi" }] }));
+      // The phone has since deleted both messages, but now maps the LID.
+      expect(run(buildMsgstore({ chats: [{ jid: DAVE }], messages: [], lidMap: { [DAVE_LID]: DAVE } }))).toMatchObject({ updated: 2 });
+      expect(ids()).toEqual([
+        ["+447700900004:0:K1", "+447700900004", ["phone:+447700900004", `phone:${OWNER}`]],
+        [`${GROUP}:0:G1`, GROUP, ["phone:+447700900004", `phone:${OWNER}`]],
+      ]);
+    });
+
+    it("keeps the first mapping of a LID and ignores a contradicting one", () => {
+      run(snapshot(ALICE_LID, ["K1"], { [ALICE_LID]: ALICE }));
+      const stats = run(snapshot(ALICE_LID, ["K1", "K2"], { [ALICE_LID]: BOB }));
+      expect(stats).toMatchObject({ mappingConflicts: 1, imported: 1, existing: 1 });
+      expect(new Set(rows().map((r) => r.conversation_id))).toEqual(new Set(["+447700900001"]));
     });
 
     it("a group sender by number, mapped LID, unmapped LID and number again", () => {
@@ -225,6 +251,12 @@ describe("whatsapp parser", () => {
     );
     expect(counts).toMatchObject({ imported: 1, notImported: { "disappearing:message": 1, "disappearing:chat": 2 } });
     expect(rows().map((r) => r.content)).toEqual(["kept"]);
+  });
+
+  it("leaves out a chat whose disappearing-messages timer it doesn't understand", () => {
+    const msgstore = buildMsgstore({ chats: [{ jid: ALICE }], messages: [{ chat: ALICE, fromMe: false, keyId: "K1", timestamp: T0, text: "hi" }] });
+    msgstore.exec("UPDATE chat SET ephemeral_expiration = '86400'");
+    expect(run(msgstore)).toMatchObject({ imported: 0, notImported: { "disappearing:invalid": 1 } });
   });
 
   it("counts blank text, WhatsApp's own JID and timestamps in seconds as not imported", () => {

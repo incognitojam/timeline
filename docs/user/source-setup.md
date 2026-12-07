@@ -504,14 +504,22 @@ bun run src/platforms/whatsapp/parser.ts --inspect ./msgstore.db
 
 Messages in a chat with disappearing messages switched on aren't imported, and neither is any message sent while the timer was on, even after it is switched off. Messages imported before the timer was switched on stay. Both are counted as `disappearing:chat` and `disappearing:message`.
 
-To undo WhatsApp imports, stop the service and back up `timeline.db`, then note when the first WhatsApp import ran with `SELECT min(imported_at) FROM events WHERE source = 'whatsapp'`, and run this with Timeline's SQLite (the system `sqlite3` may lack the FTS5 module the delete triggers need), for example from `bun repl` with `src/db/sqlite.ts`:
+To undo WhatsApp imports, stop the service and back up `timeline.db`. Then run this with Timeline's SQLite, for example from `bun repl` with `src/db/sqlite.ts`; the system `sqlite3` may lack the FTS5 module the delete triggers need. First list the numbers that only WhatsApp brought in, with no contact, to look over before removing them:
+
+```sql
+SELECT DISTINCT i.id, i.platform_id FROM identities i
+JOIN event_people ep ON ep.person = 'phone:' || i.platform_id AND ep.source = 'whatsapp'
+WHERE i.platform = 'phone' AND i.contact_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM event_people o WHERE o.person = ep.person AND o.source <> 'whatsapp');
+```
+
+Then delete the events, the LID identities and mappings, and the identities you chose from that list:
 
 ```sql
 DELETE FROM events WHERE source = 'whatsapp';
 DELETE FROM identities WHERE platform = 'whatsapp';
--- Numbers only WhatsApp brought in. Identities don't record which source created them, so this goes by time.
-DELETE FROM identities
-WHERE platform = 'phone' AND event_count = 0 AND contact_id IS NULL AND first_seen >= '<that time>';
+DELETE FROM whatsapp_lid_map;
+DELETE FROM identities WHERE id IN (<ids from the list>);
 ```
 
 Deleting the events removes them from search, conversations and people counts through the database's triggers. If semantic search is set up, the text of those messages also stays in `embeddings.db` until removed there: the `event` documents whose `source_key` is a deleted event's id (list them with `SELECT id FROM events WHERE source = 'whatsapp'` before deleting), and the `conversation-window` documents whose `source_key` starts with `["whatsapp",`, each with its rows in `embedding_vectors`, `embedding_document_events`, `conversation_windows` and the model's `vec_model_<n>` or `vec_model_<n>_window` table, plus `conversation_window_pending` rows for those conversations. Search never shows a deleted event, so this only matters for what stays on disk.

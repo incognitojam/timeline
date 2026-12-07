@@ -939,6 +939,18 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       checked_at   TEXT NOT NULL      -- ISO 8601: when created_at was last computed
     )
   `);
+  // WhatsApp LID ↔ number mappings each account's backups have shown, kept
+  // because a later backup can drop one. First mapping of a LID or number wins.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS whatsapp_lid_map (
+      source_account TEXT NOT NULL,
+      lid_jid TEXT NOT NULL,
+      phone_jid TEXT NOT NULL,
+      first_seen TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (source_account, lid_jid),
+      UNIQUE (source_account, phone_jid)
+    )
+  `);
   ensureDiscordAttachmentRetryIndex(db);
 }
 
