@@ -113,6 +113,7 @@ const EXPECTED_SEED_ORDER = [
   "minecraft",
   "amex",
   "call-recordings",
+  "whatsapp",
 ];
 
 const EXPECTED_IDENTITY_PLATFORMS = [
@@ -138,6 +139,7 @@ const EXPECTED_IDENTITY_PLATFORMS = [
   "spotify",
   "steam",
   "t3code",
+  "whatsapp",
   "youtube",
 ];
 
@@ -206,6 +208,7 @@ const EXPECTED_SOURCES = [
   ["thumbhash", "ThumbHash", "#a78bfa"],
   ["trakt", "Trakt", "#ED1C24"],
   ["wakatime", "WakaTime", "#2595ff"],
+  ["whatsapp", "WhatsApp", "#25D366"],
   ["youtube", "YouTube", "#FF0000"],
 ];
 
@@ -230,7 +233,7 @@ describe("derived registries", () => {
 
 describe("source groups derived from traits", () => {
   const sorted = (values: Iterable<string>) => [...values].sort();
-  const SOCIAL = ["discord", "facebook", "google-chat", "google-messages", "instagram", "linkedin", "phone", "skype"];
+  const SOCIAL = ["discord", "facebook", "google-chat", "google-messages", "instagram", "linkedin", "phone", "skype", "whatsapp"];
   const AI = ["amp", "chatgpt", "claude", "claude-code", "codex", "conductor", "opencode", "t3code"];
 
   test("keep the coding agent order that trigger SQL depends on", () => {
@@ -275,7 +278,7 @@ describe("source groups derived from traits", () => {
     expect(sorted(NOISY_MACHINE_SOURCES)).toEqual(sorted(["claude-code", "conductor", "amp", "t3code", "codex", "opencode", "recall"]));
     expect(DEFAULT_HIDDEN_SOURCES).toEqual(["recall"]);
     expect(sorted(AI_USAGE_SOURCES)).toEqual(sorted(["claude-code", "conductor", "amp", "opencode", "codex"]));
-    expect(sorted(PHONE_IDENTITY_SOURCES)).toEqual(["google-messages", "phone"]);
+    expect(sorted(PHONE_IDENTITY_SOURCES)).toEqual(["google-messages", "phone", "whatsapp"]);
   });
 
   test("keep the embedding corpus", () => {
@@ -283,7 +286,7 @@ describe("source groups derived from traits", () => {
       sorted([
         "facebook", "discord", "skype", "reddit", "phone", "google-messages", "claude", "chatgpt", "claude-code",
         "conductor", "codex", "amp", "t3code", "opencode", "google-keep", "google-calendar", "google-chat",
-        "instagram", "linkedin", "github", "journal", "manual", "call-recordings",
+        "instagram", "linkedin", "github", "journal", "manual", "call-recordings", "whatsapp",
       ]),
     );
     expect(EVENT_CORPUS_POLICY.excluded).toEqual([

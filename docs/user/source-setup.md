@@ -9,6 +9,7 @@
 | LinkedIn | Messages, connections | File export |
 | Google Chat | Messages | Takeout |
 | Google Messages | SMS, MMS, RCS | Live sync |
+| WhatsApp | Text messages | Android `msgstore.db` |
 | SMS/Calls | Texts, call logs (stored as source `phone`) | SMS Backup & Restore app |
 | Reddit | Posts, comments, messages | File export |
 | Spotify | Listening history | File export + API sync |
@@ -484,6 +485,46 @@ sqlite3 ~/.local/share/timeline/app-state.db "DELETE FROM sync_state WHERE sourc
 Use **Refresh** in a conversation header to fetch messages and reactions from its usual one-hour overlap. The button appears for conversations that resolve to a single phone thread on the configured, paired account, including archived threads. It waits behind a running sync. If the thread has never finished syncing, Refresh reads its available history.
 
 Conversations show each message's reactions and who added them. A sidecar built before reactions named people still works: its reactions show without names, and a count of one per emoji, until it's rebuilt and the message is fetched again. Custom reactions from Google Messages show as an icon, because their images exist only on the phone. A sync notices a changed reaction only when it re-fetches the message, which each daily full listing does for messages up to 14 days older than the conversation's last sync. A reaction added to an older message, or to a conversation idle for longer than that, is missed. Clearing the cursors as above re-fetches everything, which also fills in reactors on rows imported from an older sidecar.
+
+## WhatsApp Setup
+
+Imports text messages from every one-to-one chat and group in WhatsApp's Android message database, `msgstore.db`. Statuses, Channels and broadcast lists are left out, and so are media, reactions, calls and system messages for now. A text reply is imported as a plain message, without the message it quotes. Messages land under the `whatsapp` source as `message:dm` and `message:group`. People use the same `phone:+44…` identities as the other phone sources. Someone the phone knows only by their privacy id (LID) becomes `whatsapp:lid:<id>`, which you can link to a contact. One-to-one chats key on the number, the same way the `phone` source does; groups key on their group id. Group names come from the database, but contact names don't: they come from the contacts Timeline already has.
+
+Each database is a full snapshot. Importing a newer one adds only the messages not imported before, so import as often as you like. A message is imported once, whether a snapshot names its chat by number or by LID. When a newer snapshot maps a LID to a number, earlier one-to-one messages with that person move to their number and its conversation, and their earlier group messages take the number as sender; replaying an older snapshot doesn't undo that. Run the import from a checkout. The account is your own number as `+` and digits, the same label your `phone` or `google-messages` events use, so your own messages land under the same identity; anything else is refused:
+
+```bash
+bun run src/platforms/whatsapp/parser.ts ./msgstore.db +447700900000
+```
+
+WhatsApp doesn't document its database. The importer checks that every column it reads is there before it reads anything. If one is missing, it refuses the file and names what's missing. A count of the rows it didn't import, by reason (`type:image`, `type:unknown:<code>`, `chat:broadcast`, …), is printed at the end. To show a database's shape without any of its content (table and column names, row counts and `PRAGMA user_version`), run:
+
+```bash
+bun run src/platforms/whatsapp/parser.ts --inspect ./msgstore.db
+```
+
+Timeline keeps every LID ↔ number pair a database has shown, in `whatsapp_lid_map`, because a later database can drop or contradict one. A LID resolves to a number only when that is its only number and the number's only LID. Otherwise, for example after someone changes number, the LID is disputed: messages already imported stay where they are, messages that need it are skipped and counted as `lid-disputed`, and the import reports how many LIDs are disputed. A dispute can't be settled yet. An inbox source's archive keeps the backups, so skipped messages can be imported once that is possible.
+
+Messages in a chat with disappearing messages switched on aren't imported, and neither is any message sent while the timer was on, even after it is switched off. Messages imported before the timer was switched on stay. Both are counted as `disappearing:chat` and `disappearing:message`.
+
+To undo WhatsApp imports, stop the service and back up `timeline.db`. Then run this with Timeline's SQLite, for example from `bun repl` with `src/db/sqlite.ts`; the system `sqlite3` may lack the FTS5 module the delete triggers need. First list the numbers that only WhatsApp brought in, with no contact, to look over before removing them:
+
+```sql
+SELECT DISTINCT i.id, i.platform_id FROM identities i
+JOIN event_people ep ON ep.person = 'phone:' || i.platform_id AND ep.source = 'whatsapp'
+WHERE i.platform = 'phone' AND i.contact_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM event_people o WHERE o.person = ep.person AND o.source <> 'whatsapp');
+```
+
+Then delete the events, the LID identities and mappings, and the identities you chose from that list:
+
+```sql
+DELETE FROM events WHERE source = 'whatsapp';
+DELETE FROM identities WHERE platform = 'whatsapp';
+DELETE FROM whatsapp_lid_map;
+DELETE FROM identities WHERE id IN (<ids from the list>);
+```
+
+Deleting the events removes them from search, conversations and people counts through the database's triggers. If semantic search is set up, the text of those messages also stays in `embeddings.db` until removed there: the `event` documents whose `source_key` is a deleted event's id (list them with `SELECT id FROM events WHERE source = 'whatsapp'` before deleting), and the `conversation-window` documents whose `source_key` starts with `["whatsapp",`, each with its rows in `embedding_vectors`, `embedding_document_events`, `conversation_windows` and the model's `vec_model_<n>` or `vec_model_<n>_window` table, plus `conversation_window_pending` rows for those conversations. Search never shows a deleted event, so this only matters for what stays on disk.
 
 ## Call recordings Setup
 

@@ -28,6 +28,7 @@ import { thrivaPlatform } from "./thriva";
 import { traktPlatform } from "./trakt";
 import { jellyfinPlatform } from "./jellyfin";
 import { wakatimePlatform } from "./wakatime";
+import { whatsappPlatform } from "./whatsapp";
 import type { PlatformModule } from "./registry";
 
 /** Server-only list of platforms, in the same order as `PLATFORM_METAS` in `metas.ts`. */
@@ -62,4 +63,5 @@ export const PLATFORMS: readonly PlatformModule[] = [
   amexPlatform,
   recallPlatform,
   callRecordingsPlatform,
+  whatsappPlatform,
 ];

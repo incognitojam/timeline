@@ -28,6 +28,7 @@ import { thrivaMeta } from "./thriva/meta";
 import { traktMeta } from "./trakt/meta";
 import { jellyfinMeta } from "./jellyfin/meta";
 import { wakatimeMeta } from "./wakatime/meta";
+import { whatsappMeta } from "./whatsapp/meta";
 import type { PlatformMeta } from "./types";
 
 /**
@@ -65,4 +66,5 @@ export const PLATFORM_METAS = [
   amexMeta,
   recallMeta,
   callRecordingsMeta,
+  whatsappMeta,
 ] as const satisfies readonly PlatformMeta[];
