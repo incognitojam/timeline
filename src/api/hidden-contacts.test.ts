@@ -104,6 +104,7 @@ const exempt = {
   "/api/inbox/sources": "Returns inbox-source configuration only.",
   "/api/inbox/accounts": "Returns the distinct source_account labels of one event source, not events or people.",
   "/api/sync/sources/remote-agents/ssh": "Returns the remote-agents public key and host trust state only.",
+  "/api/transcription/status": "Returns whether a transcription key is set and the ElevenLabs balance only.",
   "/api/timeline/date-index": "Returns date/count aggregates only.",
   "/api/timeline/dates": "Returns date/source aggregates only.",
   "/api/wakatime/projects/:name": "WakaTime-specific aggregation is outside this slice.",

@@ -562,6 +562,11 @@ const apiResponses = {
   "/api/settings/network": {
     blockedNetworks: ["iPhone", "Train WiFi"],
   },
+  "/api/transcription/status": {
+    key: { name: "ELEVENLABS_API_KEY", label: "Key", description: "Your ElevenLabs API key, sent only to api.elevenlabs.io.", source: null, updatedAt: null, origin: null },
+    balance: null,
+    balanceError: null,
+  },
   "/api/releases/latest": {
     latest: {
       version: "0.9.0",
@@ -1435,6 +1440,8 @@ test("renders settings", async ({ page }) => {
   );
   await expect(page.getByRole("heading", { name: "Network", level: 2 })).toBeVisible();
   await expect(page.getByLabel("Blocked Wi-Fi networks")).toHaveValue("iPhone\nTrain WiFi");
+  await expect(page.getByRole("heading", { name: "Transcription", level: 2 })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Set key" })).toBeVisible();
   await expectAppReady(page, unexpectedRequests);
 
   await expect(page).toHaveScreenshot("settings.png");

@@ -1,0 +1,111 @@
+/**
+ * ElevenLabs, as Timeline talks to it. The host is a constant rather than a
+ * setting, so no configuration change can send the key or audio elsewhere.
+ * The key is read at request time and goes only into the `xi-api-key` header.
+ *
+ * Errors are fixed text plus the HTTP status and ElevenLabs' own error code:
+ * never the response body, which can echo what was sent.
+ */
+import { getSecret } from "../../../config/secrets";
+
+export const ELEVENLABS_HOST = "https://api.elevenlabs.io";
+export const ELEVENLABS_API_KEY = "ELEVENLABS_API_KEY";
+
+export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export class ScribeError extends Error {
+  constructor(
+    message: string,
+    /** The HTTP status, or null when no response arrived. */
+    readonly status: number | null,
+  ) {
+    super(message);
+    this.name = "ScribeError";
+  }
+}
+
+/**
+ * ElevenLabs' error codes (`detail.status`) worth naming. Only these are
+ * repeated, since anything else in an error body could echo what was sent.
+ */
+const KNOWN_ERROR_CODES = new Set([
+  "invalid_api_key",
+  "missing_permissions",
+  "quota_exceeded",
+  "invalid_request",
+  "too_many_concurrent_requests",
+  "system_busy",
+]);
+
+async function errorCode(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.json()) as { detail?: { status?: unknown } };
+    const code = body?.detail?.status;
+    return typeof code === "string" && KNOWN_ERROR_CODES.has(code) ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+async function responseError(response: Response): Promise<ScribeError> {
+  const code = await errorCode(response);
+  const suffix = code ? `, ${code}` : "";
+  if (response.status === 401) return new ScribeError(`ElevenLabs refused the API key (HTTP 401${suffix})`, 401);
+  return new ScribeError(`ElevenLabs returned an error (HTTP ${response.status}${suffix})`, response.status);
+}
+
+export function apiKey(): string {
+  const key = getSecret(ELEVENLABS_API_KEY);
+  if (!key) throw new ScribeError("No ElevenLabs API key is set", null);
+  return key;
+}
+
+/** Sends one request to ElevenLabs. A failure to connect becomes a ScribeError with no status. */
+export async function elevenLabsRequest(path: string, init: RequestInit, fetchFn: Fetch = fetch): Promise<Response> {
+  const headers = new Headers(init.headers);
+  try {
+    headers.set("xi-api-key", apiKey());
+  } catch (error) {
+    if (error instanceof ScribeError) throw error;
+    throw new ScribeError("The saved ElevenLabs key cannot be sent; replace it", null);
+  }
+  let response: Response;
+  try {
+    // A redirect would carry the key to wherever it points.
+    response = await fetchFn(`${ELEVENLABS_HOST}${path}`, { ...init, headers, redirect: "error" });
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    throw new ScribeError("Could not reach ElevenLabs", null);
+  }
+  if (!response.ok) throw await responseError(response);
+  return response;
+}
+
+export interface Balance {
+  /** Credits left in this billing period. */
+  remaining: number;
+  limit: number;
+  /** When the period's credits reset, or null when ElevenLabs gives no date. */
+  resetsAt: string | null;
+}
+
+/** The plan's credits left, from `GET /v1/user/subscription`. */
+export async function balance(fetchFn: Fetch = fetch, signal?: AbortSignal): Promise<Balance> {
+  const response = await elevenLabsRequest("/v1/user/subscription", { method: "GET", signal }, fetchFn);
+  const body = (await response.json().catch(() => null)) as {
+    character_count?: unknown;
+    character_limit?: unknown;
+    next_character_count_reset_unix?: unknown;
+  } | null;
+  const used = body?.character_count;
+  const limit = body?.character_limit;
+  if (typeof used !== "number" || typeof limit !== "number") {
+    throw new ScribeError("ElevenLabs sent a subscription without credit counts", response.status);
+  }
+  const reset = typeof body?.next_character_count_reset_unix === "number" ? new Date(body.next_character_count_reset_unix * 1000) : null;
+  return {
+    remaining: Math.max(0, limit - used),
+    limit,
+    resetsAt: reset && !Number.isNaN(reset.getTime()) ? reset.toISOString() : null,
+  };
+}

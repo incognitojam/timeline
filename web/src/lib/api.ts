@@ -2046,6 +2046,19 @@ export async function fetchReleaseStatus(signal: AbortSignal): Promise<ReleaseSt
   return parseApiJson<ReleaseStatus>(res, "Failed to check releases");
 }
 
+/** Mirrors `TranscriptionStatus` in src/api/transcription.ts. */
+export interface TranscriptionStatus {
+  key: Omit<SyncSourceSecretInfo, "canSet" | "boundTo">;
+  /** Credits left this billing period; null with no key or when ElevenLabs could not say. */
+  balance: { remaining: number; limit: number; resetsAt: string | null } | null;
+  balanceError: string | null;
+}
+
+export async function fetchTranscriptionStatus(signal: AbortSignal): Promise<TranscriptionStatus> {
+  const res = await apiFetch(`${API_BASE}/api/transcription/status`, { signal });
+  return parseApiJson<TranscriptionStatus>(res, "Failed to load transcription status");
+}
+
 export async function fetchNetworkSettings(signal: AbortSignal): Promise<NetworkSettings> {
   const res = await apiFetch(`${API_BASE}/api/settings/network`, { signal });
   return parseApiJson<NetworkSettings>(res, "Failed to load network settings");
@@ -2110,7 +2123,7 @@ export async function trustRemoteAgentsHost(fingerprint: string): Promise<Remote
  * Saves a secret for the server at `origin`, or removes it when value is null.
  * The reply never carries a value.
  */
-export async function saveSyncSourceSecret(name: string, value: string | null, origin: string | null): Promise<void> {
+export async function saveSecret(name: string, value: string | null, origin: string | null): Promise<void> {
   const res = await apiFetch(`${API_BASE}/api/secrets/${encodeURIComponent(name)}`, value === null
     ? { method: "DELETE" }
     : { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ value, origin }) });
