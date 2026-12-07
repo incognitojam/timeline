@@ -202,6 +202,31 @@ describe("CallRecordingCard", () => {
     expect(view.queryByRole("button", { name: /Transcribe/ })).toBeNull();
   });
 
+  it("copies the whole transcript as the card shows it, including turns not shown, and says so", async () => {
+    const turns = Array.from({ length: 8 }, (_, i) => ({ speaker: `Speaker ${(i % 2) + 1}`, start: i * 10, time: `12:1${i}`, text: `Line ${i + 1} of the call.` }));
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: { ...DONE, turns } }));
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    await view.findByRole("list", { name: "Transcript" });
+    expect(view.container.textContent).not.toContain("Line 8 of the call.");
+
+    fireEvent.click(view.getByRole("button", { name: "Copy transcript" }));
+    await waitFor(() => expect(view.getByRole("button", { name: "Copied" })).toBeTruthy());
+    expect(writeText).toHaveBeenCalledWith(turns.map((turn) => `${turn.time} ${turn.speaker}: ${turn.text}`).join("\n"));
+    expect(writeText.mock.calls[0]?.[0]).toMatch(/^12:10 Speaker 1: Line 1 of the call\.\n12:11 Speaker 2: Line 2 of the call\./);
+    expect(view.getByRole("status").textContent).toBe("Copied the transcript");
+  });
+
+  it("says when the browser refuses to copy", async () => {
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => { throw new DOMException("Denied", "NotAllowedError"); }) }, configurable: true });
+    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    fireEvent.click(await view.findByRole("button", { name: "Copy transcript" }));
+    expect((await view.findByRole("alert")).textContent).toBe("Could not copy. Select the transcript and copy it instead.");
+    expect(view.getByRole("button", { name: "Copy transcript" })).toBeTruthy();
+  });
+
   it("warns before paying again after an interrupted attempt", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({
       possiblyCharged: true,
