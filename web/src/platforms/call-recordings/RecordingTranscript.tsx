@@ -1,4 +1,4 @@
-import { createSignal, For, Match, Show, Suspense, Switch } from "solid-js";
+import { createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
 import type { RecordingTranscript as Transcript } from "../../lib/api";
 import { useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
 import { formatDuration } from "../../lib/format";
@@ -24,7 +24,44 @@ function runDate(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
-function TranscriptTurns(props: { turns: NonNullable<NonNullable<Transcript["run"]>["turns"]>; footer: string }) {
+type Turns = NonNullable<NonNullable<Transcript["run"]>["turns"]>;
+
+/** The whole transcript as plain text, one line per turn as the card shows it. */
+export function transcriptText(turns: Turns): string {
+  return turns.map((turn) => `${turn.time} ${turn.speaker}: ${turn.text}`).join("\n");
+}
+
+/** Copies the whole transcript, shown or not; "Copied" fades back so copying again is announced again. */
+function CopyTranscript(props: { turns: Turns }) {
+  const [copied, setCopied] = createSignal<boolean | null>(null);
+  let reset: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(reset));
+  async function copy() {
+    clearTimeout(reset);
+    setCopied(null);
+    try {
+      // Undefined outside a secure context (plain HTTP on another host), which lands in the catch.
+      await navigator.clipboard.writeText(transcriptText(props.turns));
+      setCopied(true);
+      reset = setTimeout(() => setCopied(null), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }
+  return (
+    <>
+      <button type="button" class="hover:text-foreground hover:underline" onClick={() => void copy()}>
+        {copied() ? "Copied" : "Copy transcript"}
+      </button>
+      <span role="status" class="sr-only">{copied() ? "Copied the transcript" : ""}</span>
+      <Show when={copied() === false}>
+        <p role="alert" class="basis-full text-destructive">Could not copy. Select the transcript and copy it instead.</p>
+      </Show>
+    </>
+  );
+}
+
+function TranscriptTurns(props: { turns: Turns; footer: string }) {
   const [expanded, setExpanded] = createSignal(false);
   const shown = () => (expanded() ? props.turns : props.turns.slice(0, PREVIEW_TURNS));
   return (
@@ -48,6 +85,7 @@ function TranscriptTurns(props: { turns: NonNullable<NonNullable<Transcript["run
             {expanded() ? "Show less" : `Show all ${props.turns.length} turns`}
           </button>
         </Show>
+        <CopyTranscript turns={props.turns} />
         <span>{props.footer}</span>
       </div>
     </div>
