@@ -12,8 +12,8 @@ final class ServicePayloadInstaller: ObservableObject {
     // warning it left, until the next install starts. Success leaves none:
     // Settings' "Service build N, app build M" line already says so.
     @Published private(set) var progress: String?
-    @Published private(set) var status: String?
-    var statusLine: String? { progress ?? status }
+    @Published private(set) var status: MenuStatus?
+    var statusLine: MenuStatus? { progress.map { MenuStatus(line: $0) } ?? status }
 
     private let directory = servicePayloadsDirectory()
     // Migrations run before health answers, and can take minutes on a large
@@ -39,7 +39,7 @@ final class ServicePayloadInstaller: ObservableObject {
                 NSApp.activate()
                 alert.runModal()
             } catch {
-                status = "Service update failed: \(error.localizedDescription)"
+                status = MenuStatus(line: "Service update failed", detail: error.localizedDescription)
                 progress = nil
                 let alert = NSAlert()
                 alert.messageText = "Timeline could not install the service update"
@@ -65,11 +65,11 @@ final class ServicePayloadInstaller: ObservableObject {
             NSLog("Service update trial paused: %@", error.message)
         } catch {
             NSLog("Service update failed: %@", error.localizedDescription)
-            status = "Service update failed: \(error.localizedDescription)"
+            status = MenuStatus(line: "Service update failed", detail: error.localizedDescription)
         }
     }
 
-    private func finishPendingTrial(service: ServiceController, appBuild: Int) async throws -> String? {
+    private func finishPendingTrial(service: ServiceController, appBuild: Int) async throws -> MenuStatus? {
         guard !isServiceMaintenanceHoldActive(), let pending = try pendingServicePayloadTrial(in: directory, appBuild: appBuild) else { return nil }
         progress = "Waiting for service build \(pending.build) to report health…"
         // The app quit between switching current and restarting the service,
@@ -96,7 +96,7 @@ final class ServicePayloadInstaller: ObservableObject {
             return error.kind == .upToDate
         } catch {
             NSLog("Service update failed: %@", error.localizedDescription)
-            status = "Service update failed: \(error.localizedDescription)"
+            status = MenuStatus(line: "Service update failed", detail: error.localizedDescription)
             return false
         }
     }
@@ -116,7 +116,7 @@ final class ServicePayloadInstaller: ObservableObject {
     // Runs every check, then installs. Asks first unless `published` was
     // fetched unattended. Returns a warning to leave in the menu, or nil.
     private func run(service: ServiceController, published: Data?, updateStaged: @MainActor () -> Bool,
-                     wanted: @MainActor () -> Bool) async throws -> String? {
+                     wanted: @MainActor () -> Bool) async throws -> MenuStatus? {
         guard ServiceAgentController.isRunningFromInstalledLocation() else {
             throw ServicePayloadError("Install Timeline in Applications to install service updates.")
         }
@@ -214,7 +214,7 @@ final class ServicePayloadInstaller: ObservableObject {
     // Waits for the service to report `build`, then removes older payloads,
     // returning a warning if that fails. Rejects it, and restarts the service
     // on the build before, if it does not.
-    private func awaitHealth(build buildNumber: Int, appBuild: Int, service: ServiceController) async throws -> String? {
+    private func awaitHealth(build buildNumber: Int, appBuild: Int, service: ServiceController) async throws -> MenuStatus? {
         let build = String(buildNumber)
         let rejected = directory.appendingPathComponent(build).appendingPathComponent(".rejected")
         for _ in 0..<healthProbes {
@@ -229,7 +229,8 @@ final class ServicePayloadInstaller: ObservableObject {
                 do {
                     try pruneServicePayloads(in: directory)
                 } catch {
-                    return "Service build \(build) is running. Removing older payloads failed: \(error.localizedDescription)"
+                    return MenuStatus(line: "Removing old service builds failed",
+                                                detail: "Service build \(build) is running. Removing older payloads failed: \(error.localizedDescription)")
                 }
                 return nil
             }

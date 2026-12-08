@@ -5,7 +5,7 @@ import Sparkle
 @MainActor
 final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate, SPUUpdaterDelegate {
     @Published private(set) var canCheck = false
-    @Published private(set) var issue: String?
+    @Published private(set) var issue: MenuStatus?
     // Follow Sparkle's settings, which it keeps in user defaults.
     @Published private(set) var settingsAvailable = false
     @Published private(set) var automaticallyChecks = false
@@ -34,7 +34,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
         let maintenance = UpdateMaintenance(directory: timelineDataDirectory())
         do { try maintenance.recover() } catch { recoveryError = error }
         super.init()
-        if let recoveryError { issue = "Update recovery: \(recoveryError.localizedDescription)" }
+        if let recoveryError { issue = MenuStatus(line: "Update recovery failed", detail: recoveryError.localizedDescription) }
     }
 
     func configure(serviceAgent: ServiceAgentController, service: ServiceController, servicePayloads: ServicePayloadInstaller) {
@@ -55,7 +55,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
             }
             settingsAvailable = true
         } else {
-            issue = "Install Timeline in Applications to enable updates."
+            issue = MenuStatus(line: "Install Timeline in Applications to enable updates.")
         }
     }
 
@@ -182,7 +182,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
         let unattended = installingUnattended
         installingUnattended = false
         guard let serviceAgent else {
-            issue = "Update paused: the service agent is not ready."
+            issue = MenuStatus(line: "Update paused: the service agent is not ready.")
             return .terminateCancel
         }
         installation.beginPreparation()
@@ -220,7 +220,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
             } catch {
                 installation.resetPreparation()
                 serviceAgent.resumeAfterUpdate()
-                issue = "Update paused: \(error.localizedDescription)"
+                issue = MenuStatus(line: "Update paused", detail: error.localizedDescription)
                 // A later quit is not this relaunch; a retry announces again.
                 relaunchAnnounced = false
                 sender.reply(toApplicationShouldTerminate: false)
@@ -257,7 +257,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
             installation.resetPreparation()
             serviceAgent?.resumeAfterUpdate()
         } catch {
-            issue = "Update recovery: \(error.localizedDescription)"
+            issue = MenuStatus(line: "Update recovery failed", detail: error.localizedDescription)
         }
     }
 

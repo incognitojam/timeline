@@ -107,7 +107,7 @@ struct TimelineMenu: View {
             Text(age)
         }
         if let issue = recall.issue {
-            Text(issue)
+            MenuStatusLine(issue)
         }
         if recall.needsPermission {
             Button("Allow Timeline to Record Screen…") {
@@ -131,8 +131,8 @@ struct TimelineMenu: View {
             Button("Install Update and Relaunch…") { updates.checkForUpdates() }
                 .disabled(!updates.canInstallStagedUpdate)
         }
-        if let issue = updates.issue { Text(issue) }
-        if let status = servicePayloads.statusLine { Text(status) }
+        if let issue = updates.issue { MenuStatusLine(issue) }
+        if let status = servicePayloads.statusLine { MenuStatusLine(status) }
 
         Menu("Settings", systemImage: "gearshape") {
             Toggle("Launch at Login", isOn: Binding(
@@ -187,8 +187,7 @@ struct TimelineMenu: View {
         case .running: EmptyView()
         case .notResponding:
             if let error = service.configurationError {
-                Text("Service: configuration error")
-                Text(error)
+                MenuStatusLine("Service: configuration error", detail: error)
             } else {
                 Text("Service: not responding")
             }
@@ -229,7 +228,7 @@ struct TimelineMenu: View {
                 Text("Remote Access: public until \(end)")
             case .unconfirmed(let reason):
                 Text("Remote Access: public until \(end), not confirmed reachable")
-                Text("Last check: \(reason)")
+                MenuStatusLine("Last check failed", detail: reason)
                 Button("Check Again", systemImage: "arrow.clockwise") { remoteAccess.checkReachabilityAgain() }
             case .checking, nil:
                 Text("Remote Access: public until \(end), checking…")
@@ -253,7 +252,7 @@ struct TimelineMenu: View {
                 Button(PublicAccessFailure.enableFunnelLabel) { _ = NSWorkspace.shared.open(enableURL) }
             }
         case .other(let reason):
-            Text("Could not make public: \(reason)")
+            MenuStatusLine("Could not make public", detail: reason)
         case nil:
             EmptyView()
         }
