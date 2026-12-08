@@ -24,6 +24,7 @@ export const ROUTES = {
   CONVERSATIONS: "/conversations",
   AI_CHATS: "/ai-chats",
   CONVERSATION: "/conversation/:source/:conversationId",
+  PERSON: "/person/:key",
   SERVERS: "/servers",
   SERVER: "/server/:source/:id",
   EVENT: "/event/:id",
@@ -106,7 +107,7 @@ export const NAV_ITEMS = [
     section: "primary",
     mobile: true,
     rail: true,
-    activePaths: [ROUTES.CONTACTS],
+    activePaths: [ROUTES.CONTACTS, routePrefix(ROUTES.PERSON)],
   },
   {
     path: ROUTES.CONVERSATIONS,
@@ -276,6 +277,11 @@ export function buildSearchUrl(query?: string): string {
 export function buildConversationUrl(source: string, conversationId: string, eventId?: number): string {
   const hash = eventId ? `#event-${eventId}` : "";
   return `/conversation/${encodeURIComponent(source)}/${encodeURIComponent(conversationId)}${hash}`;
+}
+
+/** A person's one-to-one conversations from several sources in one stream; `key` is `contact:<id>`. */
+export function buildPersonUrl(key: string): string {
+  return `/person/${encodeURIComponent(key)}`;
 }
 
 /** Detail page for a Discord server (guild). Uses the stable guild id. */

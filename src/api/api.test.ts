@@ -2121,6 +2121,50 @@ describe("API Smoke Tests", () => {
       }
     });
 
+    test("GET /api/person-conversation returns a contact's calls with their recordings", async () => {
+      const { getDb, initDb } = await import("../db/schema");
+      const { createContact } = await import("../db/contacts");
+      const { linkIdentityToContact, upsertIdentity } = await import("../db/identities");
+      const dir = mkdtempSync(join(tmpdir(), "api-person-conversation-"));
+      const db = getDb();
+      let contactId = 0;
+      try {
+        initDb(db);
+        contactId = createContact(db, "John Doe");
+        upsertIdentity(db, { platform: "phone", platformId: "+447700900123", displayName: "John Doe" });
+        linkIdentityToContact(db, "phone", "+447700900123", contactId);
+        const id = await importRecording(db, dir, "phone_20990501-100020_07700900123.amr");
+        const call = db.prepare(`
+          INSERT INTO events (source, source_id, source_account, type, timestamp, duration_ms, title, people, raw_data, conversation_id)
+          VALUES ('phone', 'api-person-call', 'api-test', 'call:outgoing', '2099-05-01T10:00:00.000Z', 300000, 'John Doe',
+                  '["phone:api-test","phone:+447700900123"]', '{"number":"+447700900123"}', '+447700900123')
+          RETURNING id`).get() as { id: number };
+        db.prepare(`
+          INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, people, raw_data, conversation_id)
+          VALUES ('phone', 'api-person-sms', 'api-test', 'sms:received', '2099-05-01T11:00:00.000Z', 'John Doe', 'Thanks',
+                  '["phone:+447700900123"]', '{}', '+447700900123')`).run();
+
+        const res = await app.request(`/api/person-conversation?key=contact:${contactId}&order=desc`);
+        expect(res.status).toBe(200);
+        const body = await res.json() as { title: string; events: Array<{ id: number }>; nextCursor: string | null; callRecordings: Record<string, Array<{ id: number }>> };
+        expect(body.title).toBe("John Doe");
+        expect(body.events.map((event) => event.id)).toEqual([call.id]);
+        expect(body.nextCursor).toBeNull();
+        expect(body.callRecordings[String(call.id)]?.map((recording) => recording.id)).toEqual([id]);
+
+        expect((await app.request("/api/person-conversation?key=phone:+447700900123")).status).toBe(400);
+        expect((await app.request(`/api/person-conversation?key=contact:${contactId}&limit=-2`)).status).toBe(400);
+        expect((await app.request("/api/person-conversation?key=contact:999999999")).status).toBe(404);
+      } finally {
+        db.prepare("DELETE FROM attachments WHERE source = 'call-recordings'").run();
+        db.prepare("DELETE FROM events WHERE source = 'call-recordings' OR source_id LIKE 'api-person-%'").run();
+        db.prepare("DELETE FROM identities WHERE platform = 'phone' AND platform_id = '+447700900123'").run();
+        db.prepare("DELETE FROM contacts WHERE id = ?").run(contactId);
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     test("GET /api/call-recordings/:id/audio serves a recording's playable copy", async () => {
       const { getDb, initDb } = await import("../db/schema");
       const dir = mkdtempSync(join(tmpdir(), "api-call-audio-"));

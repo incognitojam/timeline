@@ -7,6 +7,7 @@ import ConversationsListView, {
   CodingConversationsListView,
 } from "./components/ConversationsListView";
 import ConversationView from "./components/ConversationView";
+import PersonConversationView from "./components/PersonConversationView";
 import DiscordServersView from "./platforms/discord/DiscordServersView";
 import DiscordServerView from "./platforms/discord/DiscordServerView";
 import EvalView from "./components/EvalView";
@@ -227,6 +228,7 @@ export default function App() {
       <Route path={ROUTES.MEMORY_NOTE} component={suspenseRoute(MemoryNoteView, "note")} preload={preloadMemoryNote} />
       <Route path="/mcp-sessions/:id" component={suspenseRoute(McpSessionDetailView, "MCP session")} preload={preloadMcpSession} />
       <Route path="/conversation/:source/:conversationId" component={suspenseRoute(ConversationView, "conversation")} preload={preloadConversation} />
+      <Route path={ROUTES.PERSON} component={suspenseRoute(PersonConversationView, "conversation")} />
       <Route path="/event/:id" component={suspenseRoute(EventRedirect, "event")} />
     </Router>
   );

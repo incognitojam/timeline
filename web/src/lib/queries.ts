@@ -36,6 +36,7 @@ import {
   type ConversationListScope,
   type ConversationMediaParams,
   type ConversationParams,
+  type PersonConversationParams,
   type ConversationRangeExportRequest,
   createContact,
   type ContactNotesChoice,
@@ -76,6 +77,7 @@ import {
   fetchContactSuggestions,
   fetchContacts,
   fetchConversation,
+  fetchPersonConversation,
   fetchConversationAround,
   fetchConversationMedia,
   fetchConversationSources,
@@ -164,6 +166,7 @@ const CONVERSATION_RANGE_EXPORT_STALE_TIME_MS = 60_000;
 const CONVERSATION_RANGE_EXPORT_GC_TIME_MS = 2 * 60_000;
 
 type ConversationPageParams = Omit<ConversationParams, "signal">;
+type PersonConversationPageParams = Omit<PersonConversationParams, "signal">;
 type ConversationAroundQueryParams = Omit<ConversationAroundParams, "signal">;
 type ConversationMediaQueryParams = Omit<ConversationMediaParams, "cursor" | "signal">;
 type AttachmentsQueryParams = Omit<AttachmentsListParams, "cursor" | "signal">;
@@ -214,6 +217,8 @@ export const queryKeys = {
     ["conversation", "page", params] as const,
   conversationAround: (params: ConversationAroundQueryParams) =>
     ["conversation", "around", params] as const,
+  personConversationPage: (params: PersonConversationPageParams) =>
+    ["personConversation", "page", params] as const,
   conversationMedia: (params: ConversationMediaQueryParams) =>
     ["conversation", "media", params] as const,
   conversationRangeExport: (params: ConversationRangeExportRequest | undefined) =>
@@ -478,6 +483,12 @@ export const queryOptions = {
     defineQueryOptions({
       queryKey: queryKeys.conversationPage(params),
       queryFn: ({ signal }) => fetchConversation({ ...params, signal }),
+    }),
+
+  personConversationPage: (params: PersonConversationPageParams) =>
+    defineQueryOptions({
+      queryKey: queryKeys.personConversationPage(params),
+      queryFn: ({ signal }) => fetchPersonConversation({ ...params, signal }),
     }),
 
   conversationAround: (params: ConversationAroundQueryParams) =>
