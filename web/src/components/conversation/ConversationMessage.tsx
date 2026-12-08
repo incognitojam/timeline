@@ -1,9 +1,10 @@
 import { getDiscordComponentText, getDiscordMessageComponents } from "@platforms/discord/shared/components";
 import { parseDiscordPoll } from "@platforms/discord/shared/forward";
-import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
+import { createMemo, For, type JSX, Match, Show, Suspense, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { Attachment } from "../../lib/api";
 import RecordingPlayer from "../../platforms/call-recordings/RecordingPlayer";
+import RecordingTranscript from "../../platforms/call-recordings/RecordingTranscript";
 import {
   getConversationContent,
   getDiscordAttachments,
@@ -54,7 +55,7 @@ export interface ConversationMessageProps {
   event: TimelineEvent;
   conversationSource: string;
   attachments: Attachment[];
-  /** Recordings of this call, played under it. */
+  /** Recordings of this call, played under it with their transcripts. */
   recordings?: readonly TimelineEvent[];
   showSenderHeader: boolean;
   density: "full" | "compact";
@@ -86,6 +87,9 @@ function getShareInfo(event: TimelineEvent): ShareInfo | null {
     return null;
   }
 }
+
+/** Controls in a recording's player and transcript. */
+const RECORDING_CONTROLS = "button, input, textarea, select, a, audio, form";
 
 function formatCallDuration(ms: number | null | undefined): string | null {
   if (ms === null || ms === undefined) return null;
@@ -336,7 +340,16 @@ export function ConversationMessage(props: ConversationMessageProps): JSX.Elemen
               <AttachmentPreview attachments={props.attachments} />
             </Show>
             <For each={props.recordings ?? []}>
-              {(recording) => <RecordingPlayer recording={recording} />}
+              {(recording) => (
+                // A control here acts on the recording; only a click elsewhere selects the message.
+                <div onClick={(event) => { if ((event.target as Element).closest(RECORDING_CONTROLS)) event.stopPropagation(); }}>
+                  <RecordingPlayer recording={recording} />
+                  {/* Its own boundary, so loading a transcript never suspends the conversation. */}
+                  <Suspense>
+                    <RecordingTranscript eventId={recording.id} durationMs={recording.duration_ms} />
+                  </Suspense>
+                </div>
+              )}
             </For>
             <Show when={props.attachments.length > 0 ? null : discordAttachments()}>
               {(attachments) => <DiscordAttachmentFallback attachments={attachments()} />}
