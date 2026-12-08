@@ -448,15 +448,12 @@ struct RecallTests {
         }
         precondition(item.title.hasPrefix("Last capture ") && item.title != "Last capture just now")
         precondition(unrelated.title == "Recall: paused")
-        let reserved = menu.minimumWidth
-        precondition(reserved > 0 && menu.size.width == reserved, "The widest age's width is reserved")
         item.title = "Last capture stale snapshot"
         let nextDeadline = Date().addingTimeInterval(3)
         while item.title == "Last capture stale snapshot" && Date() < nextDeadline {
             RunLoop.main.run(mode: .eventTracking, before: Date().addingTimeInterval(0.01))
         }
         precondition(item.title != "Last capture stale snapshot", "Open menus must keep refreshing")
-        precondition(menu.size.width == reserved, "Refreshing the age keeps the menu's width")
         NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
         item.title = "Last capture closed"
         _ = withExtendedLifetime(updater) {

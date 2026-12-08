@@ -3,7 +3,7 @@ import Combine
 
 // SwiftUI rebuilds MenuBarExtra items whenever state they read changes, even
 // while the menu is open: it replaces the native item under the pointer and
-// resizes the menu, which closes an open submenu. The menu observes this
+// inserts or removes items, which closes an open submenu. The menu observes this
 // instead of the controllers. It passes their changes on while no menu is
 // open, and once when the last one closes. Text that should change while the
 // menu is open is set on its native item (RecallAgeMenu).
