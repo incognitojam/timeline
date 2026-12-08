@@ -1,7 +1,7 @@
 import Foundation
 
 // Public access must fail closed: only a well-formed, current record within the
-// longest offered duration keeps Funnel on.
+// longest allowed duration keeps Funnel on.
 @main
 struct PublicAccessTests {
     static func main() {
@@ -23,7 +23,7 @@ struct PublicAccessTests {
         let fiveMinutes = PublicAccess.record(start: now, duration: 300)
         let later = now.addingTimeInterval(240)
         precondition(PublicAccess.extended(fiveMinutes, lastCall: later, now: later) == PublicAccess.record(start: now, duration: 240 + 1200), "a call moves the end out")
-        precondition(PublicAccess.extended(hour, lastCall: later, now: later) == nil, "the chosen end is later")
+        precondition(PublicAccess.extended(hour, lastCall: later, now: later) == nil, "the end is already later")
         precondition(PublicAccess.extended(fiveMinutes, lastCall: nil, now: later) == nil, "no calls")
         precondition(PublicAccess.extended(fiveMinutes, lastCall: now.addingTimeInterval(-1), now: later) == nil, "a call before this share")
         precondition(PublicAccess.extended(fiveMinutes, lastCall: later.addingTimeInterval(1), now: later) == nil, "a call in the future")

@@ -5,23 +5,18 @@ import Foundation
 // seconds, written when the user turns public access on and moved later while
 // it is in use (see extended). Anything else means tailnet only: no record,
 // an unreadable one, one that has ended, one that starts in the future (the
-// clock moved back), or one longer than the longest duration offered.
+// clock moved back), or one longer than `longest`.
 //
 // An update relaunch is the one exception to public access ending when the
 // app quits: the quit turns Funnel off and leaves a paused record, which the
 // relaunched app consumes and may resume (see paused and resumable).
 enum PublicAccess {
-    static let durations: [(label: String, seconds: TimeInterval)] = [
-        ("5 Minutes", 5 * 60),
-        ("1 Hour", 60 * 60),
-        ("1 Day", 24 * 60 * 60),
-    ]
-
     static func record(start: Date, duration: TimeInterval) -> String {
         "\(Int(start.timeIntervalSince1970)) \(Int(start.addingTimeInterval(duration).timeIntervalSince1970))"
     }
 
-    static let longest = durations.map(\.seconds).max() ?? 0
+    // The longest public access may last from when it was turned on.
+    static let longest: TimeInterval = 24 * 60 * 60
 
     // When public access ends, if the record allows it at `now`; nil otherwise.
     static func end(of record: String?, now: Date) -> Date? {
@@ -42,8 +37,13 @@ enum PublicAccess {
         return (start, end)
     }
 
+    // How long public access stays open after it is turned on: long enough
+    // for Tailscale's public DNS record and a client's cached "no such name"
+    // answer to clear, with time left to add a connector.
+    static let firstWindow: TimeInterval = 30 * 60
+
     // How long public access stays open after the last authenticated MCP
-    // request over Funnel, when that is later than the chosen end.
+    // request over Funnel, when that is later than its end.
     static let quietPeriod: TimeInterval = 20 * 60
 
     // Whether the record could still be extended: well formed and short of

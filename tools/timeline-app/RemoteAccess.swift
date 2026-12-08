@@ -127,11 +127,15 @@ final class RemoteAccessController: ObservableObject {
     // Surfaces the underlying agent ownership issue (approval, failed, …) when set.
     @Published private(set) var agentIssueText: String?
     @Published private(set) var publicAccessFailure: PublicAccessFailure?
-    // The record a Make Public click wrote, until a refresh that read it or
+    // The record turning Public Access on wrote, until a refresh that read it or
     // started after it ends. Display only: what is exposed is still decided
     // by the record and config.
     @Published private var attemptRecord: String?
     var makingPublic: Bool { attemptRecord != nil }
+    // Whether use can still move the end of public access out (PublicAccess.mayExtend).
+    var publicAccessMayExtend: Bool {
+        PublicAccess.mayExtend(try? String(contentsOf: publicAccessRecordURL(), encoding: .utf8))
+    }
 
     // The service port is the single source of truth for what to serve.
     private let servicePort: Int
@@ -294,11 +298,11 @@ final class RemoteAccessController: ObservableObject {
     }
 
     // Records when public access ends, then lets refresh turn Funnel on.
-    func makePublic(for duration: TimeInterval) {
+    func makePublic() {
         guard case .running = state, !makingPublic else { return }
         pausedRecord = nil
         publicAccessFailure = nil
-        let record = PublicAccess.record(start: Date(), duration: duration)
+        let record = PublicAccess.record(start: Date(), duration: PublicAccess.firstWindow)
         do {
             try record.write(to: publicAccessRecordURL(), atomically: true, encoding: .utf8)
             attemptRecord = record
@@ -372,7 +376,7 @@ final class RemoteAccessController: ObservableObject {
 
     // Moves the end of public access out while it is in use (see
     // PublicAccess.extended). On the main actor, as the app's other changes
-    // to the record are, so it never brings back a record Stop Public Access
+    // to the record are, so it never brings back a record turning Public Access off
     // removed. It rewrites the file in place and never creates it, so if
     // tailscaled's start removes the record meanwhile, the write goes to the
     // removed file and the share still ends.
@@ -483,7 +487,7 @@ final class RemoteAccessController: ObservableObject {
                             // tailscaled may still be restarting.
                             break
                         case .running:
-                            // Written as a Make Public click would be, so the
+                            // Written as turning Public Access on would be, so the
                             // next refresh shows making public, then public.
                             self.pausedRecord = nil
                             do {
@@ -518,8 +522,8 @@ final class RemoteAccessController: ObservableObject {
         }
     }
 
-    // Drops a paused share that can't resume, saying why, as a failed Make
-    // Public click would.
+    // Drops a paused share that can't resume, saying why, as a failed attempt
+    // to turn Public Access on would.
     private func giveUpResume(_ why: String) {
         pausedRecord = nil
         writeError("Timeline remote access: did not resume public access after the update: \(why).\n")

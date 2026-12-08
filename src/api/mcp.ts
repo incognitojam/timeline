@@ -32,7 +32,7 @@ function loadMcpSessionDetail(id: string, query: Record<string, string>) {
   return { session, calls, stats };
 }
 
-/** Longest public access the menu bar app offers, matching `PublicAccess.durations` in tools/timeline-app. */
+/** Longest public access the menu bar app offers, matching `PublicAccess.longest` in tools/timeline-app. */
 const LONGEST_PUBLIC_ACCESS_S = 24 * 60 * 60;
 
 export type PublicAccess =
