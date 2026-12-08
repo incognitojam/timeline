@@ -17,6 +17,7 @@ export const ROUTES = {
   ATTACHMENTS: "/attachments",
   MCP: "/mcp-sessions",
   EVAL: "/eval",
+  EVAL_JUDGE: "/eval/judge",
   MCP_SESSION: "/mcp-sessions/:id",
   MEMORY: "/memory",
   MEMORY_PROJECT: "/memory/project/:key",
@@ -272,6 +273,10 @@ export function parseEventIdFromHash(hash: string): number | undefined {
 
 export function buildSearchUrl(query?: string): string {
   return query ? `/search?q=${encodeURIComponent(query)}` : "/search";
+}
+
+export function buildJudgeUrl(question?: string): string {
+  return question ? `${ROUTES.EVAL_JUDGE}?q=${encodeURIComponent(question)}` : ROUTES.EVAL_JUDGE;
 }
 
 export function buildConversationUrl(source: string, conversationId: string, eventId?: number): string {

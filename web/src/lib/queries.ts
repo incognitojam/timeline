@@ -1,3 +1,4 @@
+import type { JudgementInput } from "@shared/judging";
 import type { MemoryNote } from "@shared/memory";
 import type { HealthWindow } from "@shared/health-periods";
 import type { MusicExclusionRequest, MusicPeriod } from "@platforms/spotify/shared/music";
@@ -42,6 +43,7 @@ import {
   type ContactNotesChoice,
   createContactMemory,
   createEvalCaseApi,
+  saveJudgementApi,
   createManualEvent,
   createTransportEvent,
   type DayContextData,
@@ -88,6 +90,7 @@ import {
   fetchDiscordServers,
   fetchEvalCase,
   fetchEvalCases,
+  fetchJudgementSummary,
   fetchHealthStats,
   fetchIdentityEvents,
   fetchInboxAccounts,
@@ -273,6 +276,7 @@ export const queryKeys = {
   evalCasesRoot: () => ["evalCases"] as const,
   evalCases: () => ["evalCases", "list"] as const,
   evalCase: (id: number | undefined) => ["evalCases", "detail", id] as const,
+  judgementSummary: () => ["evalCases", "judgementSummary"] as const,
   memoryRoot: () => ["memory"] as const,
   memoryIndex: () => ["memory", "index"] as const,
   memoryNote: (project: string, name: string) => ["memory", "note", project, name] as const,
@@ -1598,6 +1602,18 @@ export function useCreateEvalCase() {
   return useEvalMutation((input: { name: string; category: string; notes?: string; queries?: string[] }) =>
     createEvalCaseApi(input)
   );
+}
+
+export function useSaveJudgement() {
+  return useEvalMutation((input: JudgementInput) => saveJudgementApi(input));
+}
+
+export function useJudgementSummary(enabled: () => boolean) {
+  return createQuery(() => ({
+    queryKey: queryKeys.judgementSummary(),
+    queryFn: ({ signal }) => fetchJudgementSummary(signal),
+    enabled: enabled(),
+  }));
 }
 
 export function useDeleteEvalCase() {

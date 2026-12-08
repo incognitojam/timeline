@@ -419,6 +419,23 @@ export function initAppStateDb(db: Database) {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_eval_queries_case ON eval_queries(case_id)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_eval_expectations_case ON eval_expectations(case_id)`);
 
+  // A case made on the Judge page (src/db/eval.ts saveJudgement): the model it
+  // was judged under, and in `shown` what each engine returned and at which
+  // rank, as a JSON list of {event_id, semantic_rank, keyword_rank}.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS eval_judgements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      case_id INTEGER NOT NULL UNIQUE REFERENCES eval_cases(id) ON DELETE CASCADE,
+      query_id INTEGER NOT NULL REFERENCES eval_queries(id) ON DELETE CASCADE,
+      judged_at TEXT NOT NULL DEFAULT (datetime('now')),
+      model_profile TEXT NOT NULL,
+      model TEXT NOT NULL,
+      dimensions INTEGER NOT NULL,
+      content_profiles TEXT NOT NULL,
+      shown TEXT NOT NULL
+    )
+  `);
+
   // Shared agent memory (src/db/memory-notes.ts). project '' is the account
   // scope. A row with replaced_at set is the previous version of an updated or
   // deleted note, kept so it can be restored.

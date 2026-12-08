@@ -21,7 +21,7 @@ import {
 } from "../lib/queries";
 import { parseQuery } from "../lib/query-parser";
 import { normalizeRouteParam } from "../lib/route-params";
-import { buildEventUrl } from "../lib/routes";
+import { buildEventUrl, ROUTES } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import { IconClose, IconSearch } from "../ui/icons";
 import SegmentedControl from "../ui/SegmentedControl";
@@ -215,6 +215,12 @@ export default function EvalView() {
       <div class="max-w-7xl mx-auto px-4 py-6 grid gap-6 md:grid-cols-[minmax(240px,320px)_minmax(0,1fr)] items-start">
         {/* Case list */}
         <div class="space-y-3 min-w-0">
+          <a
+            href={ROUTES.EVAL_JUDGE}
+            class="block rounded-md bg-primary px-3 py-2 text-center text-sm font-medium text-primary-foreground hover:opacity-90"
+          >
+            Judge a search
+          </a>
           <form onSubmit={submitNewCase} class="rounded-lg bg-card p-3 space-y-2">
             <p class="text-sm font-medium">New case</p>
             <input

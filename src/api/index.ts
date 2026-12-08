@@ -41,7 +41,7 @@ import { streamJournalQuestions, streamJournalReflection } from "../journal/ques
 import { clampLimit, clampOffset } from "./query-params";
 import { statusRoutes } from "./status";
 import { jobsRoutes } from "./jobs";
-import { evalRoutes } from "./eval";
+import { createEvalRoutes } from "./eval";
 import { createSettingsRoutes } from "./settings";
 import { createRemoteAgentsRoutes } from "./remote-agents";
 import { createSyncSourceRoutes } from "./sync-sources";
@@ -78,6 +78,7 @@ import {
   getSemanticSearchCandidateIds,
   openOnFirstUse,
   postProcessSemanticSearch,
+  readIndexedProfiles,
   type SemanticSearch,
   searchEmbeddings,
 } from "../embeddings/search";
@@ -468,7 +469,10 @@ app.route("/", jobsRoutes);
 app.route("/", createMcpRoutes({ db: readDb, publicUrl: apiConfig.server.public_url }));
 app.route("/", createMemoryRoutes(readDb));
 app.route("/", createConversationRefreshRoutes(readDb));
-app.route("/", evalRoutes);
+app.route("/", createEvalRoutes({
+  timelineDb: readDb,
+  readIndexedProfiles: semanticSearch && (() => readIndexedProfiles(semanticSearch)),
+}));
 app.route("/", createSyncSourceRoutes(apiConfig.scheduler.default_interval));
 app.route("/", createInboxSourceRoutes(readDb));
 app.route("/", createSecretRoutes());

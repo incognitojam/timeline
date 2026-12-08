@@ -11,6 +11,7 @@ import PersonConversationView from "./components/PersonConversationView";
 import DiscordServersView from "./platforms/discord/DiscordServersView";
 import DiscordServerView from "./platforms/discord/DiscordServerView";
 import EvalView from "./components/EvalView";
+import JudgeView from "./components/JudgeView";
 import EventRedirect from "./components/EventRedirect";
 import HealthDashboard from "./components/HealthDashboard";
 import InboxSourceView from "./components/InboxSourceView";
@@ -222,6 +223,7 @@ export default function App() {
       <Route path="/sync/inbox/:name" component={suspenseRoute(InboxSourceView, "inbox source")} preload={preloadInboxSource} />
       <Route path="/attachments" component={suspenseRoute(AttachmentsView, "attachments")} preload={preloadAttachments} />
       <Route path="/eval" component={suspenseRoute(EvalView, "eval")} preload={preloadEval} />
+      <Route path={ROUTES.EVAL_JUDGE} component={suspenseRoute(JudgeView, "judge")} />
       <Route path="/mcp-sessions" component={suspenseRoute(McpSessionsView, "MCP sessions")} preload={preloadMcpSessions} />
       <Route path={ROUTES.MEMORY} component={suspenseRoute(MemoryView, "memory")} preload={preloadMemoryIndex} />
       <Route path={ROUTES.MEMORY_PROJECT} component={suspenseRoute(MemoryProjectView, "project")} preload={preloadMemoryIndex} />

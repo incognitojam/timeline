@@ -1,4 +1,5 @@
 import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
+import type { JudgementInput, JudgementSummary } from "@shared/judging";
 import type { LiveStatus } from "@shared/live-status";
 import type { ConversationRangeExportFormat } from "@shared/conversation-export";
 import type {
@@ -1436,10 +1437,10 @@ export interface SearchResult {
 export async function fetchSearch(
   parsed: SearchParams,
   cursor: string | undefined,
-  options: { includeNoisySources?: boolean; signal: AbortSignal }
+  options: { includeNoisySources?: boolean; limit?: number; signal: AbortSignal }
 ): Promise<SearchResult> {
   const queryParams: Record<string, string | undefined> = {
-    limit: "50",
+    limit: String(options.limit ?? 50),
     cursor,
     // An empty exclude_sources overrides the server's default noisy-source
     // excludes; leaving it unset keeps them applied.
@@ -1650,6 +1651,22 @@ export async function updateEvalExpectationApi(
 export async function deleteEvalExpectationApi(id: number): Promise<void> {
   const res = await apiFetch(`${API_BASE}/api/eval/expectations/${id}`, { method: "DELETE" });
   await parseApiJson(res, "Failed to delete expectation");
+}
+
+export async function saveJudgementApi(
+  input: JudgementInput,
+): Promise<{ judgement: { case_id: number; query_id: number; name: string } }> {
+  const res = await apiFetch(`${API_BASE}/api/eval/judgements`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return parseApiJson(res, "Failed to save the judgement");
+}
+
+export async function fetchJudgementSummary(signal: AbortSignal): Promise<{ summary: JudgementSummary }> {
+  const res = await apiFetch(`${API_BASE}/api/eval/judgements/summary`, { signal });
+  return parseApiJson(res, "Failed to fetch the judged-search score");
 }
 
 /** A timeline event returned by semantic search, with its vector distance (lower = closer). */

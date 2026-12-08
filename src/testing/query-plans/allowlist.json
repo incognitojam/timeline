@@ -445,6 +445,22 @@
       "findings": [
         "eval_expectations:table-scan"
       ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT * FROM \"eval_judgements\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "eval_judgements:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT case_id , shown FROM eval_judgements",
+      "reason": "The Judge page's running score reads every judged search: one row per search the owner judged by hand (src/db/eval.ts getJudgementSummary).",
+      "findings": [
+        "eval_judgements:table-scan"
+      ]
     }
   ],
   "underReview": [

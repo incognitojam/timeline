@@ -34,7 +34,13 @@ import {
   removeFilter,
 } from "../lib/query-parser";
 import { normalizeRouteParam } from "../lib/route-params";
-import { buildCodingProjectUrl, buildConversationUrl, buildEventUrl, buildTimelineUrl } from "../lib/routes";
+import {
+  buildCodingProjectUrl,
+  buildConversationUrl,
+  buildEventUrl,
+  buildJudgeUrl,
+  buildTimelineUrl,
+} from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import { staleContentClass } from "../lib/stale-content";
 import type { TimelineEvent } from "../lib/types";
@@ -581,6 +587,14 @@ export default function SearchView() {
                 value={mode()}
                 onChange={setModeParam}
               />
+
+              <a
+                href={buildJudgeUrl(query().trim())}
+                class="rounded-md px-2 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="Compare semantic and keyword search on this query"
+              >
+                Judge
+              </a>
 
               <button
                 type="submit"
