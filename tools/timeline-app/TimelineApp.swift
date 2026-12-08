@@ -219,29 +219,20 @@ struct TimelineMenu: View {
                 // Retrying invalidates the pending auth URL (new node key).
                 Button("Retry Login…") { remoteAccess.logIn() }
             }
-        case .running:
-            Text(remoteAccess.makingPublic ? "Remote Access: making public…" : "Remote Access: tailnet only")
-        case .publicAccess(_, let until):
-            let end = until.formatted(date: Calendar.current.isDateInToday(until) ? .omitted : .abbreviated, time: .shortened)
-            switch remoteAccess.reachability {
-            case .reachable:
-                Text("Remote Access: public until \(end)")
-            case .unconfirmed(let reason):
-                Text("Remote Access: public until \(end), not confirmed reachable")
-                MenuStatusLine("Last check failed", detail: reason)
-                Button("Check Again", systemImage: "arrow.clockwise") { remoteAccess.checkReachabilityAgain() }
-            case .checking, nil:
-                Text("Remote Access: public until \(end), checking…")
-                Text("Checking that it answers from the internet…")
-            }
+        case .running, .publicAccess:
+            EmptyView()
         case .unconfirmed:
             Text("Remote Access: could not confirm it is tailnet only")
             Text("Turn Remote Access off if this persists.")
         }
 
-        if remoteAccess.resumingPublicAccess {
-            Text("Public access resumes after the update")
-            Button("Stop Public Access", systemImage: "stop.circle") { remoteAccess.endPublicAccess() }
+        if publicAccessSwitchShown {
+            Toggle("Public Access", isOn: Binding(
+                get: { [shown = publicAccessOn] in shown },
+                set: { $0 ? remoteAccess.makePublic() : remoteAccess.endPublicAccess() }
+            ))
+            .disabled(remoteAccess.makingPublic && !isPublic)
+            publicAccessStatus
         }
 
         switch remoteAccess.publicAccessFailure {
@@ -260,13 +251,9 @@ struct TimelineMenu: View {
         switch remoteAccess.state {
         case .notSetUp:
             EmptyView()
-        case .running(let dnsName):
+        case .running(let dnsName), .publicAccess(let dnsName, _):
             copyURLButton
-            remoteAccessMenu(dnsName: dnsName, offerPublic: !remoteAccess.makingPublic)
-        case .publicAccess(let dnsName, _):
-            Button("Stop Public Access", systemImage: "stop.circle") { remoteAccess.endPublicAccess() }
-            copyURLButton
-            remoteAccessMenu(dnsName: dnsName, offerPublic: false)
+            remoteAccessMenu(dnsName: dnsName)
         case .notInstalled, .starting, .needsLogin, .loggingIn, .unconfirmed:
             turnOffRemoteAccessButton
         }
@@ -296,17 +283,49 @@ struct TimelineMenu: View {
         Button("Turn Off Remote Access", systemImage: "power") { remoteAccess.turnOff() }
     }
 
-    private func remoteAccessMenu(dnsName: String, offerPublic: Bool) -> some View {
+    // A switch while Remote Access runs, or to stop an update from resuming it.
+    private var publicAccessSwitchShown: Bool {
+        switch remoteAccess.state {
+        case .running, .publicAccess: return true
+        default: return remoteAccess.resumingPublicAccess
+        }
+    }
+
+    private var isPublic: Bool {
+        if case .publicAccess = remoteAccess.state { return true }
+        return false
+    }
+
+    private var publicAccessOn: Bool {
+        isPublic || remoteAccess.makingPublic || remoteAccess.resumingPublicAccess
+    }
+
+    // One line under the Public Access switch.
+    @ViewBuilder private var publicAccessStatus: some View {
+        if remoteAccess.resumingPublicAccess {
+            Text("Resumes after the update")
+        } else if case .publicAccess(_, let until) = remoteAccess.state {
+            let end = until.formatted(date: Calendar.current.isDateInToday(until) ? .omitted : .abbreviated, time: .shortened)
+            switch remoteAccess.reachability {
+            case .reachable:
+                Text(remoteAccess.publicAccessMayExtend ? "Public until \(end), extends while in use" : "Public until \(end)")
+            case .unconfirmed(let reason):
+                Text("Public until \(end), not confirmed reachable")
+                MenuStatusLine("Last check failed", detail: reason)
+                Button("Check Again", systemImage: "arrow.clockwise") { remoteAccess.checkReachabilityAgain() }
+            case .checking, nil:
+                Text("Public until \(end), checking reachability…")
+            }
+        } else if remoteAccess.makingPublic {
+            Text("Making public…")
+        } else {
+            Text("Tailnet only")
+        }
+    }
+
+    private func remoteAccessMenu(dnsName: String) -> some View {
         Menu("Remote Access", systemImage: "network") {
             Text(dnsName)
-            if offerPublic {
-                Menu("Make Public on the Internet", systemImage: "globe") {
-                    ForEach(PublicAccess.durations.indices, id: \.self) { index in
-                        let duration = PublicAccess.durations[index]
-                        Button("For \(duration.label)") { remoteAccess.makePublic(for: duration.seconds) }
-                    }
-                }
-            }
             Divider()
             turnOffRemoteAccessButton
         }

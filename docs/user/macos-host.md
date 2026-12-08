@@ -181,9 +181,9 @@ and `/opt/homebrew/bin/tailscale`). Until it's installed the menu shows
 **Opt in:** Remote Access is off until you choose **Set Up Remote Access…** in
 the menu. That creates the state directory and registers the agent, then the
 menu offers **Log In to Tailscale…** — click it, authorize the node in the
-browser that opens, and the menu switches to "Remote Access: tailnet only" with
-a **Copy URL** button and a **Remote Access** submenu that shows the node's DNS
-name. The app never re-runs
+browser that opens, and the menu shows an unticked **Public Access** switch with
+"Tailnet only" under it, a **Copy URL** button and a **Remote Access** submenu
+that shows the node's DNS name. The app never re-runs
 login on its own (that would regenerate the node key and orphan a pending
 authorization); login is always a button click.
 
@@ -228,24 +228,23 @@ two daemons can't share it.
 ### Public access
 
 To let a client outside your tailnet, such as a Claude.ai custom connector,
-reach the service's [MCP endpoint](mcp.md#remote-http), choose **Make Public on
-the Internet** in the **Remote Access** submenu and a duration: 5 minutes,
-1 hour or 1 day. Public requests reach only MCP, with the limits described
+reach the service's [MCP endpoint](mcp.md#remote-http), tick **Public Access**
+in the menu. Public requests reach only MCP, with the limits described
 there. The app turns on [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
-at the same address, the menu shows "Remote Access: public until" the time it
-ends, and the menu bar icon becomes a globe. The duration is the least it stays
-public: while it is in use, the end moves out to 20 minutes after the latest
-MCP request that arrived over Funnel with a valid token, but never past a day
-from when it started. Requests without a valid token, and requests from the
+at the same address, the menu shows "Public until" the time it ends under the switch,
+and the menu bar icon becomes a globe. It stays public for 30 minutes, and
+while it is in use the end moves out to 20 minutes after the latest MCP request
+that arrived over Funnel with a valid token, but never past a day from when it
+was turned on. Requests without a valid token, and requests from the
 tailnet, never move it. The app learns of that use from the service's
 `/api/health` (`mcp.lastPublicCallAt`, Unix seconds) each time it checks the
 node, and the menu shows the new end. It goes back to tailnet only when
-that time comes, when you choose **Stop Public Access**, when you turn Remote
+that time comes, when you untick **Public Access**, when you turn Remote
 Access off, when you quit Timeline, and whenever `tailscaled` starts, such as
 after the Mac restarts. An update that relaunches Timeline pauses it instead:
 Funnel goes off while the update installs, and the reopened Timeline shows
-"Public access resumes after the update" with **Stop Public Access**, then
-"making public…", and resumes with the same end time. It resumes only within
+**Public Access** ticked with "Resumes after the update" under it, then
+"Making public…", and resumes with the same end time. It resumes only within
 5 minutes of the quit, before the end time, and if neither the Mac nor
 `tailscaled` restarted in between. Quitting Timeline yourself, even while an
 update waits, ends it for good. Each `tailscaled` start resets the node's serve config,
@@ -258,7 +257,7 @@ Each time the app checks the node, including at launch and on wake, it turns
 Funnel off unless that file allows public access at that moment: missing,
 unreadable, ended, longer than a day, or starting later than the clock now
 reads (the clock moved back) all mean tailnet only. While the app turns Funnel
-on, the menu shows "Remote Access: making public…". If Funnel can't be turned
+on, the menu shows "Making public…". If Funnel can't be turned
 on, the node stays tailnet only, an alert says why, and the menu keeps saying
 why until you try again or turn Remote Access off. The app gives
 `tailscale funnel` 10 seconds, so it stops waiting for you to allow Funnel after
@@ -268,20 +267,21 @@ Funnel being on does not make the address answer from the internet straight
 away: Tailscale's public DNS record for the node can take up to 10 minutes to
 appear, and a client that looked the name up before then may keep the "no such
 name" answer for up to 5 more minutes. So after Funnel comes on, including after
-an update resumes it, the menu shows "public until …, checking…" while the app
+an update resumes it, the menu shows "Public until …, checking reachability…" while the app
 checks from its own end, a few times over 15 minutes and then not again. It asks
 the `ts.net` name servers (Tailscale's DNS provider) for the node's public
 address directly, so the node's name never goes to a shared resolver, then
 requests `/mcp` with no credentials from that address. Only a Funnel relay
 answers there for the node's name, so an answer proves the path a hosted client
 takes; the answering check adds one `mcp.refused` line (401, over Funnel,
-User-Agent `curl/…`) to `service.log`. The menu then shows "public until …" and
-**Copy URL**. If no check gets an answer, it shows "not confirmed reachable",
+User-Agent `curl/…`) to `service.log`. The menu then shows "Public until …, extends while in use" (just
+"Public until …" once it has reached a day) and **Copy URL**. If no check gets an answer, it shows "not confirmed reachable",
 **Last check failed…**, which shows the reason, and **Check Again**, and the node stays public until it ends as
 usual. "answered HTTP 503" means no MCP token exists yet. A network that
 answers DNS queries itself instead of passing them on can make every check
 report that the record is not there. Add a connector once the menu says
-"public until …" alone.
+"Public until …" without "checking" or "not confirmed". If the share ends
+before the connector first connects, tick **Public Access** again.
 
 If the alert and the menu say Funnel is not allowed for this device, the
 tailnet policy file doesn't give it the `funnel` node attribute (or HTTPS
@@ -302,13 +302,13 @@ entry, either with **Add Funnel to policy** in its Funnel section or by hand:
 ```
 
 `autogroup:member` lets every member's devices use Funnel; narrow `target` to a
-user such as `alice@example.com` or a tag to limit it. Then choose a duration
+user such as `alice@example.com` or a tag to limit it. Then tick **Public Access**
 again. See [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) for the
 other requirements.
 
 If Timeline is force-quit or crashes while the service is public and
-`tailscaled` keeps running, or is quit within a second or two of choosing
-**Make Public on the Internet**, Funnel can stay on until Timeline next runs,
+`tailscaled` keeps running, or is quit within a second or two of ticking
+**Public Access**, Funnel can stay on until Timeline next runs,
 which starts tailnet only, or `tailscaled` restarts, or until you turn it off with
 `tailscale --socket=~/.local/share/timeline/tailscale/tailscaled.sock serve reset`.
 
