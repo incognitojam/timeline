@@ -7,7 +7,7 @@ import CoreGraphics
 // Observes and controls the recall pause flag and capture health.
 @MainActor
 final class RecallController: ObservableObject {
-    @Published private(set) var issue: String?
+    @Published private(set) var issue: MenuStatus?
     @Published private(set) var needsPermission = !CGPreflightScreenCaptureAccess()
     private var captureTask: Task<Void, Never>?
     // Uptime excludes sleep, which cancels a tick that then finishes on wake.
@@ -90,7 +90,7 @@ final class RecallController: ObservableObject {
             RecallOCR.shared.stop()
         }
         guard ServiceAgentController.isRunningFromInstalledLocation() else {
-            issue = "Recall: run the installed app to record"
+            issue = MenuStatus(line: "Recall: run the installed app to record")
             return
         }
         guard migrationComplete else {
@@ -108,7 +108,7 @@ final class RecallController: ObservableObject {
                 } catch {
                     await MainActor.run {
                         self.migrationInFlight = false
-                        self.issue = "Recall migration failed: \(error.localizedDescription)"
+                        self.issue = MenuStatus(line: "Recall migration failed", detail: error.localizedDescription)
                     }
                 }
             }
@@ -148,7 +148,7 @@ final class RecallController: ObservableObject {
                 catch { writeError("Timeline Recall logging failed: \(error)\n") }
                 await MainActor.run {
                     guard self.failures.recordFailure() else { return }
-                    self.issue = "Recall: \(error.localizedDescription)"
+                    self.issue = MenuStatus(line: "Recall error", detail: error.localizedDescription)
                     self.notifyOutage(error.localizedDescription)
                 }
             }
@@ -170,7 +170,7 @@ final class RecallController: ObservableObject {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         let message = "Capture has been stuck since \(formatter.string(from: started.date)). Quit and reopen Timeline."
-        issue = "Recall: \(message)"
+        issue = MenuStatus(line: "Screen capture is stuck", detail: message)
         notifyOutage(message)
         let pipeline = self.pipeline
         Task.detached(priority: .utility) {
@@ -230,7 +230,7 @@ final class RecallController: ObservableObject {
             refresh()
             if recording { requestPermission() }
         } catch {
-            issue = "Recall: \(error.localizedDescription)"
+            issue = MenuStatus(line: "Could not change screen recording", detail: error.localizedDescription)
         }
     }
 
