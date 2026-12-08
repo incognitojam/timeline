@@ -11,6 +11,9 @@ process.env.MCP_TOKENS = "test-token";
 import { describe, expect, test } from "bun:test";
 import { getAppStateDb } from "../db/app-state";
 import { saveMemoryNote } from "../db/memory-notes";
+import { wrapDatabase } from "../db/pool";
+import { getDb } from "../db/schema";
+import { createMcpHandler } from "./mcp-http";
 import { app } from "./index";
 
 /** Parse the first JSON-RPC message from an SSE response body */
@@ -100,6 +103,20 @@ describe("MCP HTTP Transport", () => {
     expect(callData.result.content[0].text).toContain("Sources (event count, latest date):");
   });
 
+  test("initialize points to semantic_search only when embeddings are configured", async () => {
+    const embeddings = { base_url: "http://127.0.0.1:9/v1", model: "fake", dimensions: 8 };
+    const { handleMcpRequest } = createMcpHandler(wrapDatabase(getDb()), {
+      semanticSearch: { config: embeddings, embeddingsDb: async () => { throw new Error("unused"); } } as never,
+    });
+    const init = await handleMcpRequest(new Request(`http://localhost${MCP_URL}`, {
+      method: "POST",
+      headers: BEARER_HEADERS,
+      body: jsonrpc(301, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0.1.0" } }),
+    }));
+    const instructions = (parseSSE(await init.text()) as any).result.instructions as string;
+    expect(instructions).toStartWith("Choosing a search: semantic_search finds");
+  });
+
   test("initialize carries the memory instructions and the memory tools work over HTTP", async () => {
     const appState = getAppStateDb();
     saveMemoryNote(appState, { project: "", name: "tone", kind: "you", title: "Tone", summary: "Plain and short", details: "- No emoji" });
@@ -116,7 +133,10 @@ describe("MCP HTTP Transport", () => {
       });
       sessionId = init.headers.get("mcp-session-id");
       const instructions = (parseSSE(await init.text()) as any).result.instructions as string;
-      expect(instructions).toStartWith("Timeline tools list events with `#<id>`");
+      // This app has no embeddings, so the search advice leaves semantic_search out.
+      expect(instructions).toStartWith("Choosing a search: query_events");
+      expect(instructions).not.toContain("semantic_search");
+      expect(instructions).toContain("Timeline tools list events with `#<id>`");
       expect(instructions).toContain("Timeline holds this user's memory");
       expect(instructions).toContain("- No emoji");
 

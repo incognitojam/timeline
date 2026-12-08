@@ -143,6 +143,7 @@ export function createMcpHandler(
           publicUrl: options.publicUrl,
           readOnly: access.readOnly,
           hiddenContactIds: hiddenContacts,
+          semanticSearch: !!options.semanticSearch,
         }),
       },
     );

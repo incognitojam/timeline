@@ -706,18 +706,25 @@ export async function resolveContact(
 }
 
 /**
- * The instructions an MCP server returns at initialise: what the event ids in
- * tool output are for, then the shared memory.
+ * The instructions an MCP server returns at initialise: which search to use,
+ * what the event ids in tool output are for, then the shared memory.
+ * semanticSearch says whether semantic_search is configured, so an install
+ * without embeddings is not sent to it.
  */
 export function mcpInstructions(
   appStateDb: Database,
-  options: { publicUrl?: string; readOnly?: boolean; hiddenContactIds?: ReadonlySet<number> } = {},
+  options: { publicUrl?: string; readOnly?: boolean; hiddenContactIds?: ReadonlySet<number>; semanticSearch?: boolean } = {},
 ): string {
   const url = options.publicUrl?.replace(/\/$/, "");
   const open = url
     ? `${url}/event/<id> opens it in the timeline, scrolled to and highlighting the event (for a chat message, with its conversation open).`
     : "<your-host>/event/<id> opens it in the timeline web app.";
-  return `Timeline tools list events with \`#<id>\`, the stable timeline event id (events.id in run_sql). Pass it to get_context or export_conversation as event_id. ${open} ${HIDDEN_CONTACTS_NOTE} A 502 or Bad Gateway from this server comes from the network relay in front of it: the call did not reach Timeline, so repeat it once before telling the user. When a tool gets in your way (a dead end, a reply you could not use, a workaround for a missing tool), report it once with send_feedback and carry on with the task.
+  const byMeaning = options.semanticSearch
+    ? "semantic_search finds a half-remembered topic by meaning when you don't know the words used; "
+    : "";
+  return `Choosing a search: ${byMeaning}query_events, or events_fts in run_sql, finds keywords and names; run_sql counts, groups and joins.
+
+Timeline tools list events with \`#<id>\`, the stable timeline event id (events.id in run_sql). Pass it to get_context or export_conversation as event_id. ${open} ${HIDDEN_CONTACTS_NOTE} A 502 or Bad Gateway from this server comes from the network relay in front of it: the call did not reach Timeline, so repeat it once before telling the user. When a tool gets in your way (a dead end, a reply you could not use, a workaround for a missing tool), report it once with send_feedback and carry on with the task.
 
 ${memoryInstructions(appStateDb, { readOnly: options.readOnly, hiddenContactIds: options.hiddenContactIds })}`;
 }

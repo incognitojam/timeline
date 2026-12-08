@@ -9,8 +9,8 @@ import type { SourceStats } from "../db/queries";
 /** Worked queries shown in the overview, each run by schema.test.ts. */
 export const SCHEMA_RECIPES = [
   {
-    label: "Keyword search (a column filter, MATCH 'content: hike', also works)",
-    sql: `SELECT e.id, e.timestamp, e.source, e.title FROM events_fts f JOIN events e ON e.id = f.rowid WHERE events_fts MATCH '"mount si"' ORDER BY e.timestamp DESC LIMIT 20`,
+    label: "Keyword search in a date range: MATCH uses the index, where lower(title) LIKE '%mount si%' OR lower(content) LIKE ... tests rows one by one (a column filter, MATCH 'content: hike', also works)",
+    sql: `SELECT e.id, e.timestamp, e.source, e.title FROM events_fts f JOIN events e ON e.id = f.rowid WHERE events_fts MATCH '"mount si"' AND e.timestamp >= '2026-10-01' AND e.timestamp < '2026-11-01' ORDER BY e.timestamp DESC LIMIT 20`,
   },
   {
     label: "Chat events contact 2 is in, group chats included (bound the time: this reads each row's people)",
