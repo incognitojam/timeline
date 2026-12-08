@@ -4,9 +4,9 @@ import { fetchAuthStatus, signalAuthRequired } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { IconPlayArrow } from "../../ui/icons";
 
-/** A length as media controls show it: "0:42", "13:26", "1:11:54". */
+/** A length as media controls show it, in whole seconds as they do: "0:42", "13:26", "1:11:54". */
 function clock(ms: number): string {
-  const s = Math.round(ms / 1000);
+  const s = Math.floor(ms / 1000);
   const mm = `${Math.floor((s % 3600) / 60)}`;
   const ss = `${s % 60}`.padStart(2, "0");
   return s >= 3600 ? `${Math.floor(s / 3600)}:${mm.padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
@@ -70,6 +70,8 @@ export default function RecordingPlayer(props: { recording: TimelineEvent }) {
               aria-label={`Play recording, ${clock(ms())} long`}
               onClick={() => {
                 setStarted(true);
+                // The button is gone, so keyboard focus moves to the controls that replace it.
+                audio?.focus();
                 // Still inside the click, which browsers require before audio may play.
                 audio?.play().catch(() => {}); // A load error shows through onError; the controls cover the rest.
               }}
