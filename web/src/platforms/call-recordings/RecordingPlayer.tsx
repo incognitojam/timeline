@@ -2,15 +2,29 @@ import { Show, createMemo, createSignal, onMount } from "solid-js";
 import { readRecording } from "@platforms/call-recordings/shared/recording";
 import { fetchAuthStatus, signalAuthRequired } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
+import { IconPlayArrow } from "../../ui/icons";
+
+/** A length as media controls show it: "0:42", "13:26", "1:11:54". */
+function clock(ms: number): string {
+  const s = Math.round(ms / 1000);
+  const mm = `${Math.floor((s % 3600) / 60)}`;
+  const ss = `${s % 60}`.padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm.padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
+}
 
 /** A call recording's audio player, or why it can't play. */
 export default function RecordingPlayer(props: { recording: TimelineEvent }) {
   const recording = createMemo(() => readRecording(props.recording.raw_data));
   /** Set when the audio failed to load, such as while the service was down; trying again mounts a new player. */
   const [loadFailed, setLoadFailed] = createSignal(false);
+  /** Set once played: until then a button shows the length, which the native controls can't know without loading the audio. */
+  const [started, setStarted] = createSignal(false);
+  const length = () => props.recording.duration_ms || 0;
+  let audio: HTMLAudioElement | undefined;
   let retried = false;
   const retry = () => {
     retried = true;
+    setStarted(true);
     setLoadFailed(false);
   };
   const audioFailed = () => {
@@ -48,18 +62,38 @@ export default function RecordingPlayer(props: { recording: TimelineEvent }) {
           </p>
         }
       >
+        <Show when={!started() && length()}>
+          {(ms) => (
+            <button
+              type="button"
+              class="mt-2 flex h-8 w-full max-w-md items-center gap-1 rounded-full bg-muted px-2 text-sm tabular-nums text-muted-foreground hover:text-foreground"
+              aria-label={`Play recording, ${clock(ms())} long`}
+              onClick={() => {
+                setStarted(true);
+                // Still inside the click, which browsers require before audio may play.
+                audio?.play().catch(() => {}); // A load error shows through onError; the controls cover the rest.
+              }}
+            >
+              <IconPlayArrow class="size-6 text-foreground" />
+              {clock(ms())}
+            </button>
+          )}
+        </Show>
         <audio
-          ref={(el) =>
+          ref={(el) => {
+            audio = el;
             onMount(() => {
               // Solid clones this element from a template, so it starts out in the template's
               // window-less document. Chromium refuses a source set there and doesn't retry
               // once the element is on the page, so the source is set only now.
               el.setAttribute("src", `/api/call-recordings/${props.recording.id}/audio`);
               if (retried) el.focus();
-            })
-          }
-          class="mt-2 w-full max-w-md h-8"
+            });
+          }}
+          class={started() || !length() ? "mt-2 w-full max-w-md h-8" : "hidden"}
           controls
+          // Loading even the length would read the whole file on the service, for every
+          // recording on the page, so the button shows the recording's own length until play.
           preload="none"
           onError={audioFailed}
         />
