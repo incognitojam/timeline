@@ -46,6 +46,7 @@ const server = new McpServer(
     instructions: mcpInstructions(getAppStateDb(), {
       publicUrl: config.server.public_url,
       hiddenContactIds: await hiddenContactIds(wrapDatabase(db)),
+      semanticSearch: !!config.embeddings,
     }),
   },
 );
