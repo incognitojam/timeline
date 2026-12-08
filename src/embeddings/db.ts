@@ -127,6 +127,7 @@ export function initEmbeddingsDb(db: Database): void {
       role TEXT NOT NULL DEFAULT 'primary',
       PRIMARY KEY (document_id, event_id, position)
     );
+    CREATE INDEX IF NOT EXISTS idx_embedding_document_events_event_id ON embedding_document_events(event_id);
 
     CREATE TABLE IF NOT EXISTS embedding_vectors (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -143,6 +144,15 @@ export function initEmbeddingsDb(db: Database): void {
       model_profile_id INTEGER NOT NULL REFERENCES embedding_model_profiles(id),
       last_event_id INTEGER NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (content_profile_id, model_profile_id)
+    );
+
+    -- How far the background indexer has read timeline.db's event_text_changes
+    -- (events whose text changed) for one content and model profile pair.
+    CREATE TABLE IF NOT EXISTS embedding_change_cursors (
+      content_profile_id INTEGER NOT NULL REFERENCES content_profiles(id),
+      model_profile_id INTEGER NOT NULL REFERENCES embedding_model_profiles(id),
+      last_change_seq INTEGER NOT NULL,
       PRIMARY KEY (content_profile_id, model_profile_id)
     );
 
@@ -398,6 +408,57 @@ export function setIndexCursor(db: Database, contentProfileId: number, modelProf
      ON CONFLICT (content_profile_id, model_profile_id)
      DO UPDATE SET last_event_id = excluded.last_event_id, updated_at = datetime('now')`
   ).run(contentProfileId, modelProfileId, lastEventId);
+}
+
+export function getChangeCursor(db: Database, contentProfileId: number, modelProfileId: number): number {
+  const row = db
+    .prepare("SELECT last_change_seq FROM embedding_change_cursors WHERE content_profile_id = ? AND model_profile_id = ?")
+    .get(contentProfileId, modelProfileId) as { last_change_seq: number } | null;
+  return row?.last_change_seq ?? 0;
+}
+
+export function setChangeCursor(db: Database, contentProfileId: number, modelProfileId: number, lastChangeSeq: number): void {
+  db.prepare(
+    `INSERT INTO embedding_change_cursors (content_profile_id, model_profile_id, last_change_seq) VALUES (?, ?, ?)
+     ON CONFLICT (content_profile_id, model_profile_id) DO UPDATE SET last_change_seq = excluded.last_change_seq`
+  ).run(contentProfileId, modelProfileId, lastChangeSeq);
+}
+
+/**
+ * Unlink an event from its single-event documents of a content profile other
+ * than `keepDocumentId`, and delete any document left with no event, with its
+ * vectors for every model, so search no longer matches the event's old text.
+ * Links belong to the content profile, so with several model profiles the
+ * first to re-embed a change removes the old text for all of them; each
+ * other model finds the event again once its own run embeds the new text.
+ */
+export function unlinkEventDocuments(
+  db: Database,
+  contentProfileId: number,
+  eventId: number,
+  keepDocumentId: number | null
+): void {
+  const stale = db
+    .prepare(
+      `SELECT DISTINCT ede.document_id AS id FROM embedding_document_events ede
+       JOIN embedding_documents d ON d.id = ede.document_id
+       WHERE ede.event_id = ? AND d.source_kind = 'event' AND d.content_profile_id = ? AND d.id IS NOT ?`
+    )
+    .all(eventId, contentProfileId, keepDocumentId) as { id: number }[];
+  if (stale.length === 0) return;
+  const selectVectors = db.prepare("SELECT id, model_profile_id FROM embedding_vectors WHERE document_id = ?");
+  db.transaction(() => {
+    for (const { id } of stale) {
+      db.prepare("DELETE FROM embedding_document_events WHERE document_id = ? AND event_id = ?").run(id, eventId);
+      // Another event with the same text still uses the document.
+      if (db.prepare("SELECT 1 FROM embedding_document_events WHERE document_id = ?").get(id)) continue;
+      for (const vector of selectVectors.all(id) as { id: number; model_profile_id: number }[]) {
+        db.prepare(`DELETE FROM ${vecTableName(vector.model_profile_id)} WHERE rowid = ?`).run(vector.id);
+      }
+      db.prepare("DELETE FROM embedding_vectors WHERE document_id = ?").run(id);
+      db.prepare("DELETE FROM embedding_documents WHERE id = ?").run(id);
+    }
+  })();
 }
 
 /** Content hashes of a content profile's documents that already have a vector for the model. */

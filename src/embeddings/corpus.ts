@@ -53,12 +53,18 @@ interface CorpusFilters {
   exclude: readonly CorpusFilterTerm[];
 }
 
+/** Events with text to embed: content that is not blank. */
+export function buildContentWhere(): { clause: string; params: string[] } {
+  return { clause: "content IS NOT NULL AND trim(content, ?) != ''", params: [ASCII_WHITESPACE] };
+}
+
 /** Compile the content requirement and default/override corpus filters for events. */
 export function buildCorpusWhere(filters: CorpusFilters): { clause: string; params: string[] } {
+  const content = buildContentWhere();
   const selection = buildCorpusSourceWhere(filters);
   return {
-    clause: `content IS NOT NULL AND trim(content, ?) != '' AND ${selection.clause}`,
-    params: [ASCII_WHITESPACE, ...selection.params],
+    clause: `${content.clause} AND ${selection.clause}`,
+    params: [...content.params, ...selection.params],
   };
 }
 

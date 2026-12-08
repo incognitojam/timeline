@@ -10,6 +10,14 @@
     },
     {
       "database": "timeline",
+      "sql": "SELECT count ( * ) count FROM \"event_text_changes\"",
+      "reason": "The SQLite compatibility diagnostic counts every row of each table to compare database copies, including every recorded event text change.",
+      "findings": [
+        "event_text_changes:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
       "sql": "SELECT COUNT ( * ) AS count FROM sync_once_snapshot . events was WHERE NOT EXISTS ( SELECT 1 FROM main . events now WHERE now . id = was . id )",
       "reason": "sync:once comparison attaches a per-run snapshot; it is absent from the fresh schema. Keep explicit replay gap until attached-schema replay is supported.",
       "error": "SQLiteError: no such table: sync_once_snapshot.events"

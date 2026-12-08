@@ -1,4 +1,9 @@
 import { Database } from "../../db/sqlite";
+import { initDb } from "../../db/schema";
+import { Effect } from "effect";
+import { loadConfig } from "../../config";
+import { resolveEmbeddingProfile } from "../../embeddings/config";
+import { runIndex } from "../../embeddings/index-run";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,13 +59,14 @@ describe("embeddings sync source", () => {
   let server: ReturnType<typeof Bun.serve>;
   let requestedInputs: string[][];
   let failRequests: boolean;
+  let rejectText: string | null;
   let nextEventId: number;
 
   function insertEvents(events: Array<{ source: string; type?: string; content: string }>): number[] {
     const db = new Database(timelineDbPath);
     try {
       const insert = db.prepare(
-        "INSERT INTO events (id, source, type, timestamp, title, content) VALUES (?, ?, ?, '2026-01-01T00:00:00Z', NULL, ?)"
+        "INSERT INTO events (id, source, source_account, type, timestamp, title, content, raw_data) VALUES (?, ?, 'me', ?, '2026-01-01T00:00:00Z', NULL, ?, '{}')"
       );
       return seed(db, () =>
         events.map(event => {
@@ -102,18 +108,18 @@ describe("embeddings sync source", () => {
     timelineDbPath = join(dir, "timeline.db");
     embeddingsDbPath = join(dir, "embeddings.db");
     const seed = new Database(timelineDbPath);
-    seed.exec(
-      "CREATE TABLE events (id INTEGER PRIMARY KEY, source TEXT, type TEXT, timestamp TEXT, end_timestamp TEXT, title TEXT, content TEXT, location_name TEXT)"
-    );
+    initDb(seed);
     seed.close();
     nextEventId = 0;
     requestedInputs = [];
     failRequests = false;
+    rejectText = null;
     server = Bun.serve({
       port: 0,
       fetch: async request => {
         if (failRequests) return new Response("upstream down", { status: 503 });
         const { input } = (await request.json()) as { input: string[] };
+        if (rejectText && input.some(text => text.includes(rejectText as string))) return new Response("input rejected", { status: 400 });
         requestedInputs.push(input);
         return Response.json({ data: input.map((_text, index) => ({ index, embedding: [1, index, 0] })) });
       },
@@ -158,6 +164,172 @@ describe("embeddings sync source", () => {
     const idleRun = await run();
     expect(idleRun.metadata).toMatchObject({ examined: 0, embedded: 0, caughtUp: true });
     expect(requestedInputs).toEqual([]);
+  });
+
+  vecIt("re-embeds events whose text changed and stops matching text that was removed", async () => {
+    const [kept, edited, emptied, gained] = insertEvents([
+      { source: "discord", content: "unchanged message" },
+      { source: "discord", content: "old words" },
+      { source: "discord", content: "soon gone" },
+      { source: "call-recordings", type: "recording:unknown", content: "" },
+    ]);
+    expect((await run()).success).toBe(true);
+    const updateContent = (id: number, content: string) => {
+      const db = new Database(timelineDbPath);
+      db.prepare("UPDATE events SET content = ? WHERE id = ?").run(content, id);
+      db.close();
+    };
+    updateContent(kept, "unchanged message");
+    updateContent(edited, "new words");
+    updateContent(emptied, "");
+    updateContent(gained, "a transcript");
+
+    // A provider outage leaves the old text in place and keeps the change for the next run.
+    failRequests = true;
+    expect((await run()).success).toBe(false);
+    failRequests = false;
+    requestedInputs = [];
+    const changedRun = await run();
+    expect(changedRun.success).toBe(true);
+    // The recording, empty until now, is also past the event cursor, which finds its vector already written.
+    expect(changedRun.metadata).toMatchObject({ changed: 3, examined: 1, embedded: 2 });
+    expect(requestedInputs.flat()).toEqual([expect.stringContaining("new words"), expect.stringContaining("a transcript")]);
+
+    const db = getEmbeddingsDb(embeddingsDbPath);
+    try {
+      initEmbeddingsDb(db);
+      const documents = db
+        .prepare(
+          `SELECT ede.event_id, d.rendered_content FROM embedding_documents d
+           JOIN embedding_vectors v ON v.document_id = d.id
+           LEFT JOIN embedding_document_events ede ON ede.document_id = d.id ORDER BY ede.event_id`
+        )
+        .all();
+      expect(documents).toEqual([
+        { event_id: kept, rendered_content: expect.stringContaining("unchanged message") },
+        { event_id: edited, rendered_content: expect.stringContaining("new words") },
+        { event_id: gained, rendered_content: expect.stringContaining("a transcript") },
+      ]);
+      // No vector is left behind for the old text.
+      expect(db.prepare("SELECT count(*) AS n FROM vec_model_1").get()).toEqual({ n: 3 });
+    } finally {
+      db.close();
+    }
+
+    requestedInputs = [];
+    const idleRun = await run();
+    expect(idleRun.metadata).toMatchObject({ changed: 0, examined: 0, embedded: 0 });
+    expect(requestedInputs).toEqual([]);
+  });
+
+  vecIt("keeps old text searchable until new text embeds, and keeps events indexed with --include", async () => {
+    const [message, listen] = insertEvents([
+      { source: "discord", content: "old words" },
+      { source: "spotify", type: "listen:track", content: "a song" },
+    ]);
+    const modelConfig = resolveEmbeddingProfile((await loadConfig()).embeddings);
+    const index = (include: { source: string }[]) =>
+      Effect.runPromise(
+        runIndex(
+          { timelineDbPath, embeddingsDbPath, modelConfig, limit: 100, concurrency: 1, batchSize: 64, filters: { include, exclude: [] } },
+          { created: 0, reused: 0, embedded: 0, skipped: 0, errors: 0, embeddedBytes: 0, limit: 100, selected: 0 }
+        )
+      );
+    await index([{ source: "spotify" }]);
+    expect((await run()).success).toBe(true);
+    const linked = () => {
+      const db = getEmbeddingsDb(embeddingsDbPath);
+      try {
+        return db
+          .prepare(
+            `SELECT ede.event_id, d.rendered_content FROM embedding_document_events ede
+             JOIN embedding_documents d ON d.id = ede.document_id ORDER BY ede.event_id, d.id`
+          )
+          .all();
+      } finally {
+        db.close();
+      }
+    };
+    const updateContent = (id: number, content: string) => {
+      const db = new Database(timelineDbPath);
+      db.prepare("UPDATE events SET content = ? WHERE id = ?").run(content, id);
+      db.close();
+    };
+
+    // The provider rejects the new text: the old text stays searchable.
+    updateContent(message, "new words");
+    updateContent(listen, "another song");
+    rejectText = "new words";
+    expect((await run()).metadata).toMatchObject({ changed: 2, errors: 1 });
+    expect(linked()).toEqual([
+      { event_id: message, rendered_content: expect.stringContaining("old words") },
+      { event_id: message, rendered_content: expect.stringContaining("new words") },
+      // Outside the default corpus, but it has text: its document is kept.
+      { event_id: listen, rendered_content: expect.stringContaining("a song") },
+    ]);
+
+    // A full index run embeds the new text and drops the old.
+    rejectText = null;
+    await index([]);
+    expect(linked()).toEqual([
+      { event_id: message, rendered_content: expect.stringContaining("new words") },
+      { event_id: listen, rendered_content: expect.stringContaining("a song") },
+    ]);
+
+    updateContent(listen, "");
+    expect((await run()).success).toBe(true);
+    expect(linked()).toEqual([{ event_id: message, rendered_content: expect.stringContaining("new words") }]);
+  });
+
+  vecIt("keeps a document another event shares, and drains a change backlog over several runs", async () => {
+    const [first, second] = insertEvents([
+      { source: "discord", content: "same words" },
+      { source: "discord", content: "same words" },
+    ]);
+    expect((await run()).success).toBe(true);
+    const db = new Database(timelineDbPath);
+    db.prepare("UPDATE events SET content = 'different words' WHERE id = ?").run(first);
+    const backlog = insertEvents(Array.from({ length: 40 }, (_, index) => ({ source: "discord", content: `note ${index}` })));
+    expect((await run()).success).toBe(true);
+    for (const id of backlog) db.prepare("UPDATE events SET content = content || ' edited' WHERE id = ?").run(id);
+    db.close();
+    const embeddings = getEmbeddingsDb(embeddingsDbPath);
+    try {
+      initEmbeddingsDb(embeddings);
+      expect(
+        embeddings
+          .prepare(
+            `SELECT ede.event_id, d.rendered_content FROM embedding_document_events ede
+             JOIN embedding_documents d ON d.id = ede.document_id JOIN embedding_vectors v ON v.document_id = d.id
+             WHERE ede.event_id IN (?, ?) ORDER BY ede.event_id`
+          )
+          .all(first, second)
+      ).toEqual([
+        { event_id: first, rendered_content: expect.stringContaining("different words") },
+        { event_id: second, rendered_content: expect.stringContaining("same words") },
+      ]);
+    } finally {
+      embeddings.close();
+    }
+
+    // One page of 32 changes fits a 1 ms budget at concurrency 1; the rest wait, counted, and a new event is still reached.
+    const [added] = insertEvents([{ source: "discord", content: "brand new" }]);
+    const cut = await run({ time_budget_ms: 1, concurrency: 1 });
+    expect(cut.metadata).toMatchObject({ changed: 32, lastEventId: added, caughtUp: false, remainingQueueDepth: 8 });
+    const rest = await run({ time_budget_ms: 1, concurrency: 1 });
+    expect(rest.metadata).toMatchObject({ changed: 8, caughtUp: true, remainingQueueDepth: 0 });
+    expect(embeddedEventIds().filter(id => backlog.includes(id))).toHaveLength(40);
+
+    // A timeline.db restored from an older copy is behind the change cursor: all 42 changed events are read again, and only the new text embeds.
+    const ahead = getEmbeddingsDb(embeddingsDbPath);
+    ahead.exec("UPDATE embedding_change_cursors SET last_change_seq = 10000");
+    ahead.close();
+    const restored = new Database(timelineDbPath);
+    restored.prepare("UPDATE events SET content = 'after the restore' WHERE id = ?").run(second);
+    restored.close();
+    requestedInputs = [];
+    expect((await run()).metadata).toMatchObject({ changed: 42, embedded: 1 });
+    expect(requestedInputs.flat()).toEqual([expect.stringContaining("after the restore")]);
   });
 
   vecIt("fails on a provider outage and resumes from the last complete step", async () => {
@@ -329,6 +501,7 @@ describe("embeddings sync source photos", () => {
     seed.exec(`
       CREATE TABLE events (id INTEGER PRIMARY KEY, source TEXT, type TEXT, timestamp TEXT, end_timestamp TEXT, title TEXT, content TEXT, location_name TEXT);
       CREATE TABLE attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER, source TEXT, source_id TEXT, content_hash TEXT, mime_type TEXT, storage_path TEXT, status TEXT);
+      CREATE TABLE event_text_changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER NOT NULL);
     `);
     seed.close();
     mediaStore = new LocalMediaStore(join(dir, "media"));
