@@ -31,6 +31,13 @@ final class ServicePayloadInstaller: ObservableObject {
                 if let outcome = try await run(service: service, published: nil, updateStaged: updateStaged, wanted: { true }) {
                     status = outcome
                 }
+            } catch let error as ServicePayloadError where error.kind == .upToDate {
+                progress = nil
+                let alert = NSAlert()
+                alert.messageText = "No service update to install"
+                alert.informativeText = error.message
+                NSApp.activate()
+                alert.runModal()
             } catch {
                 status = "Service update failed: \(error.localizedDescription)"
                 progress = nil
