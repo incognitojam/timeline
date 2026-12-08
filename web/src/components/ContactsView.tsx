@@ -27,7 +27,7 @@ import {
   useUpdateContact,
 } from "../lib/queries";
 import { backToPrevious } from "../lib/back-link";
-import { APP_NAME, buildConversationUrl } from "../lib/routes";
+import { APP_NAME, buildConversationUrl, buildPersonUrl } from "../lib/routes";
 import { normalizeRouteParam } from "../lib/route-params";
 import { createPhoneWidth } from "../lib/viewport";
 import { getSourceColorStyle } from "../lib/source-styles";
@@ -38,7 +38,7 @@ import Avatar from "./Avatar";
 import ContactConversations from "./ContactConversations";
 import ContactSpotifySummary from "../platforms/spotify/ContactSpotifySummary";
 import Dialog from "../ui/Dialog";
-import { IconBolt, IconCheck, IconChevronLeft, IconChevronRight, IconClose, IconEdit, IconProgress, IconRefresh } from "../ui/icons";
+import { IconBolt, IconCheck, IconChevronLeft, IconChevronRight, IconClose, IconEdit, IconForum, IconProgress, IconRefresh } from "../ui/icons";
 
 // Virtual scrolling constants for suggestions list
 const SUGGESTION_ROW_HEIGHT = 100; // Approximate height per identity item
@@ -1368,6 +1368,21 @@ export default function ContactsView() {
               </Show>
 
               <Show when={!showsListedRow()} fallback={<ContactDetailSkeleton />}>
+              {/* Texts and calls in one stream; nothing links to a hidden contact's. */}
+              <Show when={!selected().contact.hidden && selected().identities.some((identity) => identity.platform === "phone")}>
+                <a
+                  href={buildPersonUrl(`contact:${selected().contact.id}`)}
+                  class="mb-6 flex items-center gap-3 rounded-lg bg-card p-3 transition-colors hover:bg-accent"
+                >
+                  <IconForum class="size-5 shrink-0 text-muted-foreground" aria-hidden />
+                  <span class="min-w-0 flex-1">
+                    <span class="block font-medium">Conversation</span>
+                    <span class="block text-sm text-muted-foreground">Texts and calls in one stream</span>
+                  </span>
+                  <IconChevronRight class="size-5 shrink-0 text-muted-foreground" aria-hidden />
+                </a>
+              </Show>
+
               {/* Profile Fields */}
               <ContactProfileFields
                 contact={selected().contact}

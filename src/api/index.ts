@@ -107,6 +107,7 @@ import { eventsForDayContext, streamDaySummary } from "../summary/day-summary";
 import { waitForModels, initProviders, getDefaultModel, getVisionAvailability, resolveLanguageModel } from "../llm";
 import { recordingAudioResponse } from "../platforms/call-recordings/audio";
 import { findCallLinks, findCallRecordings } from "../platforms/call-recordings/links";
+import { getPersonConversation, parsePersonKey } from "../db/person-conversation";
 import { EVENT_SOURCE as CALL_RECORDINGS_SOURCE } from "../platforms/call-recordings/parser";
 import type { EventParticipant } from "../shared/types";
 import { type ConversationRangeExportFormat, parseConversationRangeExportFormat } from "../shared/conversation-export";
@@ -1684,37 +1685,11 @@ app.get("/api/conversations/sources", async (c) => {
   return c.json({ sources });
 });
 
-app.get("/api/conversation", async (c) => {
-  const query = c.req.query();
-  if (!query.conversationId || !query.source) {
-    return c.json({ error: "conversationId and source are required", events: [], count: 0, nextCursor: null, attachments: {} }, 400);
-  }
-
-  const limit = query.limit ? parseInt(query.limit) : 100;
-  const order = query.order === "desc" ? "desc" : "asc";
-
-  setMetric(c, "dbpool.pending.before", readDbPool.getStats().pending, "pending query count before handler");
-  const events = await withServerTiming(c, "conversation.events", "Conversation Event Page", () =>
-    getConversation(readDb, {
-      conversationId: query.conversationId,
-      source: query.source,
-      sourceAccount: query.sourceAccount,
-      limit,
-      cursor: query.cursor,
-      order,
-    })
-  );
-  const metadata = await withServerTiming(c, "conversation.metadata", "Conversation Metadata", () =>
-    getConversationMetadata(readDb, {
-      conversationId: query.conversationId,
-      source: query.source,
-      sourceAccount: query.sourceAccount,
-    })
-  );
-
-  const lastEvent = events[events.length - 1];
-  const nextCursor = events.length === limit && lastEvent ? createCursor(lastEvent) : null;
-
+/**
+ * What a conversation page carries besides its events: reply targets,
+ * attachments, participants and each call's recordings.
+ */
+async function conversationPageExtras(c: Context, events: TimelineEvent[]) {
   const responseEvents = await withServerTiming(
     c,
     "conversation.references",
@@ -1767,7 +1742,65 @@ app.get("/api/conversation", async (c) => {
     await withServerTiming(c, "conversation.recordings", "Call Recordings", () => findCallRecordings(readDb, events)),
   );
 
-  return c.json({ events: responseEvents, count: events.length, nextCursor, attachments, participants, callRecordings, ...metadata });
+  return { events: responseEvents, attachments, participants, callRecordings };
+}
+
+app.get("/api/conversation", async (c) => {
+  const query = c.req.query();
+  if (!query.conversationId || !query.source) {
+    return c.json({ error: "conversationId and source are required", events: [], count: 0, nextCursor: null, attachments: {} }, 400);
+  }
+
+  const limit = query.limit ? parseInt(query.limit) : 100;
+  const order = query.order === "desc" ? "desc" : "asc";
+
+  setMetric(c, "dbpool.pending.before", readDbPool.getStats().pending, "pending query count before handler");
+  const events = await withServerTiming(c, "conversation.events", "Conversation Event Page", () =>
+    getConversation(readDb, {
+      conversationId: query.conversationId,
+      source: query.source,
+      sourceAccount: query.sourceAccount,
+      limit,
+      cursor: query.cursor,
+      order,
+    })
+  );
+  const metadata = await withServerTiming(c, "conversation.metadata", "Conversation Metadata", () =>
+    getConversationMetadata(readDb, {
+      conversationId: query.conversationId,
+      source: query.source,
+      sourceAccount: query.sourceAccount,
+    })
+  );
+
+  const lastEvent = events[events.length - 1];
+  const nextCursor = events.length === limit && lastEvent ? createCursor(lastEvent) : null;
+  const extras = await conversationPageExtras(c, events);
+
+  return c.json({ ...extras, count: events.length, nextCursor, ...metadata });
+});
+
+const PERSON_CONVERSATION_MAX_LIMIT = 500;
+
+app.get("/api/person-conversation", async (c) => {
+  const query = c.req.query();
+  const contactId = parsePersonKey(query.key ?? "");
+  if (contactId === null) return c.json({ error: "key must be contact:<id>" }, 400);
+  const limit = query.limit === undefined ? 100 : Number(query.limit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > PERSON_CONVERSATION_MAX_LIMIT) {
+    return c.json({ error: `limit must be a whole number from 1 to ${PERSON_CONVERSATION_MAX_LIMIT}` }, 400);
+  }
+  const page = await withServerTiming(c, "person.events", "Person Conversation Page", () =>
+    getPersonConversation(readDb, {
+      contactId,
+      limit,
+      cursor: query.cursor,
+      order: query.order === "desc" ? "desc" : "asc",
+    })
+  );
+  if (!page) return c.json({ error: "Contact not found" }, 404);
+  const extras = await conversationPageExtras(c, page.events);
+  return c.json({ ...extras, count: page.events.length, nextCursor: page.nextCursor, title: page.title, server: null });
 });
 
 app.post("/api/conversation/export-range", async (c) => {

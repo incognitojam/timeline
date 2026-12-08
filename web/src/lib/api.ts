@@ -372,6 +372,23 @@ export async function fetchConversation(options: ConversationParams): Promise<Co
   return parseApiJson(res, "Failed to fetch conversation");
 }
 
+export interface PersonConversationParams {
+  /** `contact:<id>`. */
+  key: string;
+  limit: number;
+  cursor?: string;
+  order: "asc" | "desc";
+  signal: AbortSignal;
+}
+
+/** A page of a person's one-to-one conversations from several sources, merged. */
+export async function fetchPersonConversation(options: PersonConversationParams): Promise<ConversationResponse> {
+  const params = new URLSearchParams({ key: options.key, limit: String(options.limit), order: options.order });
+  if (options.cursor) params.set("cursor", options.cursor);
+  const res = await apiFetch(`${API_BASE}/api/person-conversation?${params}`, { signal: options.signal });
+  return parseApiJson(res, "Failed to fetch conversation");
+}
+
 export interface ConversationAroundParams {
   conversationId: string;
   source: string;

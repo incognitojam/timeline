@@ -38,7 +38,7 @@ interface ConversationSummarySnapshot {
 
 // Captured earlier versions of a message (edits observed by sync) live in
 // event_versions; the count lets conversation surfaces mark edited messages.
-function versionCountSelect(alias: string): string {
+export function versionCountSelect(alias: string): string {
   return `(SELECT COUNT(*) FROM event_versions v WHERE v.event_id = ${alias}id) AS version_count`;
 }
 

@@ -50,6 +50,7 @@ const exempt = {
   "/api/conversation/around": "Direct thread access stays unfiltered.",
   "/api/conversation/media": "Direct thread media access stays unfiltered.",
   "/api/conversations/sources": "Returns source names only.",
+  "/api/person-conversation": "Contact-scoped conversation access is an explicit escape hatch, as a conversation opened directly.",
   "/api/day/:date/health": "Returns health aggregates only.",
   "/api/day/:date/summary": "Existing cached summaries are intentionally not invalidated by this slice.",
   "/api/discord/emoji/:id": "Direct emoji lookup contains no event content.",

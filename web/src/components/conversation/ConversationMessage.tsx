@@ -2,6 +2,7 @@ import { getDiscordComponentText, getDiscordMessageComponents } from "@platforms
 import { parseDiscordPoll } from "@platforms/discord/shared/forward";
 import { createMemo, For, type JSX, Match, Show, Suspense, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
+import { sourceLabel } from "@shared/sources";
 import type { Attachment } from "../../lib/api";
 import RecordingPlayer from "../../platforms/call-recordings/RecordingPlayer";
 import RecordingTranscript from "../../platforms/call-recordings/RecordingTranscript";
@@ -23,6 +24,7 @@ import {
   type RangeVisualPosition,
 } from "../../lib/conversation-range-selection";
 import { formatTime } from "../../lib/format";
+import { getSourceColorStyle } from "../../lib/source-styles";
 import {
   getAvatarUrl,
   getResolvedNameOr,
@@ -58,6 +60,8 @@ export interface ConversationMessageProps {
   /** Recordings of this call, played under it with their transcripts. */
   recordings?: readonly TimelineEvent[];
   showSenderHeader: boolean;
+  /** Shows the message's source beside its time, for a stream that mixes sources. */
+  sourceBadge?: boolean;
   density: "full" | "compact";
   highlighted: boolean;
   rangeMode?: boolean;
@@ -256,6 +260,11 @@ export function ConversationMessage(props: ConversationMessageProps): JSX.Elemen
                     {formatTime(props.event.timestamp)}
                   </EventLink>
                 )}
+              </Show>
+              <Show when={props.sourceBadge}>
+                <span class="text-xs px-1.5 py-0.5 rounded source-badge" style={getSourceColorStyle(props.event.source)}>
+                  {sourceLabel(props.event.source)}
+                </span>
               </Show>
               <SourceDeletedBadge
                 event={props.event}
