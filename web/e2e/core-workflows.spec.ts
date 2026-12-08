@@ -1019,11 +1019,14 @@ test("plays a call recording from its timeline card", async ({ page }) => {
   });
 
   await page.goto(`/?date=${TEST_DATE}`);
+  const play = page.getByRole("button", { name: "Play recording, 0:01 long" });
+  await expect(play).toBeVisible();
   const audio = page.locator(`#event-${recording.id} audio`);
-  await expect(audio).toBeVisible();
+  await expect(audio).toBeHidden();
   // preload="none": nothing is fetched until the recording is played.
   expect(audioRequests).toEqual([]);
-  await audio.evaluate((element: HTMLAudioElement) => element.play());
+  await play.click();
+  await expect(audio).toBeVisible();
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0);
   expect(unexpectedRequests).toEqual([]);
 });

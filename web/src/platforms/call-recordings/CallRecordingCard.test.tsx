@@ -162,6 +162,41 @@ describe("CallRecordingCard", () => {
     expect(amrOnly.container.textContent).toContain("Can't be played in a browser: afconvert is only available on macOS");
   });
 
+  it("shows the recording's length before play, then hands over to the controls it starts", () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      const { container, getByRole } = render(() => <CallRecordingCard event={recordingEvent({ duration_ms: 806_400 })} />);
+      const audio = container.querySelector("audio");
+      expect(audio?.getAttribute("preload")).toBe("none");
+      expect(audio?.classList.contains("hidden")).toBe(true);
+      const button = getByRole("button", { name: "Play recording, 13:26 long" });
+      expect(button.textContent).toBe("13:26");
+      fireEvent.click(button);
+      expect(play.mock.contexts).toEqual([audio]);
+      expect(focus.mock.contexts).toEqual([audio]);
+      expect(audio?.classList.contains("hidden")).toBe(false);
+      expect(container.querySelector('button[aria-label^="Play recording"]')).toBeNull();
+    } finally {
+      play.mockRestore();
+      focus.mockRestore();
+    }
+  });
+
+  it("shows whole seconds, as the controls do once playing", () => {
+    for (const [ms, shown] of [[59_600, "0:59"], [3_599_600, "59:59"], [3_600_000, "1:00:00"]] as const) {
+      const { getByRole, unmount } = render(() => <CallRecordingCard event={recordingEvent({ duration_ms: ms })} />);
+      expect(getByRole("button", { name: /^Play recording/ }).textContent).toBe(shown);
+      unmount();
+    }
+  });
+
+  it("uses the controls alone when the recording's length is unknown", () => {
+    const { container } = render(() => <CallRecordingCard event={recordingEvent({ duration_ms: null })} />);
+    expect(container.querySelector("audio")?.classList.contains("hidden")).toBe(false);
+    expect(container.querySelector('button[aria-label^="Play recording"]')).toBeNull();
+  });
+
   it("says when the audio didn't load, and offers a new player that takes focus", () => {
     const { container, getByRole } = render(() => <CallRecordingCard event={recordingEvent()} />);
     const audio = container.querySelector("audio");
