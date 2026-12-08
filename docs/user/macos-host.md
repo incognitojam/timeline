@@ -258,8 +258,10 @@ Funnel off unless that file allows public access at that moment: missing,
 unreadable, ended, longer than a day, or starting later than the clock now
 reads (the clock moved back) all mean tailnet only. While the app turns Funnel
 on, the menu shows "Making public…". If Funnel can't be turned
-on, the node stays tailnet only, an alert says why, and the menu keeps saying
-why until you try again or turn Remote Access off. The app gives
+on, the node stays tailnet only, an alert says why, and until you try again or
+turn Remote Access off the menu shows **Could not make public…**, which shows
+the reason again; when Funnel is not allowed, it shows the guidance below
+instead. The app gives
 `tailscale funnel` 10 seconds, so it stops waiting for you to allow Funnel after
 that.
 
