@@ -2075,13 +2075,41 @@ export interface RecordingTranscript {
     creditsEstimate: number;
     error: string | null;
     canRetry: boolean;
-    turns: { speaker: string; start: number; time: string; text: string }[] | null;
+    turns: { speakerId: string | null; speaker: string; start: number; time: string; text: string }[] | null;
+    speakers: TranscriptSpeaker[] | null;
   } | null;
+  /** Whom a speaker can be named as, once there is a transcript to name. */
+  /** `allOthers`: every other person Timeline knows on the call is offered, so elimination can rely on `others`. */
+  parties: { self: string | null; others: string[]; allOthers: boolean } | null;
+}
+
+/** Mirrors `SpeakerView` in src/api/transcription.ts. */
+export interface TranscriptSpeaker {
+  id: string;
+  /** "Speaker N", whatever the name. */
+  label: string;
+  name: string | null;
+  turnCount: number;
+  samples: string[];
 }
 
 export async function fetchRecordingTranscript(eventId: number, signal: AbortSignal): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript`, { signal });
   return parseApiJson<RecordingTranscript>(res, "Failed to load the transcript");
+}
+
+/**
+ * Replaces the names of a transcript's speakers (by speaker id; `{}` clears
+ * them). `previous` is the names shown, so a stale view is refused rather than
+ * dropping names saved elsewhere. Sends nothing to ElevenLabs.
+ */
+export async function nameTranscriptSpeakers(eventId: number, names: Record<string, string>, previous: Record<string, string>): Promise<RecordingTranscript> {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ names, previous }),
+  });
+  return parseApiJson<RecordingTranscript>(res, "Failed to name the speakers");
 }
 
 /** Asks for a paid transcription on the quote the person confirmed. */

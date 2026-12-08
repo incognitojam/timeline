@@ -969,6 +969,9 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       is_current INTEGER NOT NULL DEFAULT 1
     )
   `);
+  // Names the owner gave the run's speakers, by Scribe speaker_id; kept apart from the response.
+  const transcriptColumns = db.prepare("SELECT name FROM pragma_table_info('call_transcripts')").all() as { name: string }[];
+  if (!transcriptColumns.some((column) => column.name === "speaker_names")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN speaker_names JSON`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_call_transcripts_event ON call_transcripts(event_id, id)`);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_call_transcripts_one_live

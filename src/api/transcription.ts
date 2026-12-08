@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHmac, randomBytes } from "node:crypto";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { getSecretStatus, type SecretStatus } from "../config/secrets";
 import { enqueueJob } from "../jobs/store";
 import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
@@ -15,6 +16,9 @@ import {
   JOB_KIND,
   keytermsFor,
   MIN_DURATION_MS,
+  isStorableName,
+  NamingRefused,
+  partiesFor,
   possiblyCharged,
   type Recording,
   readRecordingEvent,
@@ -22,9 +26,11 @@ import {
   RunChanged,
   type RunRow,
   runTurns,
+  speakerNames,
   SILENT_ERROR,
   settleOrphan,
   settleOrphans,
+  setSpeakerNames,
   startRun,
 } from "../platforms/call-recordings/transcribe/store";
 import type { SyncSourceSecret } from "../sync/types";
@@ -37,6 +43,8 @@ export const TRANSCRIPTION_SECRET: SyncSourceSecret = {
 };
 
 const BALANCE_TIMEOUT_MS = 10_000;
+/** A naming request: a few names and the ones they replace. */
+const NAMING_MAX_BYTES = 32 * 1024;
 
 export interface TranscriptionStatus {
   key: SyncSourceSecret & SecretStatus;
@@ -66,6 +74,41 @@ export interface TranscriptRunView {
   /** Whether asking again could help: false once done, and for a silent recording or an unreadable response. */
   canRetry: boolean;
   turns: Turn[] | null;
+  /** Each of the transcript's speakers, in the order they first speak, once done. */
+  speakers: SpeakerView[] | null;
+}
+
+export interface SpeakerView {
+  /** Scribe's speaker_id. */
+  id: string;
+  /** "Speaker N", whatever the name. */
+  label: string;
+  name: string | null;
+  turnCount: number;
+  /** The speaker's first few lines, shortened, to tell who it is without reading the whole call. */
+  samples: string[];
+}
+
+const SAMPLE_LINES = 3;
+const SAMPLE_LENGTH = 140;
+
+function speakerViews(run: RunRow, recording: Recording): SpeakerView[] {
+  const names = speakerNames(run);
+  const speakers = new Map<string, SpeakerView>();
+  // Unnamed turns carry the "Speaker N" label that naming would replace.
+  for (const turn of runTurns(run, recording, {})) {
+    if (turn.speakerId === null) continue;
+    let speaker = speakers.get(turn.speakerId);
+    if (!speaker) {
+      speaker = { id: turn.speakerId, label: turn.speaker, name: Object.hasOwn(names, turn.speakerId) ? names[turn.speakerId] as string : null, turnCount: 0, samples: [] };
+      speakers.set(turn.speakerId, speaker);
+    }
+    speaker.turnCount++;
+    if (speaker.samples.length < SAMPLE_LINES) {
+      speaker.samples.push(turn.text.length > SAMPLE_LENGTH ? `${turn.text.slice(0, SAMPLE_LENGTH - 1).trimEnd()}…` : turn.text);
+    }
+  }
+  return [...speakers.values()];
 }
 
 export interface RecordingTranscript {
@@ -80,6 +123,12 @@ export interface RecordingTranscript {
   /** An earlier attempt stopped while sending, so ElevenLabs may already have charged for it. */
   possiblyCharged: boolean;
   run: TranscriptRunView | null;
+  /**
+   * Whom a speaker can be named as, once there is a transcript to name: the
+   * owner's name (null when their contact has none, so no pronoun is ever
+   * stored as a name) and the other people Timeline knows on the call.
+   */
+  parties: { self: string | null; others: string[]; allOthers: boolean } | null;
 }
 
 function canRetry(run: RunRow): boolean {
@@ -97,6 +146,7 @@ function runView(run: RunRow, recording: Recording): TranscriptRunView {
     error: run.error,
     canRetry: canRetry(run),
     turns: run.status === "done" ? runTurns(run, recording) : null,
+    speakers: run.status === "done" ? speakerViews(run, recording) : null,
   };
 }
 
@@ -108,6 +158,19 @@ function unavailableReason(recording: Recording, run: RunRow | null): string | n
   if (recording.hasContent && run?.status !== "done") return "This recording already has text";
   if (getSecretStatus(ELEVENLABS_API_KEY).source === null) return "Set an ElevenLabs key in Settings to transcribe";
   return null;
+}
+
+/**
+ * The parties a speaker can be named as: only names a save accepts, and the
+ * owner once. `allOthers` says whether every other person Timeline knows on
+ * the call is offered; elimination relies on it, so a hidden name never
+ * makes the one left look like the only counterparty.
+ */
+function namingChoices(parties: { self: string | null; others: string[] }): RecordingTranscript["parties"] {
+  const self = parties.self !== null && isStorableName(parties.self) ? parties.self : null;
+  const others = parties.others.filter((name) => name !== parties.self);
+  const offered = others.filter(isStorableName);
+  return { self, others: offered, allOthers: offered.length === others.length };
 }
 
 /** Signs quotes; a restart only makes an open confirmation ask again. */
@@ -129,6 +192,7 @@ function readTranscript(db: Database, recording: Recording) {
     estimate: { credits, withKeyterms: keyterms.length > 0, quote: quote(recording, credits, keyterms, run, charged) },
     possiblyCharged: charged,
     run: run ? runView(run, recording) : null,
+    parties: run?.status === "done" ? namingChoices(partiesFor(db, recording)) : null,
   };
   return { transcript, run, keyterms };
 }
@@ -171,6 +235,24 @@ export function createTranscriptionRoutes(db: Database) {
       if (!recording) return c.json({ error: "Recording not found" }, 404);
       return c.json(readTranscript(db, recording).transcript);
     })
+
+    // Names the speakers and re-renders the event's text from the saved response; sends nothing.
+    .patch(
+      "/api/call-recordings/:id/transcript",
+      bodyLimit({ maxSize: NAMING_MAX_BYTES, onError: (c) => c.json({ error: "Too many names" }, 413) }),
+      async (c) => {
+        const recording = recordingFor(db, c.req.param("id"));
+        if (!recording) return c.json({ error: "Recording not found" }, 404);
+        const body = await c.req.json().catch(() => null) as { names?: unknown; previous?: unknown } | null;
+        try {
+          setSpeakerNames(db, recording.eventId, body?.names, body?.previous);
+        } catch (error) {
+          if (error instanceof NamingRefused) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+        return c.json(readTranscript(db, recording).transcript);
+      },
+    )
 
     .post("/api/call-recordings/:id/transcribe", async (c) => {
       const recording = recordingFor(db, c.req.param("id"));

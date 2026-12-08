@@ -161,6 +161,7 @@ function runs(eventId: number) {
     sent_at: string | null;
     error: string | null;
     response: string | null;
+    speaker_names: string | null;
     is_current: number;
     settings: string;
   }[];
@@ -231,10 +232,18 @@ describe("rendering", () => {
   test("turns follow speaker changes, skip sound tags, and carry the wall-clock time", () => {
     const turns = renderTurns(SCRIBE_RESPONSE, "2026-12-01T10:00:00.000Z", "Europe/London");
     expect(turns).toEqual([
-      { speaker: "Speaker 1", start: 0.4, time: "10:00", text: "Hello, this is Alex." },
-      { speaker: "Speaker 2", start: 75.5, time: "10:01", text: "Hi Alex, quokka-marker here." },
+      { speakerId: "speaker_0", speaker: "Speaker 1", start: 0.4, time: "10:00", text: "Hello, this is Alex." },
+      { speakerId: "speaker_1", speaker: "Speaker 2", start: 75.5, time: "10:01", text: "Hi Alex, quokka-marker here." },
     ]);
     expect(renderContent(turns)).toBe("10:00 Speaker 1: Hello, this is Alex.\n10:01 Speaker 2: Hi Alex, quokka-marker here.");
+  });
+
+  test("names replace the labels of the speakers they name, and nothing else", () => {
+    const named = renderTurns(SCRIBE_RESPONSE, "2026-12-01T10:00:00.000Z", "Europe/London", { speaker_1: "Sam Example" });
+    expect(renderContent(named)).toBe("10:00 Speaker 1: Hello, this is Alex.\n10:01 Sam Example: Hi Alex, quokka-marker here.");
+    // Two speakers given one name stay two turns.
+    const same = renderTurns(SCRIBE_RESPONSE, "2026-12-01T10:00:00.000Z", "Europe/London", { speaker_0: "Sam", speaker_1: "Sam" });
+    expect(same.map((turn) => [turn.speakerId, turn.speaker])).toEqual([["speaker_0", "Sam"], ["speaker_1", "Sam"]]);
   });
 
   test("day contexts keep a recording but not its transcript", () => {
@@ -260,6 +269,7 @@ describe("asking for a transcription", () => {
       estimate: { credits: 35, withKeyterms: true, quote: expect.any(String) },
       possiblyCharged: false,
       run: null,
+      parties: null,
     });
     for (const secret of [OWNER, CALLER, KEY]) expect(text).not.toContain(secret);
   });
@@ -400,7 +410,9 @@ describe("the transcribe job", () => {
     const transcript = await getTranscript(eventId);
     expect(transcript.run).toMatchObject({ status: "done", engine: "elevenlabs/scribe_v3", canRetry: false });
     expect(transcript.run.turns).toHaveLength(2);
-    expect(JSON.stringify(transcript)).not.toContain(OWNER);
+    // The names Timeline knows are offered for naming the speakers, and appear nowhere else.
+    expect(transcript.parties).toEqual({ self: OWNER, others: [CALLER], allOthers: true });
+    expect(JSON.stringify({ ...transcript, parties: null })).not.toContain(OWNER);
     expect((await postTranscribe(eventId, transcript.estimate.quote)).status).toBe(409);
   });
 
@@ -537,5 +549,191 @@ describe("the transcribe job", () => {
     finishJobs(eventId);
     expect(runs(eventId)[0]?.status).toBe("done");
     expect(content(eventId)).toContain("Hello, this is Alex.");
+  });
+});
+
+describe("naming the speakers", () => {
+  async function transcribed(): Promise<number> {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
+    finishJobs(eventId);
+    return eventId;
+  }
+
+  /** The names stored on the event's run, as an editor showing them would send back. */
+  function storedNames(eventId: number): Record<string, string> {
+    const row = db.prepare("SELECT speaker_names FROM call_transcripts WHERE event_id = ? AND is_current = 1").get(eventId) as { speaker_names: string | null } | null;
+    return row?.speaker_names ? JSON.parse(row.speaker_names) : {};
+  }
+
+  function patchNames(eventId: number, names: unknown, previous: unknown = storedNames(eventId)) {
+    return app.request(`/api/call-recordings/${eventId}/transcript`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ names, previous }) });
+  }
+
+  function fts(term: string): number[] {
+    return (db.prepare("SELECT rowid FROM events_fts WHERE events_fts MATCH ?").all(`"${term}"`) as { rowid: number }[]).map((row) => row.rowid);
+  }
+
+  function eventRow(eventId: number) {
+    return db.prepare("SELECT title, people, raw_data, timestamp, duration_ms FROM events WHERE id = ?").get(eventId);
+  }
+
+  function counts() {
+    return db.prepare("SELECT (SELECT COUNT(*) FROM contacts) AS contacts, (SELECT COUNT(*) FROM identities) AS identities").get();
+  }
+
+  test("offers each speaker with its first lines, and names them in the card, the content and search without calling ElevenLabs", async () => {
+    const eventId = await transcribed();
+    const other = await transcribed();
+    const before = { event: eventRow(eventId), counts: counts(), response: runs(eventId)[0]?.response };
+    // Writes naming makes outside the run and the event's content would land here. Not TEMP: the API writes on its own connection.
+    // Any update of an event re-derives its event_people rows, which moves each identity's count down and back up; nothing else may change.
+    try {
+    db.exec(`CREATE TABLE IF NOT EXISTS naming_side_writes (what TEXT)`);
+    db.exec(`DELETE FROM naming_side_writes`);
+    for (const [name, table, kind] of [["ident_i", "identities", "INSERT"], ["ident_d", "identities", "DELETE"], ["contacts_u", "contacts", "UPDATE"], ["contacts_i", "contacts", "INSERT"], ["contacts_d", "contacts", "DELETE"]]) {
+      db.exec(`CREATE TRIGGER IF NOT EXISTS naming_${name} AFTER ${kind} ON ${table} BEGIN INSERT INTO naming_side_writes VALUES ('${kind} ${table}'); END`);
+    }
+    // An identity update other than its event count would land here too.
+    db.exec(`CREATE TRIGGER IF NOT EXISTS naming_ident_u AFTER UPDATE ON identities WHEN NEW.contact_id IS NOT OLD.contact_id OR NEW.display_name IS NOT OLD.display_name OR NEW.platform IS NOT OLD.platform OR NEW.platform_id IS NOT OLD.platform_id BEGIN INSERT INTO naming_side_writes VALUES ('UPDATE identities'); END`);
+    const peopleRows = () => db.prepare("SELECT person, source, timestamp, is_sender FROM event_people WHERE event_id = ? ORDER BY person").all(eventId);
+    const identityCounts = () => db.prepare("SELECT platform, platform_id, event_count FROM identities ORDER BY id").all();
+    const derived = { people: peopleRows(), counts: identityCounts() };
+
+    const transcript = await getTranscript(eventId);
+    expect(transcript.run.speakers).toEqual([
+      { id: "speaker_0", label: "Speaker 1", name: null, turnCount: 1, samples: ["Hello, this is Alex."] },
+      { id: "speaker_1", label: "Speaker 2", name: null, turnCount: 1, samples: ["Hi Alex, quokka-marker here."] },
+    ]);
+
+    // fetch is the fake balance here; naming must not reach it or anything else.
+    const fetched = balanceSpy?.mock.calls.length;
+    const res = await patchNames(eventId, { speaker_0: OWNER, speaker_1: "Morgan Testperson" });
+    expect(res.status).toBe(200);
+    const named = await res.json();
+    expect(named.run.turns.map((turn: { speaker: string }) => turn.speaker)).toEqual([OWNER, "Morgan Testperson"]);
+    expect(named.run.speakers.map((speaker: { label: string; name: string }) => [speaker.label, speaker.name])).toEqual([
+      ["Speaker 1", OWNER],
+      ["Speaker 2", "Morgan Testperson"],
+    ]);
+    expect(balanceSpy?.mock.calls.length).toBe(fetched);
+    expect(content(eventId)).toMatch(new RegExp(`^10:\\d\\d ${OWNER}: Hello, this is Alex\\.\\n10:\\d\\d Morgan Testperson: Hi Alex, quokka-marker here\\.$`));
+    expect(fts("Morgan Testperson")).toEqual([eventId]);
+
+    // Only the names and the content changed: not the event's people, its other fields, the paid response, contacts or identities.
+    expect({ event: eventRow(eventId), counts: counts(), response: runs(eventId)[0]?.response }).toEqual(before);
+    expect(db.prepare("SELECT what FROM naming_side_writes").all()).toEqual([]);
+    expect({ people: peopleRows(), counts: identityCounts() }).toEqual(derived);
+    } finally {
+      for (const name of ["ident_i", "ident_d", "ident_u", "contacts_u", "contacts_i", "contacts_d"]) db.exec(`DROP TRIGGER IF EXISTS naming_${name}`);
+      db.exec("DROP TABLE IF EXISTS naming_side_writes");
+    }
+    expect(JSON.parse((db.prepare("SELECT speaker_names FROM call_transcripts WHERE event_id = ?").get(eventId) as { speaker_names: string }).speaker_names))
+      .toEqual({ speaker_0: OWNER, speaker_1: "Morgan Testperson" });
+    // The other call is untouched.
+    expect(content(other)).toMatch(/Speaker 1: Hello/);
+    expect((await getTranscript(other)).run.speakers.every((speaker: { name: string | null }) => speaker.name === null)).toBe(true);
+
+    // Renaming rewrites the content, and search follows.
+    expect((await patchNames(eventId, { speaker_0: OWNER, speaker_1: "Riley Placeholder" })).status).toBe(200);
+    expect(content(eventId)).toContain("Riley Placeholder: Hi Alex");
+    expect(fts("Morgan Testperson")).toEqual([]);
+    expect(fts("Riley Placeholder")).toEqual([eventId]);
+
+    // Clearing goes back to the numbered speakers, exactly as first rendered.
+    const first = content(other)?.replace(/^10:\d\d/gm, "") ?? "";
+    expect((await patchNames(eventId, {})).status).toBe(200);
+    expect(content(eventId)?.replace(/^10:\d\d/gm, "")).toBe(first);
+    expect(runs(eventId)[0]).toMatchObject({ status: "done" });
+  });
+
+  test("refuses names it cannot use, with fixed text that does not repeat them", async () => {
+    const eventId = await transcribed();
+    const original = content(eventId);
+    for (const [names, status] of [
+      [{ speaker_0: "Casey: Placeholder" }, 400],
+      [{ speaker_0: "Casey\u0007Placeholder" }, 400],
+      [{ speaker_0: "Casey\u202ePlaceholder" }, 400],
+      [{ speaker_0: "Casey\u200fPlaceholder" }, 400],
+      [{ speaker_0: "Casey\ud800Placeholder" }, 400],
+      [Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`speaker_${i}`, "Casey Placeholder"])), 400],
+      [{ speaker_0: "   " }, 400],
+      [{ speaker_0: "x".repeat(81) }, 400],
+      [{ speaker_9: "Casey Placeholder" }, 400],
+      [["Casey Placeholder"], 400],
+      [{ speaker_0: 7 }, 400],
+    ] as const) {
+      const res = await patchNames(eventId, names);
+      expect(res.status).toBe(status);
+      expect(await res.text()).not.toContain("Casey");
+    }
+    const huge = await app.request(`/api/call-recordings/${eventId}/transcript`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ names: { speaker_0: "Casey".repeat(8000) }, previous: {} }) });
+    expect(huge.status).toBe(413);
+    const proto = await app.request(`/api/call-recordings/${eventId}/transcript`, { method: "PATCH", headers: JSON_HEADERS, body: '{"names":{"__proto__":"Casey Placeholder"},"previous":{}}' });
+    expect(proto.status).toBe(400);
+    expect(content(eventId)).toBe(original);
+
+    // A recording with no finished transcript has nothing to name.
+    const pending = await recording(90);
+    expect((await patchNames(pending, { speaker_0: "Casey Placeholder" })).status).toBe(409);
+    expect((await app.request("/api/call-recordings/999999999/transcript", { method: "PATCH", headers: JSON_HEADERS, body: "{}" })).status).toBe(404);
+  });
+
+  test("keeps zero-width joiners and soft hyphens that belong to a name", async () => {
+    const eventId = await transcribed();
+    const name = "Sam\u200cPlace\u00adholder";
+    expect((await patchNames(eventId, { speaker_0: name })).status).toBe(200);
+    expect(content(eventId)).toContain(`${name}: Hello`);
+  });
+
+  test("refuses to replace saved names it cannot read, leaving them and the text exactly as they were", async () => {
+    const eventId = await transcribed();
+    const original = content(eventId);
+    for (const corrupt of ["{not json", JSON.stringify({ speaker_0: 7 }), JSON.stringify(["Casey"])]) {
+      db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE event_id = ?").run(corrupt, eventId);
+      const res = await patchNames(eventId, { speaker_0: "Casey Placeholder" }, {});
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("The saved names cannot be read, so they were left as they are");
+      expect(runs(eventId)[0]?.speaker_names).toBe(corrupt);
+      expect(content(eventId)).toBe(original);
+    }
+  });
+
+  test("offers only names a save accepts, and the owner once", async () => {
+    const eventId = await transcribed();
+    const caller = db.prepare("SELECT c.id FROM contacts c WHERE c.display_name = ?").get(CALLER) as { id: number };
+    try {
+      db.prepare("UPDATE contacts SET display_name = ? WHERE id = ?").run("Jordan: Example", caller.id);
+      expect((await getTranscript(eventId)).parties).toEqual({ self: OWNER, others: [], allOthers: false });
+      db.prepare("UPDATE contacts SET display_name = ? WHERE id = ?").run(OWNER, caller.id);
+      expect((await getTranscript(eventId)).parties).toEqual({ self: OWNER, others: [], allOthers: true });
+    } finally {
+      db.prepare("UPDATE contacts SET display_name = ? WHERE id = ?").run(CALLER, caller.id);
+    }
+  });
+
+  test("refuses a replacement made from a stale view, so names saved meanwhile are kept", async () => {
+    const eventId = await transcribed();
+    expect((await patchNames(eventId, { speaker_0: "Casey Placeholder" }, {})).status).toBe(200);
+    // Another window still showing no names tries to name the other speaker, or to clear.
+    for (const names of [{ speaker_1: "Riley Placeholder" }, {}]) {
+      const stale = await patchNames(eventId, names, {});
+      expect(stale.status).toBe(409);
+      expect((await stale.json()).error).toBe("The names were changed in another window; check them and try again");
+    }
+    expect(storedNames(eventId)).toEqual({ speaker_0: "Casey Placeholder" });
+    expect(content(eventId)).toContain("Casey Placeholder: Hello");
+  });
+
+  test("leaves the event alone when its text is no longer what the transcript rendered", async () => {
+    const eventId = await transcribed();
+    db.prepare("UPDATE events SET content = ? WHERE id = ?").run("Text written by something else", eventId);
+    const res = await patchNames(eventId, { speaker_0: "Casey Placeholder" });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("The recording's text has changed since it was transcribed, so it was left as it was");
+    expect(content(eventId)).toBe("Text written by something else");
+    expect(runs(eventId)[0]?.speaker_names).toBeNull();
   });
 });

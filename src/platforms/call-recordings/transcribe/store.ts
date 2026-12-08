@@ -18,7 +18,7 @@ import { getAppStateDb } from "../../../db/app-state";
 import { parseIdentifier } from "../../../db/identities";
 import { readRecording } from "../shared/recording";
 import { EVENT_SOURCE } from "../parser";
-import { renderContent, renderTurns, type Turn } from "./render";
+import { renderContent, renderTurns, type SpeakerNames, type Turn } from "./render";
 import { SCRIBE_MODEL, type ScribeSettings } from "./scribe";
 
 export const ENGINE = `elevenlabs/${SCRIBE_MODEL}`;
@@ -47,6 +47,8 @@ export interface RunRow {
   finished_at: string | null;
   error: string | null;
   response: string | null;
+  /** JSON SpeakerNames, or null while no speaker is named. */
+  speaker_names: string | null;
   is_current: number;
 }
 
@@ -114,10 +116,10 @@ function isKeyterm(name: string): boolean {
   return name.length > 0 && name.length <= 50 && name.split(/\s+/).length <= 5 && !/[<>{}[\]\\]/.test(name) && /\p{L}/u.test(name);
 }
 
-/** The owner's name and the other party's, where Timeline knows them, to send as Scribe key terms. */
-export function keytermsFor(db: Database, recording: Recording): string[] {
+/** The people on the call as Timeline knows them: the owner's name, and the other parties' names. */
+export function partiesFor(db: Database, recording: Recording): { self: string | null; others: string[] } {
   const owner = db.prepare("SELECT display_name FROM contacts WHERE is_self = 1").get() as { display_name: string | null } | null;
-  const names = [owner?.display_name ?? null];
+  const others: string[] = [];
   for (const person of recording.people) {
     const identity = parseIdentifier(person);
     if (!identity) continue;
@@ -128,10 +130,17 @@ export function keytermsFor(db: Database, recording: Recording): string[] {
          WHERE i.platform = ? AND i.platform_id = ?`,
       )
       .get(identity.platform, identity.platformId) as { name: string | null; is_self: number } | null;
-    if (row && !row.is_self) names.push(row.name);
+    const name = row?.name?.trim().replace(/\s+/g, " ");
+    if (row && !row.is_self && name && !others.includes(name)) others.push(name);
   }
+  return { self: owner?.display_name?.trim().replace(/\s+/g, " ") || null, others };
+}
+
+/** The owner's name and the other party's, where Timeline knows them, to send as Scribe key terms. */
+export function keytermsFor(db: Database, recording: Recording): string[] {
+  const parties = partiesFor(db, recording);
   const terms: string[] = [];
-  for (const name of names) {
+  for (const name of [parties.self, ...parties.others]) {
     const term = name?.trim().replace(/\s+/g, " ");
     if (term && isKeyterm(term) && !terms.includes(term)) terms.push(term);
   }
@@ -277,10 +286,128 @@ export function saveResponse(db: Database, id: number, response: string): void {
   db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(response, id);
 }
 
-/** The run's turns, from its saved response. */
-export function runTurns(run: RunRow, recording: Recording): Turn[] {
+/** The names stored on a run; anything that is not a map of strings counts as none. */
+export function speakerNames(run: RunRow): SpeakerNames {
+  if (run.speaker_names === null) return {};
+  try {
+    const parsed = JSON.parse(run.speaker_names) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  } catch {
+    return {};
+  }
+}
+
+/** The run's turns, from its saved response, with `names` (by default the run's own). */
+export function runTurns(run: RunRow, recording: Recording, names: SpeakerNames = speakerNames(run)): Turn[] {
   if (run.response === null) throw new Error(`Transcript run ${run.id} has no response`);
-  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone);
+  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names);
+}
+
+/** Why naming speakers was refused. The message is fixed text, never a name. */
+export class NamingRefused extends Error {
+  constructor(message: string, readonly status: 400 | 404 | 409) {
+    super(message);
+    this.name = "NamingRefused";
+  }
+}
+
+const MAX_NAME_LENGTH = 80;
+/** More names than any call has speakers is refused before any is read. */
+const MAX_NAMES = 32;
+
+/** A name as stored: trimmed, single-spaced, and safe in a `HH:MM Name: text` line. */
+function cleanName(value: unknown): string {
+  if (typeof value !== "string") throw new NamingRefused("A speaker's name must be text", 400);
+  const name = value.trim().replace(/\s+/g, " ");
+  if (name === "") throw new NamingRefused("A speaker's name cannot be empty", 400);
+  if (name.length > MAX_NAME_LENGTH) throw new NamingRefused(`A speaker's name can be at most ${MAX_NAME_LENGTH} characters`, 400);
+  // SQLite would store a lone surrogate as U+FFFD in `content` but not in the JSON, and the guard would never match again.
+  if (/\p{Cs}/u.test(name)) throw new NamingRefused("A speaker's name is not valid text", 400);
+  // A colon would read as the end of the name in `content`; control characters would break its lines, and bidi controls reorder them.
+  // Other format characters (zero-width joiners, soft hyphens) belong to real names and stay.
+  if (/[:\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u.test(name)) {
+    throw new NamingRefused("A speaker's name cannot contain a colon, a control character or a direction mark", 400);
+  }
+  return name;
+}
+
+/** Whether `name` can be stored as given, so the card offers only names a save would accept. */
+export function isStorableName(name: string): boolean {
+  try {
+    return cleanName(name) === name;
+  } catch {
+    return false;
+  }
+}
+
+/** The run's stored names, refusing rather than guessing when they cannot be read exactly. */
+function storedNamesStrict(run: RunRow): SpeakerNames {
+  if (run.speaker_names === null) return {};
+  try {
+    return readNames(JSON.parse(run.speaker_names) as unknown, (value) => {
+      if (typeof value !== "string") throw new Error("not text");
+      return value;
+    });
+  } catch {
+    throw new NamingRefused("The saved names cannot be read, so they were left as they are", 409);
+  }
+}
+
+function readNames(input: unknown, clean: (value: unknown) => string): SpeakerNames {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new NamingRefused("Names must be a map of speakers to names", 400);
+  const entries = Object.entries(input);
+  if (entries.length > MAX_NAMES) throw new NamingRefused("Too many names", 400);
+  const names: SpeakerNames = Object.create(null);
+  for (const [id, value] of entries) names[id] = clean(value);
+  return names;
+}
+
+function sameNames(a: SpeakerNames, b: SpeakerNames): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && b[key] === a[key]);
+}
+
+/**
+ * Replaces the names of the current, done run's speakers with `names` (by
+ * Scribe speaker_id; an empty map clears them) and re-renders the event's
+ * `content` from the saved response. Nothing is sent anywhere. `previous` is
+ * the names the editor saw: a replacement made from a stale view is refused
+ * rather than dropping names saved meanwhile. Refused too when the event's
+ * text is no longer what the run rendered, so text written by anything else
+ * is never overwritten. Returns the run as it stands after.
+ */
+export function setSpeakerNames(db: Database, eventId: number, input: unknown, previousInput: unknown): RunRow {
+  const names = readNames(input, cleanName);
+  const previous = readNames(previousInput, (value) => {
+    if (typeof value !== "string") throw new NamingRefused("A speaker's name must be text", 400);
+    return value;
+  });
+  return db.transaction(() => {
+    const run = currentRun(db, eventId);
+    if (!run || run.status !== "done" || run.response === null) throw new NamingRefused("This recording has no finished transcript", 409);
+    if (!sameNames(previous, storedNamesStrict(run))) throw new NamingRefused("The names were changed in another window; check them and try again", 409);
+    const recording = readRecordingEvent(db, eventId);
+    if (!recording) throw new NamingRefused("Recording not found", 404);
+    let before: Turn[];
+    try {
+      before = runTurns(run, recording);
+    } catch {
+      throw new NamingRefused("The transcript could not be read", 409);
+    }
+    const speakers = new Set(before.map((turn) => turn.speakerId));
+    for (const id of Object.keys(names)) {
+      if (!speakers.has(id)) throw new NamingRefused("A name was given for a speaker this transcript does not have", 400);
+    }
+    const after = renderContent(runTurns(run, recording, names));
+    const event = db.prepare("SELECT content FROM events WHERE id = ? AND source = ?").get(eventId, EVENT_SOURCE) as { content: string | null } | null;
+    if (event?.content !== renderContent(before)) {
+      throw new NamingRefused("The recording's text has changed since it was transcribed, so it was left as it was", 409);
+    }
+    db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE id = ?").run(Object.keys(names).length > 0 ? JSON.stringify(names) : null, run.id);
+    db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(after, eventId, EVENT_SOURCE);
+    return getRun(db, run.id) as RunRow;
+  }).immediate();
 }
 
 class EventHasText extends Error {}
