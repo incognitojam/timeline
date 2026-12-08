@@ -13,10 +13,10 @@
         "@pierre/words": "^0.3.0",
         "@solidjs/router": "^1.0.3",
         "@tailwindcss/typography": "^0.5.20",
-        "@tanstack/query-persist-client-core": "^5.108.4",
-        "@tanstack/query-sync-storage-persister": "^5.108.4",
+        "@tanstack/query-persist-client-core": "^5.108.5",
+        "@tanstack/query-sync-storage-persister": "^5.108.5",
         "@tanstack/solid-form": "^1.33.6",
-        "@tanstack/solid-query": "^5.108.4",
+        "@tanstack/solid-query": "^5.108.5",
         "date-fns": "^4.4.0",
         "echarts": "^6.1.0",
         "maplibre-gl": "^6.21.0",
@@ -305,15 +305,15 @@
 
     "@tanstack/pacer-lite": ["@tanstack/pacer-lite@0.1.1", "", {}, "sha512-y/xtNPNt/YeyoVxE/JCx+T7yjEzpezmbb+toK8DDD1P4m7Kzs5YR956+7OKexG3f8aXgC3rLZl7b1V+yNUSy5w=="],
 
-    "@tanstack/query-core": ["@tanstack/query-core@5.108.4", "", {}, "sha512-2Ks5dlLWz4eXJrthOyG0qW3SLt3xx0RrQmAmN0rnmogiaaOYuWiAe6HAm9KE2b2v8nig+vraNz8fsfZ6fF6zFg=="],
+    "@tanstack/query-core": ["@tanstack/query-core@5.108.5", "", {}, "sha512-jdRxvdXnM+BnmwRtKUjeSeML/Tqi/Nwe4tzMe9OtnQAZNGDe3fi2W2OeC3Tj1v77o5BtOEJQgjMKXVz+OOxKFQ=="],
 
-    "@tanstack/query-persist-client-core": ["@tanstack/query-persist-client-core@5.108.4", "", { "dependencies": { "@tanstack/query-core": "5.108.4" } }, "sha512-ZsATTbw5zRsbjobn2s24TA8v4WhPVz2X5X8d4F3ws+H3DmygPQx3JUOg4W8ym6RbLPd7JXgCzYTOaMlAbfcKXA=="],
+    "@tanstack/query-persist-client-core": ["@tanstack/query-persist-client-core@5.108.5", "", { "dependencies": { "@tanstack/query-core": "5.108.5" } }, "sha512-9XxjTpgZJRlE2+eeW3OX9c7Dq51bW0Ak2KXGvVjj20q1V6juSJzwloW4E6g4hz8NInwf1CD5caXPDxI3/H/Cjw=="],
 
-    "@tanstack/query-sync-storage-persister": ["@tanstack/query-sync-storage-persister@5.108.4", "", { "dependencies": { "@tanstack/query-core": "5.108.4", "@tanstack/query-persist-client-core": "5.108.4" } }, "sha512-b/48RavtCYUwoki8HzHwxD7G0vB6yea41pu8KL8uSYeFWxdfZKD7GOZaCTbd/Ksqhmc/bx42KvERJjtd4HIQAQ=="],
+    "@tanstack/query-sync-storage-persister": ["@tanstack/query-sync-storage-persister@5.108.5", "", { "dependencies": { "@tanstack/query-core": "5.108.5", "@tanstack/query-persist-client-core": "5.108.5" } }, "sha512-YnokOtvOU5k/c7aHt9zXNymcq7s7o1AQOZYOt6lyV7kK14z6vN0OaqDOICF6vIYiglSi4kiHULM432/k8tntkA=="],
 
     "@tanstack/solid-form": ["@tanstack/solid-form@1.33.6", "", { "dependencies": { "@tanstack/form-core": "1.33.6", "@tanstack/solid-store": "^0.11.0" }, "peerDependencies": { "solid-js": "^1.9.9" } }, "sha512-jfCMSFaiaNaAJRvYs8Tz89OKfVVqfM6DyV8DRsBAooY7eAuYtEW3AdW0Wa+ufq3xNVfizKXb9LOK+qwhDP9diA=="],
 
-    "@tanstack/solid-query": ["@tanstack/solid-query@5.108.4", "", { "dependencies": { "@tanstack/query-core": "5.108.4" }, "peerDependencies": { "solid-js": "^1.6.0" } }, "sha512-aIF8EpZ5Kdc96pONnv7/T8CDQh9y8ancRYFrheXi/vX7rvlZ2Q1JlCDz1L0fQuw/aQ46m6KUSJ3HY55Q2GhgZg=="],
+    "@tanstack/solid-query": ["@tanstack/solid-query@5.108.5", "", { "dependencies": { "@tanstack/query-core": "5.108.5" }, "peerDependencies": { "solid-js": "^1.6.0" } }, "sha512-JQjE8RJf8HNNLipxMLjjaD2JZstqGz5dj8Bv7nFsdidhOz7xz+ZfvCw0dU/g/HpZvHSZldQiuBGkzivEnH4ylQ=="],
 
     "@tanstack/solid-store": ["@tanstack/solid-store@0.11.0", "", { "dependencies": { "@tanstack/store": "0.11.0" }, "peerDependencies": { "solid-js": "^1.6.0" } }, "sha512-2isL0ZnnyI1iN0V+QPrxE3OcPndohBgVlBcHZYoAOIAiU1WoWjVy0q5gb0suPu1Id0h5cKC23JnwzQTxWDZD0w=="],
 
