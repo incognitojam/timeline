@@ -58,12 +58,20 @@ final class RecallAgeMenu {
     // Measured in the same turn as the title is set, so nothing is drawn between.
     private static func reserveWidth(of item: NSMenuItem, in menu: NSMenu) {
         let now = Date()
-        let ages: [TimeInterval] = [59, 59 * 60, 23 * 3600, 6 * 86400, 4 * 7 * 86400, 330 * 86400, 99 * 365 * 86400]
+        // Several counts per unit: some languages word 1, 2, a few and many differently.
+        let units: [(seconds: TimeInterval, counts: [Int])] = [
+            (1, [1, 2, 3, 5, 11, 21, 59]), (60, [1, 2, 3, 5, 11, 21, 59]), (3600, [1, 2, 3, 5, 11, 21, 23]),
+            (86400, [1, 2, 3, 5, 6]), (7 * 86400, [1, 2, 3, 4]), (30 * 86400, [1, 2, 3, 5, 11]),
+            (365 * 86400, [1, 2, 3, 5, 11, 21]),
+        ]
         menu.minimumWidth = 0
-        var widest: CGFloat = 0
-        for age in ages {
-            item.title = lastCaptureAge(now.addingTimeInterval(-age), relativeTo: now) ?? ""
-            widest = max(widest, menu.size.width)
+        item.title = recallCaptureAgePrefix + "just now"
+        var widest = menu.size.width
+        for unit in units {
+            for count in unit.counts {
+                item.title = lastCaptureAge(now.addingTimeInterval(-unit.seconds * TimeInterval(count)), relativeTo: now) ?? ""
+                widest = max(widest, menu.size.width)
+            }
         }
         menu.minimumWidth = widest
     }

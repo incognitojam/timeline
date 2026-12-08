@@ -64,6 +64,9 @@ struct TimelineMenu: View {
             .labelStyle(.titleAndIcon)
     }
 
+    // Toggles read the value they were drawn with: the gate can hold an open
+    // menu's checkmark after the controller changes, and a click must flip
+    // what the user saw.
     @ViewBuilder private var menuContent: some View {
         if service.status != .running {
             serviceStatusText
@@ -95,7 +98,7 @@ struct TimelineMenu: View {
         Divider()
 
         Toggle("Record Screen", isOn: Binding(
-            get: { recall.isRecordingEnabled },
+            get: { [shown = recall.isRecordingEnabled] in shown },
             set: { recall.setRecording($0) }
         ))
 
@@ -133,7 +136,7 @@ struct TimelineMenu: View {
 
         Menu("Settings", systemImage: "gearshape") {
             Toggle("Launch at Login", isOn: Binding(
-                get: { loginItems.isEnabled },
+                get: { [shown = loginItems.isEnabled] in shown },
                 set: { loginItems.setEnabled($0) }
             ))
             if service.status == .running {
@@ -148,12 +151,12 @@ struct TimelineMenu: View {
             }
             .disabled(servicePayloads.installing)
             Toggle("Check for Updates Automatically", isOn: Binding(
-                get: { updates.automaticallyChecks },
+                get: { [shown = updates.automaticallyChecks] in shown },
                 set: { updates.setAutomaticallyChecks($0) }
             ))
             .disabled(!updates.settingsAvailable)
             Toggle("Download and Install Updates Automatically", isOn: Binding(
-                get: { updates.automaticallyDownloads },
+                get: { [shown = updates.automaticallyDownloads] in shown },
                 set: { updates.setAutomaticallyDownloads($0) }
             ))
             .disabled(!updates.settingsAvailable || !updates.allowsAutomaticDownloads)
