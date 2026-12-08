@@ -14,27 +14,54 @@ enum TimelineMain {
     }
 }
 
+// Owns the controllers without observing them (@State, not @StateObject), so
+// their changes reach the menu only through MenuGate and the icon only through
+// MenuBarIcon. An observed change here would make SwiftUI reapply the menu's
+// titles while it is open.
 struct TimelineApp: App {
-    @StateObject private var recall = RecallController()
-    @StateObject private var loginItems = LoginItemController()
-    @StateObject private var service = ServiceController()
+    @State private var recall = RecallController()
+    @State private var loginItems = LoginItemController()
+    @State private var service = ServiceController()
     @NSApplicationDelegateAdaptor(UpdateController.self) private var updates
-    @StateObject private var serviceAgent = ServiceAgentController(config: serviceLaunchAgentConfig)
-    @StateObject private var remoteAccess = RemoteAccessController()
-    @StateObject private var servicePayloads = ServicePayloadInstaller()
+    @State private var serviceAgent = ServiceAgentController(config: serviceLaunchAgentConfig)
+    @State private var remoteAccess = RemoteAccessController()
+    @State private var servicePayloads = ServicePayloadInstaller()
+    @State private var menuGate = MenuGate()
 
     var body: some Scene {
         MenuBarExtra {
-            // A menu draws Text as a dimmed, disabled item: status lines
-            // are Text so they read differently from the actions.
-            menuContent
-                // macOS 27 hides menu item symbols unless asked to show them.
-                .labelStyle(.titleAndIcon)
+            TimelineMenu(gate: menuGate, recall: recall, loginItems: loginItems, service: service, updates: updates,
+                         serviceAgent: serviceAgent, remoteAccess: remoteAccess, servicePayloads: servicePayloads)
         } label: {
-            Image(systemName: iconName)
-                .onAppear { updates.configure(serviceAgent: serviceAgent, service: service, servicePayloads: servicePayloads) }
+            MenuBarIcon(recall: recall, service: service, remoteAccess: remoteAccess)
+                .onAppear {
+                    updates.configure(serviceAgent: serviceAgent, service: service, servicePayloads: servicePayloads)
+                    menuGate.watch([recall.objectWillChange, loginItems.objectWillChange, service.objectWillChange,
+                                    updates.objectWillChange, serviceAgent.objectWillChange,
+                                    remoteAccess.objectWillChange, servicePayloads.objectWillChange])
+                }
         }
         .menuBarExtraStyle(.menu)
+    }
+}
+
+// Observes only the gate (MenuGate.swift), so it is redrawn while the menu is closed.
+struct TimelineMenu: View {
+    @ObservedObject var gate: MenuGate
+    let recall: RecallController
+    let loginItems: LoginItemController
+    let service: ServiceController
+    let updates: UpdateController
+    let serviceAgent: ServiceAgentController
+    let remoteAccess: RemoteAccessController
+    let servicePayloads: ServicePayloadInstaller
+
+    var body: some View {
+        // A menu draws Text as a dimmed, disabled item: status lines
+        // are Text so they read differently from the actions.
+        menuContent
+            // macOS 27 hides menu item symbols unless asked to show them.
+            .labelStyle(.titleAndIcon)
     }
 
     @ViewBuilder private var menuContent: some View {
@@ -291,6 +318,14 @@ struct TimelineApp: App {
         case .paused: Text("Recall: paused")
         }
     }
+}
+
+struct MenuBarIcon: View {
+    @ObservedObject var recall: RecallController
+    @ObservedObject var service: ServiceController
+    @ObservedObject var remoteAccess: RemoteAccessController
+
+    var body: some View { Image(systemName: iconName) }
 
     private var iconName: String {
         if case .publicAccess = remoteAccess.state {

@@ -31,7 +31,7 @@ source "$PWD/sparkle.sh"
 # file is not named main.swift, so top-level code is not assumed).
 swiftc -target "$(uname -m)-apple-macos14.0" -O -parse-as-library \
   -F "$SPARKLE_ROOT" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-  TimelineApp.swift LaunchAgentConfig.swift RefreshScheduler.swift \
+  TimelineApp.swift MenuGate.swift LaunchAgentConfig.swift RefreshScheduler.swift \
   RecallController.swift LoginItemController.swift ServiceAgentController.swift \
   ServiceController.swift RecallNotifier.swift RemoteAccess.swift PublicAccess.swift \
   RecallLog.swift RecallAgeMenu.swift RecallCapture.swift RecallOCR.swift OCRWorker.swift RecallPipeline.swift RecallMigration.swift \
