@@ -8,6 +8,7 @@ import { MCP_SESSION_LIMIT } from "../lib/query-params";
 import { buildMcpSessionUrl } from "../lib/routes";
 import McpTokensPanel from "./McpTokensPanel";
 import McpCheckpointsPanel from "./McpCheckpointsPanel";
+import McpFeedbackPanel from "./McpFeedbackPanel";
 
 function clientLabel(session: McpSessionSummary): string {
   const name = session.client_name ?? "Unknown client";
@@ -39,12 +40,13 @@ export default function McpSessionsView() {
         <div class="mb-6">
           <h1 class="font-display text-2xl font-medium">MCP</h1>
           <p class="text-sm text-muted-foreground mt-1">
-            Create tokens for AI clients to connect with, and see their checkpoints and tool calls by session.
+            Create tokens for AI clients to connect with, and see their checkpoints, their feedback and their tool calls by session.
           </p>
         </div>
 
         <McpTokensPanel />
         <McpCheckpointsPanel />
+        <McpFeedbackPanel />
 
         <h2 class="font-display text-lg font-medium mb-4">Sessions</h2>
 

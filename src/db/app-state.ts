@@ -363,6 +363,14 @@ export function initAppStateDb(db: Database) {
     )
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_mcp_feedback_session ON mcp_feedback(session_id)`);
+  // Additive: when the owner marked an item dealt with on the MCP page.
+  db.transaction(() => {
+    const columns = db.prepare("PRAGMA table_info(mcp_feedback)").all() as { name: string }[];
+    if (!columns.some((column) => column.name === "dealt_with_at")) {
+      db.exec(`ALTER TABLE mcp_feedback ADD COLUMN dealt_with_at TEXT`);
+    }
+  }).immediate();
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_mcp_feedback_open ON mcp_feedback(id) WHERE dealt_with_at IS NULL`);
 
   // get_updates checkpoints (src/mcp/updates.ts): where each named catch-up
   // last finished, a JSON list of where its last few moves started, and when

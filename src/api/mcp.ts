@@ -1,5 +1,5 @@
 /**
- * MCP API for the web app: managed tokens, get_updates checkpoints, and read access to recorded MCP
+ * MCP API for the web app: managed tokens, get_updates checkpoints, agents' feedback, and read access to recorded MCP
  * sessions and tool calls, which the MCP HTTP and stdio transports write.
  */
 
@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { type Context, Hono } from "hono";
 import { getAppStateDb } from "../db/app-state";
 import type { QueryExecutor } from "../db/pool";
+import { listMcpFeedback, setMcpFeedbackDealtWith } from "../mcp/feedback";
 import { renderMcpSessionMarkdown } from "../mcp/render";
 import { deleteCheckpoint, listCheckpoints, NEW_CHECKPOINT_DAYS } from "../mcp/updates";
 import { getMcpSession, getMcpSessionStats, listMcpSessions, listMcpToolCalls } from "../mcp/recording";
@@ -31,6 +32,9 @@ function loadMcpSessionDetail(id: string, query: Record<string, string>) {
   const stats = getMcpSessionStats(id);
   return { session, calls, stats };
 }
+
+/** Most feedback items the MCP page lists. */
+const MCP_FEEDBACK_PAGE = 200;
 
 /** Longest public access the menu bar app offers, matching `PublicAccess.durations` in tools/timeline-app. */
 const LONGEST_PUBLIC_ACCESS_S = 24 * 60 * 60;
@@ -111,6 +115,26 @@ export const createMcpRoutes = (options: { db: QueryExecutor; publicUrl?: string
   .delete("/api/mcp/checkpoints/:name", (c) => {
     if (crossSite(c)) return c.json({ error: "Delete checkpoints from the MCP page." }, 403);
     if (!deleteCheckpoint(getAppStateDb(), c.req.param("name"))) return c.json({ error: "No checkpoint with that name" }, 404);
+    return c.json({ ok: true });
+  })
+
+  // send_feedback items, newest first; open ones only unless ?all=1, and older than ?before=<id> when given.
+  .get("/api/mcp/feedback", (c) => {
+    const before = c.req.query("before");
+    if (before !== undefined && !/^[0-9]+$/.test(before)) return c.json({ error: "before must be a feedback id" }, 400);
+    const feedback = listMcpFeedback(getAppStateDb(), {
+      includeDealtWith: c.req.query("all") === "1",
+      limit: MCP_FEEDBACK_PAGE,
+      beforeId: before === undefined ? undefined : Number(before),
+    });
+    return c.json({ feedback, limit: MCP_FEEDBACK_PAGE });
+  })
+
+  .patch("/api/mcp/feedback/:id{[0-9]+}", async (c) => {
+    if (crossSite(c)) return c.json({ error: "Change feedback from the MCP page." }, 403);
+    const body = await c.req.json().catch(() => null) as { dealt_with?: unknown } | null;
+    if (typeof body?.dealt_with !== "boolean") return c.json({ error: "Send { dealt_with: true | false }" }, 400);
+    if (!setMcpFeedbackDealtWith(getAppStateDb(), Number(c.req.param("id")), body.dealt_with)) return c.json({ error: "No feedback with that id" }, 404);
     return c.json({ ok: true });
   })
 

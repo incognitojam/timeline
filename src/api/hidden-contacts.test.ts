@@ -76,6 +76,7 @@ const exempt = {
   "/api/map/day/:date": "Map filtering is a documented later audit.",
   "/api/mcp/checkpoints": "Returns get_updates checkpoint names and positions only.",
   "/api/mcp/sessions": "Returns MCP session metadata only.",
+  "/api/mcp/feedback": "Returns what agents wrote with send_feedback, which the owner reads like the MCP call log; it is not a timeline surface.",
   "/api/mcp/tokens": "Returns MCP token metadata only.",
   "/api/mcp/connect": "Returns the public URL and public access state, no events.",
   "/api/mcp/sessions/:id": "Direct MCP transcript access remains unfiltered.",

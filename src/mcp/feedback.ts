@@ -41,3 +41,40 @@ export function recordMcpFeedback(db: Database, input: McpFeedbackInput): McpFee
     return { status: "recorded", id };
   }).immediate();
 }
+
+export interface McpFeedbackRow {
+  id: number;
+  session_id: string;
+  goal: string;
+  problem: string;
+  tool_name: string | null;
+  created_at: string;
+  dealt_with_at: string | null;
+  client_name: string | null;
+  token_label: string | null;
+  transport: string;
+}
+
+/**
+ * Feedback older than beforeId (all when omitted), newest first, with the
+ * session's client and token; open items only unless includeDealtWith.
+ */
+export function listMcpFeedback(
+  db: Database,
+  opts: { includeDealtWith: boolean; limit: number; beforeId?: number },
+): McpFeedbackRow[] {
+  return db.prepare(`
+    SELECT f.id, f.session_id, f.goal, f.problem, f.tool_name, f.created_at, f.dealt_with_at,
+      s.client_name, s.token_label, s.transport
+    FROM mcp_feedback f JOIN mcp_sessions s ON s.id = f.session_id
+    WHERE f.id < ? ${opts.includeDealtWith ? "" : "AND f.dealt_with_at IS NULL"}
+    ORDER BY f.id DESC
+    LIMIT ?
+  `).all(opts.beforeId ?? Number.MAX_SAFE_INTEGER, opts.limit) as McpFeedbackRow[];
+}
+
+/** Mark an item dealt with, or open again; false when there is no such item. */
+export function setMcpFeedbackDealtWith(db: Database, id: number, dealtWith: boolean): boolean {
+  return db.prepare(`UPDATE mcp_feedback SET dealt_with_at = ${dealtWith ? "COALESCE(dealt_with_at, datetime('now'))" : "NULL"} WHERE id = ?`)
+    .run(id).changes > 0;
+}
