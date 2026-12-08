@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import AppKit
 import CoreText
+import Combine
 
 @main
 struct RecallTests {
@@ -12,6 +13,7 @@ struct RecallTests {
         setvbuf(stdout, nil, _IOLBF, 0)
         ageTests()
         menuTests()
+        menuGateTests()
         fullscreenVideoTests()
         videoPlaybackTests()
         let fm = FileManager.default
@@ -460,6 +462,41 @@ struct RecallTests {
         precondition(item.title == "Last capture closed", "Closed menus must stop refreshing")
         updater = nil
         print("OK: Native capture-age item refreshes during tracking and stops when closed.")
+    }
+
+    @MainActor
+    static func menuGateTests() {
+        final class Source: ObservableObject { @Published var value = 0 }
+        let source = Source()
+        let gate = MenuGate()
+        gate.watch([source.objectWillChange])
+        var sent = 0
+        let sink = gate.objectWillChange.sink { _ in sent += 1 }
+        let center = NotificationCenter.default
+        let menu = NSMenu()
+        let submenu = NSMenu()
+        let parent = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
+        parent.submenu = submenu
+        menu.addItem(parent)
+
+        source.value = 1
+        precondition(sent == 1, "Changes pass while no menu is open")
+        center.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        center.post(name: NSMenu.didBeginTrackingNotification, object: submenu)
+        source.value = 2
+        source.value = 3
+        precondition(sent == 1, "Changes wait while a menu is open")
+        center.post(name: NSMenu.didEndTrackingNotification, object: submenu)
+        precondition(sent == 1, "Closing a submenu does not release them")
+        center.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        precondition(sent == 2, "Closing the menu passes them on once")
+        center.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        precondition(sent == 2, "A second close sends nothing")
+        center.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        center.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        precondition(sent == 2, "An open and close without changes sends nothing")
+        withExtendedLifetime(sink) {}
+        print("OK: Menu changes wait while a menu is open and pass on once when it closes.")
     }
 
     static func migrationTests(home: URL) throws {

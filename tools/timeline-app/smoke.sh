@@ -21,7 +21,7 @@ test -f "$APP/Contents/Frameworks/Sparkle.framework/Sparkle"
 test -f "$RESOURCES/Sparkle-LICENSE"
 otool -L "$APP/Contents/MacOS/Timeline" | grep -q '@rpath/Sparkle.framework'
 
-swiftc -target "$(uname -m)-apple-macos14.0" -parse-as-library RecallTests.swift RecallCapture.swift RecallOCR.swift OCRWorker.swift RecallPipeline.swift RecallMigration.swift RecallLog.swift RecallAgeMenu.swift Subprocess.swift -o "$TMP/recall-tests"
+swiftc -target "$(uname -m)-apple-macos14.0" -parse-as-library RecallTests.swift RecallCapture.swift RecallOCR.swift OCRWorker.swift RecallPipeline.swift RecallMigration.swift RecallLog.swift RecallAgeMenu.swift MenuGate.swift Subprocess.swift -o "$TMP/recall-tests"
 "$TMP/recall-tests" "$TMP" "$(command -v cwebp)"
 # test-portable.sh runs these on Linux with stand-in crypto; here they use CryptoKit.
 swiftc -target "$(uname -m)-apple-macos14.0" -parse-as-library LaunchAgentConfig.swift ServicePayload.swift ServicePayloadInstall.swift ServicePayloadCrypto.swift ServicePayloadInstallTests.swift -o "$TMP/service-payload-install-tests"

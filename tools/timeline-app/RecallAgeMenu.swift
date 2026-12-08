@@ -1,8 +1,8 @@
 import AppKit
 
-// SwiftUI snapshots Text into native menu items; publishing a new date does not
-// update their titles during tracking. Refresh only the open menu, without
-// polling the capture log or changing the capture scheduler.
+// MenuGate holds SwiftUI's updates while a menu is open, so the capture age is
+// set on its native item instead. Refresh only the open menu, without polling
+// the capture log or changing the capture scheduler.
 @MainActor
 final class RecallAgeMenu {
     private var observers: [NSObjectProtocol] = []
