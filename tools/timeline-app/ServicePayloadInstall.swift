@@ -28,6 +28,18 @@ struct ServicePayloadError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+// The service payload log's line for an install that did not switch builds.
+// Outcomes that are not failures are fixed text and build numbers. Failures
+// can quote paths or the configuration check's output, so the line says only
+// that one happened; the menu shows why.
+func servicePayloadOutcomeLine(_ attempt: String, _ error: Error) -> String {
+    guard let error = error as? ServicePayloadError, error.kind != .failure else {
+        return "\(attempt) failed; the menu says why"
+    }
+    return error.kind == .upToDate ? "\(attempt): nothing to install. \(error.message)"
+        : "\(attempt) is waiting: \(error.message)"
+}
+
 // Ed25519 verification and SHA-256 (lowercase hex). The app uses CryptoKit
 // (ServicePayloadCrypto.swift); Linux tests, which have no CryptoKit, use doubles.
 struct ServicePayloadCrypto {
