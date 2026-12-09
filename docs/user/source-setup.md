@@ -72,6 +72,25 @@ Uploads must match the source’s filename patterns. A form upload is limited to
 
 The Android app in [`tools/timeline-android`](../../tools/timeline-android/README.md) uploads Cube ACR recordings (see [Call recordings Setup](#call-recordings-setup)) from the phone. On the **Sync** page, under **Inbox Sources**, add a source named `phone-recordings` with the **Cube ACR call recordings** parser, an account such as `personal`, files arriving **In the folder**, and the folder `phone-recordings`; the app sends to that name. Then create a token with `--source phone-recordings` and the login the phone uses on the tailnet. The service makes the source's folder a moment after it is saved; until then the command says the source is not token eligible. Build and install the app as its README describes. In the app, enter the host's tailnet HTTPS URL (`https://<node>.ts.net`) and the token, tap **Pick Cube folder** and choose the folder Cube saves recordings in, then tap **Upload now** with Tailscale connected.
 
+Instead of typing the address and token, you can scan them from a QR code with the phone's camera. Create the code in your own terminal on the service host. It needs `qrencode` (`brew install qrencode`):
+
+```sh
+token=$(timeline-service upload-token create --label pixel --source phone-recordings --tailnet-login phone@example.com) &&
+  [ -n "$token" ] &&
+  printf '%s' "timeline-companion://setup?url=https://<node>.ts.net&token=${token}" | qrencode -t ansiutf8
+unset token
+```
+
+`printf` is built into the shell, so the token reaches `qrencode` on its input and never appears in a process listing. The code holds the token, so after scanning clear the terminal and its scrollback (⌘K in Terminal), and don't photograph or share it. When asked, open the link in Timeline Companion only. Android hands the link, token included, to whichever app is set to open it. The app shows the host from a link and asks before using it.
+
+The first line of the screen shows whether the app can reach Timeline. It checks each time the app is opened, at most once every few minutes once it has connected:
+- **Can't find the host:** Tailscale is usually off on the phone, or the address is mistyped.
+- **Public address reached:** the phone reached Timeline's public Funnel address instead of the tailnet, which also means Tailscale is off.
+- **Can't reach the Mac:** the Mac is asleep, or Remote Access is off.
+- **Token not recognised or refused:** the token is wrong or revoked, or the phone uses a different tailnet login.
+
+Each check counts toward the token's hourly limit.
+
 The app uploads only `.amr` files that have not been modified for two minutes and still have the same size and modification time when it looks again a few seconds later, since a half-written upload would hold the finished recording's name. It remembers each file the service accepted at that address, by name, size and modification time, and does not send it again. Each file is listed with its result:
 
 - **uploaded**: the service accepted it.

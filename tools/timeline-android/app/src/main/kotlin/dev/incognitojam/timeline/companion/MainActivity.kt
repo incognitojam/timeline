@@ -1,9 +1,12 @@
 package dev.incognitojam.timeline.companion
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
@@ -19,6 +22,7 @@ private const val PICK_FOLDER = 1
 
 class MainActivity : Activity() {
     private val prefs by lazy { Uploader.prefs(this) }
+    private lateinit var connection: TextView
     private lateinit var url: EditText
     private lateinit var token: EditText
     private lateinit var folder: TextView
@@ -34,6 +38,7 @@ class MainActivity : Activity() {
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun <T : android.view.View> add(view: T) = view.also { column.addView(it, MATCH_PARENT, -2) }
 
+        connection = add(TextView(this).apply { setPadding(0, 0, 0, pad) })
         add(TextView(this).apply { text = "Timeline address" })
         url = add(EditText(this).apply {
             hint = "https://<node>.ts.net"
@@ -65,6 +70,87 @@ class MainActivity : Activity() {
             insets
         }
         setContentView(scroll)
+        // A confirmation still open when the screen was recreated is offered again.
+        val link = if (savedInstanceState == null) intent.dataString else savedInstanceState.getString("pendingLink")
+        link?.let(::offerSetupLink)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.dataString?.let(::offerSetupLink)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingLink", pendingLink)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        confirm?.dismiss()
+    }
+
+    private var pendingLink: String? = null
+    private var confirm: AlertDialog? = null
+
+    /** Fills in the address and token from a setup link, once the owner confirms; any app can send one. */
+    private fun offerSetupLink(link: String) {
+        val (server, secret) = parseSetupLink(link) ?: return
+        confirm?.dismiss()
+        pendingLink = link
+        confirm = AlertDialog.Builder(this)
+            .setTitle("Use this Timeline?")
+            .setMessage("Recordings will be uploaded to ${Uri.parse(server).authority}, with the token from this link.")
+            .setPositiveButton("Use") { _, _ ->
+                url.setText(server)
+                token.setText(secret)
+                saveSettings()
+                checkConnection()
+            }
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener { pendingLink = null }
+            .show()
+    }
+
+    /**
+     * Asks the service who the token belongs to. Each check counts toward the token's hourly
+     * limit, so a check in flight or a success is reused for the same settings for a few
+     * minutes; a failure is checked again, in case the owner fixed it. Only the newest is shown.
+     */
+    private fun checkConnection() {
+        val server = prefs.getString("url", "")!!
+        val secret = prefs.getString("token", "")!!
+        if (origin(server) != server || secret.isEmpty()) {
+            connection.text = "Enter the Timeline address and upload token."
+            return
+        }
+        val settings = server to secret.hashCode()
+        val last = lastCheck
+        if (last != null && last.settings == settings && (!last.done || last.connected) &&
+            System.currentTimeMillis() - last.at < RECHECK_MILLIS) {
+            connection.text = last.status
+            return
+        }
+        val check = Check(settings, System.currentTimeMillis(), "Checking the connection…").also { lastCheck = it }
+        connection.text = check.status
+        val host = Uri.parse(server).authority ?: server
+        Thread {
+            var connected = false
+            val status = try {
+                val reply = Uploader.whoami(server, secret)
+                connected = reply.code == 200
+                connectionStatus(host, reply, null)
+            } catch (e: Exception) {
+                connectionStatus(host, null, e)
+            }
+            Handler(Looper.getMainLooper()).post {
+                if (lastCheck !== check) return@post
+                check.status = status
+                check.connected = connected
+                check.done = true
+                if (!isDestroyed) connection.text = status
+            }
+        }.start()
     }
 
     override fun onStart() {
@@ -73,6 +159,7 @@ class MainActivity : Activity() {
         // An update or a force stop cancels the job; opening the app brings it back.
         if (Uploader.problem(prefs) == null && prefs.contains("report")) Uploader.schedule(this)
         showState()
+        checkConnection()
     }
 
     override fun onStop() {
@@ -107,8 +194,9 @@ class MainActivity : Activity() {
     }
 
     private fun saveSettings() {
+        val typed = url.text.toString().trim()
         prefs.edit()
-            .putString("url", url.text.toString().trim().trimEnd('/'))
+            .putString("url", origin(typed) ?: typed)
             .putString("token", token.text.toString().trim())
             .apply()
     }
@@ -150,5 +238,17 @@ class MainActivity : Activity() {
         report.text = "Uploading…"
         upload.isEnabled = false
         pick.isEnabled = false
+    }
+
+    private class Check(val settings: Pair<String, Int>, val at: Long, var status: String) {
+        var done = false
+        var connected = false
+    }
+
+    companion object {
+        private const val RECHECK_MILLIS = 5 * 60 * 1000L
+
+        /** The newest check, kept across recreated screens; touched on the main thread only. */
+        private var lastCheck: Check? = null
     }
 }

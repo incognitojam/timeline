@@ -36,7 +36,7 @@ object Uploader {
     fun problem(prefs: SharedPreferences): String? {
         val server = prefs.getString("url", "")!!
         return when {
-            !server.startsWith("https://") && !server.startsWith("http://") -> "Enter the Timeline address, starting https://."
+            origin(server) != server -> "Enter the Timeline address, like https://<node>.ts.net."
             prefs.getString("token", "")!!.isEmpty() -> "Enter the upload token."
             prefs.getString("folder", null) == null -> "Pick Cube's folder first."
             else -> null
@@ -115,6 +115,25 @@ object Uploader {
         )
     }
 
+    fun whoami(server: String, secret: String): Response {
+        val connection = URL("$server/api/upload/whoami").openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 10_000
+            connection.setRequestProperty("Authorization", "Bearer $secret")
+            return read(connection)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun read(connection: HttpURLConnection): Response {
+        val code = connection.responseCode
+        val stream = if (code < 400) connection.inputStream else connection.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        return Response(code, text, connection.getHeaderField("Retry-After"))
+    }
+
     private fun describe(result: PassReport): String {
         if (result.results.isEmpty()) return "Nothing new to upload."
         val lines = result.results.map { r ->
@@ -158,10 +177,7 @@ object Uploader {
                 context.contentResolver.openInputStream(document)!!.use { it.copyTo(out) }
                 out.write(body.tail)
             }
-            val code = connection.responseCode
-            val stream = if (code < 400) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            return Response(code, text, connection.getHeaderField("Retry-After"))
+            return read(connection)
         } finally {
             connection.disconnect()
         }
