@@ -1,0 +1,31 @@
+# timeline-android
+
+An Android app that uploads Cube ACR call recordings from the phone to Timeline over the tailnet. Setting up the Mac and using the app are covered in [Companion app](../../docs/user/source-setup.md#companion-app); this file covers building and installing it.
+
+It uses platform APIs only: no AndroidX or other runtime libraries. It needs Android 13 or later.
+
+## Build
+
+You need JDK 17 or later and the Android SDK with platform 36. The Gradle wrapper fetches Gradle and the Android build tools.
+
+```sh
+cd tools/timeline-android
+export ANDROID_HOME=~/Library/Android/sdk   # or wherever the SDK lives
+./gradlew test assembleDebug
+```
+
+The APK is `app/build/outputs/apk/debug/app-debug.apk`. Only debug builds exist, signed with the SDK's debug key on the machine that built them. Install updates from the same machine, or uninstall first and set the app up again.
+
+## Install
+
+Turn on USB debugging on the phone (Settings → System → Developer options), connect it, and accept the prompt. Then:
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+`-r` keeps the app's settings and its list of uploaded files.
+
+## Trying it on an emulator
+
+Debug builds allow plain HTTP to `10.0.2.2`, the emulator's address for the computer running it, so the app can talk to a local `bun run service`. Token uploads need the `Tailscale-User-Login` header that Tailscale Serve adds, so put a small proxy in front of the service that adds it, and enter `http://10.0.2.2:<proxy port>` as the address. Push recordings with `adb push <file> /sdcard/Recordings/CubeACR/` and pick that folder.

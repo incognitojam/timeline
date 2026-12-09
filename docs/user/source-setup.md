@@ -68,6 +68,18 @@ curl --fail -H "Authorization: Bearer ${UPLOAD_TOKEN}" -T calls.xml "${TIMELINE_
 
 Uploads must match the source’s filename patterns. A form upload is limited to 5 MiB. The `PUT` form streams the file to disk and takes up to 100 MiB; it needs a `Content-Length`, which `curl -T` sends. Each token is limited to 120 requests per hour, whichever form they use. The service trusts the pinned login header only from loopback, where Tailscale Serve is the expected proxy. Public Funnel requests and tagged devices have no identity header and are refused. A local process holding a token can forge the header, which is accepted because the service host is trusted with the databases.
 
+#### Companion app
+
+The Android app in [`tools/timeline-android`](../../tools/timeline-android/README.md) uploads Cube ACR recordings (see [Call recordings Setup](#call-recordings-setup)) from the phone. On the **Sync** page, under **Inbox Sources**, add a source named `phone-recordings` with the **Cube ACR call recordings** parser, an account such as `personal`, files arriving **In the folder**, and the folder `phone-recordings`; the app sends to that name. Then create a token with `--source phone-recordings` and the login the phone uses on the tailnet. The service makes the source's folder a moment after it is saved; until then the command says the source is not token eligible. Build and install the app as its README describes. In the app, enter the host's tailnet HTTPS URL (`https://<node>.ts.net`) and the token, tap **Pick Cube folder** and choose the folder Cube saves recordings in, then tap **Upload now** with Tailscale connected.
+
+The app uploads only `.amr` files that have not been modified for two minutes and still have the same size and modification time when it looks again a few seconds later, since a half-written upload would hold the finished recording's name. It remembers each file the service accepted at that address, by name, size and modification time, and does not send it again. Each file is listed with its result:
+
+- **uploaded**: the service accepted it.
+- **still being written**: it changed too recently; a later pass sends it.
+- **too large**: the request would be over the 5 MiB limit, so it is not sent.
+- **conflict**: the service refused it as `filename_in_use`.
+- **error**: anything else, with the service's reply, or a name with a quote or line break, which an upload cannot carry. A refusal that is not about the file, such as a rejected token, the rate limit or an unreachable host, stops the pass.
+
 ## Credentials and settings
 
 Most API source credentials live in `~/.config/timeline/`. Exceptions: WakaTime uses `~/.wakatime.cfg`, Trakt supports env vars. All OAuth2 sources use redirect URI `http://127.0.0.1:8742/callback`.
