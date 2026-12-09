@@ -210,6 +210,15 @@ struct ServicePayloadInstallTests {
         refuses("A build equal to the active payload's", containing: "installed service payload", kind: .upToDate) { _ = try release(manifest(), activeBuild: 105) }
         refuses("A build older than the active payload's", containing: "installed service payload", kind: .upToDate) { _ = try release(manifest(), activeBuild: 107) }
         refuses("A payload needing a newer app", containing: "needs app build 101", kind: .upToDate) { _ = try release(manifest(requires: 101)) }
+
+        // The log records an up-to-date check as such, and a failure without its text.
+        func outcome(_ body: () throws -> Void) -> String {
+            do { try body(); return "" } catch { return servicePayloadOutcomeLine("Automatic service update", error) }
+        }
+        let current = outcome { _ = try release(manifest(), activeBuild: 105) }
+        check(current == "Automatic service update: nothing to install. Service build 105 is not newer than the installed service payload, build 105.", current)
+        let unsigned = outcome { _ = try release(published(Data("{}".utf8), signature: Data([1]))) }
+        check(unsigned == "Automatic service update failed; the menu says why", unsigned)
         refuses("An archive not named for its version", containing: "archive incorrectly") {
             _ = try release(manifest { $0["archive"] = ["name": "../x.tar.gz", "size": 1, "sha256": String(repeating: "0", count: 64)] })
         }
