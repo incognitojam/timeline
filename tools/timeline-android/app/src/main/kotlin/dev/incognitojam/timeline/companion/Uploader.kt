@@ -1,0 +1,169 @@
+package dev.incognitojam.timeline.companion
+
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val SECOND_LOOK_MILLIS = 3000L
+private const val JOB_ID = 1
+private const val PERIOD_MILLIS = 15 * 60 * 1000L
+private const val BACKOFF_MILLIS = 5 * 60 * 1000L
+
+/** Runs passes from the saved settings, for the screen and the background job alike, one at a time. */
+object Uploader {
+    private val busy = AtomicBoolean(false)
+
+    /** Called on the main thread after every pass. */
+    var onFinished: (() -> Unit)? = null
+
+    val running get() = busy.get()
+
+    fun prefs(context: Context): SharedPreferences = context.getSharedPreferences("companion", Context.MODE_PRIVATE)
+
+    /** What is missing before a pass can run, or null. */
+    fun problem(prefs: SharedPreferences): String? {
+        val server = prefs.getString("url", "")!!
+        return when {
+            !server.startsWith("https://") && !server.startsWith("http://") -> "Enter the Timeline address, starting https://."
+            prefs.getString("token", "")!!.isEmpty() -> "Enter the upload token."
+            prefs.getString("folder", null) == null -> "Pick Cube's folder first."
+            else -> null
+        }
+    }
+
+    /** Uploads are remembered per address, so a different Timeline still gets every file. */
+    fun uploadedKey(server: String) = "uploaded $server"
+
+    fun uploaded(prefs: SharedPreferences, key: String = uploadedKey(prefs.getString("url", "")!!)) =
+        UploadedList(prefs.getStringSet(key, emptySet())!!.toSet())
+
+    fun hold(prefs: SharedPreferences) = Hold(prefs.getBoolean("rejected", false), prefs.getLong("paused_until", 0))
+
+    fun scheduled(context: Context) = context.getSystemService(JobScheduler::class.java).getPendingJob(JOB_ID) != null
+
+    /** Schedules the periodic pass, unless it already is; it survives reboots. A refusal shows as not scheduled. */
+    fun schedule(context: Context) {
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        if (scheduler.getPendingJob(JOB_ID) != null) return
+        val job = JobInfo.Builder(JOB_ID, ComponentName(context, UploadJob::class.java))
+            .setPeriodic(PERIOD_MILLIS)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setPersisted(true)
+            .setBackoffCriteria(BACKOFF_MILLIS, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+            .build()
+        scheduler.schedule(job)
+    }
+
+    /**
+     * Runs one pass on the calling thread. Returns true when it is worth trying again soon:
+     * another pass was running, or the host could not be reached.
+     */
+    fun run(context: Context, label: String, background: Boolean = false, cancelled: () -> Boolean = { false }): Boolean {
+        if (!busy.compareAndSet(false, true)) return true
+        val prefs = prefs(context)
+        var stop: Stop? = null
+        try {
+            // Checked after taking the pass, so a manual pass that just set a hold counts.
+            if (background && !hold(prefs).allowsBackground(System.currentTimeMillis())) return false
+            val text = try {
+                val result = pass(context, prefs, cancelled)
+                stop = result.stop
+                val held = hold(prefs).after(result.stop, System.currentTimeMillis())
+                prefs.edit().putBoolean("rejected", held.rejected).putLong("paused_until", held.pausedUntil).commit()
+                describe(result)
+            } catch (e: Exception) {
+                stop = Stop.Failed
+                "Upload failed: $e"
+            }
+            val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+            prefs.edit().putString("report", "$label pass at $time\n$text").commit()
+        } finally {
+            busy.set(false)
+            Handler(Looper.getMainLooper()).post { onFinished?.invoke() }
+        }
+        return stop == Stop.Failed
+    }
+
+    private fun pass(context: Context, prefs: SharedPreferences, cancelled: () -> Boolean): PassReport {
+        problem(prefs)?.let { error(it) }
+        // One snapshot, so a settings change mid-pass cannot pair one address with another's token or history.
+        val settings = prefs.all
+        val server = settings["url"] as String
+        val secret = settings["token"] as String
+        val tree = Uri.parse(settings["folder"] as String)
+        val key = uploadedKey(server)
+        return runPass(
+            list = { listFolder(context, tree) },
+            pause = { Thread.sleep(SECOND_LOOK_MILLIS) },
+            now = System::currentTimeMillis,
+            uploaded = uploaded(prefs, key),
+            send = { send(context, server, secret, tree, it) },
+            onUploaded = { file -> prefs.edit().putStringSet(key, (uploaded(prefs, key) + file).entries).commit() },
+            cancelled = cancelled,
+        )
+    }
+
+    private fun describe(result: PassReport): String {
+        if (result.results.isEmpty()) return "Nothing new to upload."
+        val lines = result.results.map { r ->
+            "${r.name}: ${r.outcome.label}" + if (r.detail.isEmpty()) "" else " (${r.detail})"
+        }
+        val stopped = if (result.notTried > 0) listOf("Stopped; ${result.notTried} not tried.") else emptyList()
+        return (lines + stopped).joinToString("\n")
+    }
+
+    private fun listFolder(context: Context, tree: Uri): List<Recording> {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_MIME_TYPE)
+        val files = mutableListOf<Recording>()
+        context.contentResolver.query(children, columns, null, null, null)?.use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(4) == Document.MIME_TYPE_DIR) continue
+                // A provider may not know a size or time; -1 and 0 are never settled.
+                val size = if (c.isNull(2)) -1 else c.getLong(2)
+                val modified = if (c.isNull(3)) 0 else c.getLong(3)
+                files += Recording(c.getString(0), c.getString(1), size, modified)
+            }
+        } ?: error("Cannot read the picked folder; pick it again.")
+        return files
+    }
+
+    private fun send(context: Context, server: String, secret: String, tree: Uri, file: Recording): Response {
+        val body = Multipart(SOURCE, file.name)
+        val connection = URL("$server/api/inbox/upload").openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 60_000
+            connection.doOutput = true
+            connection.setRequestProperty("Authorization", "Bearer $secret")
+            connection.setRequestProperty("Content-Type", body.contentType)
+            connection.setFixedLengthStreamingMode(body.length(file.size))
+            val document = DocumentsContract.buildDocumentUriUsingTree(tree, file.id)
+            connection.outputStream.use { out ->
+                out.write(body.head)
+                // Fixed-length streaming throws if the file no longer has the size it was settled at.
+                context.contentResolver.openInputStream(document)!!.use { it.copyTo(out) }
+                out.write(body.tail)
+            }
+            val code = connection.responseCode
+            val stream = if (code < 400) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            return Response(code, text, connection.getHeaderField("Retry-After"))
+        } finally {
+            connection.disconnect()
+        }
+    }
+}

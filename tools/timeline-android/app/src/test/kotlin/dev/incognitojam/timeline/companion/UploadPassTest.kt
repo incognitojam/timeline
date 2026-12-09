@@ -104,7 +104,19 @@ class UploadPassTest {
         assertEquals(listOf(Outcome.CONFLICT, Outcome.ERROR), report.results.map { it.outcome })
         assertEquals("HTTP 403 {}", report.results[1].detail)
         assertEquals(2, report.notTried)
+        assertEquals(Stop.Rejected, report.stop)
         assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun saysWhyAPassStopped() {
+        fun stopFor(reply: Response) = pass(listOf(file("a.amr"), file("b.amr")), server = Server(reply)).stop
+        assertEquals(Stop.Rejected, stopFor(Response(401, "{}")))
+        assertEquals(Stop.RateLimited(1200), stopFor(Response(429, "{}", retryAfter = "1200")))
+        assertEquals(Stop.RateLimited(3600), stopFor(Response(429, "{}")))
+        assertEquals(Stop.Failed, stopFor(Response(502, "Bad gateway")))
+        assertEquals(null, pass(listOf(file("a.amr")), server = Server(Response(409, "{}"))).stop)
+        assertEquals(null, pass(listOf(file("a.amr"))).stop)
     }
 
     @Test
@@ -127,10 +139,39 @@ class UploadPassTest {
     }
 
     @Test
+    fun aCancelledPassStartsNoFurtherFile() {
+        val looks = mutableListOf(listOf(file("a.amr"), file("b.amr")), listOf(file("a.amr"), file("b.amr")))
+        var stopped = false
+        val sent = mutableListOf<String>()
+        val report = runPass({ looks.removeAt(0) }, {}, { now }, UploadedList(emptySet()), {
+            sent += it.name
+            stopped = true // the job is stopped while this file is in flight
+            Response(200, """{"success":true}""")
+        }, cancelled = { stopped }, onUploaded = {})
+        assertEquals(listOf("a.amr"), sent)
+        assertEquals(1, report.notTried)
+        assertEquals(Stop.Failed, report.stop)
+    }
+
+    @Test
+    fun holdsBackgroundPassesAfterARefusalOrRateLimit() {
+        val clear = Hold(false, 0)
+        val limited = clear.after(Stop.RateLimited(600), now)
+        assertFalse(limited.allowsBackground(now + 599_000))
+        assertTrue(limited.allowsBackground(now + 600_000))
+        // A manual pass that cannot reach the host keeps the service's deadline.
+        assertEquals(limited, limited.after(Stop.Failed, now + 1000))
+        assertFalse(clear.after(Stop.Rejected, now).allowsBackground(now))
+        assertEquals(clear, limited.after(null, now).also { assertTrue(it.allowsBackground(now)) })
+        assertEquals(clear, clear.after(Stop.Rejected, now).after(null, now))
+    }
+
+    @Test
     fun stopsWhenTheServerIsUnreachable() {
         val looks = mutableListOf(listOf(file("a.amr"), file("b.amr")), listOf(file("a.amr"), file("b.amr")))
         val report = runPass({ looks.removeAt(0) }, {}, { now }, UploadedList(emptySet()), { throw IOException("timeout") }) {}
         assertEquals(Outcome.ERROR, report.results.single().outcome)
         assertEquals(1, report.notTried)
+        assertEquals(Stop.Failed, report.stop)
     }
 }

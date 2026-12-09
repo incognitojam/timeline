@@ -34,7 +34,7 @@ class UploadedList(val entries: Set<String>) {
     private fun key(file: Recording) = "${file.size}/${file.lastModified}/${file.name}"
 }
 
-class Response(val code: Int, val body: String)
+class Response(val code: Int, val body: String, val retryAfter: String? = null)
 
 enum class Outcome(val label: String) {
     UPLOADED("uploaded"),
@@ -46,7 +46,35 @@ enum class Outcome(val label: String) {
 
 data class FileResult(val name: String, val outcome: Outcome, val detail: String = "")
 
-data class PassReport(val results: List<FileResult>, val notTried: Int)
+/** Why a pass stopped before trying every file. */
+sealed interface Stop {
+    /** The token or the phone's tailnet identity was refused (401 or 403); retrying will not help. */
+    data object Rejected : Stop
+
+    /** The token's hourly limit was reached; the service named when to try again. */
+    data class RateLimited(val seconds: Long) : Stop
+
+    /** The host was unreachable or answered with something unexpected; worth retrying later. */
+    data object Failed : Stop
+}
+
+data class PassReport(val results: List<FileResult>, val notTried: Int, val stop: Stop? = null)
+
+/** What keeps background passes from running: a refusal, or a rate limit until a time. */
+data class Hold(val rejected: Boolean, val pausedUntil: Long) {
+    fun allowsBackground(now: Long) = !rejected && now >= pausedUntil
+
+    /**
+     * The hold after a pass that ended with [stop]. A pass that got through clears it; a
+     * failure to reach the host says nothing about the token, so it keeps an unexpired limit.
+     */
+    fun after(stop: Stop?, now: Long): Hold = when (stop) {
+        null -> Hold(false, 0)
+        Stop.Rejected -> copy(rejected = true)
+        is Stop.RateLimited -> Hold(false, now + stop.seconds * 1000)
+        Stop.Failed -> this
+    }
+}
 
 /**
  * One upload pass over the folder. [list] is looked at twice, [pause] apart, so only settled
@@ -59,6 +87,7 @@ fun runPass(
     now: () -> Long,
     uploaded: UploadedList,
     send: (Recording) -> Response,
+    cancelled: () -> Boolean = { false },
     onUploaded: (Recording) -> Unit,
 ): PassReport {
     val first = list().filter { isRecording(it) && it !in uploaded }
@@ -81,11 +110,12 @@ fun runPass(
     }
 
     for ((index, file) in ready.withIndex()) {
+        if (cancelled()) return PassReport(results, ready.size - index, Stop.Failed)
         val response = try {
             send(file)
         } catch (e: IOException) {
             results += FileResult(file.name, Outcome.ERROR, e.toString())
-            return PassReport(results, ready.size - index - 1)
+            return PassReport(results, ready.size - index - 1, Stop.Failed)
         }
         val code = response.code
         val detail = "HTTP $code ${response.body.take(200)}".trim()
@@ -99,7 +129,13 @@ fun runPass(
             code == 400 -> results += FileResult(file.name, Outcome.ERROR, detail)
             else -> {
                 results += FileResult(file.name, Outcome.ERROR, detail)
-                return PassReport(results, ready.size - index - 1)
+                val stop = when (code) {
+                    401, 403 -> Stop.Rejected
+                    // The service always sends seconds; an hour is its whole window otherwise.
+                    429 -> Stop.RateLimited(response.retryAfter?.trim()?.toLongOrNull() ?: 3600)
+                    else -> Stop.Failed
+                }
+                return PassReport(results, ready.size - index - 1, stop)
             }
         }
     }
