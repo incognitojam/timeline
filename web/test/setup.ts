@@ -64,6 +64,11 @@ if (typeof window !== "undefined" && typeof window.matchMedia === "undefined") {
   });
 }
 
+// jsdom has no layout, so it omits scrollIntoView; components call it after render.
+if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView === "undefined") {
+  Element.prototype.scrollIntoView = () => {};
+}
+
 function hasLocalStorage() {
   if (typeof window === "undefined") {
     return false;

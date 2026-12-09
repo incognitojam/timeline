@@ -1,6 +1,6 @@
 import { fireEvent, render } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
-import { Suspense } from "solid-js";
+import { createSignal, Suspense } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import DayTimeline from "./DayTimeline";
 import { fetchDayEvents, fetchDayHealth } from "../../lib/api";
@@ -179,5 +179,76 @@ describe("DayTimeline", () => {
     // 30 seconds is shown, in seconds; 29 is not.
     expect(container.querySelector("#event-9")?.textContent).toContain("30s");
     expect(container.querySelector("#event-10")).toBeNull();
+  });
+
+  describe("scrolling to the highlighted event", () => {
+    const note = (id: number, time: string): TimelineEvent => ({
+      id, source: "manual", source_id: `n${id}`, source_account: null, type: "note",
+      timestamp: `2026-07-07T${time}:00.000Z`, end_timestamp: null, duration_ms: null,
+      title: `Note ${id}`, content: null, latitude: null, longitude: null, location_name: null, people: null,
+      tags: null, imported_at: "2026-07-07T23:00:00.000Z", import_batch: null, conversation_id: null, raw_data: "{}",
+    });
+
+    function renderDay(highlight: () => number | undefined) {
+      const events = [note(1, "09:00"), note(2, "12:00")];
+      vi.mocked(fetchDayEvents).mockResolvedValue({
+        date: "2026-07-07",
+        centerTimestamp: "2026-07-07T12:00:00.000Z",
+        events,
+        callLinks: {},
+        summary: { totalEvents: events.length, bySource: [], byType: [], timeRange: { earliest: null, latest: null } },
+      });
+      vi.mocked(fetchDayHealth).mockResolvedValue({
+        date: "2026-07-07", hasData: false, healthMetrics: {}, outOfRangeCount: 0, totalMetricCount: 0,
+      });
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      return render(() => (
+        <QueryClientProvider client={queryClient}>
+          <Suspense fallback={null}>
+            <DayTimeline date="2026-07-07" onOpenDatePicker={() => {}} highlightEventId={highlight()} />
+          </Suspense>
+        </QueryClientProvider>
+      ));
+    }
+
+    // Lets the mocked fetches resolve and the day render, short of the 100ms scroll delay.
+    async function settle(container: HTMLElement) {
+      for (let i = 0; i < 20 && !container.querySelector("#event-2"); i++) await vi.advanceTimersByTimeAsync(1);
+      expect(container.querySelector("#event-2")).not.toBeNull();
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it("scrolls to the highlighted event once the day has rendered", async () => {
+      vi.useFakeTimers();
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+      const { container } = renderDay(() => 2);
+      await settle(container);
+      expect(scroll).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.contexts[0]).toBe(container.querySelector("#event-2"));
+    });
+
+    it("does not scroll after the day is closed or the highlight moves on", async () => {
+      vi.useFakeTimers();
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+      const [highlight, setHighlight] = createSignal<number | undefined>(2);
+      const { container, unmount } = renderDay(highlight);
+      await settle(container);
+
+      setHighlight(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(scroll.mock.contexts).toEqual([container.querySelector("#event-1")]);
+
+      setHighlight(2);
+      unmount();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
   });
 });
