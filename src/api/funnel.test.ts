@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { app } from "./index";
+import { resetRefusedMcpLogForTests } from "./mcp-http";
 
 const FUNNEL = { "Tailscale-Funnel-Request": "?1" };
 const MCP = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
@@ -10,6 +11,7 @@ const initialize = JSON.stringify({
 
 let previous: string | undefined;
 beforeEach(() => {
+  resetRefusedMcpLogForTests();
   previous = process.env.MCP_TOKENS;
   process.env.MCP_TOKENS = "example-token";
 });
@@ -124,7 +126,29 @@ test("refused-request logging is capped per minute and reports what it dropped",
   }
   const events = lines.filter(line => line.includes('"mcp.refused')).map(line => JSON.parse(line));
   expect(events.filter(e => e.event === "mcp.refused")).toHaveLength(61);
-  expect(events.filter(e => e.event === "mcp.refused.suppressed")).toEqual([expect.objectContaining({ count: 10 })]);
+  expect(events.filter(e => e.event === "mcp.refused.suppressed")).toEqual([
+    expect.objectContaining({ minute: "2030-01-01T00:00:00.000Z", count: 10 }),
+  ]);
+});
+
+// Every test file in a run shares the cap; each test starts with a fresh count.
+test("a flood in an earlier test does not hide the next test's refusals", async () => {
+  const minute = Date.UTC(2031, 0, 1, 0, 0, 0);
+  async function refusedLinesAt(time: number, requests: number) {
+    const lines: string[] = [];
+    const spy = spyOn(console, "log").mockImplementation((line: unknown) => { lines.push(String(line)); });
+    const now = spyOn(Date, "now").mockReturnValue(time);
+    try {
+      for (let i = 0; i < requests; i++) await app.request("/flood", { headers: FUNNEL });
+    } finally {
+      now.mockRestore();
+      spy.mockRestore();
+    }
+    return lines.filter(line => line.includes('"mcp.refused"'));
+  }
+  expect(await refusedLinesAt(minute, 75)).toHaveLength(60);
+  resetRefusedMcpLogForTests();
+  expect(await refusedLinesAt(minute + 30_000, 4)).toHaveLength(4);
 });
 
 test("health reports only authenticated MCP requests over Funnel as public use", async () => {

@@ -40,28 +40,35 @@ const SESSION_TIMEOUT_MS = 60 * 60 * 1000;
 
 const sourceSalt = randomBytes(16);
 const REFUSED_LOG_PER_MINUTE = 60;
-let refusedLogMinute = 0;
-let refusedLogged = 0;
-let refusedSuppressed = 0;
+let refusedLog = { minute: 0, logged: 0, suppressed: 0 };
+
+/** Start the refusal log's per-minute count afresh, so one test's refusals cannot hide another's. */
+export function resetRefusedMcpLogForTests() {
+  refusedLog = { minute: 0, logged: 0, suppressed: 0 };
+}
 
 /**
  * Log an MCP request refused before it reached a session, to diagnose clients
  * that cannot connect. Never the token, the Authorization value, the full
  * source or the body. At most 60 lines a minute, so the internet cannot fill
- * the disk; the next minute's first refusal reports how many were dropped.
+ * the disk; the next refusal in a later minute reports how many were dropped
+ * and in which minute, since that can be long after the flood.
  */
 export function logRefusedMcpRequest(req: Request, status: number, path: "mcp" | "mcp-path-token" | "well-known" | "other") {
   const minute = Math.floor(Date.now() / 60_000);
-  if (minute !== refusedLogMinute) {
-    if (refusedSuppressed) {
-      console.log(JSON.stringify({ timestamp: new Date().toISOString(), event: "mcp.refused.suppressed", count: refusedSuppressed }));
+  if (minute !== refusedLog.minute) {
+    if (refusedLog.suppressed) {
+      console.log(JSON.stringify({
+        timestamp: new Date().toISOString(),
+        event: "mcp.refused.suppressed",
+        minute: new Date(refusedLog.minute * 60_000).toISOString(),
+        count: refusedLog.suppressed,
+      }));
     }
-    refusedLogMinute = minute;
-    refusedLogged = 0;
-    refusedSuppressed = 0;
+    refusedLog = { minute, logged: 0, suppressed: 0 };
   }
-  if (++refusedLogged > REFUSED_LOG_PER_MINUTE) {
-    refusedSuppressed++;
+  if (++refusedLog.logged > REFUSED_LOG_PER_MINUTE) {
+    refusedLog.suppressed++;
     return;
   }
   const authorization = req.headers.get("Authorization");
