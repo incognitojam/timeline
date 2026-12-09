@@ -56,6 +56,7 @@ const exempt = {
   "/api/discord/emoji/:id": "Direct emoji lookup contains no event content.",
   "/api/eval/cases": "Returns evaluation fixtures, not timeline events.",
   "/api/eval/cases/:id": "Returns an evaluation fixture, not timeline events.",
+  "/api/eval/judgements/summary": "Returns counts over judged searches, not timeline events.",
   "/api/events/:id": "Direct event lookup is an explicit resource access path.",
   "/api/events/:id/attachments": "Direct event attachment lookup is an explicit resource access path.",
   "/api/events/:id/context": "Direct event context is an explicit resource access path.",

@@ -4,6 +4,8 @@
  */
 
 import type { Database } from "bun:sqlite";
+import type { IndexedProfiles } from "../embeddings/search";
+import { JUDGE_DEPTH, type JudgementInput, type JudgementSummary, type ShownResult } from "../shared/judging";
 
 export interface EvalCase {
   id: number;
@@ -206,4 +208,156 @@ export function updateEvalExpectation(
 
 export function deleteEvalExpectation(db: Database, id: number): boolean {
   return db.prepare("DELETE FROM eval_expectations WHERE id = ?").run(id).changes > 0;
+}
+
+/** An answer's (source, timestamp) at save time, read from timeline.db. */
+export interface EventSnapshot {
+  source: string;
+  timestamp: string | null;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function isRank(value: unknown): value is number | null {
+  return value === null || (isPositiveInteger(value) && value <= JUDGE_DEPTH);
+}
+
+/** Shape-check a judgement from the browser; event ids are checked against timeline.db by the caller. */
+export function validateJudgementInput(body: unknown): JudgementInput {
+  const input = (body ?? {}) as Partial<Record<keyof JudgementInput, unknown>>;
+  const question = typeof input.question === "string" ? input.question.trim() : "";
+  if (!question) throw new Error("question is required");
+  if (!Array.isArray(input.shown) || !Array.isArray(input.answers)) {
+    throw new Error("shown and answers must be lists");
+  }
+  const shown: ShownResult[] = input.shown.map((item: Partial<ShownResult>) => {
+    if (!isPositiveInteger(item?.event_id) || !isRank(item.semantic_rank) || !isRank(item.keyword_rank)) {
+      throw new Error(`each shown result needs an event_id and, for each engine, a rank from 1 to ${JUDGE_DEPTH} or null`);
+    }
+    if (item.semantic_rank === null && item.keyword_rank === null) {
+      throw new Error(`event ${item.event_id} was shown by neither engine`);
+    }
+    return { event_id: item.event_id, semantic_rank: item.semantic_rank, keyword_rank: item.keyword_rank };
+  });
+  const answers = input.answers.map((item: { event_id?: unknown; grade?: unknown }) => {
+    if (!isPositiveInteger(item?.event_id) || (item.grade !== 1 && item.grade !== 2)) {
+      throw new Error("each answer needs an event_id and a grade of 1 or 2");
+    }
+    return { event_id: item.event_id, grade: item.grade as 1 | 2 };
+  });
+  for (const [label, ids] of [["shown", shown], ["answers", answers]] as const) {
+    if (new Set(ids.map((item) => item.event_id)).size !== ids.length) throw new Error(`${label} lists an event twice`);
+  }
+  for (const engine of ["semantic_rank", "keyword_rank"] as const) {
+    const ranks = shown.map((item) => item[engine]).filter((rank) => rank !== null);
+    if (new Set(ranks).size !== ranks.length) throw new Error(`two shown results share a ${engine}`);
+  }
+  const noAnswer = input.no_answer === true;
+  if (noAnswer && answers.length > 0) throw new Error("a search with no answer cannot also have answers");
+  if (!noAnswer && answers.length === 0) throw new Error("mark an answer, or say there is no answer");
+  return { question, shown, answers, no_answer: noAnswer };
+}
+
+/**
+ * Save one judged search as an eval case in the `judged` category, with its
+ * phrasing, one expectation per answer (or a `none` one), and the judgement
+ * row, all in one transaction. `snapshots` must hold every answer's event.
+ */
+export function saveJudgement(
+  db: Database,
+  input: JudgementInput,
+  snapshots: ReadonlyMap<number, EventSnapshot>,
+  index: IndexedProfiles,
+  now = new Date(),
+): { case_id: number; query_id: number; name: string } {
+  const name = `judged-${now.toISOString()}`;
+  return db.transaction(() => {
+    const caseId = Number(
+      db.prepare("INSERT INTO eval_cases (name, category) VALUES (?, 'judged')").run(name).lastInsertRowid,
+    );
+    const query = addEvalQuery(db, caseId, input.question);
+    if (input.no_answer) addEvalExpectation(db, caseId, { kind: "none", grade: 0 });
+    for (const answer of input.answers) {
+      const snapshot = snapshots.get(answer.event_id);
+      if (!snapshot) throw new Error(`No snapshot for event ${answer.event_id}`);
+      addEvalExpectation(db, caseId, {
+        kind: "event",
+        grade: answer.grade,
+        event_id: answer.event_id,
+        source: snapshot.source,
+        event_timestamp: snapshot.timestamp ?? undefined,
+      });
+    }
+    db.prepare(
+      `INSERT INTO eval_judgements (case_id, query_id, model_profile, model, dimensions, content_profiles, shown)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      caseId,
+      query.id,
+      index.model_profile,
+      index.model,
+      index.dimensions,
+      JSON.stringify(index.content_profiles),
+      JSON.stringify(input.shown),
+    );
+    return { case_id: caseId, query_id: query.id, name };
+  })();
+}
+
+export function getJudgementSummary(db: Database): JudgementSummary {
+  const judgements = db.prepare("SELECT case_id, shown FROM eval_judgements").all() as Array<{
+    case_id: number;
+    shown: string;
+  }>;
+  const expectationsFor = db.prepare(
+    "SELECT kind, grade, event_id FROM eval_expectations WHERE case_id = ?",
+  );
+  const summary: JudgementSummary = {
+    questions: judgements.length,
+    no_answer_questions: 0,
+    answers: 0,
+    found_by_both: 0,
+    semantic_only: 0,
+    keyword_only: 0,
+    found_by_neither: 0,
+    semantic_better: 0,
+    keyword_better: 0,
+    same: 0,
+  };
+  for (const judgement of judgements) {
+    const shown = new Map((JSON.parse(judgement.shown) as ShownResult[]).map((item) => [item.event_id, item]));
+    const expectations = expectationsFor.all(judgement.case_id) as Array<
+      Pick<EvalExpectation, "kind" | "grade" | "event_id">
+    >;
+    // /eval can add the same event twice; an answer is counted once.
+    const answers = [
+      ...new Set(
+        expectations.flatMap((e) => (e.kind === "event" && e.grade >= 1 && e.event_id !== null ? [e.event_id] : [])),
+      ),
+    ];
+    if (answers.length === 0) {
+      if (expectations.some((e) => e.kind === "none")) summary.no_answer_questions++;
+      continue;
+    }
+    let semantic = 0;
+    let keyword = 0;
+    for (const eventId of answers) {
+      const item = shown.get(eventId);
+      const bySemantic = item?.semantic_rank != null;
+      const byKeyword = item?.keyword_rank != null;
+      if (bySemantic) semantic++;
+      if (byKeyword) keyword++;
+      if (bySemantic && byKeyword) summary.found_by_both++;
+      else if (bySemantic) summary.semantic_only++;
+      else if (byKeyword) summary.keyword_only++;
+      else summary.found_by_neither++;
+    }
+    summary.answers += answers.length;
+    if (semantic > keyword) summary.semantic_better++;
+    else if (keyword > semantic) summary.keyword_better++;
+    else summary.same++;
+  }
+  return summary;
 }

@@ -3,7 +3,14 @@ import type { EmbeddingsConfig } from "../config";
 import type { QueryExecutor } from "../db/pool";
 import { NOISY_MACHINE_SOURCES } from "../shared/noisy-sources";
 import { createEmbeddingClient, resolveEmbeddingProfile } from "./config";
-import { queryVectors, queryWindowVectors, readModelProfile, type SearchHit, type WindowSearchHit } from "./db";
+import {
+  type ContentProfile,
+  queryVectors,
+  queryWindowVectors,
+  readModelProfile,
+  type SearchHit,
+  type WindowSearchHit,
+} from "./db";
 import { parseConversationKey } from "./windows";
 
 /**
@@ -36,7 +43,7 @@ export function openOnFirstUse(open: () => Promise<QueryExecutor>): () => Promis
   };
 }
 
-async function embedSearchQuery(search: SemanticSearch, query: string) {
+async function readSearchModelProfile(search: SemanticSearch) {
   const modelConfig = resolveEmbeddingProfile(search.config);
   const db = await search.embeddingsDb();
   const modelProfile = await readModelProfile(db, modelConfig.name);
@@ -52,9 +59,41 @@ async function embedSearchQuery(search: SemanticSearch, query: string) {
       `Embedding model profile "${modelConfig.name}" does not match the configured model, dimensions, or document prefix`,
     );
   }
+  return { db, modelConfig, modelProfile };
+}
+
+async function embedSearchQuery(search: SemanticSearch, query: string) {
+  const { db, modelConfig, modelProfile } = await readSearchModelProfile(search);
   const client = createEmbeddingClient(modelConfig);
   const vector = await Effect.runPromise(client.embedQuery(query));
   return { db, modelProfile, vector };
+}
+
+/** The model semantic search runs, and the content profiles it has vectors for. */
+export interface IndexedProfiles {
+  model_profile: string;
+  model: string;
+  dimensions: number;
+  content_profiles: Array<Pick<ContentProfile, "name" | "version">>;
+}
+
+export async function readIndexedProfiles(search: SemanticSearch): Promise<IndexedProfiles> {
+  const { db, modelProfile } = await readSearchModelProfile(search);
+  const contentProfiles = await db.query<Pick<ContentProfile, "name" | "version">>(
+    `SELECT DISTINCT cp.name, cp.version
+     FROM content_profiles cp
+     JOIN embedding_documents ed ON ed.content_profile_id = cp.id
+     JOIN embedding_vectors ev ON ev.document_id = ed.id
+     WHERE ev.model_profile_id = ?
+     ORDER BY cp.name, cp.version`,
+    modelProfile.id,
+  );
+  return {
+    model_profile: modelProfile.name,
+    model: modelProfile.model,
+    dimensions: modelProfile.dimensions,
+    content_profiles: contentProfiles,
+  };
 }
 
 /**

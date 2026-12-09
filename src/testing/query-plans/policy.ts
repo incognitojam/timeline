@@ -13,6 +13,7 @@ export const LARGE_TABLES = new Set([
   "jellyfin_activity_evidence", "spotify_playlist_observations", "spotify_playlist_meta", "spotify_resources",
   "day_summaries", "journal_sessions", "sync_log", "processed_files", "jobs",
   "mcp_sessions", "mcp_tool_calls", "mcp_feedback", "eval_cases", "eval_queries", "eval_expectations",
+  "eval_judgements",
 ]);
 
 export const SMALL_TABLES: Record<string, string> = {
