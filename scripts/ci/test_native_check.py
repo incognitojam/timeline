@@ -120,7 +120,8 @@ class NativeCheckTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(native_path(path))
         for path in ["src/service.ts", "web/src/app.tsx", "docs/operations/development.md",
-                     "tools/timeline-app-other/file", "AGENTS.md"]:
+                     "tools/timeline-app-other/file", "AGENTS.md",
+                     "tools/timeline-android/app/build.gradle.kts"]:
             with self.subTest(path=path):
                 self.assertFalse(native_path(path))
 
