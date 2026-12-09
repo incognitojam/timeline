@@ -148,7 +148,8 @@ final class ServicePayloadInstaller: ObservableObject {
                 url: servicePayloadReleaseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30))
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                throw ServicePayloadError(code == 404 ? "No service update is published." : "The service update could not be checked (HTTP \(code)).")
+                if code == 404 { throw ServicePayloadError("No service update is published.", kind: .upToDate) }
+                throw ServicePayloadError("The service update could not be checked (HTTP \(code)).")
             }
             manifest = fetched
         }
@@ -217,7 +218,7 @@ final class ServicePayloadInstaller: ObservableObject {
     // Waits for the service to report `build`, then removes older payloads,
     // returning a warning if that fails. Rejects it, and restarts the service
     // on the build before, if it does not.
-    private func awaitHealth(build buildNumber: Int, appBuild: Int, service: ServiceController) async throws -> MenuStatus? {
+    private func awaitHealth(build buildNumber: Int, appBuild: Int, service: ServiceController, resumed: Bool) async throws -> MenuStatus? {
         let build = String(buildNumber)
         let rejected = directory.appendingPathComponent(build).appendingPathComponent(".rejected")
         let started = ContinuousClock.now
