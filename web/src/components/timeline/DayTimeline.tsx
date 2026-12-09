@@ -170,15 +170,12 @@ export default function DayTimeline(props: Props) {
   createEffect(on(
     () => [data(), props.highlightEventId] as const,
     ([dayData, eventId]) => {
-      if (dayData && eventId) {
-        // Wait for refs to be set after render
-        setTimeout(() => {
-          const targetRef = eventRefs.get(eventId);
-          if (targetRef) {
-            targetRef.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
-        }, 100);
-      }
+      if (!dayData || !eventId) return;
+      // Wait for refs to be set after render; a newer highlight or leaving the day cancels it.
+      const timer = setTimeout(() => {
+        eventRefs.get(eventId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 100);
+      onCleanup(() => clearTimeout(timer));
     }
   ));
 
