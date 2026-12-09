@@ -99,7 +99,7 @@ The app uploads only `.amr` files that have not been modified for two minutes an
 
 - **uploaded**: the service accepted it.
 - **still being written**: it changed too recently; a later pass sends it.
-- **too large**: the request would be over the 5 MiB limit, so it is not sent.
+- **too large**: the file is over 100 MiB, or it is over 5 MiB and the service doesn't yet have the streamed upload described in [Upload from a tailnet device](#upload-from-a-tailnet-device). Files over 5 MiB are streamed; the others go as a form upload.
 - **conflict**: the service refused it as `filename_in_use`.
 - **error**: anything else, with the service's reply, or a name with a quote or line break, which an upload cannot carry. A refusal that is not about the file, such as a rejected token, the rate limit or an unreachable host, stops the pass.
 

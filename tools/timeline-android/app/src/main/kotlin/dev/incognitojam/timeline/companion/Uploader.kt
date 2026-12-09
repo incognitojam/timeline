@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -33,6 +34,15 @@ object Uploader {
     var onFinished: ((uploaded: Boolean) -> Unit)? = null
 
     val running get() = busy.get()
+
+    /** The upload in flight, and whether it belongs to a background pass; see [stopBackground]. */
+    @Volatile private var active: HttpURLConnection? = null
+    @Volatile private var inBackground = false
+
+    /** Ends a background pass's transfer at once; closing the connection also ends a blocked write. */
+    fun stopBackground() {
+        if (inBackground) active?.disconnect()
+    }
 
     fun prefs(context: Context): SharedPreferences = context.getSharedPreferences("companion", Context.MODE_PRIVATE)
 
@@ -76,6 +86,7 @@ object Uploader {
      */
     fun run(context: Context, label: String, background: Boolean = false, cancelled: () -> Boolean = { false }): Boolean {
         if (!busy.compareAndSet(false, true)) return true
+        inBackground = background
         val prefs = prefs(context)
         var stop: Stop? = null
         var uploaded = false
@@ -96,6 +107,7 @@ object Uploader {
             val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
             prefs.edit().putString("report", "$label pass at $time\n$text").commit()
         } finally {
+            inBackground = false
             busy.set(false)
             Handler(Looper.getMainLooper()).post { onFinished?.invoke(uploaded) }
         }
@@ -177,11 +189,11 @@ object Uploader {
         }
     }
 
-    private fun read(connection: HttpURLConnection): Response {
+    private fun read(connection: HttpURLConnection, streamed: Boolean = false): Response {
         val code = connection.responseCode
         val stream = if (code < 400) connection.inputStream else connection.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-        return Response(code, text, connection.getHeaderField("Retry-After"))
+        return Response(code, text, connection.getHeaderField("Retry-After"), streamed)
     }
 
     private fun describe(result: PassReport): String {
@@ -212,29 +224,40 @@ object Uploader {
     private fun sendRecording(context: Context, server: String, secret: String, tree: Uri, file: Recording): Response {
         val document = DocumentsContract.buildDocumentUriUsingTree(tree, file.id)
         // Fixed-length streaming throws if the file no longer has the size it was settled at.
-        return post(server, secret, SOURCE, file.name, file.size) { out ->
-            context.contentResolver.openInputStream(document)!!.use { it.copyTo(out) }
-        }
+        val copy = { out: OutputStream -> context.contentResolver.openInputStream(document)!!.use { it.copyTo(out); Unit } }
+        if (!streamed(file)) return post(server, secret, SOURCE, file.name, file.size, copy)
+        return upload(server + streamedPath(file.name), secret, "PUT", "application/octet-stream", file.size, copy)
     }
 
     private fun post(server: String, secret: String, source: String, name: String, size: Long, write: (OutputStream) -> Unit): Response {
         val body = Multipart(source, name)
-        val connection = URL("$server/api/inbox/upload").openConnection() as HttpURLConnection
+        return upload("$server/api/inbox/upload", secret, "POST", body.contentType, body.length(size)) { out ->
+            out.write(body.head)
+            write(out)
+            out.write(body.tail)
+        }
+    }
+
+    private fun upload(url: String, secret: String, method: String, type: String, length: Long, write: (OutputStream) -> Unit): Response {
+        val connection = URL(url).openConnection() as HttpURLConnection
         try {
-            connection.requestMethod = "POST"
+            connection.requestMethod = method
             connection.connectTimeout = 15_000
             connection.readTimeout = 60_000
             connection.doOutput = true
             connection.setRequestProperty("Authorization", "Bearer $secret")
-            connection.setRequestProperty("Content-Type", body.contentType)
-            connection.setFixedLengthStreamingMode(body.length(size))
-            connection.outputStream.use { out ->
-                out.write(body.head)
-                write(out)
-                out.write(body.tail)
+            connection.setRequestProperty("Content-Type", type)
+            connection.setFixedLengthStreamingMode(length)
+            active = connection
+            try {
+                connection.outputStream.use(write)
+            } catch (e: IOException) {
+                // A service can answer and close before taking the whole body, as an older one does a PUT.
+                return runCatching { read(connection, method == "PUT") }.getOrElse { throw e }
             }
-            return read(connection)
+            return read(connection, method == "PUT")
         } finally {
+            active = null
             connection.disconnect()
         }
     }

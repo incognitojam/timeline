@@ -87,12 +87,29 @@ class UploadPassTest {
     }
 
     @Test
-    fun skipsFilesThatWouldExceedTheRequestLimit() {
+    fun streamsFilesOverTheFormLimitAndSkipsThoseOverTheStreamedOne() {
         val server = Server()
         val limit = MAX_REQUEST_BYTES - Multipart(SOURCE, "fits.amr").length(0)
-        val report = pass(listOf(file("fits.amr", limit), file("huge.amr", MAX_REQUEST_BYTES)), server = server)
-        assertEquals(listOf("fits.amr"), server.sent)
+        val files = listOf(file("fits.amr", limit), file("large.amr", limit + 1), file("huge.amr", MAX_STREAMED_BYTES + 1))
+        val report = pass(files, server = server)
+        assertEquals(listOf("fits.amr", "large.amr"), server.sent)
+        assertEquals(listOf(false, true), files.take(2).map(::streamed))
         assertEquals(Outcome.TOO_LARGE, report.results.single { it.name == "huge.amr" }.outcome)
+    }
+
+    @Test
+    fun anOlderTimelineRefusesOnlyTheLargeFile() {
+        val reply = Response(403, """{"error":"forbidden"}""", streamed = true)
+        assertEquals(Outcome.TOO_LARGE to null, judge(reply))
+        assertEquals("over 5 MiB; update Timeline to send it", detail(reply))
+        assertEquals(Outcome.ERROR to Stop.Rejected, judge(Response(403, """{"error":"login_mismatch"}""", streamed = true)))
+        // The same reply to a form upload is a refusal of the token.
+        assertEquals(Outcome.ERROR to Stop.Rejected, judge(Response(403, """{"error":"forbidden"}""")))
+    }
+
+    @Test
+    fun encodesStreamedNames() {
+        assertEquals("/api/inbox/upload/phone-recordings/Zo%C3%AB%20%2B%20Lee_01.amr", streamedPath("Zoë + Lee_01.amr"))
     }
 
     @Test
