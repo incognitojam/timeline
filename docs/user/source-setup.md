@@ -70,12 +70,16 @@ Uploads must match the source’s filename patterns. A form upload is limited to
 
 #### Companion app
 
-The Android app in [`tools/timeline-android`](../../tools/timeline-android/README.md) uploads Cube ACR recordings (see [Call recordings Setup](#call-recordings-setup)) from the phone. On the **Sync** page, under **Inbox Sources**, add a source named `phone-recordings` with the **Cube ACR call recordings** parser, an account such as `personal`, files arriving **In the folder**, and the folder `phone-recordings`; the app sends to that name. Then create a token with `--source phone-recordings` and the login the phone uses on the tailnet. The service makes the source's folder a moment after it is saved; until then the command says the source is not token eligible. Build and install the app as its README describes. In the app, enter the host's tailnet HTTPS URL (`https://<node>.ts.net`) and the token, tap **Pick Cube folder** and choose the folder Cube saves recordings in, then tap **Upload now** with Tailscale connected.
+The Android app in [`tools/timeline-android`](../../tools/timeline-android/README.md) uploads Cube ACR recordings (see [Call recordings Setup](#call-recordings-setup)) and the phone's call log. On the **Sync** page, under **Inbox Sources**, add two sources with files arriving **In the folder**; the app sends to these names:
+- `phone-recordings`, with the **Cube ACR call recordings** parser, an account such as `personal`, and the folder `phone-recordings`.
+- `phone-calls`, with the **SMS Backup & Restore** parser, the folder `phone-calls`, and the account this phone's earlier call imports used, which the field suggests among the accounts of existing `phone` calls; for a first import, any account such as `personal`. Under a different account, every call the log still holds is imported a second time, and you appear as a different person in them.
+
+Then create a token with `--source phone-recordings --source phone-calls` and the login the phone uses on the tailnet. The service makes each source's folder a moment after it is saved; until then the command says the source is not token eligible. A token can't gain sources later, so one made for recordings alone means creating a new one under a new label, then revoking the old one. Without `phone-calls`, the app keeps uploading recordings and lists the call log as refused. Build and install the app as its README describes. In the app, enter the host's tailnet HTTPS URL (`https://<node>.ts.net`) and the token, tap **Pick Cube folder** and choose the folder Cube saves recordings in, then tap **Upload now** with Tailscale connected.
 
 Instead of typing the address and token, you can scan them from a QR code with the phone's camera. Create the code in your own terminal on the service host. It needs `qrencode` (`brew install qrencode`):
 
 ```sh
-token=$(timeline-service upload-token create --label pixel --source phone-recordings --tailnet-login phone@example.com) &&
+token=$(timeline-service upload-token create --label pixel --source phone-recordings --source phone-calls --tailnet-login phone@example.com) &&
   [ -n "$token" ] &&
   printf '%s' "timeline-companion://setup?url=https://<node>.ts.net&token=${token}" | qrencode -t ansiutf8
 unset token
@@ -98,6 +102,8 @@ The app uploads only `.amr` files that have not been modified for two minutes an
 - **too large**: the request would be over the 5 MiB limit, so it is not sent.
 - **conflict**: the service refused it as `filename_in_use`.
 - **error**: anything else, with the service's reply, or a name with a quote or line break, which an upload cannot carry. A refusal that is not about the file, such as a rejected token, the rate limit or an unreachable host, stops the pass.
+
+The first **Upload now** asks for access to the call log. Each pass then sends the call log before any recording, so a recording named after a saved contact finds its call. It sends a `calls-<time>.xml` file in SMS Backup & Restore's format only when there are calls newer than the last one accepted. Each file also repeats the day before that call, since Android can add a row late; rows already imported are skipped. If access is refused, recordings still go, and the pass lists the call log as not allowed. To allow it later, use App info → Permissions → Call logs. Android keeps a limited call history, so older calls come only from past SMS Backup & Restore exports.
 
 After the first **Upload now**, the app also runs the same pass in the background about every 15 minutes while the phone has a network, including after a restart. Android may run it less often for an app that is rarely opened or while the phone is idle, so set the app's battery usage to **Unrestricted** (App info → App battery usage) and expect recordings within about an hour. The screen shows the last pass, manual or background, and the state of background uploads:
 

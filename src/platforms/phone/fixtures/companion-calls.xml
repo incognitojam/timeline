@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<calls count="5">
+  <call number="07700900123" duration="65" date="1767261600000" type="2" contact_name="Alice &amp; Bob" />
+  <call number="+447700900124" duration="312" date="1767265200000" type="1" contact_name="Zoë &quot;Z&quot; O&apos;Neil &lt;work&gt;" />
+  <call number="07700900125" duration="0" date="1767268800000" type="3" contact_name="(Unknown)" />
+  <call number="07700900126" duration="40" date="1767272400000" type="7" contact_name="Sam" />
+  <call number="" duration="0" date="1767276000000" type="1" contact_name="(Unknown)" />
+</calls>

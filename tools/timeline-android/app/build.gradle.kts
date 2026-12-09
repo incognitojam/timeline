@@ -20,6 +20,11 @@ androidComponents {
     beforeVariants(selector().withBuildType("release")) { it.enable = false }
 }
 
+// CallLogTest compares the app's output with Timeline's parser fixture.
+tasks.withType<Test>().configureEach {
+    inputs.file("../../../src/platforms/phone/fixtures/companion-calls.xml")
+}
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
 }

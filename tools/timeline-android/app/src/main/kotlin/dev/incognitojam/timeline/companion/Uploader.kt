@@ -5,11 +5,15 @@ import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.Manifest
+import android.provider.CallLog.Calls
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.DateFormat
@@ -104,15 +108,59 @@ object Uploader {
         val secret = settings["token"] as String
         val tree = Uri.parse(settings["folder"] as String)
         val key = uploadedKey(server)
-        return runPass(
+
+        // The call log goes first, so a recording named after a contact finds its call.
+        val idKey = "calls_id $server"
+        val dateKey = "calls_date $server"
+        val callResults = mutableListOf<FileResult>()
+        if (context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
+            val cursor = CallCursor(prefs.getLong(idKey, 0), prefs.getLong(dateKey, 0))
+            // A call log that can't be read is reported; recordings still go.
+            val calls = try {
+                readCalls(context, cursor)
+            } catch (e: Exception) {
+                callResults += FileResult("Call log", Outcome.ERROR, "couldn't read it: $e")
+                null
+            }
+            if (calls != null) {
+                val (results, stop) = sendCallLog(
+                    calls = calls,
+                    cursor = cursor,
+                    now = System.currentTimeMillis(),
+                    send = { name, file -> post(server, secret, CALLS_SOURCE, name, file.size.toLong()) { it.write(file) } },
+                    cancelled = cancelled,
+                    onSent = { prefs.edit().putLong(idKey, it.id).putLong(dateKey, it.date).commit() },
+                )
+                if (stop != null) return PassReport(results, 0, stop)
+                callResults += results
+            }
+        } else if (prefs.getBoolean("asked_call_log", false)) {
+            callResults += FileResult("Call log", Outcome.ERROR, "not allowed; only recordings were sent")
+        }
+
+        val recordings = runPass(
             list = { listFolder(context, tree) },
             pause = { Thread.sleep(SECOND_LOOK_MILLIS) },
             now = System::currentTimeMillis,
             uploaded = uploaded(prefs, key),
-            send = { send(context, server, secret, tree, it) },
+            send = { file -> sendRecording(context, server, secret, tree, file) },
             onUploaded = { file -> prefs.edit().putStringSet(key, (uploaded(prefs, key) + file).entries).commit() },
             cancelled = cancelled,
         )
+        return recordings.copy(results = callResults + recordings.results)
+    }
+
+    private fun readCalls(context: Context, cursor: CallCursor): List<Call> {
+        val columns = arrayOf(Calls._ID, Calls.NUMBER, Calls.DATE, Calls.DURATION, Calls.TYPE, Calls.CACHED_NAME)
+        val calls = mutableListOf<Call>()
+        val selection = "${Calls._ID} > ? OR ${Calls.DATE} > ?"
+        val args = arrayOf(cursor.id.toString(), (cursor.date - CALLS_OVERLAP_MILLIS).toString())
+        context.contentResolver.query(Calls.CONTENT_URI, columns, selection, args, "${Calls.DATE} ASC")?.use { c ->
+            while (c.moveToNext()) {
+                calls += Call(c.getLong(0), c.getString(1) ?: "", c.getLong(2), c.getLong(3), c.getInt(4), c.getString(5))
+            }
+        } ?: error("Cannot read the call log")
+        return calls
     }
 
     fun whoami(server: String, secret: String): Response {
@@ -159,8 +207,16 @@ object Uploader {
         return files
     }
 
-    private fun send(context: Context, server: String, secret: String, tree: Uri, file: Recording): Response {
-        val body = Multipart(SOURCE, file.name)
+    private fun sendRecording(context: Context, server: String, secret: String, tree: Uri, file: Recording): Response {
+        val document = DocumentsContract.buildDocumentUriUsingTree(tree, file.id)
+        // Fixed-length streaming throws if the file no longer has the size it was settled at.
+        return post(server, secret, SOURCE, file.name, file.size) { out ->
+            context.contentResolver.openInputStream(document)!!.use { it.copyTo(out) }
+        }
+    }
+
+    private fun post(server: String, secret: String, source: String, name: String, size: Long, write: (OutputStream) -> Unit): Response {
+        val body = Multipart(source, name)
         val connection = URL("$server/api/inbox/upload").openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
@@ -169,12 +225,10 @@ object Uploader {
             connection.doOutput = true
             connection.setRequestProperty("Authorization", "Bearer $secret")
             connection.setRequestProperty("Content-Type", body.contentType)
-            connection.setFixedLengthStreamingMode(body.length(file.size))
-            val document = DocumentsContract.buildDocumentUriUsingTree(tree, file.id)
+            connection.setFixedLengthStreamingMode(body.length(size))
             connection.outputStream.use { out ->
                 out.write(body.head)
-                // Fixed-length streaming throws if the file no longer has the size it was settled at.
-                context.contentResolver.openInputStream(document)!!.use { it.copyTo(out) }
+                write(out)
                 out.write(body.tail)
             }
             return read(connection)

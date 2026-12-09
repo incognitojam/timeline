@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { randomUUID } from "crypto";
 import { initDb } from "../../db/schema";
-import { importCalls, importMms, importSms } from "./parser";
+import { importCalls, importMms, importSms, processSmsFile } from "./parser";
 
 interface EventRow {
   source_id: string;
@@ -220,5 +220,18 @@ describe("sms-backup-restore", () => {
       const [row] = getRows();
       expect(row.content).toBe("MMS hi 🎉");
     });
+  });
+
+  it("imports the call log the Android companion app writes", async () => {
+    // tools/timeline-android's CallLogTest checks the app writes exactly this file.
+    const fixture = join(import.meta.dir, "fixtures", "companion-calls.xml");
+    expect(await processSmsFile(db, fixture, "tester")).toEqual({ eventsAdded: 4, callsAdded: 4 });
+    expect(await processSmsFile(db, fixture, "tester")).toEqual({ eventsAdded: 0, callsAdded: 0 });
+    expect(db.query("SELECT source_id, type, title, content FROM events ORDER BY timestamp").all()).toEqual([
+      { source_id: "1767261600000-+447700900123", type: "call:outgoing", title: "Alice & Bob", content: "1m 5s" },
+      { source_id: "1767265200000-+447700900124", type: "call:incoming", title: 'Zoë "Z" O\'Neil <work>', content: "5m 12s" },
+      { source_id: "1767268800000-+447700900125", type: "call:missed", title: "07700900125", content: "No answer" },
+      { source_id: "1767272400000-+447700900126", type: "call:type7", title: "Sam", content: "0m 40s" },
+    ]);
   });
 });
