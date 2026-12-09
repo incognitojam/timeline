@@ -456,6 +456,8 @@ function createSchema(db: Database) {
     END`
   );
 
+  ensureEventTextChanges(db);
+
   // Guard: timestamp and end_timestamp, when present, must be full ISO
   // datetimes (date + 'T' + time). A bare 'YYYY-MM-DD' sorts before the day
   // view's lower bound ('YYYY-MM-DDT00:00:00'), so a bare `timestamp` is
@@ -978,6 +980,52 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
     ON call_transcripts(event_id) WHERE is_current = 1 AND status IN ('sending', 'done')
   `);
   ensureDiscordAttachmentRetryIndex(db);
+}
+
+/**
+ * Live events whose embedded text (source, type, title, content,
+ * location_name) changed after they were inserted, one row each, latest
+ * change last. The
+ * embeddings indexer, which walks new events by id, re-embeds these
+ * (src/embeddings/indexer.ts). AUTOINCREMENT keeps seq from being reused when
+ * an event's row is replaced by its next change, so a reader's watermark
+ * never hides one; the trigger only deletes and inserts, so the conflict
+ * policy of the UPDATE that fires it cannot skip the insert.
+ */
+function ensureEventTextChanges(db: Database): void {
+  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_text_changes'").get();
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS event_text_changes (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_event_text_changes_event_id ON event_text_changes(event_id);
+  `);
+  // Speaker names were written into call transcripts before changes were
+  // recorded here, so their embeddings may hold the old text: re-check them once.
+  if (!exists) {
+    db.exec(`INSERT INTO event_text_changes (event_id)
+      SELECT id FROM events WHERE source = 'call-recordings' AND content IS NOT NULL AND content != '' ORDER BY id`);
+  }
+  ensureTrigger(
+    db,
+    "events_text_changed",
+    `CREATE TRIGGER events_text_changed AFTER UPDATE OF source, type, title, content, location_name ON events
+      WHEN OLD.source IS NOT NEW.source OR OLD.type IS NOT NEW.type OR OLD.title IS NOT NEW.title
+        OR OLD.content IS NOT NEW.content OR OLD.location_name IS NOT NEW.location_name
+    BEGIN
+      DELETE FROM event_text_changes WHERE event_id = NEW.id;
+      INSERT INTO event_text_changes (event_id) VALUES (NEW.id);
+    END`
+  );
+  // A deleted event's row goes with it, so the table holds at most one row per live event.
+  ensureTrigger(
+    db,
+    "events_text_changes_ad",
+    `CREATE TRIGGER events_text_changes_ad AFTER DELETE ON events BEGIN
+      DELETE FROM event_text_changes WHERE event_id = OLD.id;
+    END`
+  );
 }
 
 function ensureEventDaySources(db: Database): void {

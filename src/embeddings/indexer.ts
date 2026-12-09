@@ -2,14 +2,17 @@ import type { Database } from "bun:sqlite";
 import { Effect, Stream } from "effect";
 import { errorMessage, EventEmbeddingError, type FatalEmbeddingError, type OpenAIEmbeddingClient } from "./client";
 import { contentHash, EVENT_FOR_EMBEDDING_COLUMNS, type EventForEmbedding, MAX_RENDERED_BYTES, renderEventLean } from "./content";
-import { buildCorpusSourceWhere, buildCorpusWhere } from "./corpus";
+import { buildContentWhere, buildCorpusSourceWhere, buildCorpusWhere } from "./corpus";
 import {
   type ContentProfile,
+  getChangeCursor,
   getIndexCursor,
   hasVector,
   insertVector,
   type ModelProfile,
+  setChangeCursor,
   setIndexCursor,
+  unlinkEventDocuments,
   upsertDocument,
 } from "./db";
 
@@ -165,6 +168,8 @@ export function indexEvents(
   const { embeddingsDb, client, contentProfile, modelProfile } = target;
   // Documents already queued in this run, whose vectors may still be in flight.
   const queuedDocumentIds = new Set<number>();
+  // Each event's current document, to unlink it from older ones once embedded.
+  const currentDocuments = new Map<number, number>();
 
   const prepare = (event: EventForEmbedding): Effect.Effect<PendingEmbedding | null> =>
     Effect.gen(function* () {
@@ -189,6 +194,7 @@ export function indexEvents(
         catch: cause => eventIndexingError(event.id, "prepare embedding document", cause),
       });
       counts[document.created ? "created" : "reused"]++;
+      currentDocuments.set(event.id, document.id);
       const vectorExists = yield* Effect.try({
         try: () => hasVector(embeddingsDb, document.id, modelProfile.id),
         catch: cause => eventIndexingError(event.id, "check existing vector", cause),
@@ -224,32 +230,58 @@ export function indexEvents(
     // batch order, so vectors are written in event order. A FatalEmbeddingError
     // fails the stream and interrupts the requests still in flight.
     Stream.mapEffect(batch => embedBatch(client, batch), { concurrency: options.concurrency }),
-    Stream.runForEach(results => writeEmbeddingResults(embeddingsDb, modelProfile.id, results, counts))
+    Stream.runForEach(results => writeEmbeddingResults(embeddingsDb, modelProfile.id, results, counts)),
+    Effect.andThen(() => unlinkReplacedDocuments(target, currentDocuments))
   );
 }
 
+/**
+ * Unlink each event from the documents of its earlier text once its current
+ * document has a vector, so search stops matching words the event no longer
+ * has. An event whose new text failed to embed keeps its old documents, so it
+ * stays searchable by the old text until a later run embeds the new.
+ */
+function unlinkReplacedDocuments(target: IndexTarget, currentDocuments: ReadonlyMap<number, number>): Effect.Effect<void> {
+  const { embeddingsDb, contentProfile, modelProfile } = target;
+  return Effect.sync(() => {
+    for (const [eventId, documentId] of currentDocuments) {
+      if (hasVector(embeddingsDb, documentId, modelProfile.id)) {
+        unlinkEventDocuments(embeddingsDb, contentProfile.id, eventId, documentId);
+      }
+    }
+  });
+}
+
 export interface CursorIndexOutcome {
+  /** Events whose text changed that this run re-checked, before the new events. */
+  changed: number;
   /** Events examined this run, whether embedded, reused, or skipped. */
   examined: number;
   lastEventId: number;
   caughtUp: boolean;
   /**
-   * Corpus-source events past the cursor, 0 once caught up. It skips the
+   * Changed events not yet re-checked, plus corpus-source events past the
+   * cursor; 0 once caught up. It skips the
    * content check to stay an index-only count, so while catching up it also
    * includes empty events the cursor will pass without examining.
    */
   remainingQueueDepth: number;
 }
 
+/** Steps of events read per page of changed events. */
+const CHANGE_STEPS_PER_PAGE = 4;
+
 /**
- * Index corpus events added since the stored cursor, in events.id order, until
- * none remain or `deadline` passes. The deadline is checked between steps, and
- * a step holds no more documents than one MAX_BATCH_BYTES batch per concurrent
- * request, so a run overruns its deadline by about one round of requests. The
- * cursor advances past a step only after every vector in it is written, so a
- * fatal error or interruption resumes from the last complete step. The cursor does pass events that failed individually,
- * and events that change in place keep their id and are not revisited; a full
- * `embeddings index` run picks up both.
+ * Re-index events whose text changed (timeline.db's event_text_changes) since
+ * the stored change cursor, for up to half the time left, then index corpus
+ * events added since the stored event cursor, in events.id order, until none
+ * remain or `deadline` passes.
+ * The deadline is checked between steps, and a step holds no more documents
+ * than one MAX_BATCH_BYTES batch per concurrent request, so a run overruns its
+ * deadline by about one round of requests. Each cursor advances past a step
+ * only after every vector in it is written, so a fatal error or interruption
+ * resumes from the last complete step. The cursors do pass events that failed
+ * individually; a full `embeddings index` run picks those up.
  */
 export function indexNewCorpusEvents(
   target: IndexTarget,
@@ -263,19 +295,68 @@ export function indexNewCorpusEvents(
   const selectStep = timelineDb.prepare(
     `SELECT ${EVENT_FOR_EMBEDDING_COLUMNS} FROM events WHERE ${where.clause} AND id > ? ORDER BY id LIMIT ${eventsPerStep}`
   );
+  const selectChanges = timelineDb.prepare(
+    // Most changed rows need no embedding (outside the corpus, or text unchanged once rendered), so read several steps' worth.
+    `SELECT seq, event_id FROM event_text_changes WHERE seq > ? ORDER BY seq LIMIT ${CHANGE_STEPS_PER_PAGE * eventsPerStep}`
+  );
+  const countChanges = timelineDb.prepare("SELECT COUNT(*) AS count FROM event_text_changes WHERE seq > ?");
+  const latestChangeSeq = timelineDb.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'event_text_changes'");
+  const selectChanged = timelineDb.prepare(
+    `SELECT ${EVENT_FOR_EMBEDDING_COLUMNS} FROM events WHERE ${where.clause} AND id IN (SELECT value FROM json_each(?))`
+  );
+  const textWhere = buildContentWhere();
+  const selectWithText = timelineDb.prepare(
+    `SELECT id FROM events WHERE ${textWhere.clause} AND id IN (SELECT value FROM json_each(?))`
+  );
   const sourceWhere = buildCorpusSourceWhere({ include: [], exclude: [] });
   const countRemaining = timelineDb.prepare(`SELECT COUNT(*) AS count FROM events WHERE ${sourceWhere.clause} AND id > ?`);
   return Effect.gen(function* () {
     let lastEventId = getIndexCursor(embeddingsDb, contentProfile.id, modelProfile.id);
+    let lastChangeSeq = getChangeCursor(embeddingsDb, contentProfile.id, modelProfile.id);
+    // A timeline.db older than the cursor (restored from a copy) would hide
+    // its next changes; read them all again, reusing unchanged documents.
+    const latest = (latestChangeSeq.get() as { seq: number } | null)?.seq ?? 0;
+    if (lastChangeSeq > latest) lastChangeSeq = 0;
+    let changed = 0;
     let examined = 0;
+    let changesLeft = false;
     const outcome = (caughtUp: boolean): CursorIndexOutcome => ({
+      changed,
       examined,
       lastEventId,
-      caughtUp,
-      remainingQueueDepth: caughtUp
-        ? 0
-        : (countRemaining.get(...sourceWhere.params, lastEventId) as { count: number }).count,
+      caughtUp: caughtUp && !changesLeft,
+      remainingQueueDepth:
+        (caughtUp ? 0 : (countRemaining.get(...sourceWhere.params, lastEventId) as { count: number }).count) +
+        (changesLeft ? (countChanges.get(lastChangeSeq) as { count: number }).count : 0),
     });
+
+    // Changes take at most half the budget, so a large backlog (a render
+    // sweep rewriting a source) cannot hold new events back.
+    const changesDeadline = Date.now() + (options.deadline - Date.now()) / 2;
+    for (;;) {
+      const changes = selectChanges.all(lastChangeSeq) as { seq: number; event_id: number }[];
+      const lastChange = changes.at(-1);
+      if (!lastChange) break;
+      const ids = changes.map(change => change.event_id);
+      const events = selectChanged.all(...where.params, JSON.stringify(ids)) as EventForEmbedding[];
+      yield* indexEvents(target, events, options, counts);
+      // An event whose text was removed, or that was deleted, stops matching.
+      // One outside the default corpus that still has text (indexed with
+      // --include) keeps its documents.
+      const withText = new Set((selectWithText.all(...textWhere.params, JSON.stringify(ids)) as { id: number }[]).map(row => row.id));
+      for (const id of ids) {
+        if (!withText.has(id)) unlinkEventDocuments(embeddingsDb, contentProfile.id, id, null);
+      }
+      lastChangeSeq = lastChange.seq;
+      changed += changes.length;
+      setChangeCursor(embeddingsDb, contentProfile.id, modelProfile.id, lastChangeSeq);
+      if (changes.length < CHANGE_STEPS_PER_PAGE * eventsPerStep) break;
+      if (Date.now() >= changesDeadline) {
+        changesLeft = true;
+        break;
+      }
+    }
+
     // Every run takes at least one step, so even a tiny budget makes progress.
     for (;;) {
       const events = selectStep.all(...where.params, lastEventId) as EventForEmbedding[];

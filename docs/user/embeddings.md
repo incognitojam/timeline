@@ -204,7 +204,10 @@ abort the run immediately.
 source: enable it on the Sync page once `[embeddings]` is configured. Each run
 embeds the corpus events added since the previous run, walking `events.id` from
 a cursor stored in `embeddings.db` for the content and model profile pair, and
-stops when it catches up or its time budget runs out. A provider outage fails
+stops when it catches up or its time budget runs out. Before that, it
+re-embeds events whose text changed since the previous run, such as a call
+recording that gained a transcript; an event whose text was removed stops
+matching. A provider outage fails
 the run without moving the cursor past unembedded events, so the next run
 resumes where it stopped.
 
@@ -226,7 +229,6 @@ falling to zero once it has caught up.
 The cursor only moves forward, so some events still need a full
 `bun run embeddings index` run:
 
-- events whose content changed after they were embedded
 - events that failed individually (the run reports them as an error)
 - older events of a source newly added to the corpus policy
   (`--include <source>`)

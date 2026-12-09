@@ -442,3 +442,51 @@ describe("connection pragmas", () => {
     }
   });
 });
+
+describe("event text changes", () => {
+  const changes = (db: Database) =>
+    db.prepare("SELECT seq, event_id FROM event_text_changes ORDER BY seq").all() as { seq: number; event_id: number }[];
+  const insert = (db: Database, sourceId: string, source = "manual", content = "first") =>
+    Number(
+      db
+        .prepare(`INSERT INTO events (source, source_id, type, timestamp, title, content, raw_data) VALUES (?, ?, 'note', '2026-01-01T00:00:00Z', 't', ?, '{}')`)
+        .run(source, sourceId, content).lastInsertRowid
+    );
+
+  it("records an event once, at its latest change, only when its embedded text changes", () => {
+    const db = new Database(":memory:");
+    initDb(db);
+    const a = insert(db, "a");
+    const b = insert(db, "b");
+    expect(changes(db)).toEqual([]);
+    db.prepare("UPDATE events SET content = 'first', tags = '[\"x\"]' WHERE id = ?").run(a);
+    expect(changes(db)).toEqual([]);
+
+    db.prepare("UPDATE events SET content = 'second' WHERE id = ?").run(a);
+    db.prepare("UPDATE events SET title = 'renamed' WHERE id = ?").run(b);
+    // The UPDATE's conflict policy does not reach the trigger's insert.
+    db.prepare("UPDATE OR IGNORE events SET location_name = 'Park' WHERE id = ?").run(a);
+    const latest = changes(db);
+    expect(latest.map(change => change.event_id)).toEqual([b, a]);
+    // Replacing the newest row never reuses its seq, so a reader past it sees the change.
+    db.prepare("UPDATE events SET content = NULL WHERE id = ?").run(a);
+    expect(changes(db).at(-1)).toEqual({ seq: (latest.at(-1)?.seq ?? 0) + 1, event_id: a });
+    db.prepare("DELETE FROM events WHERE id = ?").run(a);
+    expect(changes(db).map(change => change.event_id)).toEqual([b]);
+    db.close();
+  });
+
+  it("queues call recordings with text once, when the table is added to an existing database", () => {
+    const db = new Database(":memory:");
+    initDb(db);
+    const recording = insert(db, "rec", "call-recordings", "Speaker 1: hello");
+    insert(db, "empty", "call-recordings", "");
+    insert(db, "note", "manual", "a note");
+    db.exec("DROP TRIGGER events_text_changed; DROP TABLE event_text_changes");
+    initDb(db);
+    expect(changes(db).map(change => change.event_id)).toEqual([recording]);
+    initDb(db);
+    expect(changes(db)).toHaveLength(1);
+    db.close();
+  });
+});
