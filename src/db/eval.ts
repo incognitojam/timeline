@@ -264,6 +264,10 @@ export function validateJudgementInput(body: unknown): JudgementInput {
  * Save one judged search as an eval case in the `judged` category, with its
  * phrasing, one expectation per answer (or a `none` one), and the judgement
  * row, all in one transaction. `snapshots` must hold every answer's event.
+ *
+ * Saving the same judgement again (same question, model, pool and marks, as
+ * when a save is retried after its reply was lost) returns the stored one with
+ * `created: false` rather than counting the question twice.
  */
 export function saveJudgement(
   db: Database,
@@ -271,9 +275,32 @@ export function saveJudgement(
   snapshots: ReadonlyMap<number, EventSnapshot>,
   index: IndexedProfiles,
   now = new Date(),
-): { case_id: number; query_id: number; name: string } {
-  const name = `judged-${now.toISOString()}`;
+): { case_id: number; query_id: number; name: string; created: boolean } {
+  const shown = JSON.stringify(input.shown);
+  const marks = (rows: Array<{ kind: string; grade: number; event_id: number | null }>) =>
+    rows.map((row) => `${row.kind}:${row.grade}:${row.event_id}`).sort().join(",");
+  const wanted = marks(
+    input.no_answer
+      ? [{ kind: "none", grade: 0, event_id: null }]
+      : input.answers.map((answer) => ({ kind: "event", ...answer })),
+  );
   return db.transaction(() => {
+    const candidates = db.prepare(
+      `SELECT c.id AS case_id, q.id AS query_id, c.name
+       FROM eval_judgements j JOIN eval_queries q ON q.id = j.query_id JOIN eval_cases c ON c.id = j.case_id
+       WHERE q.text = ? AND j.shown = ? AND j.model_profile = ?`,
+    ).all(input.question, shown, index.model_profile) as Array<{ case_id: number; query_id: number; name: string }>;
+    const expectationsOf = db.prepare("SELECT kind, grade, event_id FROM eval_expectations WHERE case_id = ?");
+    const same = candidates.find(
+      (row) => marks(expectationsOf.all(row.case_id) as Parameters<typeof marks>[0]) === wanted,
+    );
+    if (same) return { ...same, created: false };
+
+    // Names only resolve to the millisecond; two saves in one share a base.
+    const base = `judged-${now.toISOString()}`;
+    const taken = db.prepare("SELECT 1 FROM eval_cases WHERE name = ?");
+    let name = base;
+    for (let n = 2; taken.get(name); n++) name = `${base}-${n}`;
     const caseId = Number(
       db.prepare("INSERT INTO eval_cases (name, category) VALUES (?, 'judged')").run(name).lastInsertRowid,
     );
@@ -300,10 +327,10 @@ export function saveJudgement(
       index.model,
       index.dimensions,
       JSON.stringify(index.content_profiles),
-      JSON.stringify(input.shown),
+      shown,
     );
-    return { case_id: caseId, query_id: query.id, name };
-  })();
+    return { case_id: caseId, query_id: query.id, name, created: true };
+  }).immediate();
 }
 
 export function getJudgementSummary(db: Database): JudgementSummary {

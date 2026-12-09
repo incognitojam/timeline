@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { getAppStateDb } from "../db/app-state";
 import type { JudgementSummary } from "../shared/judging";
 import { wrapDatabase } from "../db/pool";
@@ -15,6 +15,7 @@ const INDEX: IndexedProfiles = {
 };
 
 let app: ReturnType<typeof createEvalRoutes>;
+let timelineDb: ReturnType<typeof wrapDatabase>;
 
 function post(path: string, body: unknown) {
   return app.request(path, {
@@ -29,15 +30,20 @@ async function summary(): Promise<JudgementSummary> {
 }
 
 beforeEach(() => {
-  const timelineDb = new Database(":memory:");
-  initDb(timelineDb);
-  const insert = timelineDb.prepare("INSERT INTO events (id, source, source_id, type, timestamp, title, raw_data) VALUES (?, ?, ?, ?, ?, ?, '{}')");
+  const raw = new Database(":memory:");
+  initDb(raw);
+  const insert = raw.prepare("INSERT INTO events (id, source, source_id, type, timestamp, title, raw_data) VALUES (?, ?, ?, ?, ?, ?, '{}')");
   insert.run(1, "manual", "n1", "note", "2026-03-01T10:00:00.000Z", "Train tickets to the coast are booked");
   insert.run(2, "spotify", "s1", "listen:track", "2026-03-01T10:05:00.000Z", "Coastline");
   insert.run(3, "google-keep", "k1", "note:text", "2026-02-20T09:00:00.000Z", "Packing list for the coast");
   insert.run(4, "manual", "t1", "transport:train", "2026-03-02T08:00:00.000Z", "Train to the coast");
-  app = createEvalRoutes({ timelineDb: wrapDatabase(timelineDb), readIndexedProfiles: async () => INDEX });
+  timelineDb = wrapDatabase(raw);
+  app = createEvalRoutes({ timelineDb, readIndexedProfiles: async () => INDEX });
   getAppStateDb().exec("DELETE FROM eval_cases");
+});
+
+afterEach(() => {
+  setSystemTime();
 });
 
 describe("POST /api/eval/judgements", () => {
@@ -161,6 +167,52 @@ describe("POST /api/eval/judgements", () => {
       no_answer: true,
     });
     expect(res.status).toBe(503);
+  });
+
+  test("stores two different judgements saved at the same instant", async () => {
+    setSystemTime(new Date("2026-03-01T12:00:00.000Z"));
+    const names = [];
+    for (const event_id of [1, 3]) {
+      const res = await post("/api/eval/judgements", {
+        question: "train tickets",
+        shown: [{ event_id, semantic_rank: 1, keyword_rank: null }],
+        answers: [{ event_id, grade: 2 }],
+        no_answer: false,
+      });
+      expect(res.status).toBe(201);
+      names.push(((await res.json()) as { judgement: { name: string } }).judgement.name);
+    }
+    expect(names).toEqual(["judged-2026-03-01T12:00:00.000Z", "judged-2026-03-01T12:00:00.000Z-2"]);
+    expect(await summary()).toMatchObject({ questions: 2, answers: 2 });
+  });
+
+  test("saving the same judgement again returns the stored one", async () => {
+    const body = {
+      question: "train tickets",
+      shown: [
+        { event_id: 1, semantic_rank: 1, keyword_rank: null },
+        { event_id: 3, semantic_rank: null, keyword_rank: 1 },
+      ],
+      answers: [{ event_id: 1, grade: 2 }],
+      no_answer: false,
+    };
+    setSystemTime(new Date("2026-03-01T12:00:00.000Z"));
+    const first = await post("/api/eval/judgements", body);
+    expect(first.status).toBe(201);
+    setSystemTime(new Date("2026-03-01T12:00:05.000Z"));
+    const again = await post("/api/eval/judgements", body);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual(await first.json());
+
+    const regraded = await post("/api/eval/judgements", { ...body, answers: [{ event_id: 1, grade: 1 }] });
+    expect(regraded.status).toBe(201);
+
+    app = createEvalRoutes({
+      timelineDb,
+      readIndexedProfiles: async () => ({ ...INDEX, model_profile: "other-model:8", model: "other-model" }),
+    });
+    expect((await post("/api/eval/judgements", body)).status).toBe(201);
+    expect(await summary()).toMatchObject({ questions: 3, answers: 3 });
   });
 
   test("deleting the case removes its judgement", async () => {
