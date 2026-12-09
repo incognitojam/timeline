@@ -461,6 +461,14 @@
       "findings": [
         "eval_judgements:table-scan"
       ]
+    },
+    {
+      "database": "app-state",
+      "sql": "SELECT c . id AS case_id , q . id AS query_id , c . name FROM eval_judgements j JOIN eval_queries q ON q . id = j . query_id JOIN eval_cases c ON c . id = j . case_id WHERE q . text = ? AND j . shown = ? AND j . model_profile = ?",
+      "reason": "Saving a judgement looks for the same judgement already saved, so a retried save is not stored twice: one row per search the owner judged by hand, read once per save (src/db/eval.ts saveJudgement).",
+      "findings": [
+        "eval_judgements:table-scan"
+      ]
     }
   ],
   "underReview": [

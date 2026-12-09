@@ -71,14 +71,8 @@ export const createEvalRoutes = (deps: EvalRouteDeps) => new Hono()
     }
 
     const index = await deps.readIndexedProfiles();
-    try {
-      return c.json({ judgement: saveJudgement(getAppStateDb(), input, snapshots, index) }, 201);
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        return c.json({ error: "A search was judged at the same moment; save again" }, 409);
-      }
-      throw error;
-    }
+    const { created, ...judgement } = saveJudgement(getAppStateDb(), input, snapshots, index);
+    return c.json({ judgement }, created ? 201 : 200);
   })
 
   .get("/api/eval/judgements/summary", (c) => c.json({ summary: getJudgementSummary(getAppStateDb()) }))
