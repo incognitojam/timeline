@@ -10,9 +10,11 @@
  * sometimes splits a few words of a call off into a speaker of their own. A
  * speaker beyond the two who say most is folded when they say at most
  * STRAY_MAX_WORDS words and at most STRAY_MAX_SHARE of the call's: their words
- * go to the speaker talking before them, or after them at the very start. A
- * real third person says more than that, and a lopsided call keeps both its
- * speakers. A speaker the owner has named is never folded.
+ * go to the speaker talking before them (an unknown one included), or after
+ * them at the very start. A lopsided call keeps both its speakers. A third
+ * person who says only a word or two on a long call is folded too, and a
+ * folded speaker cannot be named; a speaker the owner named before is never
+ * folded.
  */
 
 /** Names the owner gave Scribe's speakers, by `speaker_id`. */
@@ -65,9 +67,9 @@ function foldStrays(words: ScribeWord[], names: SpeakerNames): ScribeWord[] {
   const counts = new Map<string, number>();
   let total = 0;
   for (const word of words) {
-    if (word.type !== "word" || word.speaker_id === null) continue;
-    counts.set(word.speaker_id, (counts.get(word.speaker_id) ?? 0) + 1);
+    if (word.type !== "word") continue;
     total++;
+    if (word.speaker_id !== null) counts.set(word.speaker_id, (counts.get(word.speaker_id) ?? 0) + 1);
   }
   const stray = new Set(
     [...counts]
@@ -77,7 +79,8 @@ function foldStrays(words: ScribeWord[], names: SpeakerNames): ScribeWord[] {
       .map(([id]) => id),
   );
   if (stray.size === 0) return words;
-  const kept = (word: ScribeWord) => word.type === "word" && word.speaker_id !== null && !stray.has(word.speaker_id);
+  // Words with no speaker count as a speaker here, so a stray after them stays in their turn.
+  const kept = (word: ScribeWord) => word.type === "word" && (word.speaker_id === null || !stray.has(word.speaker_id));
   let owner = words.find(kept)?.speaker_id ?? null;
   return words.map((word) => {
     if (kept(word)) owner = word.speaker_id;

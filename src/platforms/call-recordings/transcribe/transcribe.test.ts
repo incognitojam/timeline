@@ -301,6 +301,13 @@ describe("rendering", () => {
       expect(shape(scribeSegments([["speaker_0", 1000], ["speaker_1", 900], ["speaker_2", 12]])).map(([speaker]) => speaker)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
     });
 
+    test("words with no speaker count toward the call, and a stray after them stays in their turn", () => {
+      const response = scribeSegments([["speaker_0", 40], ["speaker_1", 40], ["speaker_none", 18], ["speaker_2", 2]]);
+      for (const word of response.words as { speaker_id: string | null }[]) if (word.speaker_id === "speaker_none") word.speaker_id = null;
+      // Two words in 100 is 2%, so they fold, into the unknown speaker before them.
+      expect(shape(response)).toEqual([["Speaker 1", 40], ["Speaker 2", 40], ["Unknown speaker", 20]]);
+    });
+
     test("a speaker the owner named is not folded, and unfolded rendering is kept for older text", () => {
       const response = scribeSegments([["speaker_0", 400], ["speaker_2", 3], ["speaker_1", 400]]);
       expect(shape(response, { speaker_2: "Sam Example" })).toEqual([["Speaker 1", 400], ["Sam Example", 3], ["Speaker 3", 400]]);
