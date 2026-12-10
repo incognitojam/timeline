@@ -84,6 +84,84 @@ html[data-document-scroll] #app {
   top: 14px;
 }
 
+/* The day page (TimelineView). From md up the day keeps one measure whatever
+   opens beside it, so nothing in it reflows: alone it sits centred, and panes
+   take the room to its right. While any pane is open the date sidebar gives
+   its width to them. The day narrows only when a pane would not otherwise fit
+   at --pane-min. Every width here comes from the settled layout (--panes, set
+   by the page, and the sidebar's final width) rather than from the sidebar
+   while it animates, so the day keeps its width throughout the motion. The
+   container units resolve where these properties are used, against
+   .day-page. */
+.day-page {
+  container-type: inline-size;
+  --side: 0px;
+  /* Wide enough for the header's longest date beside its actions. */
+  --day-measure: 50rem;
+  --day-min: 300px;
+  --pane-min: 24rem;
+  --pane-max: 50rem;
+  --main: calc(100cqw - var(--side));
+  --day: clamp(var(--day-min), var(--main) - var(--panes) * var(--pane-min), var(--day-measure));
+}
+
+.day-page-side {
+  width: var(--side);
+  overflow: hidden;
+}
+
+@media (width >= 64rem) {
+  .day-page:not([data-panes-open]) {
+    --side: 18rem;
+  }
+}
+
+@media (width >= 48rem) {
+  .day-page-day {
+    flex: none;
+    width: var(--day);
+    /* Centres the day and the panes together once the panes reach --pane-max.
+       The -1px tucks the day's left edge under the border beside it when there
+       is no room to centre. */
+    margin-left: calc(max(0px, (var(--main) - var(--day) - var(--panes) * var(--pane-max)) / 2) - 1px);
+  }
+
+  .day-page-pane {
+    flex: 1 1 0;
+    /* Its content must not spill sideways while it grows in. */
+    overflow: clip;
+    min-width: var(--pane-min);
+    max-width: var(--pane-max);
+  }
+}
+
+@media (width >= 48rem) and (prefers-reduced-motion: no-preference) {
+  .day-page-side {
+    transition: width 240ms var(--vt-ease);
+  }
+
+  /* Not width: when the day has to narrow it does so at once, so the clicked
+     row (DayTimeline) is held in place across one reflow, not one per frame. */
+  .day-page-day {
+    transition: margin-left 240ms var(--vt-ease);
+  }
+
+  /* A pane grows in from nothing as the sidebar gives way, so the day is never
+     pressed narrower while the two move. */
+  .day-page-pane {
+    transition:
+      min-width 240ms var(--vt-ease),
+      opacity 240ms var(--vt-ease);
+  }
+
+  @starting-style {
+    .day-page-pane {
+      min-width: 0;
+      opacity: 0;
+    }
+  }
+}
+
 /* Custom scrollbar styling for dark/light mode */
 * {
   scrollbar-color: var(--color-border) var(--color-background);
