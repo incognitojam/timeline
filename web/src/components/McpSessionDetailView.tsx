@@ -29,7 +29,7 @@ export default function McpSessionDetailView() {
           <A
             href={ROUTES.MCP}
             class="p-2 hover:bg-accent rounded-md transition-colors"
-            title="Back to MCP sessions"
+            title="Back to Agent activity"
           >
             <IconChevronLeft class="w-5 h-5" />
           </A>

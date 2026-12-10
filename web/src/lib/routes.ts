@@ -15,6 +15,7 @@ export const ROUTES = {
   SYNC: "/sync",
   SETTINGS: "/settings",
   ATTACHMENTS: "/attachments",
+  AGENT_ACCESS: "/agent-access",
   MCP: "/mcp-sessions",
   EVAL: "/eval",
   EVAL_JUDGE: "/eval/judge",
@@ -52,6 +53,7 @@ export type NavigationIcon =
   | "settings"
   | "attachments"
   | "mcp"
+  | "activity"
   | "memory"
   | "eval";
 
@@ -207,10 +209,18 @@ export const NAV_ITEMS = [
     activePaths: [ROUTES.MEMORY],
   },
   {
-    path: ROUTES.MCP,
-    label: "MCP sessions",
-    documentTitle: "MCP",
+    path: ROUTES.AGENT_ACCESS,
+    label: "Agent access",
     icon: "mcp",
+    section: "utility",
+    mobile: false,
+    rail: false,
+    activePaths: [ROUTES.AGENT_ACCESS],
+  },
+  {
+    path: ROUTES.MCP,
+    label: "Agent activity",
+    icon: "activity",
     section: "utility",
     mobile: false,
     rail: false,

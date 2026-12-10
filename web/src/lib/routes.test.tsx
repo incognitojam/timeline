@@ -79,8 +79,9 @@ describe("navigation hierarchy", () => {
     ["/sync/discord", "Sync"],
     ["/settings", "Settings"],
     ["/attachments", "Attachments"],
-    ["/mcp-sessions", "MCP sessions"],
-    ["/mcp-sessions/session-1", "MCP sessions"],
+    ["/agent-access", "Agent access"],
+    ["/mcp-sessions", "Agent activity"],
+    ["/mcp-sessions/session-1", "Agent activity"],
     ["/eval", "Evaluations"],
   ])("maps %s to %s", (url, label) => {
     expect(navigationItemForPath(new URL(url, "https://example.com").pathname)?.label).toBe(label);

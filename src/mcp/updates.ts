@@ -240,7 +240,7 @@ function moveCheckpoint(db: Database, name: string, window: Window, now: Date): 
   }).immediate();
 }
 
-/** A checkpoint as the MCP page lists it. */
+/** A checkpoint as the Agent activity page lists it. */
 export interface CheckpointSummary {
   name: string;
   /** The event id it stands at. */

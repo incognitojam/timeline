@@ -1434,7 +1434,8 @@ export function useRevokeMcpToken() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
     mutationFn: (id: number) => revokeMcpToken(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.mcpTokens() }),
+    // Not awaited: the caller drops a revoked token's text as soon as the server has revoked it.
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.mcpTokens() }),
   }));
 }
 

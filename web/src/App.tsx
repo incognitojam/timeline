@@ -1,5 +1,6 @@
 import { Route, type RoutePreloadFunc, Router } from "@solidjs/router";
 import { type Component, Suspense } from "solid-js";
+import AgentAccessView from "./components/AgentAccessView";
 import AttachmentsView from "./components/AttachmentsView";
 import ContactsView from "./components/ContactsView";
 import ConversationsListView, {
@@ -224,7 +225,8 @@ export default function App() {
       <Route path="/attachments" component={suspenseRoute(AttachmentsView, "attachments")} preload={preloadAttachments} />
       <Route path="/eval" component={suspenseRoute(EvalView, "eval")} preload={preloadEval} />
       <Route path={ROUTES.EVAL_JUDGE} component={suspenseRoute(JudgeView, "judge")} />
-      <Route path="/mcp-sessions" component={suspenseRoute(McpSessionsView, "MCP sessions")} preload={preloadMcpSessions} />
+      <Route path={ROUTES.AGENT_ACCESS} component={suspenseRoute(AgentAccessView, "agent access")} />
+      <Route path="/mcp-sessions" component={suspenseRoute(McpSessionsView, "agent activity")} preload={preloadMcpSessions} />
       <Route path={ROUTES.MEMORY} component={suspenseRoute(MemoryView, "memory")} preload={preloadMemoryIndex} />
       <Route path={ROUTES.MEMORY_PROJECT} component={suspenseRoute(MemoryProjectView, "project")} preload={preloadMemoryIndex} />
       <Route path={ROUTES.MEMORY_NOTE} component={suspenseRoute(MemoryNoteView, "note")} preload={preloadMemoryNote} />
