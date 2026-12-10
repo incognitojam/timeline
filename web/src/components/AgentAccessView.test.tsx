@@ -205,6 +205,10 @@ describe("AgentAccessView", () => {
     tokenStore()(2, SECRET);
     const { view } = show();
     await create("claude-ai");
+    // Claude Code takes the token at the Keychain prompt, so it is there to copy, masked like the rest.
+    fireEvent.click(view.getByText("Claude Code"));
+    expect((await view.findByTestId("mcp-claude-code-token")).textContent).toBe(maskSecret(SECRET));
+    expect(view.getByTestId("mcp-claude-code-command").textContent).not.toContain(SECRET);
     window.dispatchEvent(new Event("pagehide"));
     await vi.waitFor(() => expect(view.queryByTestId("new-mcp-token")).toBeNull());
     expect(document.body.innerHTML).not.toContain(maskSecret(SECRET));
