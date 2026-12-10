@@ -50,7 +50,6 @@ export interface Item {
   ProductionYear?: number;
   ProviderIds?: Record<string, string>;
   Overview?: string;
-  Genres?: string[];
   /** In 100 ns units. */
   RunTimeTicks?: number | null;
 }

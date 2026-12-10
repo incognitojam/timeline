@@ -32,7 +32,7 @@ async function loadItems(
   const query = new URLSearchParams({
     userId: user,
     ids: itemIds.join(","),
-    fields: "ProviderIds,Overview,Genres",
+    fields: "ProviderIds,Overview",
     enableUserData: "false",
     recursive: "true",
   });
@@ -58,7 +58,6 @@ async function loadItems(
       ProviderIds,
       RunTimeTicks,
       Overview,
-      Genres,
     } = item;
     metadata.set(Id.replaceAll("-", "").toLowerCase(), {
       Id,
@@ -71,7 +70,6 @@ async function loadItems(
       ProviderIds,
       RunTimeTicks,
       Overview,
-      Genres,
     });
   }
   return metadata;

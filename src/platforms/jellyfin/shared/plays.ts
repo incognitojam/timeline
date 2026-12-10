@@ -66,7 +66,7 @@ export function totalQualifier(events: Play[]): "" | "up to " | null {
   return plays.some(isCappedPlay) ? "up to " : "";
 }
 
-/** What a play's event kept about the film or episode played. Activity-log rows hold no overview or genres. */
+/** What a play's event kept about the film or episode played. Activity-log rows hold no overview. */
 export interface PlayedItem {
   Name?: string | null;
   SeriesName?: string | null;
@@ -76,7 +76,6 @@ export interface PlayedItem {
   /** In 100 ns units. */
   RunTimeTicks?: number | null;
   Overview?: string;
-  Genres?: string[];
 }
 
 /** The item a play was of, or null when the server no longer had it by the time Timeline first asked. */

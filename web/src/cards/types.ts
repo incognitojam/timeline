@@ -3,7 +3,7 @@
  * so a platform can write one as a short mapping from its event.
  */
 export interface CardSpec {
-  /** What kind of thing this is, after the source's name: "Episode", "Film". */
+  /** What kind of thing this is, after the source's name: "Episode", "Movie". */
   eyebrow?: string;
   title: string;
   subtitle?: string;

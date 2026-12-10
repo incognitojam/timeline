@@ -21,7 +21,6 @@ export const jellyfinSeed: SeedSource = {
           RunTimeTicks: 26_400_000_000,
           Overview:
             "A parcel with no return address turns up at the night ferry office, and Odile has until the morning sailing to work out who on the island was meant to open it.",
-          Genres: ["Mystery", "Drama"],
         },
       },
       // The server knew this film but held no overview for it.

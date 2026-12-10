@@ -16,7 +16,7 @@ function play(raw: object, overrides: Partial<TimelineEvent> = {}): TimelineEven
 const session = { ItemId: "a".repeat(32), PlayDuration: "2520", DeviceName: "Example Screen" };
 const item = {
   Name: "Low Water", SeriesName: "Lantern Row", ParentIndexNumber: 1, IndexNumber: 2, ProductionYear: 2022,
-  RunTimeTicks: 27_000_000_000, Overview: "The tide goes out further than anyone remembers.", Genres: ["Drama", "Mystery"],
+  RunTimeTicks: 27_000_000_000, Overview: "The tide goes out further than anyone remembers.",
 };
 
 describe("describePlay", () => {
@@ -25,20 +25,20 @@ describe("describePlay", () => {
       eyebrow: "Episode",
       title: "Low Water",
       subtitle: "Lantern Row · S1 E2",
-      facts: ["Watched 42m of 45m", "2022", "Drama, Mystery", "Example Screen"],
+      facts: ["Watched 42m of 45m on Example Screen"],
       body: "The tide goes out further than anyone remembers.",
     });
   });
 
-  it("marks a watch time cut to the runtime as a ceiling, and has no body without an overview", () => {
+  it("marks a watch time cut to the runtime as a ceiling, gives a movie its year, and has no body without an overview", () => {
     const film = describePlay(
       play(
-        { session: { ...session, PlayDuration: "9000" }, item: { Name: "Salt Road", RunTimeTicks: 36_000_000_000, Overview: "" } },
+        { session: { ...session, PlayDuration: "9000" }, item: { Name: "Salt Road", ProductionYear: 2021, RunTimeTicks: 36_000_000_000, Overview: "" } },
         { type: "jellyfin:movie", duration_ms: 3_600_000, title: "Salt Road" },
       ),
     );
-    expect(film).toMatchObject({ eyebrow: "Film", title: "Salt Road", subtitle: undefined, body: undefined });
-    expect(film.facts).toEqual(["Watched up to 1h", "Example Screen"]);
+    expect(film).toMatchObject({ eyebrow: "Movie", title: "Salt Road", subtitle: undefined, body: undefined });
+    expect(film.facts).toEqual(["Watched up to 1h of 1h on Example Screen", "2021"]);
   });
 
   it("falls back to the logged title when the item was gone before any sync saw it", () => {
@@ -46,7 +46,7 @@ describe("describePlay", () => {
       eyebrow: "Episode",
       title: "Lantern Row - s01e02 - Low Water",
       subtitle: undefined,
-      facts: ["Watched 42m", "Example Screen"],
+      facts: ["Watched 42m on Example Screen"],
       body: undefined,
     });
   });
