@@ -266,28 +266,27 @@ export default function TimelineView() {
     });
   });
 
-  // Calculate widths based on number of panes
-  // +1 for timeline, +1 if map is shown
-  const totalPanes = () => conversationPanes().length + 1 + (showMapPane() ? 1 : 0) + (showSummaryPane() ? 1 : 0) + (showJournalPane() ? 1 : 0);
-  const paneWidth = () => `${100 / totalPanes()}%`;
+  // Panes open beside the day; app.css (.day-page) lays them out from this count.
+  const paneCount = () => conversationPanes().length + (showMapPane() ? 1 : 0) + (showSummaryPane() ? 1 : 0) + (showJournalPane() ? 1 : 0);
 
   return (
-    <div class="h-full flex">
-      {/* Date sidebar */}
-      <aside aria-label="Date navigation" class="hidden w-72 shrink-0 border-r border-border lg:block">
-        <DateSidebar
-          selectedDate={selectedDate()}
-          onSelectDate={handleDateChange}
-        />
+    <div class="day-page h-full flex" style={{ "--panes": paneCount() }} data-panes-open={paneCount() > 0 || undefined}>
+      {/* Date sidebar: gives its width to the panes while any is open */}
+      <aside aria-label="Date navigation" class="day-page-side hidden shrink-0 lg:block" inert={paneCount() > 0}>
+        <div class="h-full w-72">
+          <DateSidebar
+            selectedDate={selectedDate()}
+            onSelectDate={handleDateChange}
+          />
+        </div>
       </aside>
 
       {/* Main content area with timeline, map, and conversation panes */}
       <div class="flex-1 min-w-0 flex overflow-x-auto">
         {/* Timeline pane */}
         <div
-          class="min-w-full shrink-0 border-r border-border md:min-w-[300px]"
-          classList={{ "hidden md:block": totalPanes() > 1 }}
-          style={{ width: paneWidth() }}
+          class="day-page-day border-r border-border md:border-l max-md:w-full max-md:shrink-0"
+          classList={{ "hidden md:block": paneCount() > 0 }}
         >
           <DayTimeline
             date={selectedDate()}
@@ -314,10 +313,7 @@ export default function TimelineView() {
 
         {/* Journal pane */}
         <Show when={showJournalPane()}>
-          <div
-            class="min-w-full shrink-0 border-r border-border md:min-w-[300px]"
-            style={{ width: paneWidth() }}
-          >
+          <div class="day-page-pane border-r border-border max-md:last:border-r-0 max-md:w-full max-md:shrink-0">
             <JournalPane
               date={selectedDate()}
               onClose={closeJournalPane}
@@ -327,10 +323,7 @@ export default function TimelineView() {
 
         {/* Summary pane */}
         <Show when={showSummaryPane()}>
-          <div
-            class="min-w-full shrink-0 border-r border-border md:min-w-[300px]"
-            style={{ width: paneWidth() }}
-          >
+          <div class="day-page-pane border-r border-border max-md:last:border-r-0 max-md:w-full max-md:shrink-0">
             <SummaryPane
               date={selectedDate()}
               onClose={closeSummaryPane}
@@ -340,10 +333,7 @@ export default function TimelineView() {
 
         {/* Map pane */}
         <Show when={showMapPane()}>
-          <div
-            class="min-w-full shrink-0 border-r border-border md:min-w-[300px]"
-            style={{ width: paneWidth() }}
-          >
+          <div class="day-page-pane border-r border-border max-md:last:border-r-0 max-md:w-full max-md:shrink-0">
             <MapPane
               date={selectedDate()}
               onClose={closeMapPane}
@@ -355,10 +345,7 @@ export default function TimelineView() {
         {/* Conversation panes */}
         <For each={conversationPanes()}>
           {(pane) => (
-            <div
-              class="min-w-full shrink-0 border-r border-border last:border-r-0 md:min-w-[300px]"
-              style={{ width: paneWidth() }}
-            >
+            <div class="day-page-pane border-r border-border max-md:last:border-r-0 max-md:w-full max-md:shrink-0">
               <ConversationPane
                 pane={pane}
                 onClose={() => removeConversationPane(pane.id)}

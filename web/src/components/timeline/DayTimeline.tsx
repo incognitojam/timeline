@@ -1,7 +1,7 @@
 import { type EventGroupData, groupEvents } from "@shared/grouping";
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createResource, createSignal, For, on, onCleanup, Show, Suspense } from "solid-js";
+import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { fetchTrackImages } from "../../lib/api";
 import { withoutDuplicateHealthEvents } from "../../platforms/google/health-events";
 import { hiddenSources } from "../../lib/hiddenSourcesStore";
@@ -159,6 +159,43 @@ export default function DayTimeline(props: Props) {
   );
 
   let scrollContainerRef: HTMLDivElement | undefined;
+
+  // When the day changes width (narrowed for a pane with no room beside it, or shown again after a
+  // phone hid it), its content reflows. The browser's scroll anchoring keeps the top of the view in
+  // place; what matters is the row just activated, which is what the eye is on as a pane opens. Keep
+  // that row where it was until the day is scrolled some other way.
+  let anchor: { node: Element; top: number } | undefined;
+  onMount(() => {
+    const el = scrollContainerRef;
+    if (!el) throw new Error("DayTimeline: scroll container not mounted");
+    // Measured on screen rather than within the list, so a header that wraps at the new width is
+    // made up for too.
+    const offset = (node: Element) => node.getBoundingClientRect().top;
+    let width = el.clientWidth;
+    // A click, whether from a pointer or from Enter or Space, before the row's own handler opens a pane.
+    const activate = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || !el.clientWidth) return;
+      const node = event.target.closest("button, a") ?? event.target;
+      anchor = { node, top: offset(node) };
+    };
+    const release = () => (anchor = undefined);
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      // A hidden day keeps its anchor for when it is shown again.
+      if (!width || !anchor?.node.isConnected) return;
+      el.scrollTop += offset(anchor.node) - anchor.top;
+    });
+    observer.observe(el);
+    el.addEventListener("click", activate, { capture: true });
+    for (const type of ["wheel", "touchmove", "keydown"]) el.addEventListener(type, release, { passive: true });
+    onCleanup(() => {
+      observer.disconnect();
+      el.removeEventListener("click", activate, { capture: true });
+      for (const type of ["wheel", "touchmove", "keydown"]) el.removeEventListener(type, release);
+    });
+  });
+
   const eventRefs = new Map<number, HTMLDivElement>();
 
   // Set ref for an event
@@ -173,6 +210,7 @@ export default function DayTimeline(props: Props) {
       if (!dayData || !eventId) return;
       // Wait for refs to be set after render; a newer highlight or leaving the day cancels it.
       const timer = setTimeout(() => {
+        anchor = undefined;
         eventRefs.get(eventId)?.scrollIntoView({ behavior: "smooth", block: "center" });
       }, 100);
       onCleanup(() => clearTimeout(timer));
@@ -255,9 +293,9 @@ export default function DayTimeline(props: Props) {
   };
 
   return (
-    <div class="h-full flex flex-col">
-      {/* Day Header */}
-      <div class="shrink-0 border-b border-border bg-card px-2 py-2 sm:px-4 sm:py-3 lg:flex lg:items-center lg:justify-between lg:gap-4">
+    <div class="@container h-full flex flex-col">
+      {/* Day header: one row when the day is wide enough for it, whatever the window */}
+      <div class="shrink-0 border-b border-border bg-card px-2 py-2 sm:px-4 sm:py-3 @3xl:flex @3xl:items-center @3xl:justify-between @3xl:gap-4">
         <div class="flex min-w-0 items-center gap-1 sm:gap-2">
           <button
             type="button"
@@ -270,7 +308,7 @@ export default function DayTimeline(props: Props) {
           </button>
           <button
             type="button"
-            class="min-h-12 min-w-0 flex-1 rounded-xl px-2 py-1 text-center transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring lg:text-left"
+            class="min-h-12 min-w-0 flex-1 rounded-xl px-2 py-1 text-center transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring @3xl:text-left"
             onClick={props.onOpenDatePicker}
             aria-label={`Choose date, currently ${formatDateHeader(props.date)}`}
           >
@@ -295,7 +333,7 @@ export default function DayTimeline(props: Props) {
         </div>
 
         {/* Header actions */}
-        <div class="mt-2 flex items-center justify-center border-t border-border pt-2 lg:mt-0 lg:shrink-0 lg:border-t-0 lg:pt-0">
+        <div class="mt-2 flex items-center justify-center border-t border-border pt-2 @3xl:mt-0 @3xl:shrink-0 @3xl:border-t-0 @3xl:pt-0">
           {/* Add event button with dropdown */}
           <Show when={props.onAddEvent}>
             {(_) => {

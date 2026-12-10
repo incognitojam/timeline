@@ -1221,6 +1221,104 @@ test("adapts Timeline navigation and date controls for a compact window", async 
   expect(unexpectedRequests).toEqual([]);
 });
 
+test("keeps the day's width and the clicked row's place as panes open beside it", async ({ page }) => {
+  const rooms = Array.from({ length: 24 }, (_, hour) =>
+    conversationEvent(2000 + hour, `${TEST_DATE}T${String(hour).padStart(2, "0")}:10:00.000Z`, "alice", "See you there.", {
+      conversation_id: `room-${hour}`,
+      title: `Room ${hour}`,
+    }),
+  );
+  const unexpectedRequests = await mockApi(page);
+  await page.route(
+    (url) => url.pathname === "/api/day",
+    (route) =>
+      route.fulfill({
+        json: {
+          date: TEST_DATE,
+          centerTimestamp: `${TEST_DATE}T12:00:00.000Z`,
+          events: rooms,
+          attachments: {},
+          summary: {
+            totalEvents: rooms.length,
+            bySource: [{ source: "discord", count: rooms.length }],
+            byType: [{ type: "message:group", count: rooms.length }],
+            timeRange: { earliest: rooms[0].timestamp, latest: rooms[rooms.length - 1].timestamp },
+          },
+        },
+      }),
+  );
+  // What an opened pane loads around the clicked message; its content is not under test here.
+  await page.route(
+    (url) => url.pathname === "/api/conversation/around",
+    (route) =>
+      route.fulfill({
+        json: { title: "Room", events: [], hasBefore: false, hasAfter: false, beforeCursor: null, afterCursor: null, server: null },
+      }),
+  );
+  await page.route(
+    (url) => url.pathname === "/api/identities/resolve",
+    (route) => route.fulfill({ json: { resolved: {} } }),
+  );
+  await page.clock.setFixedTime(new Date("2025-01-15T12:00:00.000Z"));
+  await page.goto(`/?date=${TEST_DATE}`);
+
+  const day = page.locator(".day-page-day");
+  const dateNavigation = page.getByRole("complementary", { name: "Date navigation" });
+  const closePane = page.getByTitle("Close pane");
+  const width = async () => (await day.boundingBox())?.width;
+  const top = async (row: Locator) => (await row.boundingBox())?.y;
+  const room = (hour: number) => page.getByRole("button", { name: new RegExp(`Room ${hour}\\b`) });
+
+  await expect(room(14)).toBeVisible();
+  await room(14).evaluate((element) => element.scrollIntoView({ block: "center" }));
+  expect(await width()).toBe(800);
+  await expect(dateNavigation).toBeVisible();
+
+  // One conversation fits beside the day: the day keeps its width, in every frame while the sidebar
+  // gives way, and stays where it was.
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const before = await top(room(14));
+  await day.evaluate((element) => {
+    const probe = { widths: new Set<number>(), running: true };
+    (window as unknown as { dayProbe: typeof probe }).dayProbe = probe;
+    const sample = () => {
+      probe.widths.add(element.getBoundingClientRect().width);
+      if (probe.running) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await room(14).click();
+  await expect(closePane).toHaveCount(1);
+  const widths = await page.evaluate(async () => {
+    await Promise.all(document.getAnimations().map((animation) => animation.finished));
+    const probe = (window as unknown as { dayProbe: { widths: Set<number>; running: boolean } }).dayProbe;
+    probe.running = false;
+    return [...probe.widths];
+  });
+  expect(widths).toEqual([800]);
+  await expect(dateNavigation).toBeHidden();
+  expect(await top(room(14))).toBe(before);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+
+  // A second does not fit, so the day narrows, and the row just opened from the keyboard stays put.
+  const second = await top(room(15));
+  await room(15).focus();
+  await page.keyboard.press("Enter");
+  await expect(closePane).toHaveCount(2);
+  expect(await width()).toBeLessThan(800);
+  expect(await top(room(15))).toBeCloseTo(second ?? Number.NaN, 0);
+
+  // The day still changes from the keyboard with the sidebar away.
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("heading", { name: "Tuesday, 14 January 2025", level: 1 })).toBeVisible();
+
+  await closePane.first().click();
+  await closePane.first().click();
+  await expect(dateNavigation).toBeVisible();
+  expect(await width()).toBe(800);
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test("keeps the selected activity ring inside its scroll viewport", async ({ page }) => {
   const unexpectedRequests = await openApp(page, "/?date=2025-01-14");
   const selectedDate = page.locator('button[data-date="2025-01-14"]');
