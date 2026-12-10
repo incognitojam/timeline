@@ -1,12 +1,12 @@
-import { useNavigate } from "@solidjs/router";
+import { A, useNavigate } from "@solidjs/router";
 import { For, Show } from "solid-js";
 import type { McpSessionSummary } from "../lib/api";
 import { formatRelativeTime } from "../lib/format";
 import { formatAbsoluteTime, timestampToBrowserIso, transportClass } from "../lib/mcp-format";
 import { useMcpSessions } from "../lib/queries";
 import { MCP_SESSION_LIMIT } from "../lib/query-params";
-import { buildMcpSessionUrl } from "../lib/routes";
-import McpTokensPanel from "./McpTokensPanel";
+import { buildMcpSessionUrl, ROUTES } from "../lib/routes";
+import { IconHistory } from "../ui/icons";
 import McpCheckpointsPanel from "./McpCheckpointsPanel";
 
 function clientLabel(session: McpSessionSummary): string {
@@ -36,14 +36,19 @@ export default function McpSessionsView() {
   return (
     <div class="h-full overflow-auto">
       <div class="max-w-6xl mx-auto px-4 py-6">
-        <div class="mb-6">
-          <h1 class="font-display text-2xl font-medium">MCP</h1>
-          <p class="text-sm text-muted-foreground mt-1">
-            Create tokens for AI clients to connect with, and see their checkpoints and tool calls by session.
-          </p>
-        </div>
+        <header class="mb-8 flex items-start gap-3">
+          <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-sm bg-secondary text-secondary-foreground">
+            <IconHistory class="h-5 w-5" aria-hidden />
+          </span>
+          <div class="min-w-0">
+            <h1 class="font-display text-2xl font-medium">Agent activity</h1>
+            <p class="mt-1 text-sm text-muted-foreground">
+              What AI agents did over MCP: where each named catch-up left off, and each session's tool calls. Tokens and setup are under{" "}
+              <A class="underline underline-offset-2 hover:text-foreground" href={ROUTES.AGENT_ACCESS}>Agent access</A>.
+            </p>
+          </div>
+        </header>
 
-        <McpTokensPanel />
         <McpCheckpointsPanel />
 
         <h2 class="font-display text-lg font-medium mb-4">Sessions</h2>
@@ -62,7 +67,7 @@ export default function McpSessionsView() {
             </div>
           }
         >
-          <div class="rounded-lg border border-border overflow-hidden">
+          <div class="rounded-lg border border-border overflow-x-auto">
             <table class="w-full text-sm">
               <thead>
                 <tr class="border-b border-border bg-muted/50">

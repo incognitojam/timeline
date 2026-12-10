@@ -2,7 +2,8 @@ import { createSignal, createUniqueId, type JSX, Match, onCleanup, Show, Switch 
 import type { McpConnectInfo } from "../lib/api";
 import { formatTime } from "../lib/format";
 import { useMcpConnectInfo } from "../lib/queries";
-import { IconCheck, IconChevronRight, IconCopy, IconWarning } from "../ui/icons";
+import { IconCheck, IconCopy, IconWarning } from "../ui/icons";
+import SegmentedControl, { type SegmentedControlOption } from "../ui/SegmentedControl";
 
 const DOCS = "https://github.com/incognitojam/timeline/blob/main/docs/user";
 const COPY_BUTTON = "inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-border px-3 py-1.5 text-sm text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -142,16 +143,36 @@ function UrlNote(props: { known: boolean }) {
   );
 }
 
+/** The token just created, carried to the connect steps until the page is left; never stored. */
+export interface FreshToken {
+  id: number;
+  label: string;
+  token: string;
+  readOnly: boolean;
+  tailnetOnly: boolean;
+}
+
+type Client = "claude-ai" | "other";
+
+const CLIENTS = [
+  { value: "claude-ai", label: "claude.ai" },
+  { value: "other", label: "Other clients" },
+] as const satisfies readonly SegmentedControlOption<Client>[];
+
 /**
- * How to connect a client: with `token`, the one just created, filled in
- * (masked unless `revealed`); without, placeholders. A tailnet-only token
- * gets only the steps that work for it.
+ * The steps to connect one client at a time, with this Timeline's address
+ * filled in, and with `fresh`, the token just created, in place of the
+ * `<token>` placeholder (masked unless `revealed`).
  */
-export function ConnectSteps(props: { token: string | null; tailnetOnly: boolean; revealed?: boolean }) {
+export default function ConnectClients(props: { fresh: FreshToken | null; revealed: boolean }) {
   const query = useMcpConnectInfo();
   const url = () => (query.data ? mcpServerUrl(query.data.public_url) : null);
-  const token = () => props.token ?? "<token>";
-  const secret = () => props.token ?? undefined;
+  const [chosen, setChosen] = createSignal<Client | null>(null);
+  // Until one is picked, a tailnet-only token starts on the clients that can use it; claude.ai cannot.
+  const client = (): Client => chosen() ?? (props.fresh?.tailnetOnly ? "other" : "claude-ai");
+  const token = () => props.fresh?.token ?? "<token>";
+  const secret = () => props.fresh?.token;
+  const real = () => props.fresh !== null;
 
   const urlValue = () => (
     <>
@@ -160,74 +181,62 @@ export function ConnectSteps(props: { token: string | null; tailnetOnly: boolean
     </>
   );
 
-  const tailnet = () => (
-    <>
-      <p class="text-foreground">Point the client at this URL, or at <code>http://127.0.0.1:3001/mcp</code> on the Mac itself:</p>
-      {urlValue()}
-      {/* With the claude.ai steps, step 1 already says so. */}
-      <Show when={props.tailnetOnly && query.data?.public_access.state === "unavailable"}><RemoteAccessMissing /></Show>
-      <p class="mt-3 text-foreground">Have it send this header:</p>
-      <Value value={`Authorization: Bearer ${token()}`} name="header" real={props.token !== null} secret={secret()} revealed={props.revealed} testId="mcp-tailnet-header" />
-    </>
-  );
-
   return (
     <div class="text-sm text-muted-foreground">
-      <Show when={query.isError}>
-        <p role="alert" class="mb-3 text-destructive">Failed to load connection details.</p>
-      </Show>
-      <Show
-        when={!props.tailnetOnly}
-        fallback={
-          <>
-            <p class="mb-3">claude.ai cannot use this token: it is refused over public access. Clients on your tailnet or on the Mac need no public access.</p>
-            {tailnet()}
-          </>
-        }
-      >
-        <ol class="list-decimal space-y-3 pl-5 marker:text-muted-foreground">
-          <Step action={<>Turn on public access in the menu bar app and wait until its menu reads just “public until …”.</>}>
-            <Show when={query.data}>{(data) => <PublicAccessState access={data().public_access} />}</Show>
-          </Step>
-          <Step action="In claude.ai, add a custom connector with this URL:">
-            {urlValue()}
-          </Step>
-          <Step action="Choose No sign-in.">
-            <p class="mt-1">Sign in now will be tagged Detected; that's expected.</p>
-          </Step>
-          <Step action={<>Add an <code>authorization</code> header with this value:</>}>
-            <Value value={`Bearer ${token()}`} name="header value" real={props.token !== null} secret={secret()} revealed={props.revealed} testId="mcp-header-value" />
-          </Step>
-          <Step action="Leave the rest as it is and press Add." />
-        </ol>
-        <p class="mt-3">
-          Not connecting? See <a class={LINK} href={`${DOCS}/mcp.md#remote-http`} target="_blank" rel="noreferrer">what to check</a>.
-        </p>
-        <div class="mt-5">
-          <h4 class="mb-1 font-medium text-foreground">Or a client on your tailnet</h4>
-          <p class="mb-2">It needs no public access, and any token works, Tailnet only ones included.</p>
-          {tailnet()}
-        </div>
-      </Show>
-    </div>
-  );
-}
+      <SegmentedControl label="Client" options={CLIENTS} value={client()} onChange={setChosen} />
 
-/** The steps for someone returning without a fresh token, folded away until asked for. */
-export default function McpConnectGuide() {
-  return (
-    <details class="group rounded-lg border border-border">
-      <summary class="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-4 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-        <IconChevronRight class="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-90" />
-        Connect a client{" "}
-        <span class="font-normal text-muted-foreground">to claude.ai or your tailnet</span>
-      </summary>
-      <div class="border-t border-border px-4 py-4">
-        <p class="mb-4 text-sm text-muted-foreground">
-          Create token shows these steps again with the new token filled in. The full guide is in the <a class={LINK} href={`${DOCS}/mcp.md#remote-http`} target="_blank" rel="noreferrer">MCP docs</a>.
-        </p>
-        <ConnectSteps token={null} tailnetOnly={false} />
+      <Show when={props.fresh}>
+        {(fresh) => (
+          <p role="status" class="mt-4 rounded-md bg-primary/5 px-3 py-2">
+            Filled in with <span class="font-medium text-foreground [overflow-wrap:anywhere]">{fresh().label}</span>, the token you just created.
+          </p>
+        )}
+      </Show>
+
+      <Show when={query.isError}>
+        <p role="alert" class="mt-4 text-destructive">Failed to load connection details.</p>
+      </Show>
+
+      <div class="mt-4">
+        <Switch>
+          <Match when={client() === "claude-ai"}>
+            <Show
+              when={!props.fresh?.tailnetOnly}
+              fallback={
+                <p role="status" class="text-foreground">
+                  claude.ai cannot use this token: it is tailnet only, and claude.ai connects over public access. Create one without Tailnet only for it.
+                </p>
+              }
+            >
+              <ol class="list-decimal space-y-3 pl-5 marker:text-muted-foreground">
+                <Step action={<>Turn on public access in the menu bar app and wait until its menu reads just “public until …”.</>}>
+                  <Show when={query.data}>{(data) => <PublicAccessState access={data().public_access} />}</Show>
+                </Step>
+                <Step action="In claude.ai, add a custom connector with this URL:">{urlValue()}</Step>
+                <Step action="Choose No sign-in.">
+                  <p class="mt-1">Sign in now will be tagged Detected; that's expected.</p>
+                </Step>
+                <Step action={<>Add an <code>authorization</code> header with this value:</>}>
+                  <Value value={`Bearer ${token()}`} name="header value" real={real()} secret={secret()} revealed={props.revealed} testId="mcp-header-value" />
+                </Step>
+                <Step action="Leave the rest as it is and press Add." />
+              </ol>
+            </Show>
+          </Match>
+          <Match when={client() === "other"}>
+            <p class="text-foreground">Point the client at this URL, or at <code>http://127.0.0.1:3001/mcp</code> on the Mac itself:</p>
+            {urlValue()}
+            <Show when={query.data?.public_access.state === "unavailable"}><RemoteAccessMissing /></Show>
+            <p class="mt-3 text-foreground">Have it send this header:</p>
+            <Value value={`Authorization: Bearer ${token()}`} name="header" real={real()} secret={secret()} revealed={props.revealed} testId="mcp-tailnet-header" />
+            <p class="mt-3">Clients on your tailnet need no public access, and any token works for them, Tailnet only ones included.</p>
+          </Match>
+        </Switch>
       </div>
-    </details>
+
+      <p class="mt-4">
+        Not connecting? See <a class={LINK} href={`${DOCS}/mcp.md#remote-http`} target="_blank" rel="noreferrer">what to check</a>.
+      </p>
+    </div>
   );
 }

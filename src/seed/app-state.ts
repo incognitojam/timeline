@@ -143,7 +143,7 @@ export function seedAppState(
 }
 
 /**
- * A few managed MCP tokens for the MCP page. Each hash is random, so no token
+ * A few managed MCP tokens for the Agent access page. Each hash is random, so no token
  * value can authenticate against the seeded database.
  */
 function seedMcpTokens(ctx: SeedContext, db: Database, now: number): void {

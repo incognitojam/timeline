@@ -119,7 +119,7 @@ describe("Navigation", () => {
       "page",
     );
 
-    fireEvent.click(within(dialog).getByRole("link", { name: "MCP sessions" }));
+    fireEvent.click(within(dialog).getByRole("link", { name: "Agent activity" }));
     await waitFor(() => expect(moreButton).toHaveAttribute("aria-expanded", "false"));
   });
 });

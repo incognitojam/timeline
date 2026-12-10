@@ -83,7 +83,7 @@ export const createMcpRoutes = (options: { db: QueryExecutor; publicUrl?: string
   // The only response that carries a token; only its hash is kept, so it cannot be shown again.
   .post("/api/mcp/tokens", async (c) => {
     if (crossSite(c) || c.req.header("Content-Type") !== "application/json") {
-      return c.json({ error: "Create tokens from the MCP page." }, 403);
+      return c.json({ error: "Create tokens from the Agent access page." }, 403);
     }
     const body = (await c.req.json().catch(() => null)) as { label?: unknown; read_only?: unknown; tailnet_only?: unknown } | null;
     if (typeof body?.label !== "string" || typeof body.read_only !== "boolean" || typeof body.tailnet_only !== "boolean") {
@@ -99,7 +99,7 @@ export const createMcpRoutes = (options: { db: QueryExecutor; publicUrl?: string
   })
 
   .delete("/api/mcp/tokens/:id{[0-9]+}", (c) => {
-    if (crossSite(c)) return c.json({ error: "Revoke tokens from the MCP page." }, 403);
+    if (crossSite(c)) return c.json({ error: "Revoke tokens from the Agent access page." }, 403);
     if (!revokeMcpToken(c.req.param("id"))) return c.json({ error: "No live MCP token with that id" }, 404);
     return c.json({ ok: true });
   })
@@ -109,7 +109,7 @@ export const createMcpRoutes = (options: { db: QueryExecutor; publicUrl?: string
 
   // Forgets one bookmark; no event is touched.
   .delete("/api/mcp/checkpoints/:name", (c) => {
-    if (crossSite(c)) return c.json({ error: "Delete checkpoints from the MCP page." }, 403);
+    if (crossSite(c)) return c.json({ error: "Delete checkpoints from the Agent activity page." }, 403);
     if (!deleteCheckpoint(getAppStateDb(), c.req.param("name"))) return c.json({ error: "No checkpoint with that name" }, 404);
     return c.json({ ok: true });
   })

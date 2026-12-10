@@ -20,6 +20,7 @@ import {
   IconSmartToy,
   IconFactCheck,
   IconFavorite,
+  IconHistory,
   IconHub,
   IconLogout,
   IconMoreHoriz,
@@ -47,6 +48,7 @@ const NAVIGATION_ICONS: Record<NavigationIcon, NavigationIconComponent> = {
   settings: IconSettings,
   attachments: IconAttachFile,
   mcp: IconHub,
+  activity: IconHistory,
   memory: IconPsychology,
   eval: IconFactCheck,
 };

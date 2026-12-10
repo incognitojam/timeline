@@ -1,8 +1,8 @@
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpConnectInfo } from "../lib/api";
-import McpConnectGuide, { mcpServerUrl } from "./McpConnectGuide";
+import ConnectClients, { mcpServerUrl } from "./McpConnectGuide";
 
 const apiMocks = vi.hoisted(() => ({ fetchMcpConnectInfo: vi.fn() }));
 
@@ -19,7 +19,7 @@ afterEach(() => {
 function show(info: McpConnectInfo) {
   apiMocks.fetchMcpConnectInfo.mockResolvedValue(info);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(() => <QueryClientProvider client={client}><McpConnectGuide /></QueryClientProvider>);
+  return render(() => <QueryClientProvider client={client}><ConnectClients fresh={null} revealed={false} /></QueryClientProvider>);
 }
 
 describe("mcpServerUrl", () => {
@@ -39,22 +39,25 @@ describe("mcpServerUrl", () => {
   });
 });
 
-describe("McpConnectGuide", () => {
-  it("is folded away, and gives the steps with a token placeholder that cannot be copied", async () => {
+describe("ConnectClients", () => {
+  it("shows one client's steps at a time, with a token placeholder that cannot be copied", async () => {
     const view = show({ public_url: "https://timeline.example.ts.net", public_access: { state: "off" } });
-    const details = view.container.querySelector("details") as HTMLDetailsElement;
-    expect(details.open).toBe(false);
     expect(await view.findByText("Public access is off", { exact: false })).toBeTruthy();
-    expect(view.getAllByTestId("mcp-server-url").map(url => url.textContent)).toEqual(["https://timeline.example.ts.net/mcp", "https://timeline.example.ts.net/mcp"]);
+    expect(view.getByTestId("mcp-server-url").textContent).toBe("https://timeline.example.ts.net/mcp");
     expect(view.getByTestId("mcp-header-value").textContent).toBe("Bearer <token>");
-    expect(view.getByTestId("mcp-tailnet-header").textContent).toBe("Authorization: Bearer <token>");
-    expect(view.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Copy URL", "Copy URL"]);
+    expect(view.queryByTestId("mcp-tailnet-header")).toBeNull();
+    expect(view.getAllByRole("button").map(button => button.getAttribute("aria-label"))).toEqual(["Copy URL"]);
+
+    fireEvent.click(view.getByText("Other clients"));
+    expect((await view.findByTestId("mcp-tailnet-header")).textContent).toBe("Authorization: Bearer <token>");
+    expect(view.queryByTestId("mcp-header-value")).toBeNull();
+    expect(view.queryByText("Public access is off", { exact: false })).toBeNull();
   });
 
   it("says when public access ends, and falls back to a placeholder URL without a copy button", async () => {
     const view = show({ public_url: null, public_access: { state: "on", until: "2026-07-01T11:00:00.000Z" } });
     expect(await view.findByText("Public access is on until", { exact: false })).toBeTruthy();
-    expect(view.getAllByTestId("mcp-server-url")[0].textContent).toBe("https://<node>.ts.net/mcp");
+    expect(view.getByTestId("mcp-server-url").textContent).toBe("https://<node>.ts.net/mcp");
     expect(view.queryByRole("button")).toBeNull();
   });
 
