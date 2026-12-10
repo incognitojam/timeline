@@ -1,5 +1,6 @@
 import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { timing, setMetric, startTime as timingStart, endTime as timingEnd } from "hono/timing";
 import { existsSync, readFileSync } from "fs";
@@ -46,6 +47,7 @@ import { createSettingsRoutes } from "./settings";
 import { createRemoteAgentsRoutes } from "./remote-agents";
 import { createSyncSourceRoutes } from "./sync-sources";
 import { createInboxSourceRoutes } from "./inbox-sources";
+import { MAX_REQUEST_BODY_BYTES } from "../inbox/process";
 import { importTomlInboxSourcesOnce } from "../inbox/sources-store";
 import { createSecretRoutes } from "./secrets";
 import { createTranscriptionRoutes } from "./transcription";
@@ -384,10 +386,15 @@ mcpHttp.notFound(c => {
 
 app.use("*", createHostGuard(apiConfig.server));
 
+// The server takes bodies as large as the largest streamed token upload; every other request keeps Bun's default limit.
+const ordinaryBodyLimit = bodyLimit({ maxSize: 128 * 1024 * 1024, onError: c => c.json({ error: "request_too_large" }, 413) });
+
 // Public traffic terminates in the MCP-only router, including unmatched paths.
-app.use("*", async (c, next) => c.req.raw.headers.has(FUNNEL_HEADER)
-  ? mcpHttp.fetch(c.req.raw)
-  : next());
+app.use("*", async (c, next) => {
+  if (!c.req.raw.headers.has(FUNNEL_HEADER)) return next();
+  const limited = await ordinaryBodyLimit(c, async () => { c.res = await mcpHttp.fetch(c.req.raw); });
+  return limited ?? c.res;
+});
 
 // Server-Timing header (visible in browser DevTools > Network > Timing)
 app.use("*", timing());
@@ -450,6 +457,9 @@ app.use("*", async (c, next) => {
 
 // Auth middleware (must be before cors so it runs first on API routes)
 app.use("*", uploadAuth);
+app.use("*", (c, next) => c.get("uploadSources") && c.req.method === "PUT" && c.req.path.startsWith("/api/inbox/upload/")
+  ? next()
+  : ordinaryBodyLimit(c, next));
 app.use("/api/*", originGuard);
 app.use("/api/*", authMiddleware);
 for (const path of ["/status", "/status.md"]) {
@@ -2995,6 +3005,8 @@ if (process.env.NODE_ENV !== "test") {
     hostname,
     fetch: fetchApiRequest,
     idleTimeout: 30, // seconds; default 10s is too short for slow DB queries
+    // The largest streamed token upload; the app holds every other request to 128 MiB, and that route each source to its parser's.
+    maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
   });
 
   // performance.now() is measured from process start, so this covers module

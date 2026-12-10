@@ -111,4 +111,4 @@ fun sendCallLog(
     return results to null
 }
 
-private val SCOPE_REFUSAL = Regex(""""error"\s*:\s*"source_(out_of_scope|not_token_eligible)"""")
+internal val SCOPE_REFUSAL = Regex(""""error"\s*:\s*"source_(out_of_scope|not_token_eligible)"""")

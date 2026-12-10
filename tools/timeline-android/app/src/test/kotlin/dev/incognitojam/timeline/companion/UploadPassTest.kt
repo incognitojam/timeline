@@ -109,7 +109,7 @@ class UploadPassTest {
 
     @Test
     fun encodesStreamedNames() {
-        assertEquals("/api/inbox/upload/phone-recordings/Zo%C3%AB%20%2B%20Lee_01.amr", streamedPath("Zoë + Lee_01.amr"))
+        assertEquals("/api/inbox/upload/phone-recordings/Zo%C3%AB%20%2B%20Lee_01.amr", streamedPath(SOURCE, "Zoë + Lee_01.amr"))
     }
 
     @Test
