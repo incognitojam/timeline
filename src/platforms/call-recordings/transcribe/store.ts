@@ -299,9 +299,9 @@ export function speakerNames(run: RunRow): SpeakerNames {
 }
 
 /** The run's turns, from its saved response, with `names` (by default the run's own). */
-export function runTurns(run: RunRow, recording: Recording, names: SpeakerNames = speakerNames(run)): Turn[] {
+export function runTurns(run: RunRow, recording: Recording, names: SpeakerNames = speakerNames(run), fold = true): Turn[] {
   if (run.response === null) throw new Error(`Transcript run ${run.id} has no response`);
-  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names);
+  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names, fold);
 }
 
 /** Why naming speakers was refused. The message is fixed text, never a name. */
@@ -401,7 +401,8 @@ export function setSpeakerNames(db: Database, eventId: number, input: unknown, p
     }
     const after = renderContent(runTurns(run, recording, names));
     const event = db.prepare("SELECT content FROM events WHERE id = ? AND source = ?").get(eventId, EVENT_SOURCE) as { content: string | null } | null;
-    if (event?.content !== renderContent(before)) {
+    // Text written before stray speakers were folded is still the run's own, and naming rewrites it folded.
+    if (event?.content !== renderContent(before) && event?.content !== renderContent(runTurns(run, recording, undefined, false))) {
       throw new NamingRefused("The recording's text has changed since it was transcribed, so it was left as it was", 409);
     }
     db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE id = ?").run(Object.keys(names).length > 0 ? JSON.stringify(names) : null, run.id);

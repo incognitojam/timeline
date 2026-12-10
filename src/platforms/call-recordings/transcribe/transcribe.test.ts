@@ -14,7 +14,7 @@ import { importRecordingFile } from "../parser";
 import { type AudioTools, setAudioToolsOverride } from "./audio";
 import { runTranscribeJob } from "./job";
 import { renderContent, renderTurns } from "./render";
-import { SILENT_ERROR } from "./store";
+import { currentRun, readRecordingEvent, runTurns, SILENT_ERROR } from "./store";
 
 const KEY = "planted-scribe-key-5e2a91";
 const OWNER = "Alex Rivera";
@@ -96,6 +96,20 @@ const SCRIBE_RESPONSE = {
     { text: "Alex, quokka-marker here.", start: 75.9, end: 77, type: "word", speaker_id: "speaker_1" },
   ],
 };
+
+/** A synthetic Scribe response: each segment is a speaker saying that many invented words. */
+function scribeSegments(segments: [speaker: string, words: number][]) {
+  const words: unknown[] = [];
+  let at = 0;
+  for (const [speaker, count] of segments) {
+    for (let i = 0; i < count; i++) {
+      words.push({ text: `${speaker.replace("speaker_", "w")}x${i}`, start: at, end: at + 0.3, type: "word", speaker_id: speaker });
+      words.push({ text: " ", start: at + 0.3, end: at + 0.4, type: "spacing", speaker_id: speaker });
+      at += 0.4;
+    }
+  }
+  return { language_code: "en", text: "", words };
+}
 
 interface SentRequest {
   url: string;
@@ -232,8 +246,8 @@ describe("rendering", () => {
   test("turns follow speaker changes, skip sound tags, and carry the wall-clock time", () => {
     const turns = renderTurns(SCRIBE_RESPONSE, "2026-12-01T10:00:00.000Z", "Europe/London");
     expect(turns).toEqual([
-      { speakerId: "speaker_0", speaker: "Speaker 1", start: 0.4, time: "10:00", text: "Hello, this is Alex." },
-      { speakerId: "speaker_1", speaker: "Speaker 2", start: 75.5, time: "10:01", text: "Hi Alex, quokka-marker here." },
+      { speakerId: "speaker_0", speaker: "Speaker 1", label: "Speaker 1", start: 0.4, time: "10:00", text: "Hello, this is Alex." },
+      { speakerId: "speaker_1", speaker: "Speaker 2", label: "Speaker 2", start: 75.5, time: "10:01", text: "Hi Alex, quokka-marker here." },
     ]);
     expect(renderContent(turns)).toBe("10:00 Speaker 1: Hello, this is Alex.\n10:01 Speaker 2: Hi Alex, quokka-marker here.");
   });
@@ -244,6 +258,54 @@ describe("rendering", () => {
     // Two speakers given one name stay two turns.
     const same = renderTurns(SCRIBE_RESPONSE, "2026-12-01T10:00:00.000Z", "Europe/London", { speaker_0: "Sam", speaker_1: "Sam" });
     expect(same.map((turn) => [turn.speakerId, turn.speaker])).toEqual([["speaker_0", "Sam"], ["speaker_1", "Sam"]]);
+  });
+
+  describe("stray speakers", () => {
+    const shape = (response: unknown, names = {}) =>
+      renderTurns(response, "2026-12-01T10:00:00.000Z", "Europe/London", names).map((turn) => [turn.speaker, turn.text.split(" ").length]);
+
+    test("a few words split off a long one-to-one call go to the speaker around them", () => {
+      // Three words in 1,200 (0.25%).
+      expect(shape(scribeSegments([["speaker_0", 400], ["speaker_1", 200], ["speaker_2", 3], ["speaker_1", 197], ["speaker_0", 400]]))).toEqual([
+        ["Speaker 1", 400],
+        ["Speaker 2", 400],
+        ["Speaker 1", 400],
+      ]);
+      // Eight words in 500 (1.6%), between two different speakers: they stay with the one before.
+      expect(shape(scribeSegments([["speaker_0", 300], ["speaker_2", 8], ["speaker_1", 40], ["speaker_0", 152]]))).toEqual([
+        ["Speaker 1", 308],
+        ["Speaker 2", 40],
+        ["Speaker 1", 152],
+      ]);
+    });
+
+    test("a stray at the very start goes to the speaker after it, and the others are numbered without it", () => {
+      expect(shape(scribeSegments([["speaker_2", 2], ["speaker_0", 300], ["speaker_1", 200]]))).toEqual([
+        ["Speaker 1", 302],
+        ["Speaker 2", 200],
+      ]);
+      expect(shape(scribeSegments([["speaker_0", 300], ["speaker_1", 200], ["speaker_2", 2]]))).toEqual([
+        ["Speaker 1", 300],
+        ["Speaker 2", 202],
+      ]);
+    });
+
+    test("the second speaker of a lopsided call, a lone speaker and a real third person stay", () => {
+      expect(shape(scribeSegments([["speaker_0", 80], ["speaker_1", 1]]))).toEqual([["Speaker 1", 80], ["Speaker 2", 1]]);
+      expect(shape(scribeSegments([["speaker_0", 60]]))).toEqual([["Speaker 1", 60]]);
+      // A third person on a conference call.
+      expect(shape(scribeSegments([["speaker_0", 300], ["speaker_1", 200], ["speaker_2", 60]])).map(([speaker]) => speaker)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
+      // Few words, but a large share of a short call.
+      expect(shape(scribeSegments([["speaker_0", 50], ["speaker_1", 40], ["speaker_2", 5]])).map(([speaker]) => speaker)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
+      // A small share, but more than a few words.
+      expect(shape(scribeSegments([["speaker_0", 1000], ["speaker_1", 900], ["speaker_2", 12]])).map(([speaker]) => speaker)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
+    });
+
+    test("a speaker the owner named is not folded, and unfolded rendering is kept for older text", () => {
+      const response = scribeSegments([["speaker_0", 400], ["speaker_2", 3], ["speaker_1", 400]]);
+      expect(shape(response, { speaker_2: "Sam Example" })).toEqual([["Speaker 1", 400], ["Sam Example", 3], ["Speaker 3", 400]]);
+      expect(renderTurns(response, "2026-12-01T10:00:00.000Z", "Europe/London", {}, false).map((turn) => turn.speaker)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
+    });
   });
 
   test("day contexts keep a recording but not its transcript", () => {
@@ -553,10 +615,10 @@ describe("the transcribe job", () => {
 });
 
 describe("naming the speakers", () => {
-  async function transcribed(): Promise<number> {
+  async function transcribed(response: unknown = SCRIBE_RESPONSE): Promise<number> {
     const eventId = await recording(90);
     const runId = await requestRun(eventId);
-    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    const scribe = fakeScribe(() => Response.json(response));
     expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
     finishJobs(eventId);
     return eventId;
@@ -725,6 +787,58 @@ describe("naming the speakers", () => {
     }
     expect(storedNames(eventId)).toEqual({ speaker_0: "Casey Placeholder" });
     expect(content(eventId)).toContain("Casey Placeholder: Hello");
+  });
+
+  /** The speaker of each line of the event's stored text. */
+  function speakersIn(eventId: number): string[] {
+    return (content(eventId) ?? "").split("\n").map((line) => line.slice(6, line.indexOf(":", 6)));
+  }
+
+  /** Writes the event's text as it was rendered before stray speakers were folded. */
+  function writeUnfolded(eventId: number) {
+    const run = currentRun(db, eventId);
+    const recording = readRecordingEvent(db, eventId);
+    if (!run || !recording) throw new Error("no transcript");
+    db.prepare("UPDATE events SET content = ? WHERE id = ?").run(renderContent(runTurns(run, recording, undefined, false)), eventId);
+  }
+
+  test("folds a stray speaker on the card, and into text written before strays were folded on the next naming", async () => {
+    const response = scribeSegments([["speaker_0", 400], ["speaker_2", 3], ["speaker_1", 400]]);
+    const eventId = await transcribed(response);
+    const run = runs(eventId)[0];
+    expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2"]);
+    // As an earlier version wrote it: the stray as a speaker of its own.
+    writeUnfolded(eventId);
+    expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
+
+    const transcript = await getTranscript(eventId);
+    expect(transcript.run.turns.map((turn: { speaker: string }) => turn.speaker)).toEqual(["Speaker 1", "Speaker 2"]);
+    expect(transcript.run.speakers.map((speaker: { id: string }) => speaker.id)).toEqual(["speaker_0", "speaker_1"]);
+    // The stray cannot be named, being folded.
+    expect((await patchNames(eventId, { speaker_2: "Morgan Testperson" })).status).toBe(400);
+
+    expect((await patchNames(eventId, { speaker_0: OWNER, speaker_1: "Morgan Testperson" })).status).toBe(200);
+    expect(speakersIn(eventId)).toEqual([OWNER, "Morgan Testperson"]);
+    expect(runs(eventId)[0]?.response).toBe(run?.response);
+  });
+
+  test("keeps a stray speaker the owner named before strays were folded", async () => {
+    const eventId = await transcribed(scribeSegments([["speaker_0", 400], ["speaker_2", 3], ["speaker_1", 400]]));
+    // Named while it was still shown, by an earlier version.
+    db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE event_id = ? AND is_current = 1")
+      .run(JSON.stringify({ speaker_0: OWNER, speaker_1: "Morgan Testperson", speaker_2: "Sam Placeholder" }), eventId);
+    writeUnfolded(eventId);
+
+    const transcript = await getTranscript(eventId);
+    expect(transcript.run.speakers.map((speaker: { label: string; name: string }) => [speaker.label, speaker.name])).toEqual([
+      ["Speaker 1", OWNER],
+      ["Speaker 2", "Sam Placeholder"],
+      ["Speaker 3", "Morgan Testperson"],
+    ]);
+    // Clearing the names lets it fold.
+    expect(speakersIn(eventId)).toEqual([OWNER, "Sam Placeholder", "Morgan Testperson"]);
+    expect((await patchNames(eventId, {})).status).toBe(200);
+    expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2"]);
   });
 
   test("leaves the event alone when its text is no longer what the transcript rendered", async () => {
