@@ -3,7 +3,7 @@ import { getDb } from "../../db/schema";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import type { SyncSource } from "../../sync/types";
 import { columns, saveSession, sessionRow, type Item } from "./parser";
-import { ids } from "./ids";
+import { guidPattern, ids } from "./ids";
 import { reconcileActivity } from "./activity";
 import { syncArtwork } from "./artwork";
 
@@ -64,6 +64,13 @@ async function loadItems(
       ParentBackdropItemId,
       ParentBackdropImageTags,
     } = item;
+    // Image fields end up in request and storage paths. A play is worth keeping without them, so one that
+    // isn't the documented shape is left out rather than failing the sync.
+    const tags = (value: unknown) =>
+      Array.isArray(value) && value.every((tag) => typeof tag === "string") ? (value as string[]) : undefined;
+    const tagged =
+      ImageTags && typeof ImageTags === "object" && Object.values(ImageTags).every((tag) => typeof tag === "string");
+    const parent = typeof ParentBackdropItemId === "string" && guidPattern.test(ParentBackdropItemId);
     metadata.set(Id.replaceAll("-", "").toLowerCase(), {
       Id,
       Name,
@@ -75,10 +82,10 @@ async function loadItems(
       ProviderIds,
       RunTimeTicks,
       Overview,
-      ImageTags,
-      BackdropImageTags,
-      ParentBackdropItemId,
-      ParentBackdropImageTags,
+      ImageTags: tagged ? ImageTags : undefined,
+      BackdropImageTags: tags(BackdropImageTags),
+      ParentBackdropItemId: parent ? ParentBackdropItemId : undefined,
+      ParentBackdropImageTags: parent ? tags(ParentBackdropImageTags) : undefined,
     });
   }
   return metadata;
@@ -138,7 +145,7 @@ export const jellyfinSyncSource: SyncSource = {
           headers: { Authorization: 'MediaBrowser Token="' + token + '"', "Content-Type": "application/json" },
           body: body && JSON.stringify(body),
         });
-        if (response.status === 429) {
+        if (response.status === 429 || response.status === 503) {
           const retry = response.headers.get("Retry-After");
           if (retry) {
             const until = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);

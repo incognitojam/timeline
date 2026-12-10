@@ -2089,24 +2089,25 @@ describe("API Smoke Tests", () => {
       const { getDb, initDb } = await import("../db/schema");
       const db = getDb();
       const item = "a".repeat(32);
+      const server = "b".repeat(32);
       try {
         initDb(db);
         const play = db.prepare(`
           INSERT INTO events (source, source_id, source_account, type, timestamp, title, raw_data)
-          VALUES ('jellyfin', 'api-day-play', 'apiserver/apiviewer', 'jellyfin:movie', '2099-03-02T20:00:00.000Z', 'Salt Road', ?)
-          RETURNING id`).get(JSON.stringify({ session: { ItemId: item, PlayDuration: "600" } })) as { id: number };
+          VALUES ('jellyfin', 'api-day-play', ?, 'jellyfin:movie', '2099-03-02T20:00:00.000Z', 'Salt Road', ?)
+          RETURNING id`).get(`${server}/apiviewer`, JSON.stringify({ session: { ItemId: item, PlayDuration: "600" } })) as { id: number };
         db.prepare(`
           INSERT INTO artwork (source, item_key, kind, version, status, content_hash, storage_path, file_size, width, height, thumbhash)
-          VALUES ('jellyfin', ?, 'backdrop', 'v1', 'stored', 'hash', 'jellyfin/artwork/apiserver/a/backdrop-v1.webp', 10, 800, 450, 'aGFzaA==')`).run(`apiserver/${item}`);
+          VALUES ('jellyfin', ?, 'backdrop', 'v1', 'stored', 'hash', 'jellyfin/artwork/apiserver/a/backdrop-v1.webp', 10, 800, 450, 'aGFzaA==')`).run(`${server}/${item}`);
 
         const res = await app.request("/api/day?date=2099-03-02");
         expect(res.status).toBe(200);
         const body = await res.json() as { artwork: Record<string, unknown> };
         expect(body.artwork).toEqual({
-          [play.id]: { path: "jellyfin/artwork/apiserver/a/backdrop-v1.webp", thumbhash: "aGFzaA==", width: 800, height: 450 },
+          [play.id]: { path: "jellyfin/artwork/apiserver/a/backdrop-v1.webp", thumbhash: "aGFzaA==" },
         });
       } finally {
-        db.prepare("DELETE FROM artwork WHERE item_key LIKE 'apiserver/%'").run();
+        db.prepare("DELETE FROM artwork WHERE item_key = ?").run(`${server}/${item}`);
         db.prepare("DELETE FROM events WHERE source_id = 'api-day-play'").run();
         db.close();
       }

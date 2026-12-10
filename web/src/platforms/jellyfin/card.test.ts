@@ -31,7 +31,7 @@ describe("describePlay", () => {
   });
 
   it("shows the stored image when the play has one", () => {
-    const artwork = { path: "jellyfin/artwork/server/item/primary-v1.webp", thumbhash: "aGFzaA==", width: 800, height: 450 };
+    const artwork = { path: "jellyfin/artwork/server/item/primary-v1.webp", thumbhash: "aGFzaA==" };
     expect(describePlay(play({ session, item }), artwork).media).toEqual({
       src: "/api/media/jellyfin/artwork/server/item/primary-v1.webp",
       thumbhash: "aGFzaA==",

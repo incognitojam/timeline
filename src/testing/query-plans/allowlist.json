@@ -11,7 +11,7 @@
     {
       "database": "timeline",
       "sql": "SELECT COUNT ( * ) AS n FROM artwork WHERE status = 'failed'",
-      "reason": "The media inventory counts failed rows in every media table before an upload or eviction run. Artwork holds a few rows per film, episode or series played, and never a failed one.",
+      "reason": "The media inventory counts failed rows in every media table before an upload or eviction run. Artwork holds a few rows per film, episode or series played.",
       "findings": [
         "artwork:table-scan"
       ]

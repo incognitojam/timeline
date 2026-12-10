@@ -854,17 +854,20 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_discord_emojis_pending ON discord_emojis(emoji_id) WHERE status = 'pending'`);
 
   // Artwork a source publishes for the things its events are about, such as a
-  // film's backdrop: one row per item and kind, however many events show it.
-  // Kept apart from attachments, which are the owner's own files. `version` is
-  // the source's tag for the image, so an unchanged image is not fetched again;
-  // a `missing` row records that the source had no such image at that version.
+  // film's backdrop: one row per item, kind and version, however many events
+  // show it. Kept apart from attachments, which are the owner's own files.
+  // `version` is the source's tag for the image, so an unchanged image is not
+  // fetched again, and an image the source later replaces keeps its row, which
+  // is how the media inventory and eviction still see its file. A `missing` row
+  // records that the source had no usable image at that version, a `failed` one
+  // that fetching it failed and is worth another try.
   db.exec(`
     CREATE TABLE IF NOT EXISTS artwork (
       source        TEXT NOT NULL,
       item_key      TEXT NOT NULL,
       kind          TEXT NOT NULL,
       version       TEXT NOT NULL,
-      status        TEXT NOT NULL CHECK (status IN ('stored', 'missing')),
+      status        TEXT NOT NULL CHECK (status IN ('stored', 'missing', 'failed')),
       content_hash  TEXT,
       storage_path  TEXT,
       file_size     INTEGER,
@@ -872,7 +875,7 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       height        INTEGER,
       thumbhash     TEXT,
       fetched_at    TEXT NOT NULL DEFAULT (datetime('now')),
-      PRIMARY KEY (source, item_key, kind)
+      PRIMARY KEY (source, item_key, kind, version)
     )
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_artwork_storage_path ON artwork(storage_path) WHERE storage_path IS NOT NULL`);

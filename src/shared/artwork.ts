@@ -3,6 +3,4 @@ export interface EventArtwork {
   /** Relative to the media root; served under /api/media/. */
   path: string;
   thumbhash: string | null;
-  width: number;
-  height: number;
 }

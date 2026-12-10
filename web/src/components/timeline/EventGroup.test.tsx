@@ -162,7 +162,7 @@ describe("EventGroup described cards", () => {
     expect(queryByRole("button")).toBeNull();
 
     // With a stored image the same description takes the media layout.
-    setArtwork({ 1: { path: "jellyfin/artwork/server/item/primary-v1.webp", thumbhash: null, width: 800, height: 450 } });
+    setArtwork({ 1: { path: "jellyfin/artwork/server/item/primary-v1.webp", thumbhash: null } });
     const image = container.querySelector("img");
     expect(image?.getAttribute("src")).toBe("/api/media/jellyfin/artwork/server/item/primary-v1.webp");
     expect(container.querySelector("#event-1")?.textContent).toContain("Low WaterLantern Row · S1 E2");
@@ -171,7 +171,7 @@ describe("EventGroup described cards", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("#event-1")?.textContent).toContain(`${fmt("2026-07-10T10:20:00.000Z")}JellyfinEpisodeLow Water`);
     // A different image gets its own try.
-    setArtwork({ 1: { path: "jellyfin/artwork/server/item/primary-v2.webp", thumbhash: null, width: 800, height: 450 } });
+    setArtwork({ 1: { path: "jellyfin/artwork/server/item/primary-v2.webp", thumbhash: null } });
     expect(container.querySelector("img")?.getAttribute("src")).toBe("/api/media/jellyfin/artwork/server/item/primary-v2.webp");
   });
 });

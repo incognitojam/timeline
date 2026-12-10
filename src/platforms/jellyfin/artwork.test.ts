@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +37,8 @@ class FakeRemote implements RemoteBlobStore {
 }
 
 const id = (char: string) => char.repeat(32);
+/** The file name artwork of this kind and tag is stored under. */
+const file = (kind: string, tag: string) => `${kind}-${createHash("sha256").update(tag).digest("hex").slice(0, 16)}.webp`;
 const image = (shade: number) =>
   sharp({ create: { width: 32, height: 18, channels: 3, background: { r: shade, g: 40, b: 90 } } }).webp().toBuffer();
 
@@ -105,6 +108,7 @@ test("a sync keeps a copy of each play's images, once, and never fails over one"
       return result?.metadata?.artwork;
     };
     using db = getDb();
+    initDb(db);
     const stored = () =>
       db
         .query<{ item: string; kind: string; version: string; status: string; storage_path: string | null }, [string]>(
@@ -119,7 +123,7 @@ test("a sync keeps a copy of each play's images, once, and never fails over one"
     const attachmentsBefore = attachmentRows();
 
     // One request per episode still, one for the series the two episodes share, one per film.
-    expect(await run()).toEqual({ stored: 4, missing: 1, failed: 1, waiting: 1 });
+    expect(await run()).toEqual({ stored: 4, missing: 1, failed: 1, waiting: 1, errors: ["Jellyfin HTTP 500"] });
     expect(imageRequests.sort()).toEqual([
       "1 Primary still1",
       "2 Primary still2",
@@ -134,13 +138,14 @@ test("a sync keeps a copy of each play's images, once, and never fails over one"
       "3 backdrop backdrop3 stored",
       "4 primary gone4 missing",
       "5 backdrop series1 stored",
+      "6 backdrop flaky6 failed",
     ]);
     const still = db
       .query<{ width: number; height: number; thumbhash: string; file_size: number; storage_path: string }, []>(
         "SELECT width, height, thumbhash, file_size, storage_path FROM artwork WHERE version = 'still1'",
       )
       .get()!;
-    expect(still).toMatchObject({ width: 32, height: 18, storage_path: `jellyfin/artwork/${serverId.toLowerCase()}/${id("1")}/primary-still1.webp` });
+    expect(still).toMatchObject({ width: 32, height: 18, storage_path: `jellyfin/artwork/${serverId.toLowerCase()}/${id("1")}/${file("primary", "still1")}` });
     expect(still.thumbhash.length).toBeGreaterThan(10);
     expect(still.file_size).toBeGreaterThan(0);
 
@@ -150,22 +155,27 @@ test("a sync keeps a copy of each play's images, once, and never fails over one"
 
     // The failed download is asked for again; nothing already answered is.
     flaky = false;
-    expect(await run()).toEqual({ stored: 1, missing: 0, failed: 0, waiting: 0 });
+    const none = { stored: 0, missing: 0, failed: 0, waiting: 0, errors: [] };
+    expect(await run()).toEqual({ ...none, stored: 1 });
     expect(imageRequests).toEqual(["6 Backdrop flaky6"]);
-    expect(await run()).toEqual({ stored: 0, missing: 0, failed: 0, waiting: 0 });
+    expect(await run()).toEqual(none);
     expect(imageRequests).toEqual([]);
 
-    // A new tag is a new image, stored at a new path.
+    // A new tag is a new image, stored at a new path. The image it replaces keeps its row, so its file stays
+    // known to the media inventory and eviction.
     items[id("1")] = { ...items[id("1")], ImageTags: { Primary: "still1b" } };
-    expect(await run()).toEqual({ stored: 1, missing: 0, failed: 0, waiting: 0 });
+    expect(await run()).toEqual({ ...none, stored: 1 });
     expect(imageRequests).toEqual(["1 Primary still1b"]);
-    expect(stored()[0]).toMatchObject({ version: "still1b", storage_path: `jellyfin/artwork/${serverId.toLowerCase()}/${id("1")}/primary-still1b.webp` });
+    expect(stored().slice(0, 2)).toMatchObject([
+      { version: "still1", status: "stored" },
+      { version: "still1b", status: "stored", storage_path: `jellyfin/artwork/${serverId.toLowerCase()}/${id("1")}/${file("primary", "still1b")}` },
+    ]);
 
     // Items deleted from the server keep their images and are not asked about again.
     known = false;
-    expect(await run()).toEqual({ stored: 0, missing: 0, failed: 0, waiting: 0 });
+    expect(await run()).toEqual(none);
     expect(imageRequests).toEqual([]);
-    expect(stored().filter((row) => row.status === "stored")).toHaveLength(5);
+    expect(stored().filter((row) => row.status === "stored")).toHaveLength(6);
 
     const events = db
       .query<{ id: number; source_account: string; type: string; raw_data: string; item: string }, [string]>(
@@ -177,22 +187,22 @@ test("a sync keeps a copy of each play's images, once, and never fails over one"
       return Object.fromEntries(events.map((event) => [event.item, artwork[event.id]?.path.split("/").at(-1)]));
     };
     expect(await shown()).toEqual({
-      "1": "primary-still1b.webp",
-      "2": "primary-still2.webp",
-      "3": "backdrop-backdrop3.webp",
+      "1": file("primary", "still1b"),
+      "2": file("primary", "still2"),
+      "3": file("backdrop", "backdrop3"),
       "4": undefined,
-      "6": "backdrop-flaky6.webp",
+      "6": file("backdrop", "flaky6"),
       "7": undefined,
     });
     // An episode with no still of its own falls back to its series.
     db.run("DELETE FROM artwork WHERE version = 'still2'");
-    expect((await shown())["2"]).toBe("backdrop-series1.webp");
+    expect((await shown())["2"]).toBe(file("backdrop", "series1"));
 
     // Every image went to the durable store as it was saved, so eviction may drop the local copies…
     const paths = stored().flatMap((row) => (row.storage_path ? [row.storage_path] : []));
     expect(remote.blobs.size).toBe(6);
     const evicted = await evictMedia(db, local, remote, 0, { dryRun: false });
-    expect(evicted).toMatchObject({ evicted: 4, failed: 0 });
+    expect(evicted).toMatchObject({ evicted: 5, failed: 0 });
     expect(paths.filter((path) => existsSync(join(root, path)))).toEqual([]);
     // …and the media route's lookup brings one back when it is next asked for.
     const restored = await readOrRestore(store, paths[0]!, () => contentHashAtPath(db, paths[0]!));
@@ -211,50 +221,165 @@ test("a sync keeps a copy of each play's images, once, and never fails over one"
   }
 });
 
-function plays(count: number) {
+const server = id("c");
+const account = server + "/" + id("9");
+const hex = (n: number) => n.toString(16).padStart(32, "0");
+
+/** A database holding the given plays, the first the oldest. */
+function database(plays: { type?: string; raw: object }[]) {
   const db = new Database(":memory:");
   initDb(db);
-  for (let i = 0; i < count; i++) {
-    const item = i.toString(16).padStart(32, "0");
-    db.run(
-      "INSERT INTO events (source, source_account, source_id, type, timestamp, raw_data) VALUES ('jellyfin', ?, ?, 'jellyfin:movie', ?, ?)",
-      [id("c") + "/" + id("9"), "session/" + i, new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), JSON.stringify({ session: { ItemId: item }, item: { Id: item, BackdropImageTags: ["tag"] } })],
-    );
-  }
+  plays.forEach((play, i) =>
+    db.run("INSERT INTO events (source, source_account, source_id, type, timestamp, raw_data) VALUES ('jellyfin', ?, ?, ?, ?, ?)", [
+      account,
+      "play/" + i,
+      play.type ?? "jellyfin:movie",
+      new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+      JSON.stringify(play.raw),
+    ]),
+  );
   return db;
 }
+const film = (n: number, tag = "tag") => ({ raw: { session: { ItemId: hex(n) }, item: { Id: hex(n), ImageTags: {}, BackdropImageTags: [tag] } } });
+
+/** A stand-in for the server's image route: records what was asked and answers by rule. */
+function images(answer: (path: string) => Response | Promise<Response> = () => new Response(null, { status: 404 })) {
+  const asked: string[] = [];
+  const fetchImage = async (path: string) => {
+    asked.push(path.replace(/^\/Items\/0*([0-9a-f]+)\/Images\/(\w+)\?.*?(?:tag=(\w+))?$/, "$1 $2 $3").trim());
+    return answer(path);
+  };
+  return { asked, fetchImage };
+}
+const picture = async () => new Response(await image(120), { headers: { "Content-Type": "image/webp" } });
+const none = { stored: 0, missing: 0, failed: 0, waiting: 0, errors: [] };
 
 test("one sync asks for a bounded number of images, the latest plays first", async () => {
-  using db = plays(ARTWORK_PER_SYNC + 5);
-  const asked: string[] = [];
-  const gone = async (path: string) => {
-    asked.push(path);
-    return new Response(null, { status: 404 });
-  };
-  expect(await syncArtwork(db, id("c"), gone)).toEqual({ stored: 0, missing: ARTWORK_PER_SYNC, failed: 0, waiting: 5 });
-  expect(asked[0]).toContain((ARTWORK_PER_SYNC + 4).toString(16).padStart(32, "0"));
-  asked.length = 0;
-  expect(await syncArtwork(db, id("c"), gone)).toEqual({ stored: 0, missing: 5, failed: 0, waiting: 0 });
-  expect(asked).toHaveLength(5);
+  using db = database(Array.from({ length: ARTWORK_PER_SYNC + 5 }, (_, i) => film(i + 1)));
+  const gone = images();
+  expect(await syncArtwork(db, server, gone.fetchImage)).toEqual({ ...none, missing: ARTWORK_PER_SYNC, waiting: 5 });
+  expect(gone.asked[0]).toBe(`${(ARTWORK_PER_SYNC + 5).toString(16)} Backdrop tag`);
+  gone.asked.length = 0;
+  expect(await syncArtwork(db, server, gone.fetchImage)).toEqual({ ...none, missing: 5 });
+  expect(gone.asked).toHaveLength(5);
 });
 
-test("stops asking when the server says to wait or keeps failing, and leaves the images wanted", async () => {
-  using db = plays(6);
-  let calls = 0;
-  const limited = async () => new Response(null, { status: ++calls === 2 ? 429 : 404 });
-  expect(await syncArtwork(db, id("c"), limited)).toEqual({ stored: 0, missing: 1, failed: 0, waiting: 5 });
-  expect(calls).toBe(2);
+test("plays holding different tags for one image ask for the latest play's, once", async () => {
+  using db = database([
+    film(1, "old"),
+    film(1, "new"),
+    // Two episodes of one series, synced when its backdrop had different tags.
+    { type: "jellyfin:episode", raw: { session: { ItemId: hex(2) }, item: { ImageTags: {}, BackdropImageTags: [], ParentBackdropItemId: hex(9), ParentBackdropImageTags: ["seriesold"] } } },
+    { type: "jellyfin:episode", raw: { session: { ItemId: hex(3) }, item: { ImageTags: {}, BackdropImageTags: [], ParentBackdropItemId: hex(9), ParentBackdropImageTags: ["seriesnew"] } } },
+  ]);
+  const server_ = images(picture);
+  expect(await syncArtwork(db, server, server_.fetchImage)).toEqual({ ...none, stored: 2 });
+  expect(server_.asked.sort()).toEqual(["1 Backdrop new", "9 Backdrop seriesnew"]);
+  for (let run = 0; run < 3; run++) expect(await syncArtwork(db, server, server_.fetchImage)).toEqual(none);
+  expect(server_.asked).toHaveLength(2);
+});
 
-  calls = 0;
-  const down = async (): Promise<Response> => {
-    calls++;
+test("images that keep failing go to the back of the queue instead of blocking it", async () => {
+  using db = database([film(1), film(2), film(3), film(4), film(5)]);
+  // The three latest plays' images always fail.
+  const flaky = images((path) => (/0[345]\/Images/.test(path) ? new Response("busy", { status: 500 }) : picture()));
+  expect(await syncArtwork(db, server, flaky.fetchImage)).toEqual({ ...none, failed: 3, waiting: 5, errors: ["Jellyfin HTTP 500"] });
+  expect(flaky.asked).toEqual(["5 Backdrop tag", "4 Backdrop tag", "3 Backdrop tag"]);
+  flaky.asked.length = 0;
+  expect(await syncArtwork(db, server, flaky.fetchImage)).toMatchObject({ stored: 2, failed: 3, waiting: 3 });
+  expect(flaky.asked.slice(0, 2)).toEqual(["2 Backdrop tag", "1 Backdrop tag"]);
+  expect(db.query("SELECT status, COUNT(*) AS n FROM artwork GROUP BY status ORDER BY status").all()).toEqual([
+    { status: "failed", n: 3 },
+    { status: "stored", n: 2 },
+  ]);
+});
+
+test("stops asking when the server says to wait or can't be reached", async () => {
+  for (const status of [429, 503]) {
+    using db = database([film(1), film(2), film(3)]);
+    let calls = 0;
+    const limited = images(() => new Response(null, { status: ++calls === 2 ? status : 404 }));
+    expect(await syncArtwork(db, server, limited.fetchImage)).toEqual({ ...none, missing: 1, waiting: 2 });
+    expect(calls).toBe(2);
+  }
+  using db = database([film(1), film(2), film(3), film(4)]);
+  const down = images(() => {
     throw new Error("connection refused");
-  };
-  expect(await syncArtwork(db, id("c"), down)).toEqual({ stored: 0, missing: 0, failed: 3, waiting: 5 });
-  expect(calls).toBe(3);
+  });
+  expect(await syncArtwork(db, server, down.fetchImage)).toEqual({ ...none, failed: 3, waiting: 4, errors: ["connection refused"] });
+  expect(down.asked).toHaveLength(3);
 
-  // Bytes that are not an image are a failed download, not stored artwork.
-  const html = async () => new Response("<html>sign in</html>", { headers: { "Content-Type": "text/html" } });
-  expect((await syncArtwork(db, id("c"), html)).failed).toBe(3);
-  expect(db.query("SELECT COUNT(*) AS n FROM artwork WHERE status = 'stored'").get()).toEqual({ n: 0 });
+  const aborted = new AbortController();
+  aborted.abort();
+  await expect(syncArtwork(db, server, down.fetchImage, aborted.signal)).rejects.toThrow();
+});
+
+test("an answer that can't be kept as artwork is recorded, not stored and not asked for again", async () => {
+  using db = database([film(1), film(2), film(3), film(4)]);
+  let cancelled = false;
+  const endless = new ReadableStream<Uint8Array>({
+    pull: (controller) => controller.enqueue(new Uint8Array(1024 * 1024)),
+    cancel: () => {
+      cancelled = true;
+    },
+  });
+  const answers: Record<string, () => Response> = {
+    "4": () => new Response("<html>sign in</html>", { headers: { "Content-Type": "text/html" } }),
+    "3": () => new Response("x", { headers: { "Content-Length": String(11 * 1024 * 1024) } }),
+    // No length given and no end: reading stops once it passes the limit.
+    "2": () => new Response(endless),
+    "1": () => new Response(new Uint8Array(0)),
+  };
+  const odd = images((path) => answers[/0([1-4])\/Images/.exec(path)?.[1] ?? ""]!());
+  const result = await syncArtwork(db, server, odd.fetchImage);
+  expect(result).toMatchObject({ stored: 0, missing: 4, failed: 0, waiting: 0 });
+  expect(result.errors).toEqual(["Artwork is not an image", "Jellyfin image is larger than 10485760 bytes"]);
+  expect(cancelled).toBe(true);
+  expect(db.query("SELECT status, COUNT(*) AS n FROM artwork GROUP BY status").all()).toEqual([{ status: "missing", n: 4 }]);
+  expect(await syncArtwork(db, server, odd.fetchImage)).toEqual(none);
+  expect(odd.asked).toHaveLength(4);
+});
+
+test("an activity-log play, whose item snapshot has no tags, gets its images by where Jellyfin keeps them", async () => {
+  const snapshot = { Name: "Low Water", SeriesName: "Lantern Row", SeriesId: hex(9) };
+  using db = database([
+    // The series is known only from the stop row's snapshot.
+    { type: "jellyfin:episode", raw: { start: { ItemId: hex(1), item: null }, stop: { item: snapshot }, estimatedElapsedMs: 1000 } },
+    { type: "jellyfin:movie", raw: { start: { ItemId: hex(2).replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-"), item: null }, stop: null, estimatedElapsedMs: null } },
+    // Unresolved: neither a film nor an episode, so there is nothing to ask for.
+    { type: "jellyfin:activity", raw: { start: { ItemId: hex(3), item: null }, stop: null, estimatedElapsedMs: null } },
+    // A plugin play whose item the server no longer had: asking would only be refused.
+    { raw: { session: { ItemId: hex(4) } } },
+  ]);
+  const server_ = images((path) => (path.includes("/Primary") ? picture() : new Response(null, { status: 404 })));
+  expect(await syncArtwork(db, server, server_.fetchImage)).toEqual({ ...none, stored: 2, missing: 2 });
+  expect(server_.asked.sort()).toEqual(["1 Primary", "2 Backdrop", "2 Primary", "9 Backdrop"]);
+  expect(await syncArtwork(db, server, server_.fetchImage)).toEqual(none);
+
+  const events = db.query<{ id: number; source_account: string; type: string; raw_data: string }, []>("SELECT id, source_account, type, raw_data FROM events ORDER BY id").all();
+  const shown = await playArtwork(wrapDatabase(db), events);
+  expect(events.map((event) => (shown[event.id]?.path.includes("/primary-") ? "still or poster" : "none"))).toEqual(["still or poster", "still or poster", "none", "none"]);
+});
+
+test("a play shows the image its item now has, not one it used to have", async () => {
+  using db = database([film(1, "backdrop")]);
+  const server_ = images(picture);
+  await syncArtwork(db, server, server_.fetchImage);
+  // The backdrop is removed in Jellyfin and a poster published; the sync rewrites the play's item.
+  db.run("UPDATE events SET raw_data = ?", [JSON.stringify({ session: { ItemId: hex(1) }, item: { ImageTags: { Primary: "poster" }, BackdropImageTags: [] } })]);
+  const [event] = db.query<{ id: number; source_account: string; type: string; raw_data: string }, []>("SELECT id, source_account, type, raw_data FROM events").all();
+  expect(await playArtwork(wrapDatabase(db), [event!])).toEqual({});
+  expect(await syncArtwork(db, server, server_.fetchImage)).toEqual({ ...none, stored: 1 });
+  expect((await playArtwork(wrapDatabase(db), [event!]))[event!.id]?.path).toContain("/primary-");
+});
+
+test("stored values that are not IDs or tags never reach a request or a storage path", async () => {
+  using db = database([
+    { type: "jellyfin:episode", raw: { session: { ItemId: hex(1) }, item: { ImageTags: { Primary: 7 }, BackdropImageTags: [], ParentBackdropItemId: "../../../discord/x", ParentBackdropImageTags: ["t1"] } } },
+    { raw: { session: { ItemId: "../../etc" }, item: { ImageTags: {}, BackdropImageTags: ["t2"] } } },
+  ]);
+  const server_ = images(picture);
+  expect(await syncArtwork(db, server, server_.fetchImage)).toEqual(none);
+  expect(server_.asked).toEqual([]);
+  expect(await syncArtwork(db, "../../elsewhere", server_.fetchImage)).toEqual({ ...none, errors: ["Jellyfin's server ID is not an ID"] });
 });
