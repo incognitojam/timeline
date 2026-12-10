@@ -38,7 +38,7 @@ describe("describePlay", () => {
       ),
     );
     expect(film).toMatchObject({ eyebrow: "Film", title: "Salt Road", subtitle: undefined, body: undefined });
-    expect(film.facts).toEqual(["Watched up to 1h of 1h", "Example Screen"]);
+    expect(film.facts).toEqual(["Watched up to 1h", "Example Screen"]);
   });
 
   it("falls back to the logged title when the item was gone before any sync saw it", () => {

@@ -1,3 +1,4 @@
+import { jellyfinMeta } from "@platforms/jellyfin/meta";
 import type { CardSpec } from "../cards/types";
 import type { TimelineEvent } from "../lib/types";
 import { describePlay } from "./jellyfin/card";
@@ -8,7 +9,7 @@ import { describePlay } from "./jellyfin/card";
  * descriptions stay out of `PLATFORM_DISPLAYS`, which every page loads.
  */
 const DESCRIBE: Record<string, (event: TimelineEvent) => CardSpec> = {
-  jellyfin: describePlay,
+  [jellyfinMeta.id]: describePlay,
 };
 
 export function describeEvent(event: TimelineEvent): CardSpec | null {

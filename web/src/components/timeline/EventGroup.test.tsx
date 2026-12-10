@@ -132,7 +132,7 @@ describe("EventGroup conversation cards", () => {
 });
 
 describe("EventGroup described cards", () => {
-  it("draws a lone Jellyfin play from its description and opens its overview", () => {
+  it("draws a lone Jellyfin play from its description", () => {
     const overview = "The tide goes out further than anyone remembers.";
     const groups = groupEvents([makeMessage({
       source: "jellyfin",
@@ -147,14 +147,12 @@ describe("EventGroup described cards", () => {
         item: { Name: "Low Water", SeriesName: "Lantern Row", ParentIndexNumber: 1, IndexNumber: 2, Overview: overview },
       }),
     })]);
-    const { container, getByRole } = render(() => <EventGroup group={groups[0]} highlightEventId={1} />);
+    const { container, queryByRole } = render(() => <EventGroup group={groups[0]} highlightEventId={1} />);
     expect(container.querySelector("#event-1")?.textContent).toContain(`${fmt("2026-07-10T10:20:00.000Z")}JellyfinEpisodeLow WaterLantern Row · S1 E2Watched 42m`);
     expect(container.textContent).not.toContain("jellyfin:episode");
     expect(container.querySelector(".ring-ring")).not.toBeNull();
-    const body = getByRole("button", { name: overview });
-    expect(body.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(body);
-    expect(body.getAttribute("aria-expanded")).toBe("true");
-    expect(body.querySelector(".line-clamp-2")).toBeNull();
+    // jsdom lays nothing out, so the overview is never measured as cut off: no button to open what already fits.
+    expect(container.textContent).toContain(overview);
+    expect(queryByRole("button")).toBeNull();
   });
 });

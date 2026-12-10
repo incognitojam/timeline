@@ -7,8 +7,8 @@ export interface CardSpec {
   eyebrow?: string;
   title: string;
   subtitle?: string;
-  /** Short facts, shown on one line. */
+  /** Short facts, shown on one line where they fit. */
   facts?: string[];
-  /** Prose, cut to two lines until opened. */
+  /** Prose, cut to two lines until "Show more". */
   body?: string;
 }

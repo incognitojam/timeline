@@ -1,7 +1,8 @@
-import { Show, createSignal } from "solid-js";
+import { For, Show } from "solid-js";
 import { sourceLabel } from "@shared/sources";
 import SourceIcon from "../components/SourceIcon";
 import { getSourceColorStyle } from "../lib/source-styles";
+import ClampedText from "./ClampedText";
 import type { CardSpec } from "./types";
 
 interface Props {
@@ -13,7 +14,6 @@ interface Props {
 
 /** Draws a card description on the timeline's spine. */
 export default function Card(props: Props) {
-  const [open, setOpen] = createSignal(false);
   const colorStyle = () => getSourceColorStyle(props.source);
 
   return (
@@ -42,18 +42,19 @@ export default function Card(props: Props) {
             <p class="text-sm text-muted-foreground truncate">{props.spec.subtitle}</p>
           </Show>
           <Show when={props.spec.facts?.length}>
-            <p class="text-xs text-muted-foreground mt-1">{props.spec.facts?.join(" · ")}</p>
+            <p class="text-xs text-muted-foreground mt-1">
+              {/* Each fact stays whole when the line wraps. */}
+              <For each={props.spec.facts}>
+                {(fact, i) => (
+                  <>
+                    <Show when={i() > 0}> · </Show>
+                    <span class="whitespace-nowrap">{fact}</span>
+                  </>
+                )}
+              </For>
+            </p>
           </Show>
-          <Show when={props.spec.body}>
-            <button
-              type="button"
-              class="mt-1 text-left text-sm text-muted-foreground"
-              aria-expanded={open()}
-              onClick={() => setOpen(!open())}
-            >
-              <span class={open() ? "" : "line-clamp-2"}>{props.spec.body}</span>
-            </button>
-          </Show>
+          <Show when={props.spec.body}>{(body) => <ClampedText text={body()} />}</Show>
         </div>
       </div>
     </div>
