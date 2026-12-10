@@ -95,12 +95,11 @@ const SAMPLE_LENGTH = 140;
 function speakerViews(run: RunRow, recording: Recording): SpeakerView[] {
   const names = speakerNames(run);
   const speakers = new Map<string, SpeakerView>();
-  // Unnamed turns carry the "Speaker N" label that naming would replace.
-  for (const turn of runTurns(run, recording, {})) {
+  for (const turn of runTurns(run, recording, names)) {
     if (turn.speakerId === null) continue;
     let speaker = speakers.get(turn.speakerId);
     if (!speaker) {
-      speaker = { id: turn.speakerId, label: turn.speaker, name: Object.hasOwn(names, turn.speakerId) ? names[turn.speakerId] as string : null, turnCount: 0, samples: [] };
+      speaker = { id: turn.speakerId, label: turn.label, name: Object.hasOwn(names, turn.speakerId) ? names[turn.speakerId] as string : null, turnCount: 0, samples: [] };
       speakers.set(turn.speakerId, speaker);
     }
     speaker.turnCount++;
