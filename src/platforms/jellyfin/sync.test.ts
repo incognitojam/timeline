@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { processSource } from "../../inbox/process";
 import { upsertSyncSourcePatch } from "../../sync/config";
 import { Database } from "../../db/sqlite";
-import { getAppStateDb } from "../../db/app-state";
+import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import { getDb, initDb } from "../../db/schema";
 import { runSourceOnce } from "../../sync/once";
 
@@ -215,6 +215,64 @@ test("a full sync rewrites activity plays stored in an older shape when the plug
     ).toEqual({ content: null, duration_ms: 10000 });
     expect((await run()).events.updated.count).toBe(0);
   } finally {
+    if (token === undefined) delete process.env.JELLYFIN_TOKEN;
+    else process.env.JELLYFIN_TOKEN = token;
+    await server.stop(true);
+  }
+});
+
+test("a play synced before overviews were stored gains the item's overview and genres on the next run", async () => {
+  const user = "6".repeat(32),
+    serverId = "c".repeat(32),
+    item = "7".repeat(32);
+  const row = ["1", "2026-07-10 20:00:00", user, item, "Episode", "Lantern Row - s01e02 - Low Water", "DirectPlay", "Example Player", "Example Screen", "300"];
+  const fields: (string | null)[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/System/Info/Public") return Response.json({ Id: serverId });
+      if (url.pathname === "/Items") {
+        fields.push(url.searchParams.get("fields"));
+        return Response.json({
+          Items: [{ Id: item, Name: "Low Water", SeriesName: "Lantern Row", Overview: "The tide goes out further than anyone remembers.", Genres: ["Drama"], Etag: "unused" }],
+        });
+      }
+      const sql: string = (await req.json()).CustomQueryString;
+      const first = sql.includes("rowid > 0");
+      return Response.json({
+        colums: ["RowId", "DateCreated", "UserId", "ItemId", "ItemType", "ItemName", "PlaybackMethod", "ClientName", "DeviceName", "PlayDuration"],
+        results: first ? [row] : [],
+        message: first ? "" : "Query executed, no data returned.",
+      });
+    },
+  });
+  const token = process.env.JELLYFIN_TOKEN;
+  process.env.JELLYFIN_TOKEN = "synthetic";
+  try {
+    const run = () => runSourceOnce("jellyfin", { config: { users: [user], url: server.url.href, timezone: "UTC" } });
+    expect((await run()).events.inserted.count).toBe(1);
+    expect(fields).toEqual(["ProviderIds,Overview,Genres"]);
+    using db = getDb();
+    const stored = () =>
+      JSON.parse(
+        db.query<{ raw_data: string }, [string]>("SELECT raw_data FROM events WHERE source='jellyfin' AND source_account=?").get(serverId + "/" + user)!.raw_data,
+      ).item;
+    expect(stored()).toEqual({ Id: item, Name: "Low Water", SeriesName: "Lantern Row", Overview: "The tide goes out further than anyone remembers.", Genres: ["Drama"] });
+
+    // The state and event an earlier build left: an incremental checkpoint past this play, and no overview.
+    const key = "jellyfin/sessions/" + serverId + "/" + user;
+    const state = getSyncState<{ lastFull: number; latestDay: string; filter: string }>(getAppStateDb(), key)!;
+    setSyncState(getAppStateDb(), key, { ...state, latestDay: "2026-08-01", filter: JSON.stringify([[], "UTC"]) });
+    db.run("UPDATE events SET raw_data=json_remove(raw_data,'$.item.Overview','$.item.Genres') WHERE source='jellyfin' AND source_account=?", [serverId + "/" + user]);
+    expect((await run()).events.updated.count).toBe(1);
+    expect(stored().Overview).toBe("The tide goes out further than anyone remembers.");
+    expect((await run()).events.updated.count).toBe(0);
+  } finally {
+    // The test database is shared with the other Jellyfin tests.
+    using db = getDb();
+    db.run("DELETE FROM events WHERE source='jellyfin' AND source_account=?", [serverId + "/" + user]);
     if (token === undefined) delete process.env.JELLYFIN_TOKEN;
     else process.env.JELLYFIN_TOKEN = token;
     await server.stop(true);

@@ -32,7 +32,7 @@ async function loadItems(
   const query = new URLSearchParams({
     userId: user,
     ids: itemIds.join(","),
-    fields: "ProviderIds",
+    fields: "ProviderIds,Overview,Genres",
     enableUserData: "false",
     recursive: "true",
   });
@@ -47,8 +47,19 @@ async function loadItems(
       if (!Array.isArray(ancestors)) throw new Error("Invalid Jellyfin ancestors response");
       if (!ancestors.some((parent) => libraries.includes(parent.Id.replaceAll("-", "").toLowerCase()))) continue;
     }
-    const { Id, Name, SeriesName, SeriesId, ParentIndexNumber, IndexNumber, ProductionYear, ProviderIds, RunTimeTicks } =
-      item;
+    const {
+      Id,
+      Name,
+      SeriesName,
+      SeriesId,
+      ParentIndexNumber,
+      IndexNumber,
+      ProductionYear,
+      ProviderIds,
+      RunTimeTicks,
+      Overview,
+      Genres,
+    } = item;
     metadata.set(Id.replaceAll("-", "").toLowerCase(), {
       Id,
       Name,
@@ -59,6 +70,8 @@ async function loadItems(
       ProductionYear,
       ProviderIds,
       RunTimeTicks,
+      Overview,
+      Genres,
     });
   }
   return metadata;
@@ -138,7 +151,8 @@ export const jellyfinSyncSource: SyncSource = {
         const account = server + "/" + user;
         const key = "jellyfin/sessions/" + account;
         const state = getSyncState<{ lastFull: number; latestDay: string; filter: string }>(getAppStateDb(), key);
-        const filter = JSON.stringify([libraries.sort(), zone]);
+        // The last entry names the item fields stored, so a build that stores more rereads every play once.
+        const filter = JSON.stringify([libraries.sort(), zone, "overview"]);
         const full = !state || state.filter !== filter || started - state.lastFull >= 7 * 86400000;
         let latestDay = full ? "" : state.latestDay;
         if (latestDay && !/^\d{4}-\d{2}-\d{2}$/.test(latestDay)) throw new Error("Invalid Jellyfin checkpoint");

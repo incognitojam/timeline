@@ -5,24 +5,56 @@ export const jellyfinSeed: SeedSource = {
   name: "jellyfin",
   produces: { jellyfin: ["jellyfin:movie", "jellyfin:episode", "jellyfin:activity"] },
   async seed(ctx) {
-    for (const [i, kind] of ["Movie", "Episode"].entries()) {
-      const user = String(i + 1).repeat(32);
+    const plays = [
+      {
+        time: "13:10:00",
+        kind: "Episode",
+        name: "Harbour Lights - s02e03 - The Moonlit Parcel",
+        seconds: 2545,
+        item: {
+          Name: "The Moonlit Parcel",
+          SeriesName: "Harbour Lights",
+          SeriesId: "8".repeat(32),
+          ParentIndexNumber: 2,
+          IndexNumber: 3,
+          ProductionYear: 2023,
+          RunTimeTicks: 26_400_000_000,
+          Overview:
+            "A parcel with no return address turns up at the night ferry office, and Odile has until the morning sailing to work out who on the island was meant to open it.",
+          Genres: ["Mystery", "Drama"],
+        },
+      },
+      // The server knew this film but held no overview for it.
+      {
+        time: "15:30:00",
+        kind: "Movie",
+        name: "Salt Road",
+        seconds: 5400,
+        item: { Name: "Salt Road", ProductionYear: 2021, RunTimeTicks: 61_200_000_000 },
+      },
+      // Deleted from the server before any sync asked about it: only the logged title is left.
+      { time: "18:00:00", kind: "Movie", name: "A Clock for Rain", seconds: 600, item: undefined },
+    ];
+    for (const [i, play] of plays.entries()) {
+      const user = String((i % 2) + 1).repeat(32);
+      const id = String(i + 3).repeat(32);
       saveSession(
         ctx.db,
         "synthetic/" + user,
         {
           UserId: user,
-          ItemId: String(i + 3).repeat(32),
+          ItemId: id,
           RowId: String(i + 1),
-          DateCreated: ctx.anchorDate + " 18:00:00",
-          ItemType: kind,
-          ItemName: i ? "The Moonlit Parcel" : "A Clock for Rain",
+          DateCreated: ctx.anchorDate + " " + play.time,
+          ItemType: play.kind,
+          ItemName: play.name,
           ClientName: "Example Player",
           DeviceName: "Example Screen",
           PlaybackMethod: "DirectPlay",
-          PlayDuration: "600",
+          PlayDuration: String(play.seconds),
         },
         "UTC",
+        play.item && { Id: id, ...play.item },
       );
     }
     const user = "1".repeat(32);
