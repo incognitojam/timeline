@@ -317,10 +317,10 @@ describe("CallRecordingCard", () => {
     await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Sam Placeholder" }, {}));
     const next = await view.findByRole("group", { name: "Name Speaker 2" });
     expect(next.textContent).toContain("Who is Speaker 2?");
-    await waitFor(() => expect(document.activeElement).toBe(within(next).getByRole("button", { name: "You" })));
+    await waitFor(() => expect(document.activeElement).toBe(within(next).getByRole("button", { name: "Me" })));
   });
 
-  it("offers You first when only one side was recorded, and says so", async () => {
+  it("offers Me first when only one side was recorded, and says so", async () => {
     const one = named({});
     if (!one.run) throw new Error("no run");
     one.run.speakers = one.run.speakers?.slice(0, 1) ?? null;
@@ -328,10 +328,10 @@ describe("CallRecordingCard", () => {
     const view = render(() => <CallRecordingCard event={recordingEvent()} />);
     const ask = await view.findByRole("group", { name: "Name Speaker 1" });
     expect(ask.textContent).toContain("Scribe heard one voice, so perhaps only one side was recorded.");
-    expect(ask.querySelectorAll("button")[0]?.textContent).toBe("You");
+    expect(ask.querySelectorAll("button")[0]?.textContent).toBe("Me");
   });
 
-  it("offers no You when Timeline has no name for the owner, so no pronoun is stored", async () => {
+  it("offers no Me when Timeline has no name for the owner, so no pronoun is stored", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue({ ...named({}), parties: { self: null, others: ["Linda Rivera"], allOthers: true } });
     const view = render(() => <CallRecordingCard event={recordingEvent()} />);
     const ask = await view.findByRole("group", { name: "Name Speaker 1" });
@@ -345,7 +345,7 @@ describe("CallRecordingCard", () => {
     fireEvent.click(await view.findByRole("button", { name: "Rename speakers" }));
     const first = view.getByRole("group", { name: "Name Speaker 1" });
     expect(first.textContent).toContain("Speaker 1 is Alex Rivera");
-    await waitFor(() => expect(document.activeElement).toBe(within(first).getByRole("button", { name: "You" })));
+    await waitFor(() => expect(document.activeElement).toBe(within(first).getByRole("button", { name: "Me" })));
     expect(view.getByRole("group", { name: "Name Speaker 2" })).toBeTruthy();
     const swap = within(first).getByRole("button", { name: "Linda Rivera" });
     swap.focus();
@@ -383,7 +383,7 @@ describe("CallRecordingCard", () => {
         <button type="button">Elsewhere</button>
       </>
     ));
-    const you = await view.findByRole("button", { name: "You" });
+    const you = await view.findByRole("button", { name: "Me" });
     you.focus();
     fireEvent.click(you);
     const elsewhere = view.getByRole("button", { name: "Elsewhere" });
@@ -398,7 +398,7 @@ describe("CallRecordingCard", () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue({ ...named({}), parties: { ...PARTIES, allOthers: false } });
     vi.mocked(nameTranscriptSpeakers).mockImplementation(async (_id, names) => named(names));
     const view = render(() => <CallRecordingCard event={recordingEvent()} />);
-    fireEvent.click(await view.findByRole("button", { name: "You" }));
+    fireEvent.click(await view.findByRole("button", { name: "Me" }));
     await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Alex Rivera" }, {}));
   });
 
@@ -430,7 +430,7 @@ describe("CallRecordingCard", () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(named({}));
     vi.mocked(nameTranscriptSpeakers).mockRejectedValue(new Error("The recording's text has changed since it was transcribed, so it was left as it was"));
     const view = render(() => <CallRecordingCard event={recordingEvent()} />);
-    fireEvent.click(await view.findByRole("button", { name: "You" }));
+    fireEvent.click(await view.findByRole("button", { name: "Me" }));
     expect((await view.findByRole("alert")).textContent).toBe("The recording's text has changed since it was transcribed, so it was left as it was");
   });
 

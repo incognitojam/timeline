@@ -91,7 +91,7 @@ function firstChoice(root: HTMLElement | undefined): HTMLButtonElement | null {
   return root?.querySelector<HTMLButtonElement>("[role=group] button") ?? null;
 }
 
-/** "Speaker 1 is [You] [<counterparty>] [Someone else…]", with the speaker's first lines to tell who it is. */
+/** "Speaker 1 is [Me] [<counterparty>] [Someone else…]", with the speaker's first lines to tell who it is. */
 function NameSpeaker(props: {
   speaker: TranscriptSpeaker;
   parties: Parties;
@@ -104,7 +104,7 @@ function NameSpeaker(props: {
   const [typed, setTyped] = createSignal("");
   let someoneElse: HTMLButtonElement | undefined;
   let form: HTMLFormElement | undefined;
-  // "You" is offered only when Timeline has the owner's name, so a pronoun is never stored as one.
+  // "Me" is offered only when Timeline has the owner's name, so a pronoun is never stored as one.
   // Plain strings, so a refreshed transcript keeps the same buttons (and focus).
   const choices = () => [...(props.parties.self !== null ? [props.parties.self] : []), ...props.parties.others];
   function stopTyping() {
@@ -129,7 +129,7 @@ function NameSpeaker(props: {
             <For each={choices()}>
               {(name) => (
                 <button type="button" class={choiceClass(name)} disabled={props.pending} aria-pressed={props.speaker.name === name} onClick={() => void props.onName(name)}>
-                  {name === props.parties.self ? "You" : name}
+                  {name === props.parties.self ? "Me" : name}
                 </button>
               )}
             </For>
