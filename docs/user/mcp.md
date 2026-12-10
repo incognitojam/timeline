@@ -48,6 +48,28 @@ Each token permits 600 public requests per rolling hour across both authenticati
 
 Each MCP request refused before it reaches a session (401, 403, 429, and 404 on discovery paths) adds an `mcp.refused` line to `service.log`: the method, the kind of path (`mcp`, `mcp-path-token`, `well-known` or `other`, never the path itself), the status, whether it came over Funnel, whether an `Authorization` header was sent and whether it was `Bearer`, the first 80 characters of the User-Agent, the `MCP-Protocol-Version` header, and a short hash of the source address that changes when the service restarts. It never holds the token, the `Authorization` value, any other header or the request body. At most 60 such lines are written a minute; past that, the next refused request in a later minute adds an `mcp.refused.suppressed` line with the number dropped and, in `minute`, the minute they were dropped in, which can be well before the line's own timestamp. A count still pending when the service restarts is not reported.
 
+### Claude Code
+
+On a Mac, keep the token in the Keychain and let Claude Code read it each time it connects, so it is not in Claude Code's config, and Claude Code finds it however it was started. In Terminal, save the token, pasting it at both prompts:
+
+```sh
+security add-generic-password -U -a timeline -s timeline-mcp -w
+```
+
+Then add the server for your user, replacing the host with your node's. Reading the JSON from standard input needs Claude Code 2.1.327 or later, run in a terminal rather than inside a Claude Code session:
+
+```sh
+claude mcp add-json -s user timeline - <<'EOF'
+{"type":"http","url":"https://timeline.example.ts.net/mcp","headersHelper":"t=$(security find-generic-password -a timeline -s timeline-mcp -w) && case $t in tlm_*[!A-Za-z0-9_-]*) exit 1;; tlm_?*) printf '{\"Authorization\":\"Bearer %s\"}' \"$t\";; *) exit 1;; esac"}
+EOF
+```
+
+The `headersHelper` runs on each connection and prints the `Authorization` header. If the Keychain item is missing or locked, or holds something that is not a Timeline token, it prints nothing and fails, so no token is sent; `claude mcp list` then reports the server as failed to connect, for example with `Dynamic Client Registration rejected (HTTP 404)`. `security find-generic-password -a timeline -s timeline-mcp` shows whether the item exists without printing the token. **Connect a client** on the Agent access page shows both commands with your URL filled in. To replace the token, run the first command again with the new one.
+
+Elsewhere, or for Claude Code started only from a terminal, the header can come from an environment variable instead: export `TIMELINE_MCP_TOKEN` in your shell profile and add the server with `claude mcp add -s user --transport http timeline https://timeline.example.ts.net/mcp --header 'Authorization: Bearer ${TIMELINE_MCP_TOKEN}'`. Claude Code expands the variable only if it was started from a shell that has it, so this does not work from the desktop app, and the token sits in plain text in your shell profile.
+
+If you added Timeline earlier with the token in the URL (`/mcp/<token>`), that token may be sitting in config files, logs and shell history. Create a new token, then remove the old entry from the scope it was added in: `claude mcp get timeline` shows the scope, and `claude mcp add` without `-s` adds to the local scope, which takes precedence in that project. Add the server as above, check that `claude mcp get timeline` shows the new URL, and then revoke the old token.
+
 ## Checkpoints
 
 `get_updates` can keep an agent's place under a name: put a line such as "Catch me up with `get_updates` and checkpoint `morning-brief`" in the agent's standing instructions, and each catch-up starts where that name last finished. Names are shared by every token, so give each agent its own; two agents on one name see each other's catch-ups as already read. A checkpoint moves on the last page of a catch-up with no `sources` or `conversation_id`, and only when the catch-up started at or before it. Read-only connections, such as a claude.ai connector made with `--read-only`, create and move checkpoints like any other, since a checkpoint is a bookmark, not your data; so a read-only client can move any checkpoint it names, another agent's included. A reply from a checkpoint lists where its last three moves started, so an agent can catch up again from before a move it didn't make. A checkpoint no call has used for 90 days is deleted the next time any checkpoint is created or moved.

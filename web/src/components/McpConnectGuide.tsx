@@ -9,7 +9,20 @@ const DOCS = "https://github.com/incognitojam/timeline/blob/main/docs/user";
 const COPY_BUTTON = "inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-border px-3 py-1.5 text-sm text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const LINK = "underline underline-offset-2 hover:text-foreground";
 const CODE = "min-w-0 break-all rounded-sm bg-muted px-2 py-1.5 font-mono text-xs text-foreground";
+// A command over several lines keeps its lines whole and scrolls sideways rather than breaking mid-word.
+const CODE_BLOCK = "block w-full min-w-0 overflow-x-auto whitespace-pre rounded-sm bg-muted px-2 py-1.5 font-mono text-xs text-foreground";
+const codeClass = (value: string) => (value.includes("\n") ? CODE_BLOCK : CODE);
 const PLACEHOLDER_URL = "https://<node>.ts.net/mcp";
+
+const KEYCHAIN_SAVE = "security add-generic-password -U -a timeline -s timeline-mcp -w";
+// Prints the header only for a value shaped like a token (`tlm_` and base64url); a missing item, a locked
+// Keychain or a mistyped value (empty, or the command pasted at the prompt) exits non-zero, printing nothing.
+const HEADERS_HELPER = `t=$(security find-generic-password -a timeline -s timeline-mcp -w) && case $t in tlm_*[!A-Za-z0-9_-]*) exit 1;; tlm_?*) printf '{"Authorization":"Bearer %s"}' "$t";; *) exit 1;; esac`;
+
+/** Adds Timeline to Claude Code with its token read from the Keychain on each connect; the quoted heredoc keeps the shell out of the JSON. */
+export function claudeCodeCommand(url: string): string {
+  return `claude mcp add-json -s user timeline - <<'EOF'\n${JSON.stringify({ type: "http", url, headersHelper: HEADERS_HELPER })}\nEOF`;
+}
 
 /** An https `.ts.net` origin on the default port, which is what Funnel serves; null otherwise. */
 function funnelOrigin(candidate: string | null): string | null {
@@ -69,7 +82,7 @@ export function CopyValue(props: {
   }
   return (
     <div class="mt-2 flex flex-wrap items-center gap-2">
-      <code data-testid={props.testId} class={CODE} aria-hidden={masked() || undefined}>{shown()}</code>
+      <code data-testid={props.testId} class={codeClass(props.value)} aria-hidden={masked() || undefined}>{shown()}</code>
       <Show when={masked()}><span id={noteId} class="sr-only">{`The ${props.name} is hidden. Copy copies it in full; Show token reveals it.`}</span></Show>
       <button type="button" ref={props.ref} class={COPY_BUTTON} aria-label={`Copy ${props.name}`} aria-describedby={[props.describedBy, masked() ? noteId : undefined].filter(Boolean).join(" ") || undefined} onClick={() => void copy()}>
         <Show when={copied()} fallback={<IconCopy class="h-4 w-4" />}><IconCheck class="h-4 w-4" /></Show>
@@ -89,7 +102,7 @@ export function CopyValue(props: {
 /** A value to show; copyable only when it is real rather than a placeholder. */
 function Value(props: { value: string; name: string; real: boolean; secret?: string; revealed?: boolean; testId?: string }) {
   return (
-    <Show when={props.real} fallback={<div class="mt-2 flex"><code data-testid={props.testId} class={CODE}>{props.value}</code></div>}>
+    <Show when={props.real} fallback={<div class="mt-2 flex"><code data-testid={props.testId} class={codeClass(props.value)}>{props.value}</code></div>}>
       <CopyValue value={props.value} name={props.name} secret={props.secret} revealed={props.revealed} testId={props.testId} />
     </Show>
   );
@@ -152,10 +165,11 @@ export interface FreshToken {
   tailnetOnly: boolean;
 }
 
-type Client = "claude-ai" | "other";
+type Client = "claude-ai" | "claude-code" | "other";
 
 const CLIENTS = [
   { value: "claude-ai", label: "claude.ai" },
+  { value: "claude-code", label: "Claude Code" },
   { value: "other", label: "Other clients" },
 ] as const satisfies readonly SegmentedControlOption<Client>[];
 
@@ -222,6 +236,30 @@ export default function ConnectClients(props: { fresh: FreshToken | null; reveal
                 <Step action="Leave the rest as it is and press Add." />
               </ol>
             </Show>
+          </Match>
+          <Match when={client() === "claude-code"}>
+            <p class="mb-3">On a Mac, Claude Code can read the token from your Keychain each time it connects, so its config holds no token.</p>
+            <ol class="list-decimal space-y-3 pl-5 marker:text-muted-foreground">
+              <Step action="In Terminal, save the token in the Keychain:">
+                <Value value={KEYCHAIN_SAVE} name="Keychain command" real testId="mcp-keychain-command" />
+                <Show when={props.fresh} fallback={<p class="mt-1">Paste the token at both prompts.</p>}>
+                  {(fresh) => (
+                    <>
+                      <p class="mt-2">Then copy the token and paste it at both prompts:</p>
+                      <CopyValue value={fresh().token} secret={fresh().token} revealed={props.revealed} name="token" testId="mcp-claude-code-token" />
+                    </>
+                  )}
+                </Show>
+              </Step>
+              <Step action="Add Timeline to Claude Code:">
+                <Value value={claudeCodeCommand(url() ?? PLACEHOLDER_URL)} name="Claude Code command" real={url() !== null} testId="mcp-claude-code-command" />
+                <UrlNote known={url() !== null || !query.data} />
+                <p class="mt-1">Needs Claude Code 2.1.327 or later.</p>
+              </Step>
+            </ol>
+            <p class="mt-3">
+              Not on a Mac? The <a class={LINK} href={`${DOCS}/mcp.md#claude-code`} target="_blank" rel="noreferrer">guide</a> has another way.
+            </p>
           </Match>
           <Match when={client() === "other"}>
             <p class="text-foreground">Point the client at this URL, or at <code>http://127.0.0.1:3001/mcp</code> on the Mac itself:</p>
