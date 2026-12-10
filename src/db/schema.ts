@@ -854,7 +854,7 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_discord_emojis_pending ON discord_emojis(emoji_id) WHERE status = 'pending'`);
 
   // Artwork a source publishes for the things its events are about, such as a
-  // film's backdrop: one row per item, kind and version, however many events
+  // movie's backdrop: one row per item, kind and version, however many events
   // show it. Kept apart from attachments, which are the owner's own files.
   // `version` is the source's tag for the image, so an unchanged image is not
   // fetched again, and an image the source later replaces keeps its row, which
@@ -871,8 +871,6 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       content_hash  TEXT,
       storage_path  TEXT,
       file_size     INTEGER,
-      width         INTEGER,
-      height        INTEGER,
       thumbhash     TEXT,
       fetched_at    TEXT NOT NULL DEFAULT (datetime('now')),
       PRIMARY KEY (source, item_key, kind, version)

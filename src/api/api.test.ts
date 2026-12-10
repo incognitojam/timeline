@@ -2097,8 +2097,8 @@ describe("API Smoke Tests", () => {
           VALUES ('jellyfin', 'api-day-play', ?, 'jellyfin:movie', '2099-03-02T20:00:00.000Z', 'Salt Road', ?)
           RETURNING id`).get(`${server}/apiviewer`, JSON.stringify({ session: { ItemId: item, PlayDuration: "600" } })) as { id: number };
         db.prepare(`
-          INSERT INTO artwork (source, item_key, kind, version, status, content_hash, storage_path, file_size, width, height, thumbhash)
-          VALUES ('jellyfin', ?, 'backdrop', 'v1', 'stored', 'hash', 'jellyfin/artwork/apiserver/a/backdrop-v1.webp', 10, 800, 450, 'aGFzaA==')`).run(`${server}/${item}`);
+          INSERT INTO artwork (source, item_key, kind, version, status, content_hash, storage_path, file_size, thumbhash)
+          VALUES ('jellyfin', ?, 'backdrop', 'v1', 'stored', 'hash', 'jellyfin/artwork/apiserver/a/backdrop-v1.webp', 10, 'aGFzaA==')`).run(`${server}/${item}`);
 
         const res = await app.request("/api/day?date=2099-03-02");
         expect(res.status).toBe(200);

@@ -54,14 +54,19 @@ const first = (value: unknown) => (Array.isArray(value) ? text(value[0]) : null)
 /**
  * The images that show a play, best first. An episode is shown by its own
  * still, with a backdrop behind it for when there is none: its own, or the
- * nearest parent's that has one, usually the series'. A film is shown by its
+ * nearest parent's that has one, usually the series'. A movie is shown by its
  * backdrop, or its poster when it has none.
  */
-function playImages(play: Play): ImageRef[] {
-  const raw = JSON.parse(play.raw_data) as StoredPlay;
+function playImages(play: Play): { images: ImageRef[]; activity: boolean } {
+  const raw = (JSON.parse(play.raw_data) ?? {}) as StoredPlay;
+  // An activity-log play keeps its item in a snapshot that has no tags.
+  return { images: imagesOf(play.type, raw), activity: raw.start !== undefined };
+}
+
+function imagesOf(type: string, raw: StoredPlay): ImageRef[] {
   const own = guid(raw.session?.ItemId ?? raw.start?.ItemId);
   if (!own) return [];
-  const episode = play.type === "jellyfin:episode";
+  const episode = type === "jellyfin:episode";
   const item = raw.item ?? raw.start?.item ?? raw.stop?.item ?? null;
 
   if (item && (item.ImageTags !== undefined || item.BackdropImageTags !== undefined)) {
@@ -79,28 +84,21 @@ function playImages(play: Play): ImageRef[] {
     return backdrop.length ? backdrop : primary;
   }
 
-  // No tags: an activity-log play, whose item snapshot has none, or a play last written by a build that
-  // stored none. Its images are known only by where Jellyfin would keep them.
+  // No tags: an activity-log play, a play whose item the server no longer had when Timeline first asked, or
+  // one last written by a build that stored none. Its images are known only by where Jellyfin would keep them.
   const series = guid(item?.SeriesId);
   if (episode)
     return [
       { owner: own, type: "Primary", version: null },
       ...(series ? [{ owner: series, type: "Backdrop" as const, version: null }] : []),
     ];
-  if (play.type === "jellyfin:movie")
+  if (type === "jellyfin:movie")
     return [
       { owner: own, type: "Backdrop", version: null },
       { owner: own, type: "Primary", version: null },
     ];
   return [];
 }
-
-/**
- * Whether a sync asks Jellyfin for a play's untagged images. Only an
- * activity-log play's: a plugin play without tags is one whose item the server
- * no longer has, so asking would only be refused.
- */
-const fetchUntagged = (play: Play) => (JSON.parse(play.raw_data) as StoredPlay).start !== undefined;
 
 interface Known {
   version: string;
@@ -109,19 +107,23 @@ interface Known {
 }
 
 interface Request extends ImageRef {
-  /** 0 for an image never asked for; failed and long-missing ones come after, the longest untried first. */
+  /** 0 for an image never asked for, then long-missing ones, then failed ones, each the longest untried first. */
   rank: number;
   triedAt: number;
 }
 
 /** Whether to ask for an image given what earlier syncs recorded for its item and kind, and when in the queue. */
 function request(image: ImageRef, known: Known[], now: number): Request | null {
-  // An untagged image is fetched once: without a tag there is no telling that it changed.
-  const row = image.version === null ? known[0] : known.find((each) => each.version === image.version);
+  if (image.version === null) {
+    // Without a tag there is no telling that an image changed, so any answer for it, of any version, settles it.
+    if (known.some((row) => row.status !== "failed")) return null;
+    const tried = known.at(-1);
+    return { ...image, rank: tried ? 2 : 0, triedAt: tried?.fetchedAt ?? 0 };
+  }
+  const row = known.find((each) => each.version === image.version);
   if (!row) return { ...image, rank: 0, triedAt: 0 };
-  if (row.status === "failed") return { ...image, rank: 1, triedAt: row.fetchedAt };
-  if (row.status === "missing" && image.version !== null && now - row.fetchedAt > MISSING_RETRY_MS)
-    return { ...image, rank: 2, triedAt: row.fetchedAt };
+  if (row.status === "missing" && now - row.fetchedAt > MISSING_RETRY_MS) return { ...image, rank: 1, triedAt: row.fetchedAt };
+  if (row.status === "failed") return { ...image, rank: 2, triedAt: row.fetchedAt };
   return null;
 }
 
@@ -137,9 +139,11 @@ function pending(db: Database, server: string, now: number): Request[] {
   // One version per item and kind, from the latest play that names one: older plays can hold older tags.
   const wanted = new Map<string, ImageRef>();
   for (const play of plays) {
-    const untagged = fetchUntagged(play);
-    for (const image of playImages(play)) {
-      if (image.version === null && !untagged) continue;
+    const { images, activity } = playImages(play);
+    for (const image of images) {
+      // Untagged images are asked for only for an activity-log play. A plugin play without tags is one whose
+      // item the server no longer has, so asking would only be refused.
+      if (image.version === null && !activity) continue;
       const key = `${image.owner}/${KINDS[image.type]}`;
       const current = wanted.get(key);
       if (!current || (current.version === null && image.version !== null)) wanted.set(key, image);
@@ -188,7 +192,7 @@ export interface ArtworkSyncResult {
   stored: number;
   /** The server had no usable image; asked for again when its tag changes, or after a month. */
   missing: number;
-  /** Requests that failed; a later sync tries them again, after images it has not yet asked for. */
+  /** Requests that failed; later syncs try them again, after everything else they have to ask for. */
   failed: number;
   /** Images left for later syncs. */
   waiting: number;
@@ -272,7 +276,7 @@ export async function playArtwork(
   const wantedBy = new Map<number, { server: string; images: ImageRef[] }>();
   for (const event of events) {
     const server = serverKey(event.source_account?.split("/")[0]);
-    const images = server ? playImages(event) : [];
+    const images = server ? playImages(event).images : [];
     if (server && images.length) wantedBy.set(event.id, { server, images });
   }
   const items = [...new Set([...wantedBy.values()].flatMap(({ server, images }) => images.map((image) => `${server}/${image.owner}`)))];

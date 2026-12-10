@@ -141,11 +141,11 @@ test("a sync keeps a copy of each play's images, once, and never fails over one"
       "6 backdrop flaky6 failed",
     ]);
     const still = db
-      .query<{ width: number; height: number; thumbhash: string; file_size: number; storage_path: string }, []>(
-        "SELECT width, height, thumbhash, file_size, storage_path FROM artwork WHERE version = 'still1'",
+      .query<{ thumbhash: string; file_size: number; storage_path: string }, []>(
+        "SELECT thumbhash, file_size, storage_path FROM artwork WHERE version = 'still1'",
       )
       .get()!;
-    expect(still).toMatchObject({ width: 32, height: 18, storage_path: `jellyfin/artwork/${serverId.toLowerCase()}/${id("1")}/${file("primary", "still1")}` });
+    expect(still).toMatchObject({ storage_path: `jellyfin/artwork/${serverId.toLowerCase()}/${id("1")}/${file("primary", "still1")}` });
     expect(still.thumbhash.length).toBeGreaterThan(10);
     expect(still.file_size).toBeGreaterThan(0);
 
@@ -294,6 +294,46 @@ test("images that keep failing go to the back of the queue instead of blocking i
   ]);
 });
 
+test("an image the server lacked is asked for again after a month, ahead of ones that keep failing", async () => {
+  using db = database([film(1), film(2), film(3), film(4)]);
+  const flaky = images((path) => new Response(null, { status: /01\/Images/.test(path) ? 404 : 500 }));
+  expect(await syncArtwork(db, server, flaky.fetchImage)).toMatchObject({ missing: 0, failed: 3, waiting: 4 });
+  expect(await syncArtwork(db, server, flaky.fetchImage)).toMatchObject({ missing: 1, failed: 3 });
+  flaky.asked.length = 0;
+  // Within the month the missing image is left alone.
+  await syncArtwork(db, server, flaky.fetchImage);
+  expect(flaky.asked).not.toContain("1 Backdrop tag");
+  db.run("UPDATE artwork SET fetched_at = datetime('now', '-40 days') WHERE status = 'missing'");
+  flaky.asked.length = 0;
+  await syncArtwork(db, server, flaky.fetchImage);
+  expect(flaky.asked[0]).toBe("1 Backdrop tag");
+});
+
+test("an untagged image is settled by any answer for it, and a stored image clears versions that only failed", async () => {
+  const snapshot = { SeriesId: hex(9) };
+  using db = database([
+    // An episode whose series backdrop was once asked for by tag, and failed.
+    { type: "jellyfin:episode", raw: { session: { ItemId: hex(2) }, item: { ImageTags: {}, BackdropImageTags: [], ParentBackdropItemId: hex(9), ParentBackdropImageTags: ["t"] } } },
+  ]);
+  let status = 500;
+  const server_ = images(() => (status === 200 ? picture() : new Response(null, { status })));
+  expect(await syncArtwork(db, server, server_.fetchImage)).toMatchObject({ failed: 1 });
+  // The plugin play stops naming the series backdrop; an activity-log play of the series still wants it, untagged.
+  db.run("UPDATE events SET raw_data = ?", [JSON.stringify({ session: { ItemId: hex(2) }, item: { ImageTags: {}, BackdropImageTags: ["own"] } })]);
+  db.run("INSERT INTO events (source, source_account, source_id, type, timestamp, raw_data) VALUES ('jellyfin', ?, 'activity', 'jellyfin:episode', '2026-02-01T00:00:00.000Z', ?)", [
+    account,
+    JSON.stringify({ start: { ItemId: hex(3), item: snapshot }, stop: null, estimatedElapsedMs: null }),
+  ]);
+  status = 200;
+  server_.asked.length = 0;
+  expect(await syncArtwork(db, server, server_.fetchImage)).toMatchObject({ stored: 3, failed: 0, waiting: 0 });
+  expect(server_.asked.sort()).toEqual(["2 Backdrop own", "3 Primary", "9 Backdrop"]);
+  // The failed tagged row is gone, and nothing is asked for again.
+  expect(db.query("SELECT COUNT(*) AS n FROM artwork WHERE status = 'failed'").get()).toEqual({ n: 0 });
+  for (let run = 0; run < 3; run++) expect(await syncArtwork(db, server, server_.fetchImage)).toEqual(none);
+  expect(server_.asked).toHaveLength(3);
+});
+
 test("stops asking when the server says to wait or can't be reached", async () => {
   for (const status of [429, 503]) {
     using db = database([film(1), film(2), film(3)]);
@@ -315,7 +355,8 @@ test("stops asking when the server says to wait or can't be reached", async () =
 });
 
 test("an answer that can't be kept as artwork is recorded, not stored and not asked for again", async () => {
-  using db = database([film(1), film(2), film(3), film(4)]);
+  using db = database([film(1), film(2), film(3), film(4), film(5)]);
+  const truncated = (await sharp({ create: { width: 64, height: 64, channels: 3, background: "#456" } }).jpeg().toBuffer()).subarray(0, 200);
   let cancelled = false;
   const endless = new ReadableStream<Uint8Array>({
     pull: (controller) => controller.enqueue(new Uint8Array(1024 * 1024)),
@@ -329,15 +370,17 @@ test("an answer that can't be kept as artwork is recorded, not stored and not as
     // No length given and no end: reading stops once it passes the limit.
     "2": () => new Response(endless),
     "1": () => new Response(new Uint8Array(0)),
+    // A JPEG cut off after its header.
+    "5": () => new Response(truncated),
   };
-  const odd = images((path) => answers[/0([1-4])\/Images/.exec(path)?.[1] ?? ""]!());
+  const odd = images((path) => answers[/0([1-5])\/Images/.exec(path)?.[1] ?? ""]!());
   const result = await syncArtwork(db, server, odd.fetchImage);
-  expect(result).toMatchObject({ stored: 0, missing: 4, failed: 0, waiting: 0 });
+  expect(result).toMatchObject({ stored: 0, missing: 5, failed: 0, waiting: 0 });
   expect(result.errors).toEqual(["Artwork is not an image", "Jellyfin image is larger than 10485760 bytes"]);
   expect(cancelled).toBe(true);
-  expect(db.query("SELECT status, COUNT(*) AS n FROM artwork GROUP BY status").all()).toEqual([{ status: "missing", n: 4 }]);
+  expect(db.query("SELECT status, COUNT(*) AS n FROM artwork GROUP BY status").all()).toEqual([{ status: "missing", n: 5 }]);
   expect(await syncArtwork(db, server, odd.fetchImage)).toEqual(none);
-  expect(odd.asked).toHaveLength(4);
+  expect(odd.asked).toHaveLength(5);
 });
 
 test("an activity-log play, whose item snapshot has no tags, gets its images by where Jellyfin keeps them", async () => {

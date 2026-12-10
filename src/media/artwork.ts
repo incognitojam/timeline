@@ -35,25 +35,34 @@ function checked(key: ArtworkKey): ArtworkKey {
 /** Stores an image and records it. Throws `UnusableArtwork` when the bytes are not an image a browser shows. */
 export async function storeArtwork(db: Database, key: ArtworkKey, content: Buffer): Promise<void> {
   const { source, itemKey, kind, version } = checked(key);
-  const { format, width, height } = await (async () => sharp(content).metadata())().catch(() => {
+  // sharp throws at once on an empty buffer and later on a damaged one; either way these are not an image to keep.
+  const decoded = (async () => ({ ...(await sharp(content).metadata()), thumbhash: await generateThumbHash(content) }))();
+  const { format, thumbhash } = await decoded.catch(() => {
     throw new UnusableArtwork("Artwork is not an image");
   });
-  const ext = format && EXTENSIONS[format];
-  if (!ext || !width || !height) throw new UnusableArtwork("Artwork is not a JPEG, PNG, WebP or GIF image");
-  const thumbhash = await generateThumbHash(content);
+  const ext = EXTENSIONS[format];
+  if (!ext) throw new UnusableArtwork("Artwork is not a JPEG, PNG, WebP or GIF image");
   // Media is served as immutable, so each version has its own path. The tag is
   // the source's text, so the path carries a digest of it rather than the tag.
   const name = createHash("sha256").update(version).digest("hex").slice(0, 16);
   const stored = await storeFile({ source, relativePath: `artwork/${itemKey}/${kind}-${name}${ext}`, content });
-  db.run(
-    `INSERT INTO artwork (source, item_key, kind, version, status, content_hash, storage_path, file_size, width, height, thumbhash)
-     VALUES (?, ?, ?, ?, 'stored', ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(source, item_key, kind, version) DO UPDATE SET
-       status = excluded.status, content_hash = excluded.content_hash, storage_path = excluded.storage_path,
-       file_size = excluded.file_size, width = excluded.width, height = excluded.height,
-       thumbhash = excluded.thumbhash, fetched_at = datetime('now')`,
-    [source, itemKey, kind, version, stored.hash, stored.storagePath, stored.fileSize, width, height, thumbhash],
-  );
+  db.transaction(() => {
+    db.run(
+      `INSERT INTO artwork (source, item_key, kind, version, status, content_hash, storage_path, file_size, thumbhash)
+       VALUES (?, ?, ?, ?, 'stored', ?, ?, ?, ?)
+       ON CONFLICT(source, item_key, kind, version) DO UPDATE SET
+         status = excluded.status, content_hash = excluded.content_hash, storage_path = excluded.storage_path,
+         file_size = excluded.file_size, thumbhash = excluded.thumbhash, fetched_at = datetime('now')`,
+      [source, itemKey, kind, version, stored.hash, stored.storagePath, stored.fileSize, thumbhash],
+    );
+    // Other versions that only ever failed have nothing to show for themselves and are now beside the point.
+    db.run("DELETE FROM artwork WHERE source = ? AND item_key = ? AND kind = ? AND version <> ? AND status = 'failed'", [
+      source,
+      itemKey,
+      kind,
+      version,
+    ]);
+  })();
 }
 
 /**
