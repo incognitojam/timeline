@@ -293,6 +293,8 @@ describe("rendering", () => {
     test("the second speaker of a lopsided call, a lone speaker and a real third person stay", () => {
       expect(shape(scribeSegments([["speaker_0", 80], ["speaker_1", 1]]))).toEqual([["Speaker 1", 80], ["Speaker 2", 1]]);
       expect(shape(scribeSegments([["speaker_0", 60]]))).toEqual([["Speaker 1", 60]]);
+      // A stray that says more than a lopsided call's real second speaker: nothing can tell them apart, so neither folds.
+      expect(shape(scribeSegments([["speaker_0", 300], ["speaker_2", 6], ["speaker_0", 300], ["speaker_1", 4]])).map(([speaker]) => speaker)).toEqual(["Speaker 1", "Speaker 2", "Speaker 1", "Speaker 3"]);
       // A third person on a conference call.
       expect(shape(scribeSegments([["speaker_0", 300], ["speaker_1", 200], ["speaker_2", 60]])).map(([speaker]) => speaker)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
       // Few words, but a large share of a short call.

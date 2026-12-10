@@ -11,7 +11,8 @@
  * speaker beyond the two who say most is folded when they say at most
  * STRAY_MAX_WORDS words and at most STRAY_MAX_SHARE of the call's: their words
  * go to the speaker talking before them (an unknown one included), or after
- * them at the very start. A lopsided call keeps both its speakers. A third
+ * them at the very start. A lopsided call keeps both its speakers, and
+ * nothing is folded when the second speaker says as little as a stray. A third
  * person who says only a word or two on a long call is folded too, and a
  * folded speaker cannot be named; a speaker the owner named before is never
  * folded.
@@ -71,13 +72,11 @@ function foldStrays(words: ScribeWord[], names: SpeakerNames): ScribeWord[] {
     total++;
     if (word.speaker_id !== null) counts.set(word.speaker_id, (counts.get(word.speaker_id) ?? 0) + 1);
   }
-  const stray = new Set(
-    [...counts]
-      .sort((a, b) => b[1] - a[1])
-      .slice(2)
-      .filter(([id, count]) => !Object.hasOwn(names, id) && count <= STRAY_MAX_WORDS && count <= total * STRAY_MAX_SHARE)
-      .map(([id]) => id),
-  );
+  const strayCount = (count: number) => count <= STRAY_MAX_WORDS && count <= total * STRAY_MAX_SHARE;
+  const ranked = [...counts].sort((a, b) => b[1] - a[1]);
+  // When the second speaker says as little as a stray, which of them is the real one is anyone's guess.
+  if (ranked.length < 3 || strayCount(ranked[1]?.[1] ?? 0)) return words;
+  const stray = new Set(ranked.slice(2).filter(([id, count]) => !Object.hasOwn(names, id) && strayCount(count)).map(([id]) => id));
   if (stray.size === 0) return words;
   // Words with no speaker count as a speaker here, so a stray after them stays in their turn.
   const kept = (word: ScribeWord) => word.type === "word" && (word.speaker_id === null || !stray.has(word.speaker_id));
