@@ -56,7 +56,7 @@ curl -s http://127.0.0.1:3001/api/health                              # API is l
 
 Install: `cd tools/timeline-app && ./build.sh --install && open ~/Applications/Timeline.app` (macOS app-owned LaunchAgents — see [docs/user/macos-host.md](docs/user/macos-host.md)).
 
-**Authentication**: `AUTH_PASSWORD` is required outside development/test. Protects `/status`, `/status.md`, and all `/api/*` routes except `/api/health` and `/api/auth/*`; MCP endpoints use token auth (`MCP_TOKENS`). Uses Basic Auth (`curl -u ':password' URL`). Cookie set automatically on success. For local development authentication, see [Running locally](docs/operations/development.md#running-locally).
+**Authentication**: `AUTH_PASSWORD` is required outside development/test. Protects `/status`, `/status.md`, and all `/api/*` routes except `/api/health` and `/api/auth/*`; MCP endpoints use their own token auth ([MCP server](#mcp-server)). Uses Basic Auth (`curl -u ':password' URL`). Cookie set automatically on success. For local development authentication, see [Running locally](docs/operations/development.md#running-locally).
 
 **Status page**: `/status` shows service health, sync stats, and scheduler state. Use `/status.md` (or `Accept: text/markdown` header) for markdown output suitable for LLMs/agents.
 
@@ -248,7 +248,7 @@ Run as a unified service: `bun run service` (or `TIMELINE_CONFIG=/path/to/config
 Timeline exposes an MCP server for AI assistants to query the timeline.
 
 - **Stdio**: `bun run mcp` — for Claude Code, local MCP clients. Configure in `.mcp.json`.
-- **HTTP**: `/mcp/<token>` endpoint (Streamable HTTP transport). Set `MCP_TOKENS` env var. Reachable from the tailnet via the menu bar app's Remote Access ([docs/user/macos-host.md](docs/user/macos-host.md#remote-access-tailnet-only)).
+- **HTTP**: `/mcp` endpoint (Streamable HTTP transport), with an MCP token in an `Authorization: Bearer` header; tokens, the older `MCP_TOKENS` and the legacy `/mcp/<token>` form are in [docs/user/mcp.md](docs/user/mcp.md#remote-http). Reachable from the tailnet via the menu bar app's Remote Access ([docs/user/macos-host.md](docs/user/macos-host.md#remote-access-tailnet-only)).
 
 **Files**: `src/mcp.ts` (stdio entry), `src/mcp-tools.ts` (shared tools), `src/api/mcp-http.ts` (HTTP handler), `src/api/mcp-tokens.ts` (token validation).
 
