@@ -2085,6 +2085,33 @@ describe("API Smoke Tests", () => {
       }
     });
 
+    test("GET /api/day returns the stored artwork for a Jellyfin play", async () => {
+      const { getDb, initDb } = await import("../db/schema");
+      const db = getDb();
+      const item = "a".repeat(32);
+      try {
+        initDb(db);
+        const play = db.prepare(`
+          INSERT INTO events (source, source_id, source_account, type, timestamp, title, raw_data)
+          VALUES ('jellyfin', 'api-day-play', 'apiserver/apiviewer', 'jellyfin:movie', '2099-03-02T20:00:00.000Z', 'Salt Road', ?)
+          RETURNING id`).get(JSON.stringify({ session: { ItemId: item, PlayDuration: "600" } })) as { id: number };
+        db.prepare(`
+          INSERT INTO artwork (source, item_key, kind, version, status, content_hash, storage_path, file_size, width, height, thumbhash)
+          VALUES ('jellyfin', ?, 'backdrop', 'v1', 'stored', 'hash', 'jellyfin/artwork/apiserver/a/backdrop-v1.webp', 10, 800, 450, 'aGFzaA==')`).run(`apiserver/${item}`);
+
+        const res = await app.request("/api/day?date=2099-03-02");
+        expect(res.status).toBe(200);
+        const body = await res.json() as { artwork: Record<string, unknown> };
+        expect(body.artwork).toEqual({
+          [play.id]: { path: "jellyfin/artwork/apiserver/a/backdrop-v1.webp", thumbhash: "aGFzaA==", width: 800, height: 450 },
+        });
+      } finally {
+        db.prepare("DELETE FROM artwork WHERE item_key LIKE 'apiserver/%'").run();
+        db.prepare("DELETE FROM events WHERE source_id = 'api-day-play'").run();
+        db.close();
+      }
+    });
+
     test("GET /api/conversation and /api/conversation/around return each call's recordings", async () => {
       const { getDb, initDb } = await import("../db/schema");
       const dir = mkdtempSync(join(tmpdir(), "api-call-conversation-"));
@@ -2291,6 +2318,20 @@ describe("API Smoke Tests", () => {
         cleanup(db) {
           db.prepare("DELETE FROM attachments WHERE source_id = 'restore-att'").run();
           db.prepare("DELETE FROM events WHERE source = 'discord' AND source_id = 'restore-evt'").run();
+        },
+      },
+      {
+        name: "artwork via /api/media/*",
+        source: "jellyfin",
+        relativePath: "artwork/restore-test/item/backdrop-v1.webp",
+        seed(db, storagePath, hash) {
+          db.prepare(
+            "INSERT OR REPLACE INTO artwork (source, item_key, kind, version, status, content_hash, storage_path) VALUES ('jellyfin', 'restore-test/item', 'backdrop', 'v1', 'stored', ?, ?)",
+          ).run(hash, storagePath);
+        },
+        requestPath: (storagePath) => `/api/media/${storagePath}`,
+        cleanup(db) {
+          db.prepare("DELETE FROM artwork WHERE item_key = 'restore-test/item'").run();
         },
       },
       {

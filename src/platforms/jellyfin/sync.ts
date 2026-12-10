@@ -5,6 +5,7 @@ import type { SyncSource } from "../../sync/types";
 import { columns, saveSession, sessionRow, type Item } from "./parser";
 import { ids } from "./ids";
 import { reconcileActivity } from "./activity";
+import { syncArtwork } from "./artwork";
 
 function settings(config: Record<string, unknown> = {}) {
   const users = ids(config.users);
@@ -58,6 +59,10 @@ async function loadItems(
       ProviderIds,
       RunTimeTicks,
       Overview,
+      ImageTags,
+      BackdropImageTags,
+      ParentBackdropItemId,
+      ParentBackdropImageTags,
     } = item;
     metadata.set(Id.replaceAll("-", "").toLowerCase(), {
       Id,
@@ -70,6 +75,10 @@ async function loadItems(
       ProviderIds,
       RunTimeTicks,
       Overview,
+      ImageTags,
+      BackdropImageTags,
+      ParentBackdropItemId,
+      ParentBackdropImageTags,
     });
   }
   return metadata;
@@ -121,7 +130,7 @@ export const jellyfinSyncSource: SyncSource = {
           metadata: { skipReason: "Jellyfin requested a later retry" },
         };
       }
-      async function request(path: string, body?: object) {
+      async function send(path: string, body?: object) {
         const response = await fetch(base + path, {
           method: body ? "POST" : "GET",
           redirect: "error",
@@ -136,6 +145,10 @@ export const jellyfinSyncSource: SyncSource = {
             if (Number.isFinite(until)) setSyncState(getAppStateDb(), cooldown, until);
           }
         }
+        return response;
+      }
+      async function request(path: string, body?: object) {
+        const response = await send(path, body);
         if (!response.ok) throw new Error("Jellyfin HTTP " + response.status);
         // Parse errors quote the body, which a misconfigured server may fill with the request's token.
         return response.json().catch(() => {
@@ -150,7 +163,7 @@ export const jellyfinSyncSource: SyncSource = {
         const key = "jellyfin/sessions/" + account;
         const state = getSyncState<{ lastFull: number; latestDay: string; filter: string }>(getAppStateDb(), key);
         // The last entry names the item fields stored, so a build that stores more rereads every play once.
-        const filter = JSON.stringify([libraries.sort(), zone, "overview"]);
+        const filter = JSON.stringify([libraries.sort(), zone, "overview,images"]);
         const full = !state || state.filter !== filter || started - state.lastFull >= 7 * 86400000;
         let latestDay = full ? "" : state.latestDay;
         if (latestDay && !/^\d{4}-\d{2}-\d{2}$/.test(latestDay)) throw new Error("Invalid Jellyfin checkpoint");
@@ -212,7 +225,15 @@ export const jellyfinSyncSource: SyncSource = {
         }
         setSyncState(getAppStateDb(), key, { latestDay, lastFull: full ? started : state.lastFull, filter });
       }
-      return { source: "jellyfin", success: true, eventsAdded, eventsUpdated, durationMs: Date.now() - started };
+      const artwork = await syncArtwork(db, server, send, options.signal);
+      return {
+        source: "jellyfin",
+        success: true,
+        eventsAdded,
+        eventsUpdated,
+        durationMs: Date.now() - started,
+        metadata: { artwork },
+      };
     } catch (error) {
       return {
         source: "jellyfin",

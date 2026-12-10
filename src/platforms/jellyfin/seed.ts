@@ -1,4 +1,5 @@
 import type { SeedSource } from "../../seed/context";
+import { storeArtwork } from "../../media/artwork";
 import { reconcileActivity } from "./activity";
 import { saveSession } from "./parser";
 export const jellyfinSeed: SeedSource = {
@@ -55,6 +56,14 @@ export const jellyfinSeed: SeedSource = {
         "UTC",
         play.item && { Id: id, ...play.item },
       );
+      // Only the episode has an image, so the day shows a play with artwork beside ones without.
+      if (play.kind === "Episode") {
+        await storeArtwork(
+          ctx.db,
+          { source: "jellyfin", itemKey: "synthetic/" + id, kind: "primary", version: "seed" },
+          await ctx.image({ width: 800, height: 450, hue: 228, variant: 3 }),
+        );
+      }
     }
     const user = "1".repeat(32);
     const account = "synthetic/" + user;

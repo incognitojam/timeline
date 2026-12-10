@@ -452,6 +452,7 @@ export default function DayTimeline(props: Props) {
                         defaultExpanded={expandedGroups().has(group.id)}
                         trackImageMap={trackImageMap()}
                         attachmentsByEvent={data()?.attachments}
+                        artworkByEvent={data()?.artwork}
                         callLinksByEvent={visibleCallLinks()}
                         onOpenConversation={props.onOpenConversation}
                         onOpenInWorkspace={props.onOpenInWorkspace}
@@ -478,6 +479,7 @@ export default function DayTimeline(props: Props) {
                         defaultExpanded={expandedGroups().has(group.id)}
                         trackImageMap={trackImageMap()}
                         attachmentsByEvent={data()?.attachments}
+                        artworkByEvent={data()?.artwork}
                         callLinksByEvent={visibleCallLinks()}
                         onOpenConversation={props.onOpenConversation}
                         onOpenInWorkspace={props.onOpenInWorkspace}
@@ -504,6 +506,7 @@ export default function DayTimeline(props: Props) {
                         defaultExpanded={expandedGroups().has(group.id)}
                         trackImageMap={trackImageMap()}
                         attachmentsByEvent={data()?.attachments}
+                        artworkByEvent={data()?.artwork}
                         callLinksByEvent={visibleCallLinks()}
                         onOpenConversation={props.onOpenConversation}
                         onOpenInWorkspace={props.onOpenInWorkspace}
@@ -530,6 +533,7 @@ export default function DayTimeline(props: Props) {
                         defaultExpanded={expandedGroups().has(group.id)}
                         trackImageMap={trackImageMap()}
                         attachmentsByEvent={data()?.attachments}
+                        artworkByEvent={data()?.artwork}
                         callLinksByEvent={visibleCallLinks()}
                         onOpenConversation={props.onOpenConversation}
                         onOpenInWorkspace={props.onOpenInWorkspace}

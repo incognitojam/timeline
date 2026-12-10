@@ -103,11 +103,14 @@ import {
   attachmentDescriptionEligibilityFilters,
   generateAttachmentDescription,
 } from "../media/describe-attachments";
+import { contentHashAtPath } from "../media/registry";
 import { getMediaStore, readOrRestore } from "../media/storage";
 import { eventsForDayContext, streamDaySummary } from "../summary/day-summary";
 import { waitForModels, initProviders, getDefaultModel, getVisionAvailability, resolveLanguageModel } from "../llm";
 import { recordingAudioResponse } from "../platforms/call-recordings/audio";
 import { findCallLinks, findCallRecordings } from "../platforms/call-recordings/links";
+import { playArtwork } from "../platforms/jellyfin/artwork";
+import { isJellyfin } from "../platforms/jellyfin/shared/plays";
 import { getPersonConversation, parsePersonKey } from "../db/person-conversation";
 import { EVENT_SOURCE as CALL_RECORDINGS_SOURCE } from "../platforms/call-recordings/parser";
 import type { EventParticipant } from "../shared/types";
@@ -813,21 +816,9 @@ app.get("/api/media/*", async (c) => {
   try {
     const store = await getMediaStore();
     // Local miss: restore from the durable backend if it has this blob. The
-    // remote is keyed by content hash, so map the storage path via the
-    // attachments row (indexed). The lookup runs only on a miss, keeping local
-    // hits fast.
-    const mediaFile = await readOrRestore(
-      store,
-      path,
-      () =>
-        (
-          db
-            .prepare(
-              "SELECT content_hash FROM attachments WHERE storage_path = ? AND content_hash IS NOT NULL LIMIT 1",
-            )
-            .get(path) as { content_hash: string } | undefined
-        )?.content_hash,
-    );
+    // remote is keyed by content hash, so map the storage path through the
+    // media tables. The lookup runs only on a miss, keeping local hits fast.
+    const mediaFile = await readOrRestore(store, path, () => contentHashAtPath(db, path));
     if (!mediaFile) {
       return c.json({ error: "File not found" }, 404);
     }
@@ -1231,7 +1222,11 @@ app.get("/api/day", async (c) => {
     timingEnd(c, "db-calls");
   }
 
-  return c.json({ ...result, attachments, callLinks });
+  timingStart(c, "db-art", "Day Artwork");
+  const artwork = await playArtwork(readDb, result.events.filter(isJellyfin));
+  timingEnd(c, "db-art");
+
+  return c.json({ ...result, attachments, callLinks, artwork });
 });
 
 app.get("/api/summary/models", async (c) => {

@@ -853,6 +853,31 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_discord_emojis_pending ON discord_emojis(emoji_id) WHERE status = 'pending'`);
 
+  // Artwork a source publishes for the things its events are about, such as a
+  // film's backdrop: one row per item and kind, however many events show it.
+  // Kept apart from attachments, which are the owner's own files. `version` is
+  // the source's tag for the image, so an unchanged image is not fetched again;
+  // a `missing` row records that the source had no such image at that version.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS artwork (
+      source        TEXT NOT NULL,
+      item_key      TEXT NOT NULL,
+      kind          TEXT NOT NULL,
+      version       TEXT NOT NULL,
+      status        TEXT NOT NULL CHECK (status IN ('stored', 'missing')),
+      content_hash  TEXT,
+      storage_path  TEXT,
+      file_size     INTEGER,
+      width         INTEGER,
+      height        INTEGER,
+      thumbhash     TEXT,
+      fetched_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (source, item_key, kind)
+    )
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_artwork_storage_path ON artwork(storage_path) WHERE storage_path IS NOT NULL`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_artwork_hash ON artwork(content_hash) WHERE content_hash IS NOT NULL`);
+
   // Discord guild emoji inventory - current and previously seen custom emoji
   // for each guild. This is separate from `discord_emojis`: that table caches
   // image bytes globally by emoji ID, while this table records guild ownership

@@ -1,6 +1,7 @@
 import { Show, For, Match, Switch, createSignal, createEffect, createMemo } from "solid-js";
 import type { Attachment } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
+import type { EventArtwork } from "@shared/artwork";
 import type { EventGroupData } from "@shared/grouping";
 import { sourceLabel } from "@shared/sources";
 import TimelineEventCard from "./TimelineEventCard";
@@ -36,6 +37,7 @@ interface Props {
   defaultExpanded?: boolean;
   trackImageMap?: Map<string, string>;
   attachmentsByEvent?: Record<number, Attachment[]>;
+  artworkByEvent?: Record<number, EventArtwork>;
   /** Call events each recording recorded, keyed by recording event id. */
   callLinksByEvent?: Record<number, TimelineEvent[]>;
   onOpenConversation?: (event: TimelineEvent) => void;
@@ -146,7 +148,7 @@ function SingleEventCard(props: Props & { event: TimelineEvent }) {
             isHighlighted={isHighlighted()}
           />
         </Match>
-        <Match when={describeEvent(props.event)}>
+        <Match when={describeEvent(props.event, props.artworkByEvent?.[props.event.id])}>
           {(spec) => (
             <Card
               spec={spec()}
