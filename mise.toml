@@ -11,4 +11,4 @@ idiomatic_version_file_enable_tools = ["bun"]
 go = "1.27.4"
 "aqua:rhysd/actionlint" = "1.7.12"
 shellcheck = "0.12.0"
-sqlite = "3.54.1"
+sqlite = "3.55.0"
