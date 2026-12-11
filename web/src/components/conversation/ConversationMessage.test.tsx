@@ -276,13 +276,14 @@ describe("ConversationMessage", () => {
     const turn = (index: number) => ({ speakerId: "a", speaker: "Speaker 1", start: index, time: "09:00", text: `Turn ${index + 1}` });
     vi.mocked(fetchRecordingTranscript).mockResolvedValue({
       unavailable: null,
+      levellingUnavailable: null,
       estimate: { credits: 5, withKeyterms: false, quote: "quote" },
       possiblyCharged: false,
       parties: null,
       newVersion: null,
       previous: null,
       run: {
-        id: 1, words: 16, status: "done", engine: "elevenlabs/scribe_v2", requestedAt: "2026-07-14T10:00:00.000Z", finishedAt: "2026-07-14T10:01:00.000Z",
+        id: 1, words: 16, preparation: "original", status: "done", engine: "elevenlabs/scribe_v2", requestedAt: "2026-07-14T10:00:00.000Z", finishedAt: "2026-07-14T10:01:00.000Z",
         creditsEstimate: 5, error: null, canRetry: false, turns: Array.from({ length: 8 }, (_, index) => turn(index)), speakers: [],
       },
     });

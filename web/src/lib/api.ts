@@ -2098,6 +2098,8 @@ export async function fetchTranscriptionStatus(signal: AbortSignal): Promise<Tra
 /** Mirrors `RecordingTranscript` in src/api/transcription.ts. */
 export interface RecordingTranscript {
   unavailable: string | null;
+  /** Why the audio cannot be levelled first, or null when it can. */
+  levellingUnavailable: string | null;
   /** `quote` is sent back with the request, which is refused if it has changed. */
   estimate: { credits: number; withKeyterms: boolean; quote: string };
   possiblyCharged: boolean;
@@ -2116,6 +2118,7 @@ export interface TranscriptRun {
   id: number;
   status: "sending" | "done" | "failed" | "interrupted";
   engine: string;
+  preparation: AudioPreparation;
   requestedAt: string;
   finishedAt: string | null;
   creditsEstimate: number;
@@ -2126,6 +2129,9 @@ export interface TranscriptRun {
   turns: { speakerId: string | null; speaker: string; start: number; time: string; text: string }[] | null;
   speakers: TranscriptSpeaker[] | null;
 }
+
+/** How a run's audio is prepared before it is sent. */
+export type AudioPreparation = "original" | "levelled";
 
 /** Mirrors `TranscriptComparison` in src/api/transcription.ts. */
 export interface TranscriptComparison {
@@ -2210,11 +2216,12 @@ export async function requestTranscription(
   eventId: number,
   quote: string,
   acceptPossibleCharge: boolean,
+  preparation: AudioPreparation,
 ): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcribe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ quote, acceptPossibleCharge }),
+    body: JSON.stringify({ quote, acceptPossibleCharge, preparation }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to start transcribing");
 }
