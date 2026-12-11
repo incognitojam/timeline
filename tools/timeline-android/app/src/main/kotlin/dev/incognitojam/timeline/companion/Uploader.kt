@@ -211,26 +211,23 @@ object Uploader {
         val server = settings["url"] as String
         val secret = settings["token"] as String
         val tree = Uri.parse(settings["whatsapp_folder"] as String)
-        fun find() = listFolder(context, tree).find { it.name == WHATSAPP_BACKUP }
-        val first = find() ?: return "No $WHATSAPP_BACKUP in the picked folder; pick WhatsApp's Databases folder." to false
-        if (prefs.getString(backupSentKey(server), null) == backupKey(first)) return "No new backup since the last one Timeline received." to false
-        Thread.sleep(SECOND_LOOK_MILLIS)
-        val second = find()
-        val now = System.currentTimeMillis()
-        if (second == null || !settled(first, second, now)) return "WhatsApp changed its backup in the last two minutes; tap again in a few minutes." to false
-        if (second.size > MAX_WHATSAPP_BYTES) return "Backup is too large to send (${sizeLabel(second.size)})." to false
-        val document = DocumentsContract.buildDocumentUriUsingTree(tree, second.id)
-        val response = upload(server + streamedPath(WHATSAPP_SOURCE, backupName(second.lastModified)), secret, "PUT",
-            "application/octet-stream", second.size) { out ->
-            context.contentResolver.openInputStream(document)!!.use { copyBackup(it, out, second.size) }
+        val backup = listFolder(context, tree).find { it.name == WHATSAPP_BACKUP } ?: return "No $WHATSAPP_BACKUP in the picked folder; pick WhatsApp's Databases folder." to false
+        // The upload's name and the already-received check both come from the size and time.
+        if (backup.size < 0 || backup.lastModified <= 0) return "The picked folder doesn't report the backup's size and time." to false
+        if (prefs.getString(backupSentKey(server), null) == backupKey(backup)) return "No new backup since the last one Timeline received." to false
+        if (backup.size > MAX_WHATSAPP_BYTES) return "Backup is too large to send (${sizeLabel(backup.size)})." to false
+        val document = DocumentsContract.buildDocumentUriUsingTree(tree, backup.id)
+        val response = upload(server + streamedPath(WHATSAPP_SOURCE, backupName(backup.lastModified)), secret, "PUT",
+            "application/octet-stream", backup.size) { out ->
+            context.contentResolver.openInputStream(document)!!.use { copyBackup(it, out, backup.size) }
         }
         if (judge(response).first != Outcome.UPLOADED) {
             val why = if (SCOPE_REFUSAL.containsMatchIn(response.body)) "the token can't upload to $WHATSAPP_SOURCE" else detail(response)
             return "Backup not uploaded: $why." to false
         }
-        prefs.edit().putString(backupSentKey(server), backupKey(second)).putLong(backupSentAtKey(server), now).commit()
-        val written = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(second.lastModified))
-        return "Backup uploaded (${sizeLabel(second.size)}, written $written)." to true
+        prefs.edit().putString(backupSentKey(server), backupKey(backup)).putLong(backupSentAtKey(server), System.currentTimeMillis()).commit()
+        val written = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(backup.lastModified))
+        return "Backup uploaded (${sizeLabel(backup.size)}, written $written)." to true
     }
 
     private fun readCalls(context: Context, cursor: CallCursor): List<Call> {
