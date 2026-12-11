@@ -39,13 +39,16 @@ const queryPlanMode = process.env.TIMELINE_QUERY_PLAN_FULL_SUITE;
 if (queryPlanMode !== undefined && queryPlanMode !== "0" && queryPlanMode !== "1") throw new Error("TIMELINE_QUERY_PLAN_FULL_SUITE must be 0 or 1");
 const fullQueryPlanSuite = queryPlanMode === "1";
 delete process.env.TIMELINE_QUERY_PLAN_FULL_SUITE;
+const shardRecording = process.env.TIMELINE_QUERY_PLAN_OUTPUT;
+delete process.env.TIMELINE_QUERY_PLAN_OUTPUT;
 const queryChecker = resolve(import.meta.dir, "../src/testing/query-plans/check.ts");
 const finishQueryRecording = recordQueryPlans();
 afterAll(() => {
   try {
-    const recordingPath = join(runRoot, "query-plans.json");
+    const recordingPath = shardRecording ?? join(runRoot, "query-plans.json");
     const recording = { ...finishQueryRecording(), fullSuite: fullQueryPlanSuite };
     writeFileSync(recordingPath, JSON.stringify(recording));
+    if (shardRecording) return;
     const result = Bun.spawnSync([process.execPath, "--no-env-file", queryChecker, recordingPath], { env: process.env, stdout: "inherit", stderr: "inherit" });
     if (result.exitCode !== 0) throw new Error(`Recorded query-plan check failed (exit ${result.exitCode})`);
   } finally {
