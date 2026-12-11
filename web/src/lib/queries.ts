@@ -160,6 +160,7 @@ import {
   updateTransportEvent,
   uploadInboxFile,
   type WakaTimePreset,
+  type AudioPreparation,
 } from "./api";
 import { resolveEventsIdentities } from "./identities";
 import { getToday } from "./timelineDate";
@@ -2542,8 +2543,8 @@ export function useRecordingTranscript(eventId: () => number) {
 export function useRequestTranscription() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
-    mutationFn: (request: { eventId: number; quote: string; acceptPossibleCharge: boolean }) =>
-      requestTranscription(request.eventId, request.quote, request.acceptPossibleCharge),
+    mutationFn: (request: { eventId: number; quote: string; acceptPossibleCharge: boolean; preparation: AudioPreparation }) =>
+      requestTranscription(request.eventId, request.quote, request.acceptPossibleCharge, request.preparation),
     onSuccess: (transcript, request) => {
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
     },

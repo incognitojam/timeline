@@ -1,5 +1,5 @@
 import { createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
-import type { SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
+import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
 import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
 import { formatDuration } from "../../lib/format";
 import Dialog from "../../ui/Dialog";
@@ -27,9 +27,14 @@ function runDate(iso: string): string {
 
 type Turns = NonNullable<TranscriptRun["turns"]>;
 
-/** "Scribe v3 · 4 Dec": what made a version, and when. */
+/** "Scribe v3 · levelled · 4 Dec": what made a version, and when. */
 function versionLabel(run: TranscriptRun): string {
-  return `${engineLabel(run.engine)} · ${runDate(run.finishedAt ?? run.requestedAt)}`;
+  return `${engineLabel(run.engine)} · ${run.preparation === "levelled" ? "levelled · " : ""}${runDate(run.finishedAt ?? run.requestedAt)}`;
+}
+
+/** "New · levelled · 11 Dec", as the comparison heads a version's column. */
+function columnLabel(role: string, run: TranscriptRun): string {
+  return `${role} · ${run.preparation === "levelled" ? "levelled · " : ""}${runDate(run.finishedAt ?? run.requestedAt)}`;
 }
 
 /** How a new version's length compares with the current one's. */
@@ -277,8 +282,8 @@ function TranscriptTurns(props: {
   footer: string;
   /** Offered when a new version can be asked for. */
   onRegenerate?: () => void;
-  /** A new version is being made. */
-  making: boolean;
+  /** A new version is being made: how its audio is prepared, or null. */
+  making: AudioPreparation | null;
   /** Offered when there is a version the current one replaced. */
   onComparePrevious?: () => void;
 }) {
@@ -344,7 +349,7 @@ function TranscriptTurns(props: {
             {(regenerate) => <button type="button" class="hover:text-foreground hover:underline" onClick={() => regenerate()()}>Regenerate…</button>}
           </Show>
         }>
-          <span role="status">Making a new version…</span>
+          <span role="status">{props.making === "levelled" ? "Making a new version, levelled…" : "Making a new version…"}</span>
         </Show>
         <span>{props.footer}</span>
         <Show when={props.onComparePrevious}>
@@ -366,6 +371,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   const request = useRequestTranscription();
   const dismissing = useChooseTranscript();
   const [confirming, setConfirming] = createSignal(false);
+  const [preparation, setPreparation] = createSignal<AudioPreparation>("original");
   const [comparing, setComparing] = createSignal<{ run: TranscriptRun; other: TranscriptRun; isNew: boolean; newVersion: SeenVersion | null } | null>(null);
   const plan = useTranscriptionStatus(confirming);
 
@@ -395,6 +401,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
 
   function open() {
     request.reset();
+    setPreparation("original");
     setConfirming(true);
   }
 
@@ -403,6 +410,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
       eventId: props.eventId,
       quote: current.estimate.quote,
       acceptPossibleCharge: chargedBefore(),
+      preparation: preparation(),
     });
     setConfirming(false);
   }
@@ -422,7 +430,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                     speakers={run()?.speakers ?? []}
                     parties={current().parties}
                     footer={versionLabel(run() as TranscriptRun)}
-                    making={newVersion()?.status === "sending"}
+                    making={newVersion()?.status === "sending" ? (newVersion()?.preparation ?? null) : null}
                     onRegenerate={canRegenerate() ? open : undefined}
                     onComparePrevious={comparePrevious()}
                   />
@@ -431,7 +439,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                       <p class="mt-2 flex flex-wrap items-baseline gap-x-2.5 text-xs text-muted-foreground">
                         <span>
                           <span class="mr-1.5 inline-block size-1.5 -translate-y-px rounded-full bg-primary" aria-hidden="true" />
-                          A new version is ready, with {moreWords(run() as TranscriptRun, ready())}.
+                          {ready().preparation === "levelled" ? "A levelled version" : "A new version"} is ready, with {moreWords(run() as TranscriptRun, ready())}.
                         </span>
                         <button
                           type="button"
@@ -497,8 +505,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                 newVersion={shown().newVersion}
                 otherRunId={shown().other.id}
                 otherIsNew={shown().isNew}
-                currentLabel={`Current · ${runDate(shown().run.finishedAt ?? shown().run.requestedAt)}`}
-                otherLabel={`${shown().isNew ? "New" : "Previous"} · ${runDate(shown().other.finishedAt ?? shown().other.requestedAt)}`}
+                currentLabel={columnLabel("Current", shown().run)}
+                otherLabel={columnLabel(shown().isNew ? "New" : "Previous", shown().other)}
                 playable={props.playable}
                 onClose={() => setComparing(null)}
               />
@@ -523,6 +531,35 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                 The audio<Show when={props.durationMs}>{(ms) => <> ({formatDuration(ms())})</>}</Show> goes to ElevenLabs Scribe.
                 <Show when={current().estimate.withKeyterms}> The names of the people on the call go with it, so Scribe spells them right.</Show>
               </p>
+              <fieldset class="space-y-2">
+                <legend class="sr-only">Audio</legend>
+                <label class="flex items-start gap-2">
+                  <input
+                    type="radio"
+                    name={`transcribe-audio-${props.eventId}`}
+                    class="mt-1 accent-primary"
+                    checked={preparation() === "original"}
+                    onChange={() => setPreparation("original")}
+                  />
+                  <span>Original audio<span class="block text-xs text-muted-foreground">As recorded.</span></span>
+                </label>
+                <label class={`flex items-start gap-2 ${current().levellingUnavailable ? "opacity-60" : ""}`}>
+                  <input
+                    type="radio"
+                    name={`transcribe-audio-${props.eventId}`}
+                    class="mt-1 accent-primary"
+                    checked={preparation() === "levelled"}
+                    disabled={current().levellingUnavailable !== null}
+                    onChange={() => setPreparation("levelled")}
+                  />
+                  <span>
+                    Level the volume
+                    <span class="block text-xs text-muted-foreground">
+                      {current().levellingUnavailable ?? "Lifts the quieter side of the call. Can also lift background noise."}
+                    </span>
+                  </span>
+                </label>
+              </fieldset>
               <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
                 <dt class="text-muted-foreground">Estimate</dt>
                 <dd class="tabular-nums">about {current().estimate.credits.toLocaleString()} credits</dd>
