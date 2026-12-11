@@ -32,9 +32,17 @@ function versionLabel(run: TranscriptRun): string {
   return `${engineLabel(run.engine)} · ${run.preparation === "levelled" ? "levelled · " : ""}${runDate(run.finishedAt ?? run.requestedAt)}`;
 }
 
-/** "New · levelled · 11 Dec", as the comparison heads a version's column. */
-function columnLabel(role: string, run: TranscriptRun): string {
-  return `${role} · ${run.preparation === "levelled" ? "levelled · " : ""}${runDate(run.finishedAt ?? run.requestedAt)}`;
+/** "New · levelled · 11 Dec", as the comparison heads a version's column; with the model when the two versions' differ. */
+function columnLabel(role: string, run: TranscriptRun, other: TranscriptRun): string {
+  const model = run.engine !== other.engine ? `${engineLabel(run.engine)} · ` : "";
+  return `${role} · ${model}${run.preparation === "levelled" ? "levelled · " : ""}${runDate(run.finishedAt ?? run.requestedAt)}`;
+}
+
+/** Why a new version might come out differently, or null. */
+function olderInputsHint(run: TranscriptRun, engines: string[]): string | null {
+  if (run.olderInputs === "model" && engines[0]) return `${engineLabel(engines[0])} is available`;
+  if (run.olderInputs === "levelling") return "Levelling has changed since";
+  return null;
 }
 
 /** How a new version's length compares with the current one's. */
@@ -280,6 +288,8 @@ function TranscriptTurns(props: {
   speakers: TranscriptSpeaker[];
   parties: Parties | null;
   footer: string;
+  /** Why a new version might come out differently, or null. */
+  hint: string | null;
   /** Offered when a new version can be asked for. */
   onRegenerate?: () => void;
   /** A new version is being made: how its audio is prepared, or null. */
@@ -352,6 +362,7 @@ function TranscriptTurns(props: {
           <span role="status">{props.making === "levelled" ? "Making a new version, levelled…" : "Making a new version…"}</span>
         </Show>
         <span>{props.footer}</span>
+        <Show when={props.hint}>{(hint) => <span>{hint()}</span>}</Show>
         <Show when={props.onComparePrevious}>
           {(compare) => <button type="button" class="hover:text-foreground hover:underline" onClick={() => compare()()}>Compare with previous</button>}
         </Show>
@@ -365,6 +376,27 @@ function seenVersion(run: TranscriptRun | null): SeenVersion | null {
   return run && { id: run.id, status: run.status };
 }
 
+/** The model row of the confirmation: the engines offered, the default first, as a select. */
+function ModelChoice(props: { id: string; engines: string[]; chosen: string | null; onChoose: (engine: string) => void }) {
+  return (
+    <>
+      <dt class="text-muted-foreground"><label for={props.id}>Model</label></dt>
+      <dd>
+        <select
+          id={props.id}
+          class="-ml-1 rounded-sm border border-transparent bg-transparent px-1 py-0.5 hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          value={props.chosen ?? props.engines[0] ?? ""}
+          onChange={(event) => props.onChoose(event.currentTarget.value)}
+        >
+          <For each={props.engines}>
+            {(each, index) => <option value={each}>{index() === 0 ? engineLabel(each) : `${engineLabel(each)}, older`}</option>}
+          </For>
+        </select>
+      </dd>
+    </>
+  );
+}
+
 /** The transcript of a recording, or what can be done to get one. */
 export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean }) {
   const query = useRecordingTranscript(() => props.eventId);
@@ -372,6 +404,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   const dismissing = useChooseTranscript();
   const [confirming, setConfirming] = createSignal(false);
   const [preparation, setPreparation] = createSignal<AudioPreparation>("original");
+  /** The engine chosen in the confirmation, or null for the default. */
+  const [engine, setEngine] = createSignal<string | null>(null);
   const [comparing, setComparing] = createSignal<{ run: TranscriptRun; other: TranscriptRun; isNew: boolean; newVersion: SeenVersion | null } | null>(null);
   const plan = useTranscriptionStatus(confirming);
 
@@ -402,6 +436,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   function open() {
     request.reset();
     setPreparation("original");
+    setEngine(null);
     setConfirming(true);
   }
 
@@ -411,6 +446,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
       quote: current.estimate.quote,
       acceptPossibleCharge: chargedBefore(),
       preparation: preparation(),
+      engine: engine() ?? current.engines[0] ?? "",
     });
     setConfirming(false);
   }
@@ -430,6 +466,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                     speakers={run()?.speakers ?? []}
                     parties={current().parties}
                     footer={versionLabel(run() as TranscriptRun)}
+                    hint={olderInputsHint(run() as TranscriptRun, current().engines)}
                     making={newVersion()?.status === "sending" ? (newVersion()?.preparation ?? null) : null}
                     onRegenerate={canRegenerate() ? open : undefined}
                     onComparePrevious={comparePrevious()}
@@ -505,8 +542,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                 newVersion={shown().newVersion}
                 otherRunId={shown().other.id}
                 otherIsNew={shown().isNew}
-                currentLabel={columnLabel("Current", shown().run)}
-                otherLabel={columnLabel(shown().isNew ? "New" : "Previous", shown().other)}
+                currentLabel={columnLabel("Current", shown().run, shown().other)}
+                otherLabel={columnLabel(shown().isNew ? "New" : "Previous", shown().other, shown().run)}
                 playable={props.playable}
                 onClose={() => setComparing(null)}
               />
@@ -560,7 +597,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                   </span>
                 </label>
               </fieldset>
-              <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+              <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
+                <ModelChoice id={`transcribe-model-${props.eventId}`} engines={current().engines} chosen={engine()} onChoose={setEngine} />
                 <dt class="text-muted-foreground">Estimate</dt>
                 <dd class="tabular-nums">about {current().estimate.credits.toLocaleString()} credits</dd>
                 <dt class="text-muted-foreground">Left on your plan</dt>

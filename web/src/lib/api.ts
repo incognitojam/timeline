@@ -2100,6 +2100,8 @@ export interface RecordingTranscript {
   unavailable: string | null;
   /** Why the audio cannot be levelled first, or null when it can. */
   levellingUnavailable: string | null;
+  /** The engines a run can be made with, the default first. */
+  engines: string[];
   /** `quote` is sent back with the request, which is refused if it has changed. */
   estimate: { credits: number; withKeyterms: boolean; quote: string };
   possiblyCharged: boolean;
@@ -2125,6 +2127,8 @@ export interface TranscriptRun {
   error: string | null;
   canRetry: boolean;
   words: number | null;
+  /** What a new run would make differently: the default model, or the levelling settings, have changed since. */
+  olderInputs: "model" | "levelling" | null;
   /** Null for a version other than the current one. */
   turns: { speakerId: string | null; speaker: string; start: number; time: string; text: string }[] | null;
   speakers: TranscriptSpeaker[] | null;
@@ -2228,11 +2232,12 @@ export async function requestTranscription(
   quote: string,
   acceptPossibleCharge: boolean,
   preparation: AudioPreparation,
+  engine: string,
 ): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcribe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ quote, acceptPossibleCharge, preparation }),
+    body: JSON.stringify({ quote, acceptPossibleCharge, preparation, engine }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to start transcribing");
 }
