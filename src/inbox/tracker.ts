@@ -34,10 +34,9 @@ export function getTrackerDb(): Database {
  * Calculate SHA-256 hash of a file
  */
 export async function hashFile(filePath: string): Promise<string> {
-  const file = Bun.file(filePath);
-  const buffer = await file.arrayBuffer();
+  // A chunk at a time: an inbox file can be a backup of a gigabyte.
   const hash = createHash("sha256");
-  hash.update(Buffer.from(buffer));
+  for await (const chunk of Bun.file(filePath).stream()) hash.update(chunk);
   return hash.digest("hex");
 }
 

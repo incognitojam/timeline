@@ -95,9 +95,16 @@ interface ParserDefinition {
   /** Patterns a new source starts with. */
   defaultPatterns?: string[];
   tokenEligible: boolean;
+  /** The only file extension an upload to a source using this parser may have, whatever its patterns. */
+  uploadExtension?: string;
+  /** A larger streamed token upload than {@link STREAMED_UPLOAD_MAX_BYTES}, for files that are routinely bigger. */
+  maxStreamedUploadBytes?: number;
   leavesWaiting?: true;
   load: () => Promise<ParserFunction>;
 }
+
+/** Streamed token uploads a parser doesn't raise stay well under Bun's default 128 MiB request limit. */
+export const STREAMED_UPLOAD_MAX_BYTES = 100 * 1024 * 1024;
 
 const PARSERS: Record<string, ParserDefinition> = {
   "jellyfin-activity": {
@@ -202,7 +209,9 @@ const PARSERS: Record<string, ParserDefinition> = {
     eventSource: "whatsapp",
     // Only the encrypted backup, so a decrypted database never lands in the inbox or archive.
     defaultPatterns: ["*.crypt15"],
-    tokenEligible: false,
+    tokenEligible: true,
+    uploadExtension: ".crypt15",
+    maxStreamedUploadBytes: 1024 * 1024 * 1024,
     load: async () => (await import("../platforms/whatsapp/parser")).importBackupFile,
   },
   "auto-detect": {
@@ -239,13 +248,24 @@ export function listInboxParsers(): InboxParserInfo[] {
   }));
 }
 
-export function inboxParser(name: string): Pick<ParserDefinition, "account" | "validateAccount" | "eventSource" | "defaultPatterns"> | null {
+export function inboxParser(name: string): Pick<ParserDefinition, "account" | "validateAccount" | "eventSource" | "defaultPatterns" | "uploadExtension"> | null {
   return Object.hasOwn(PARSERS, name) ? PARSERS[name] ?? null : null;
 }
 
 export function isTokenEligibleParser(parser: string): boolean {
   return Object.hasOwn(PARSERS, parser) && PARSERS[parser]?.tokenEligible === true;
 }
+
+/** The largest streamed token upload a source using [parser] takes. */
+export function streamedUploadLimit(parser: string): number {
+  return (Object.hasOwn(PARSERS, parser) ? PARSERS[parser]?.maxStreamedUploadBytes : undefined) ?? STREAMED_UPLOAD_MAX_BYTES;
+}
+
+/** The server's request body limit: the largest streamed upload any parser takes. */
+export const MAX_REQUEST_BODY_BYTES = Math.max(
+  STREAMED_UPLOAD_MAX_BYTES,
+  ...Object.values(PARSERS).map(parser => parser.maxStreamedUploadBytes ?? 0),
+);
 
 /**
  * Whether a parser can leave a file `waiting`. An rclone source using one is

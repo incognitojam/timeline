@@ -9,7 +9,7 @@
  */
 
 import { constants } from "node:fs";
-import { link, open, mkdir, rm, type FileHandle } from "fs/promises";
+import { link, open, mkdir, rm, statfs, type FileHandle } from "fs/promises";
 import { Hono, type Context } from "hono";
 import { basename, join } from "path";
 import { loadConfig, parseInterval, resolveSourcePath } from "../config";
@@ -17,6 +17,7 @@ import { getAppStateDb } from "../db/app-state";
 import type { ServiceConfig } from "../config/types";
 import { tokenSourceEligible } from "./upload-tokens";
 import { isHiddenInboxFile } from "../inbox/filename";
+import { inboxParser, MAX_REQUEST_BODY_BYTES, streamedUploadLimit } from "../inbox/process";
 import { withInboxSources } from "../inbox/sources-store";
 import { enqueueJob, listJobs } from "../jobs/store";
 import type { TimelineServiceStatus } from "../shared/version";
@@ -30,8 +31,8 @@ import { runningVersionInfo } from "../version";
 import { getSourceFreshness } from "./source-freshness";
 import { getStorageStatus } from "./storage-status";
 
-/** Streamed token uploads stay under Bun's default 128 MiB request limit. */
-export const STREAMED_UPLOAD_MAX_BYTES = 100 * 1024 * 1024;
+/** Free space a streamed upload must leave on the inbox's disk. */
+export const STREAMED_UPLOAD_FREE_SPACE_BYTES = 10 * 1024 * 1024 * 1024;
 
 /** Compares an upload, already written to [candidate], with a stored file a chunk at a time. */
 async function compareStoredUpload(path: string, candidate: string): Promise<"missing" | "equal" | "conflict"> {
@@ -456,9 +457,15 @@ export const statusRoutes = new Hono()
       return c.json({ error: "length_required" }, 411);
     }
     const length = Number(declared);
-    if (length > STREAMED_UPLOAD_MAX_BYTES) return c.json({ error: "upload_too_large" }, 413);
+    // Over every parser's limit, refused before the source is looked up.
+    if (length > MAX_REQUEST_BODY_BYTES) return c.json({ error: "upload_too_large" }, 413);
     const target = await uploadTarget(c, c.req.param("source"), c.req.param("filename"));
     if (target instanceof Response) return target;
+    const parser = target.config.inbox.sources[target.sourceName]?.parser ?? "";
+    if (length > streamedUploadLimit(parser)) return c.json({ error: "upload_too_large" }, 413);
+    // Every upload stays in the inbox or archive, so a stream of them must not fill the disk timeline.db is on.
+    const { bavail, bsize } = await statfs(target.targetDir);
+    if (bavail * bsize - length < STREAMED_UPLOAD_FREE_SPACE_BYTES) return c.json({ error: "insufficient_storage" }, 507);
     return storeUpload(c, target, async (path) => {
       const handle = await open(path, "wx");
       let written = 0;
@@ -509,6 +516,11 @@ async function uploadTarget(c: Context, sourceName: string, filename: string): P
 
   if (sourceConfig.enabled === false) {
     return c.json({ success: false, message: `Inbox source "${sourceName}" is disabled` }, 400);
+  }
+
+  const extension = inboxParser(sourceConfig.parser)?.uploadExtension;
+  if (extension && !filename.toLowerCase().endsWith(extension)) {
+    return c.json({ success: false, message: `Only ${extension} files can be uploaded to this source` }, 400);
   }
 
   // Validate filename against source patterns

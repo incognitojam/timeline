@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.text.InputType
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
@@ -23,6 +24,11 @@ import java.util.Date
 
 private const val PICK_FOLDER = 1
 private const val ASK_CALL_LOG = 2
+private const val PICK_WHATSAPP = 3
+
+/** WhatsApp's backup folder on shared storage, where the picker opens. */
+private val WHATSAPP_DATABASES: Uri = DocumentsContract.buildDocumentUri(
+    "com.android.externalstorage.documents", "primary:Android/media/com.whatsapp/WhatsApp/Databases")
 
 class MainActivity : Activity() {
     private val prefs by lazy { Uploader.prefs(this) }
@@ -35,6 +41,10 @@ class MainActivity : Activity() {
     private lateinit var report: TextView
     private lateinit var background: TextView
     private lateinit var history: TextView
+    private lateinit var whatsAppFolder: TextView
+    private lateinit var pickWhatsApp: Button
+    private lateinit var uploadWhatsApp: Button
+    private lateinit var whatsAppStatus: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,6 +75,16 @@ class MainActivity : Activity() {
         upload = add(Button(this).apply { text = "Upload now"; setOnClickListener { uploadNow() } })
         background = add(TextView(this).apply { setPadding(0, 0, 0, pad / 2) })
         report = add(TextView(this).apply { setTextIsSelectable(true) })
+        whatsAppFolder = add(TextView(this).apply { setPadding(0, pad, 0, 0) })
+        pickWhatsApp = add(Button(this).apply {
+            text = "Pick WhatsApp folder"
+            setOnClickListener {
+                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(DocumentsContract.EXTRA_INITIAL_URI, WHATSAPP_DATABASES)
+                startActivityForResult(pick, PICK_WHATSAPP)
+            }
+        })
+        uploadWhatsApp = add(Button(this).apply { text = "Upload WhatsApp backup"; setOnClickListener { uploadBackup() } })
+        whatsAppStatus = add(TextView(this).apply { setTextIsSelectable(true) })
         history = add(TextView(this).apply { setPadding(0, pad, 0, 0) })
 
         val scroll = ScrollView(this).apply { addView(column) }
@@ -244,17 +264,24 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val tree = data?.data
-        if (requestCode != PICK_FOLDER || resultCode != RESULT_OK || tree == null) return
+        val key = when (requestCode) {
+            PICK_FOLDER -> "folder"
+            PICK_WHATSAPP -> "whatsapp_folder"
+            else -> return
+        }
+        if (resultCode != RESULT_OK || tree == null) return
         if (Uploader.running) return
         try {
             contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (e: SecurityException) {
-            report.text = "Could not keep access to that folder: $e"
+            (if (key == "folder") report else whatsAppStatus).text = "Could not keep access to that folder: $e"
             return
         }
-        val old = prefs.getString("folder", null)
-        prefs.edit().putString("folder", tree.toString()).apply()
-        if (old != null && old != tree.toString()) {
+        val old = prefs.getString(key, null)
+        prefs.edit().putString(key, tree.toString()).apply()
+        // The other folder setting may hold the same grant.
+        val other = prefs.getString(if (key == "folder") "whatsapp_folder" else "folder", null)
+        if (old != null && old != tree.toString() && old != other) {
             val held = contentResolver.persistedUriPermissions.any { it.uri.toString() == old }
             if (held) contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -272,7 +299,12 @@ class MainActivity : Activity() {
         val running = Uploader.running
         upload.isEnabled = !running
         pick.isEnabled = !running
-        report.text = if (running) "Uploading…" else prefs.getString("report", "")
+        pickWhatsApp.isEnabled = !running
+        uploadWhatsApp.isEnabled = !running
+        report.text = if (running && !Uploader.sendingBackup) "Uploading…" else prefs.getString("report", "")
+        whatsAppFolder.text = "WhatsApp folder: " +
+            (prefs.getString("whatsapp_folder", null)?.let { Uri.parse(it).lastPathSegment } ?: "none picked")
+        whatsAppStatus.text = if (Uploader.sendingBackup) "Uploading WhatsApp backup…" else whatsAppState()
         background.text = backgroundStatus()
         showToken()
         val tree = prefs.getString("folder", null)
@@ -280,6 +312,15 @@ class MainActivity : Activity() {
         val names = Uploader.uploaded(prefs).names()
         history.text = if (names.isEmpty()) "Nothing uploaded yet." else
             "Uploaded (${names.size}):\n" + names.joinToString("\n")
+    }
+
+    /** The last backup the service accepted at the saved address, and the last attempt's outcome. */
+    private fun whatsAppState(): String {
+        val server = prefs.getString("url", "")!!
+        val sentAt = prefs.getLong(Uploader.backupSentAtKey(server), 0)
+        val last = if (sentAt == 0L) "No WhatsApp backup uploaded yet." else
+            "Last backup uploaded " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(sentAt)) + "."
+        return listOfNotNull(last, prefs.getString("whatsapp_report", null)).joinToString("\n")
     }
 
     private fun backgroundStatus(): String {
@@ -313,6 +354,18 @@ class MainActivity : Activity() {
         report.text = "Uploading…"
         upload.isEnabled = false
         pick.isEnabled = false
+    }
+
+    private fun uploadBackup() {
+        saveSettings()
+        Uploader.whatsAppProblem(prefs)?.let {
+            whatsAppStatus.text = it
+            return
+        }
+        val app = applicationContext
+        Thread { Uploader.uploadWhatsApp(app) }.start()
+        whatsAppStatus.text = "Uploading WhatsApp backup…"
+        for (button in listOf(upload, pick, pickWhatsApp, uploadWhatsApp)) button.isEnabled = false
     }
 
     private class Check(val settings: Pair<String, Int>, val at: Long, var status: String) {

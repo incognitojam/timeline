@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +26,9 @@ function cli(...args: string[]) {
 const calls: InboxSourceConfig = {
   type: "local", local: join(dir, "calls"), account: "test-phone", parser: "sms-backup-restore", patterns: ["*.xml"],
 };
+const whatsapp: InboxSourceConfig = {
+  type: "local", local: join(dir, "whatsapp"), account: "+447700900000", parser: "whatsapp-backup", patterns: ["*.crypt15"],
+};
 
 /** Sources live in app-state.db once the API has copied config.toml's (none, in tests). */
 function storeSource(name: string, source: InboxSourceConfig | null) {
@@ -35,15 +39,17 @@ function storeSource(name: string, source: InboxSourceConfig | null) {
 
 beforeAll(async () => {
   mkdirSync(join(dir, "calls"));
+  mkdirSync(join(dir, "whatsapp"));
   writeFileSync(configPath, `[inbox]
 archive_path=${JSON.stringify(join(dir, "archive"))}
 `);
   expect(inboxSourcesImported(getAppStateDb())).toBe(true);
   storeSource("calls", calls);
+  storeSource("whatsapp", whatsapp);
   const sourceConfig = await loadConfigFromFixture();
   config.inbox = sourceConfig.inbox;
   setServiceComponents({ config, watcherEnabled: true });
-  const issued = cli("create", "--label", "test-phone", "--source", "calls", "--tailnet-login", login);
+  const issued = cli("create", "--label", "test-phone", "--source", "calls", "--source", "whatsapp", "--tailnet-login", login);
   expect(issued.exitCode).toBe(0);
   secret = issued.stdout.toString().trim();
   expect(/^tlu_[A-Za-z0-9_-]{43}$/.test(secret)).toBe(true);
@@ -59,6 +65,7 @@ async function loadConfigFromFixture() {
 
 afterAll(() => {
   storeSource("calls", null);
+  storeSource("whatsapp", null);
   if (previousPassword === undefined) delete process.env.AUTH_PASSWORD;
   else process.env.AUTH_PASSWORD = previousPassword;
   setServiceComponents({ watcherEnabled: false });
@@ -170,7 +177,7 @@ test("identity requires a loopback peer and matching login", async () => {
   }
   expect((await request(whoami, {}, "192.0.2.1")).status).toBe(403);
   expect((await request(whoami, { headers: { "Tailscale-User-Login": "other@example.com" } })).status).toBe(403);
-  expect(await (await request(whoami)).json()).toEqual({ label: "test-phone", sources: ["calls"], tailnet_login: login });
+  expect(await (await request(whoami)).json()).toEqual({ label: "test-phone", sources: ["calls", "whatsapp"], tailnet_login: login });
 });
 
 test("the upload body limit precedes multipart parsing", async () => {
@@ -211,6 +218,54 @@ test("a streamed upload is checked before its body is read", async () => {
   const browser = await app.request("/api/inbox/upload/calls/x.xml", { method: "PUT", body: "<calls/>", headers: { Cookie: cookie, "Content-Length": "8" } });
   expect(await browser.json()).toEqual({ error: "token_required" });
   expect(readdirSync(join(dir, "calls"))).not.toContain("huge.xml");
+});
+
+test("a WhatsApp backup may be streamed up to its parser's larger limit", async () => {
+  const mib = 1024 * 1024;
+  // Only the declared length matters before the body is read; these bodies are short, so an accepted one fails as cut off.
+  expect((await put("calls/big.xml", "x", { "Content-Length": String(150 * mib) })).status).toBe(413);
+  expect((await put("whatsapp/msgstore-big.db.crypt15", "x", { "Content-Length": String(150 * mib) })).status).toBe(500);
+  expect((await put("whatsapp/msgstore-huge.db.crypt15", "x", { "Content-Length": String(1024 * mib + 1) })).status).toBe(413);
+  expect((await put("whatsapp/msgstore.db", "x")).status).toBe(400);
+  expect(readdirSync(join(dir, "whatsapp"))).toEqual([]);
+
+  const backup = new Uint8Array(6 * mib).map((_, i) => i % 241);
+  expect(await (await put("whatsapp/msgstore-20261201T020000Z.db.crypt15", backup)).json()).toMatchObject({ success: true });
+  expect(new Uint8Array(await Bun.file(join(dir, "whatsapp", "msgstore-20261201T020000Z.db.crypt15")).arrayBuffer())).toEqual(backup);
+});
+
+test("a streamed upload is refused when it would leave under 10 GiB free", async () => {
+  const gib = 1024 * 1024 * 1024;
+  const space = spyOn(fsPromises, "statfs").mockResolvedValue({ bavail: 10 * gib + 100, bsize: 1 } as Awaited<ReturnType<typeof fsPromises.statfs>>);
+  try {
+    const refused = await put("calls/full.xml", "x".repeat(101));
+    expect(refused.status).toBe(507);
+    expect(await refused.json()).toEqual({ error: "insufficient_storage" });
+    expect((await put("calls/fits.xml", "<calls/>")).status).toBe(200);
+  } finally { space.mockRestore(); }
+  expect(readdirSync(join(dir, "calls"))).not.toContain("full.xml");
+});
+
+test("a WhatsApp source takes only .crypt15 uploads, whatever its patterns", async () => {
+  storeSource("whatsapp", { ...whatsapp, patterns: ["*"] });
+  try {
+    expect((await put("whatsapp/msgstore.db", "x")).status).toBe(400);
+    expect((await upload("whatsapp", "msgstore.db", "x")).status).toBe(400);
+    expect(readdirSync(join(dir, "whatsapp"))).not.toContain("msgstore.db");
+  } finally { storeSource("whatsapp", whatsapp); }
+});
+
+test("requests other than a token's streamed upload keep a 128 MiB body limit", async () => {
+  const declared = { "Content-Length": String(128 * 1024 * 1024 + 1) };
+  const cookie = (await app.request("/api/auth/status", { headers: { Authorization: "Basic " + btoa(":" + process.env.AUTH_PASSWORD) } }))
+    .headers.get("set-cookie")?.split(";")[0] ?? "";
+  const form = await app.request("/api/inbox/upload", { method: "POST", body: "x", headers: { Cookie: cookie, ...declared } });
+  expect(form.status).toBe(413);
+  expect(await form.json()).toEqual({ error: "request_too_large" });
+  const json = await app.request("/api/contacts", { method: "POST", body: "{}", headers: { Cookie: cookie, "Content-Type": "application/json", ...declared } });
+  expect(json.status).toBe(413);
+  const funnel = await app.request("/mcp", { method: "POST", body: "{}", headers: { "Tailscale-Funnel-Request": "?1", ...declared } }, { peerAddress: "127.0.0.1" });
+  expect(funnel.status).toBe(413);
 });
 
 test("an interrupted streamed upload leaves nothing behind", async () => {

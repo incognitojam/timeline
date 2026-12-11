@@ -602,7 +602,14 @@ export async function openBackup(path: string): Promise<Database> {
     // The inbox stores this message, so it must not carry the path.
     throw new Error("WhatsApp backup file could not be read");
   }
-  const db = Database.deserialize(decryptCrypt15(file, key), { readonly: true });
+  const plain = decryptCrypt15(file, key);
+  let db: Database;
+  try {
+    db = Database.deserialize(plain, { readonly: true });
+  } catch (error) {
+    if (/allocate memory/i.test((error as Error).message)) throw new Error("Decrypted WhatsApp backup is too large to open in memory");
+    throw error;
+  }
   // Keep sorts and automatic indexes over the plaintext off disk.
   db.exec("PRAGMA temp_store = MEMORY");
   return db;

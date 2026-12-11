@@ -132,9 +132,9 @@ fun runPass(
 /** Whether [file] goes as a streamed upload, since a form upload of it would be over the limit. */
 fun streamed(file: Recording) = Multipart(SOURCE, file.name).length(file.size) > MAX_REQUEST_BYTES
 
-/** The streamed upload path for a recording, with its name percent-encoded. */
-fun streamedPath(name: String) =
-    "/api/inbox/upload/" + listOf(SOURCE, name).joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+/** The streamed upload path for a file sent to [source], with both percent-encoded. */
+fun streamedPath(source: String, name: String) =
+    "/api/inbox/upload/" + listOf(source, name).joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
 
 /** How an upload's reply counts, and the [Stop] it calls for when it is not about this file. */
 fun judge(response: Response): Pair<Outcome, Stop?> {

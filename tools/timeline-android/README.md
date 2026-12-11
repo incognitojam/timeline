@@ -1,6 +1,6 @@
 # timeline-android
 
-An Android app that uploads Cube ACR call recordings from the phone to Timeline over the tailnet. Setting up the Mac and using the app are covered in [Companion app](../../docs/user/source-setup.md#companion-app); this file covers building and installing it.
+An Android app that uploads Cube ACR call recordings, the call log and WhatsApp's backup from the phone to Timeline over the tailnet. Setting up the Mac and using the app are covered in [Companion app](../../docs/user/source-setup.md#companion-app); this file covers building and installing it.
 
 It uses platform APIs only: no AndroidX or other runtime libraries. It needs Android 13 or later.
 
@@ -28,4 +28,4 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## Trying it on an emulator
 
-Debug builds allow plain HTTP to `10.0.2.2`, the emulator's address for the computer running it, so the app can talk to a local `bun run service`. Token uploads need the `Tailscale-User-Login` header that Tailscale Serve adds, so put a small proxy in front of the service that adds it, and enter `http://10.0.2.2:<proxy port>` as the address. Push recordings with `adb push <file> /sdcard/Recordings/CubeACR/` and pick that folder.
+Debug builds allow plain HTTP to `10.0.2.2`, the emulator's address for the computer running it, so the app can talk to a local `bun run service`. Token uploads need the `Tailscale-User-Login` header that Tailscale Serve adds, so put a small proxy in front of the service that adds it, and enter `http://10.0.2.2:<proxy port>` as the address. Push recordings with `adb push <file> /sdcard/Recordings/CubeACR/` and pick that folder. For WhatsApp, push a synthetic backup, such as one from `src/platforms/whatsapp/msgstore-fixture.ts`, to `/sdcard/Android/media/com.whatsapp/WhatsApp/Databases/msgstore.db.crypt15`.

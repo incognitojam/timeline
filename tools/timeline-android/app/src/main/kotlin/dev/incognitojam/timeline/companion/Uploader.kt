@@ -47,15 +47,29 @@ object Uploader {
     fun prefs(context: Context): SharedPreferences = context.getSharedPreferences("companion", Context.MODE_PRIVATE)
 
     /** What is missing before a pass can run, or null. */
-    fun problem(prefs: SharedPreferences): String? {
+    fun problem(prefs: SharedPreferences): String? = connectionProblem(prefs)
+        ?: if (prefs.getString("folder", null) == null) "Pick Cube's folder first." else null
+
+    /** What is missing before the WhatsApp backup can be sent, or null. */
+    fun whatsAppProblem(prefs: SharedPreferences): String? = connectionProblem(prefs)
+        ?: if (prefs.getString("whatsapp_folder", null) == null) "Pick WhatsApp's backup folder first." else null
+
+    private fun connectionProblem(prefs: SharedPreferences): String? {
         val server = prefs.getString("url", "")!!
         return when {
             origin(server) != server -> "Enter the Timeline address, like https://<node>.ts.net."
             prefs.getString("token", "")!!.isEmpty() -> "Enter the upload token."
-            prefs.getString("folder", null) == null -> "Pick Cube's folder first."
             else -> null
         }
     }
+
+    /** Whether the upload running is the WhatsApp backup's. */
+    @Volatile var sendingBackup = false
+        private set
+
+    /** The last backup the service accepted at [server], as [backupKey], and when. */
+    fun backupSentKey(server: String) = "whatsapp_sent $server"
+    fun backupSentAtKey(server: String) = "whatsapp_sent_at $server"
 
     /** Uploads are remembered per address, so a different Timeline still gets every file. */
     fun uploadedKey(server: String) = "uploaded $server"
@@ -164,6 +178,58 @@ object Uploader {
         return recordings.copy(results = callResults + recordings.results)
     }
 
+    /**
+     * Sends WhatsApp's backup on the calling thread, unless another upload is running or the
+     * service already has this one. The outcome is saved as `whatsapp_report`.
+     */
+    fun uploadWhatsApp(context: Context) {
+        if (!busy.compareAndSet(false, true)) return
+        sendingBackup = true
+        val prefs = prefs(context)
+        var uploaded = false
+        val stamp = { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date()) }
+        // Replaced when the upload ends; if Android stops the app first, this is what the screen shows.
+        prefs.edit().putString("whatsapp_report", "${stamp()}: Upload started but didn't finish; tap Upload WhatsApp backup again.").commit()
+        try {
+            val text = try {
+                whatsAppProblem(prefs)?.let { error(it) }
+                sendBackup(context, prefs).also { uploaded = it.second }.first
+            } catch (e: Exception) {
+                "Upload failed: " + (if (e is BackupChanged) e.message else e.toString())
+            }
+            prefs.edit().putString("whatsapp_report", "${stamp()}: $text").commit()
+        } finally {
+            sendingBackup = false
+            busy.set(false)
+            Handler(Looper.getMainLooper()).post { onFinished?.invoke(uploaded) }
+        }
+    }
+
+    /** The report line, and whether the service accepted a new backup. */
+    private fun sendBackup(context: Context, prefs: SharedPreferences): Pair<String, Boolean> {
+        val settings = prefs.all
+        val server = settings["url"] as String
+        val secret = settings["token"] as String
+        val tree = Uri.parse(settings["whatsapp_folder"] as String)
+        val backup = listFolder(context, tree).find { it.name == WHATSAPP_BACKUP } ?: return "No $WHATSAPP_BACKUP in the picked folder; pick WhatsApp's Databases folder." to false
+        // The upload's name and the already-received check both come from the size and time.
+        if (backup.size < 0 || backup.lastModified <= 0) return "The picked folder doesn't report the backup's size and time." to false
+        if (prefs.getString(backupSentKey(server), null) == backupKey(backup)) return "No new backup since the last one Timeline received." to false
+        if (backup.size > MAX_WHATSAPP_BYTES) return "Backup is too large to send (${sizeLabel(backup.size)})." to false
+        val document = DocumentsContract.buildDocumentUriUsingTree(tree, backup.id)
+        val response = upload(server + streamedPath(WHATSAPP_SOURCE, backupName(backup.lastModified)), secret, "PUT",
+            "application/octet-stream", backup.size) { out ->
+            context.contentResolver.openInputStream(document)!!.use { copyBackup(it, out, backup.size) }
+        }
+        if (judge(response).first != Outcome.UPLOADED) {
+            val why = if (SCOPE_REFUSAL.containsMatchIn(response.body)) "the token can't upload to $WHATSAPP_SOURCE" else detail(response)
+            return "Backup not uploaded: $why." to false
+        }
+        prefs.edit().putString(backupSentKey(server), backupKey(backup)).putLong(backupSentAtKey(server), System.currentTimeMillis()).commit()
+        val written = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(backup.lastModified))
+        return "Backup uploaded (${sizeLabel(backup.size)}, written $written)." to true
+    }
+
     private fun readCalls(context: Context, cursor: CallCursor): List<Call> {
         val columns = arrayOf(Calls._ID, Calls.NUMBER, Calls.DATE, Calls.DURATION, Calls.TYPE, Calls.CACHED_NAME)
         val calls = mutableListOf<Call>()
@@ -226,7 +292,7 @@ object Uploader {
         // Fixed-length streaming throws if the file no longer has the size it was settled at.
         val copy = { out: OutputStream -> context.contentResolver.openInputStream(document)!!.use { it.copyTo(out); Unit } }
         if (!streamed(file)) return post(server, secret, SOURCE, file.name, file.size, copy)
-        return upload(server + streamedPath(file.name), secret, "PUT", "application/octet-stream", file.size, copy)
+        return upload(server + streamedPath(SOURCE, file.name), secret, "PUT", "application/octet-stream", file.size, copy)
     }
 
     private fun post(server: String, secret: String, source: String, name: String, size: Long, write: (OutputStream) -> Unit): Response {
