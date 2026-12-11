@@ -8,7 +8,7 @@ idiomatic_version_file_enable_tools = ["bun"]
 
 [tools]
 # Exact compiler for the shipped Google Messages sidecar.
-go = "1.27.4"
+go = "1.27.5"
 "aqua:rhysd/actionlint" = "1.7.12"
 shellcheck = "0.12.0"
 sqlite = "3.55.0"
