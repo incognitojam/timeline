@@ -124,7 +124,7 @@ class MainActivity : Activity() {
         pendingLink = link
         confirm = AlertDialog.Builder(this)
             .setTitle("Use this Timeline?")
-            .setMessage("Recordings will be uploaded to ${Uri.parse(server).authority}, with the token from this link.")
+            .setMessage("Recordings, the call log and the WhatsApp backup will be uploaded to ${Uri.parse(server).authority}, with the token from this link.")
             .setPositiveButton("Use") { _, _ ->
                 url.setText(server)
                 saveToken(secret)
@@ -238,8 +238,7 @@ class MainActivity : Activity() {
                 checkConnection()
             }
         }
-        // An update or a force stop cancels the job; opening the app brings it back.
-        if (Uploader.problem(prefs) == null && prefs.contains("report")) Uploader.schedule(this)
+        Uploader.scheduleAll(this)
         showState()
         checkConnection()
     }
@@ -285,6 +284,7 @@ class MainActivity : Activity() {
             val held = contentResolver.persistedUriPermissions.any { it.uri.toString() == old }
             if (held) contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        if (key == "whatsapp_folder" && Uploader.whatsAppProblem(prefs) == null) Uploader.scheduleWhatsApp(this)
         showState()
     }
 
@@ -293,6 +293,8 @@ class MainActivity : Activity() {
         val edit = prefs.edit().putString("url", origin(typed) ?: typed)
         if (secret != null) edit.putString("token", secret)
         edit.apply()
+        // A folder picked before the address and token were saved could not schedule anything.
+        Uploader.scheduleAll(this)
     }
 
     private fun showState() {
@@ -314,13 +316,27 @@ class MainActivity : Activity() {
             "Uploaded (${names.size}):\n" + names.joinToString("\n")
     }
 
-    /** The last backup the service accepted at the saved address, and the last attempt's outcome. */
+    /**
+     * When WhatsApp last wrote its backup and the times before, when the service at the saved
+     * address last accepted one, whether automatic checks run, and the last attempt's outcome.
+     */
     private fun whatsAppState(): String {
-        val server = prefs.getString("url", "")!!
-        val sentAt = prefs.getLong(Uploader.backupSentAtKey(server), 0)
-        val last = if (sentAt == 0L) "No WhatsApp backup uploaded yet." else
-            "Last backup uploaded " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(sentAt)) + "."
-        return listOfNotNull(last, prefs.getString("whatsapp_report", null)).joinToString("\n")
+        val format = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+        fun time(millis: Long) = format.format(Date(millis))
+        val times = prefs.getString("whatsapp_times", "")!!.split(',').mapNotNull { it.toLongOrNull() }
+        val written = if (times.isEmpty()) "Not checked for a WhatsApp backup yet." else
+            "WhatsApp last wrote its backup ${time(times[0])} (checked ${time(prefs.getLong("whatsapp_checked_at", 0))})."
+        val earlier = if (times.size < 2) null else "Earlier backups: " + times.drop(1).joinToString(", ") { time(it) } + "."
+        val sentAt = prefs.getLong(Uploader.backupSentAtKey(prefs.getString("url", "")!!), 0)
+        val received = if (sentAt == 0L) "Timeline hasn't received a backup from this phone yet." else "Timeline last received one ${time(sentAt)}."
+        val pausedUntil = Uploader.hold(prefs).pausedUntil
+        val automatic = when {
+            Uploader.whatsAppProblem(prefs) != null || !Uploader.whatsAppScheduled(this) ->
+                "Automatic checks are off until the WhatsApp folder, address and token are set."
+            pausedUntil > System.currentTimeMillis() -> "Automatic checks paused until ${time(pausedUntil)} (rate limited)."
+            else -> "Checks for a new backup about every hour on Wi-Fi, when Android allows; set the app's battery use to Unrestricted so it isn't held back."
+        }
+        return listOfNotNull(written, earlier, received, automatic, prefs.getString("whatsapp_report", null)).joinToString("\n")
     }
 
     private fun backgroundStatus(): String {
@@ -362,6 +378,7 @@ class MainActivity : Activity() {
             whatsAppStatus.text = it
             return
         }
+        Uploader.scheduleWhatsApp(this)
         val app = applicationContext
         Thread { Uploader.uploadWhatsApp(app) }.start()
         whatsAppStatus.text = "Uploading WhatsApp backup…"

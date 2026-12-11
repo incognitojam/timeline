@@ -33,6 +33,13 @@ fun backupName(lastModified: Long): String {
 fun sizeLabel(bytes: Long): String =
     if (bytes < 1024 * 1024) "${(bytes + 1023) / 1024} KiB" else "${(bytes + 512 * 1024) / (1024 * 1024)} MiB"
 
+/**
+ * The times WhatsApp wrote its backup, newest first, from those seen before ([seen], as saved)
+ * and the one seen now. A few are kept, so the screen shows how often WhatsApp backs up.
+ */
+fun backupTimes(seen: String, modified: Long): List<Long> =
+    (seen.split(',').mapNotNull { it.toLongOrNull() } + modified).distinct().sortedDescending().take(5)
+
 /** What was last accepted, as `size/lastModified`, so an unchanged backup isn't sent again. */
 fun backupKey(file: Recording) = "${file.size}/${file.lastModified}"
 
