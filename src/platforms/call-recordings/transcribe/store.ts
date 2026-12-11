@@ -198,9 +198,9 @@ export function reservedCredits(db: Database, options: { queued: boolean; except
   return row.credits;
 }
 
-/** Settles every run left `sending` by a job that is gone, so none holds credits back. */
+/** Settles every run `settleOrphan` would, so none holds credits back or leaves a saved response unused. */
 export function settleOrphans(db: Database, appDb: Database = getAppStateDb()): void {
-  const runs = db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending' OR (status = 'interrupted' AND response IS NOT NULL)").all() as RunRow[];
+  const runs = db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending' OR (status = 'interrupted' AND response IS NOT NULL AND is_current = 1)").all() as RunRow[];
   for (const run of runs) settleOrphan(db, run, appDb);
 }
 
@@ -231,6 +231,8 @@ export function startRun(
     if (current && (current.status === "sending" || current.status === "done")) {
       throw new RunChanged("This recording is already transcribed or being transcribed");
     }
+    // A response that arrived since, even one that could not be read, makes asking again pointless.
+    if (current && current.response !== null) throw new RunChanged("An answer for this recording arrived since; check the recording and confirm again");
     db.prepare(
       "UPDATE call_transcripts SET is_current = 0 WHERE event_id = ? AND is_current = 1 AND status IN ('failed', 'interrupted')",
     ).run(recording.eventId);
@@ -462,11 +464,12 @@ function failWithResponse(db: Database, id: number, error: string): void {
  * Settles a `sending` run whose job is no longer queued or running: one with
  * a saved response is finished, one that was being sent is interrupted, and
  * one never sent failed. The run is read again under the write lock, so the
- * worker cannot mark it sent in between. Returns the run as it stands after.
+ * worker cannot mark it sent in between. An interrupted run whose late
+ * response was saved by a job that stopped before finishing it is finished
+ * too; `finishRun` guards that against a running job doing the same. Returns
+ * the run as it stands after.
  */
 export function settleOrphan(db: Database, run: RunRow, appDb: Database = getAppStateDb()): RunRow {
-  // A response that arrived after the run was settled as interrupted, saved by a job stopped
-  // before it could finish the run, is finished now rather than kept unused.
   if (run.status === "interrupted" && run.response !== null) {
     finishRun(db, run.id);
     return getRun(db, run.id) ?? run;
