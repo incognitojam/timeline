@@ -105,7 +105,7 @@ export default function CallRecordingCard(props: Props) {
 
             {/* Its own boundary, so loading a transcript never suspends the timeline around it. */}
             <Suspense>
-              <RecordingTranscript eventId={props.event.id} durationMs={props.event.duration_ms} />
+              <RecordingTranscript eventId={props.event.id} durationMs={props.event.duration_ms} playable={recording()?.playable === true} />
             </Suspense>
           </div>
         </div>
