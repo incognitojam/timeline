@@ -621,6 +621,18 @@ describe("the transcribe job", () => {
     expect(runs(eventId)[0]?.status).toBe("done");
     expect(content(eventId)).toContain("Hello, this is Alex.");
   });
+
+  test("a late response saved by a job that stopped before finishing the run is finished when the recording is next looked at", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    // Settled as interrupted while the request was out; the response was saved, then the service stopped.
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, response = ? WHERE id = ?").run(new Date().toISOString(), JSON.stringify(SCRIBE_RESPONSE), runId);
+    finishJobs(eventId, "failed");
+    const transcript = await getTranscript(eventId);
+    expect(transcript.run).toMatchObject({ status: "done" });
+    expect(transcript.possiblyCharged).toBe(false);
+    expect(content(eventId)).toContain("Hello, this is Alex.");
+  });
 });
 
 describe("naming the speakers", () => {

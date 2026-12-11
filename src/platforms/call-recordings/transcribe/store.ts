@@ -11,7 +11,8 @@
  * `events.content` are written last, together with `done`.
  *
  * Runs left `sending` by a job that is gone (a crash, a cancelled job) are
- * settled when the recording is next looked at, by `settleOrphan`.
+ * settled when the recording is next looked at, by `settleOrphan`, as is an
+ * interrupted run whose response was saved but not yet finished.
  */
 import type { Database } from "bun:sqlite";
 import { getAppStateDb } from "../../../db/app-state";
@@ -199,7 +200,8 @@ export function reservedCredits(db: Database, options: { queued: boolean; except
 
 /** Settles every run left `sending` by a job that is gone, so none holds credits back. */
 export function settleOrphans(db: Database, appDb: Database = getAppStateDb()): void {
-  for (const run of db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending'").all() as RunRow[]) settleOrphan(db, run, appDb);
+  const runs = db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending' OR (status = 'interrupted' AND response IS NOT NULL)").all() as RunRow[];
+  for (const run of runs) settleOrphan(db, run, appDb);
 }
 
 export class RunChanged extends Error {
@@ -463,6 +465,12 @@ function failWithResponse(db: Database, id: number, error: string): void {
  * worker cannot mark it sent in between. Returns the run as it stands after.
  */
 export function settleOrphan(db: Database, run: RunRow, appDb: Database = getAppStateDb()): RunRow {
+  // A response that arrived after the run was settled as interrupted, saved by a job stopped
+  // before it could finish the run, is finished now rather than kept unused.
+  if (run.status === "interrupted" && run.response !== null) {
+    finishRun(db, run.id);
+    return getRun(db, run.id) ?? run;
+  }
   if (run.status !== "sending" || isJobActive(run.event_id, appDb)) return run;
   const settled = db.transaction(() => {
     const current = getRun(db, run.id);
