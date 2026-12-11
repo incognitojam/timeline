@@ -34,12 +34,13 @@ function render(ui: () => JSX.Element) {
 }
 
 function transcript(overrides: Partial<RecordingTranscript> = {}): RecordingTranscript {
-  return { unavailable: null, levellingUnavailable: null, estimate: { credits: 58, withKeyterms: true, quote: "quote-1" }, possiblyCharged: false, run: null, newVersion: null, previous: null, parties: null, ...overrides };
+  return { unavailable: null, levellingUnavailable: null, engines: ["elevenlabs/scribe_v3", "elevenlabs/scribe_v2"], estimate: { credits: 58, withKeyterms: true, quote: "quote-1" }, possiblyCharged: false, run: null, newVersion: null, previous: null, parties: null, ...overrides };
 }
 
 const DONE: NonNullable<RecordingTranscript["run"]> = {
   id: 1,
   words: 13,
+  olderInputs: null,
   preparation: "original",
   status: "done",
   engine: "elevenlabs/scribe_v3",
@@ -258,7 +259,7 @@ describe("CallRecordingCard", () => {
     expect(dialog.textContent).toContain("names of the people on the call");
     fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
 
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "original"));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "original", "elevenlabs/scribe_v3"));
     await waitFor(() => expect(view.getByRole("status").textContent).toBe("Transcribing…"));
   });
 
@@ -460,7 +461,7 @@ describe("CallRecordingCard", () => {
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Pay to transcribe again?");
     fireEvent.click(screen.getByRole("button", { name: "Pay again" }));
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", true, "original"));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", true, "original", "elevenlabs/scribe_v3"));
     await waitFor(() => expect(dialog.textContent).toContain("What would be sent or charged has changed"));
   });
 
@@ -526,7 +527,7 @@ describe("CallRecordingCard", () => {
       const dialog = await screen.findByRole("dialog", { name: "Make a new version of this transcript?" });
       expect(dialog.textContent).toContain("The current transcript stays until you choose the new one.");
       fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
-      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "original"));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "original", "elevenlabs/scribe_v3"));
       expect(await screen.findByText("Making a new version…")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Regenerate…" })).toBeNull();
       // The current transcript stays on the card meanwhile.
@@ -622,8 +623,24 @@ describe("CallRecordingCard", () => {
       expect(within(dialog).getByRole("radio", { name: /^Original audio/ })).toHaveProperty("checked", true);
       fireEvent.click(within(dialog).getByRole("radio", { name: /^Level the volume/ }));
       fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
-      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "levelled"));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "levelled", "elevenlabs/scribe_v3"));
       expect(await screen.findByText("Making a new version, levelled…")).toBeTruthy();
+    });
+
+    it("sends the model chosen, and says when a newer one is available", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: { ...DONE, engine: "elevenlabs/scribe_v2", olderInputs: "model" } }));
+      vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE }));
+      const { container } = render(() => <CallRecordingCard event={recordingEvent()} />);
+      await screen.findByRole("button", { name: "Regenerate…" });
+      expect(container.textContent).toContain("Scribe v3 is available");
+      fireEvent.click(screen.getByRole("button", { name: "Regenerate…" }));
+      const dialog = await screen.findByRole("dialog");
+      const model = within(dialog).getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
+      expect([...model.options].map((option) => option.textContent)).toEqual(["Scribe v3", "Scribe v2, older"]);
+      expect(model.value).toBe("elevenlabs/scribe_v3");
+      fireEvent.change(model, { target: { value: "elevenlabs/scribe_v2" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "original", "elevenlabs/scribe_v2"));
     });
 
     it("says what levelling needs where it is not available", async () => {
