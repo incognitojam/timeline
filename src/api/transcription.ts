@@ -6,7 +6,7 @@ import { getSecretStatus, type SecretStatus } from "../config/secrets";
 import { enqueueJob } from "../jobs/store";
 import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
 import { audioTools, FFMPEG_MISSING, LEVELLING_FILTER, preparationFor } from "../platforms/call-recordings/transcribe/audio";
-import { compareTranscripts, type Stretch } from "../platforms/call-recordings/transcribe/compare";
+import { carriedNames, compareTranscripts, type Stretch } from "../platforms/call-recordings/transcribe/compare";
 import { labelledWords, type Turn, wallClock } from "../platforms/call-recordings/transcribe/render";
 import { balance, type Balance, ELEVENLABS_API_KEY, SCRIBE_MODEL, ScribeError, scribeSettings } from "../platforms/call-recordings/transcribe/scribe";
 import {
@@ -55,8 +55,8 @@ export const TRANSCRIPTION_SECRET: SyncSourceSecret = {
 const BALANCE_TIMEOUT_MS = 10_000;
 /** A naming request: a few names and the ones they replace. */
 const NAMING_MAX_BYTES = 32 * 1024;
-/** A request to choose a version: two run ids. */
-const CHOICE_MAX_BYTES = 1024;
+/** A request to choose a version: two run ids and perhaps a few names. */
+const CHOICE_MAX_BYTES = 32 * 1024;
 
 export interface TranscriptionStatus {
   key: SyncSourceSecret & SecretStatus;
@@ -162,6 +162,15 @@ export interface TranscriptComparison {
   other: TranscriptRunView & { speakerCount: number };
   /** Where they differ most, in time order, with the wall-clock times as `HH:MM:SS`. */
   stretches: (Stretch & { from: string; to: string })[];
+  /**
+   * Names the other version's speakers would take from the current one's, by
+   * who was talking at the same time; empty when it is named already, or
+   * nothing matches well enough. They are stored only when sent back with
+   * the choice.
+   */
+  carriedNames: { speakerId: string; label: string; name: string }[];
+  /** The current version's names the suggestions came from, sent back with them so a change since is caught. */
+  currentNames: Record<string, string>;
 }
 
 function canRetry(run: RunRow): boolean {
@@ -335,10 +344,16 @@ export function createTranscriptionRoutes(db: Database) {
       const currentWords = words(current);
       const otherWords = words(other);
       const clock = wallClock(recording.startedAt, recording.timeZone, true);
+      const carried = other.speaker_names === null ? carriedNames(currentWords, speakerNames(current), otherWords) : {};
+      const labels = new Map(otherWords.map((word) => [word.speakerId, word.label]));
       const comparison: TranscriptComparison = {
         current: side(current, currentWords),
         other: side(other, otherWords),
         stretches: compareTranscripts(currentWords, otherWords).map((stretch) => ({ ...stretch, from: clock(stretch.start), to: clock(stretch.end) })),
+        currentNames: speakerNames(current),
+        carriedNames: Object.entries(carried)
+          .map(([speakerId, name]) => ({ speakerId, label: labels.get(speakerId) ?? speakerId, name }))
+          .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
       };
       return c.json(comparison);
     })
@@ -350,15 +365,15 @@ export function createTranscriptionRoutes(db: Database) {
       async (c) => {
         const recording = recordingFor(db, c.req.param("id"));
         if (!recording) return c.json({ error: "Recording not found" }, 404);
-        const body = await c.req.json().catch(() => null) as { runId?: unknown; currentRunId?: unknown; newVersion?: unknown } | null;
+        const body = await c.req.json().catch(() => null) as { runId?: unknown; currentRunId?: unknown; newVersion?: unknown; names?: unknown; namesFrom?: unknown } | null;
         const seen = body?.newVersion as { id?: unknown; status?: unknown } | null | undefined;
         if (!Number.isSafeInteger(body?.runId) || !Number.isSafeInteger(body?.currentRunId) || (seen !== null && (!Number.isSafeInteger(seen?.id) || typeof seen?.status !== "string"))) {
           return c.json({ error: "A version, the current one and the new one seen are needed" }, 400);
         }
         try {
-          chooseRun(db, recording.eventId, body?.runId as number, body?.currentRunId as number, seen as { id: number; status: string } | null);
+          chooseRun(db, recording.eventId, body?.runId as number, body?.currentRunId as number, seen as { id: number; status: string } | null, body?.names, body?.namesFrom);
         } catch (error) {
-          if (error instanceof ChoiceRefused) return c.json({ error: error.message }, error.status);
+          if (error instanceof ChoiceRefused || error instanceof NamingRefused) return c.json({ error: error.message }, error.status);
           throw error;
         }
         return c.json(readTranscript(db, recording).transcript);

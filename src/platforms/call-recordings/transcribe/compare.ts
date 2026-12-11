@@ -10,7 +10,7 @@
  * edge. Adjacent differing windows join into stretches of at most MAX_WINDOWS
  * windows, and the MAX_STRETCHES that differ most are returned in time order.
  */
-import type { LabelledWord } from "./render";
+import type { LabelledWord, SpeakerNames } from "./render";
 
 const WINDOW_SECONDS = 30;
 const MARGIN_SECONDS = 3;
@@ -22,6 +22,12 @@ const MAX_STRETCHES = 12;
  * are matched by how often each occurs instead of in order.
  */
 const MAX_CELLS = 4_000_000;
+/** A word in one transcript is matched to the other's speaker when it is spoken within this many seconds of one of theirs. */
+const MATCH_SECONDS = 1.5;
+/** A speaker takes a name when at least this share of the words their words matched are the named speaker's. */
+const MATCH_SHARE = 0.8;
+/** And when at least this many different words of the named speaker were matched, so one word can't decide it. */
+const MIN_MATCHED = 5;
 
 export interface ComparedTurn {
   speaker: string;
@@ -192,4 +198,60 @@ export function compareTranscripts(current: readonly LabelledWord[], other: read
     .sort((x, y) => y.changed - x.changed || x.start - y.start)
     .slice(0, MAX_STRETCHES)
     .sort((x, y) => x.start - y.start);
+}
+
+/**
+ * Names for `other`'s speakers from `current`'s, by who was talking at the
+ * same time. Each word `other` gives a speaker is matched to the nearest word
+ * `current` has within MATCH_SECONDS. A speaker takes the name of the named
+ * speaker whose different words they mostly matched; none is suggested when
+ * the match is weak or two speakers would take one name, so nothing is
+ * guessed.
+ */
+export function carriedNames(current: readonly LabelledWord[], currentNames: SpeakerNames, other: readonly LabelledWord[]): SpeakerNames {
+  const said = current.filter((word) => word.isWord && word.start !== null && word.speakerId !== null) as (LabelledWord & { start: number; speakerId: string })[];
+  said.sort((a, b) => a.start - b.start);
+  /** The index in `said` of `current`'s word nearest `at`, or null when none is close enough. */
+  const wordAt = (at: number): number | null => {
+    let low = 0;
+    let high = said.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((said[middle] as { start: number }).start < at) low = middle + 1;
+      else high = middle;
+    }
+    const candidates = [low - 1, low].filter((index) => {
+      const word = said[index];
+      return word !== undefined && Math.abs(word.start - at) <= MATCH_SECONDS;
+    });
+    candidates.sort((a, b) => Math.abs((said[a] as { start: number }).start - at) - Math.abs((said[b] as { start: number }).start - at));
+    return candidates[0] ?? null;
+  };
+
+  /** For each of `other`'s speakers, the different words of each of `current`'s speakers theirs matched. */
+  const matches = new Map<string, Map<string, Set<number>>>();
+  for (const word of other) {
+    if (!word.isWord || word.start === null || word.speakerId === null) continue;
+    const index = wordAt(word.start);
+    if (index === null) continue;
+    const matched = (said[index] as { speakerId: string }).speakerId;
+    const bySpeaker = matches.get(word.speakerId) ?? new Map<string, Set<number>>();
+    bySpeaker.set(matched, (bySpeaker.get(matched) ?? new Set<number>()).add(index));
+    matches.set(word.speakerId, bySpeaker);
+  }
+
+  const suggested = new Map<string, string>();
+  for (const [speaker, bySpeaker] of matches) {
+    const total = [...bySpeaker.values()].reduce((sum, words) => sum + words.size, 0);
+    const [best, words] = [...bySpeaker].sort((a, b) => b[1].size - a[1].size)[0] ?? [null, new Set<number>()];
+    if (best === null || !Object.hasOwn(currentNames, best) || words.size < MIN_MATCHED || words.size / total < MATCH_SHARE) continue;
+    suggested.set(speaker, currentNames[best] as string);
+  }
+  const names: SpeakerNames = Object.create(null);
+  for (const [speaker, name] of suggested) {
+    // Two speakers would take one name: either could be that person, so neither is named.
+    if ([...suggested.values()].filter((each) => each === name).length > 1) continue;
+    names[speaker] = name;
+  }
+  return names;
 }
