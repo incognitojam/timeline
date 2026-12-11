@@ -621,6 +621,51 @@ describe("the transcribe job", () => {
     expect(runs(eventId)[0]?.status).toBe("done");
     expect(content(eventId)).toContain("Hello, this is Alex.");
   });
+
+  test("a retry confirmed before an answer arrived is refused once it has, even an unreadable one", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ? WHERE id = ?").run(new Date().toISOString(), runId);
+    finishJobs(eventId, "failed");
+    const quote = await quoteFor(eventId);
+    // The answer is saved while this press's balance is read.
+    balanceSpy?.mockRestore();
+    balanceSpy = spyOn(globalThis, "fetch").mockImplementation((async () => {
+      db.prepare("UPDATE call_transcripts SET response = '{}' WHERE id = ?").run(runId);
+      return Response.json({ character_count: 0, character_limit: 100_000 });
+    }) as unknown as typeof fetch);
+    expect((await postTranscribe(eventId, quote, true)).status).toBe(409);
+    expect(runs(eventId)).toHaveLength(1);
+    expect(runs(eventId)[0]).toMatchObject({ status: "failed", is_current: 1 });
+  });
+
+  test("a late response to an attempt a retry has replaced is kept but never written", async () => {
+    const eventId = await recording(90);
+    const first = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ? WHERE id = ?").run(new Date().toISOString(), first);
+    finishJobs(eventId, "failed");
+    const retry = await requestRun(eventId, true);
+    await runTranscribeJob(db, retry, new AbortController().signal, { fetch: fakeScribe(() => Response.json(SCRIBE_RESPONSE)).fetch });
+    finishJobs(eventId);
+    const before = content(eventId);
+    db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify({ language_code: "en", text: "", words: [{ text: "Unrelated.", start: 1, end: 2, type: "word", speaker_id: "speaker_0" }] }), first);
+    await getTranscript(eventId);
+    expect((await postTranscribe(eventId, await quoteFor(eventId), true)).status).toBe(409);
+    expect(runs(eventId).map((row) => [row.status, row.is_current])).toEqual([["interrupted", 0], ["done", 1]]);
+    expect(content(eventId)).toBe(before);
+  });
+
+  test("a late response saved by a job that stopped before finishing the run is finished when the recording is next looked at", async () => {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    // Settled as interrupted while the request was out; the response was saved, then the service stopped.
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, response = ? WHERE id = ?").run(new Date().toISOString(), JSON.stringify(SCRIBE_RESPONSE), runId);
+    finishJobs(eventId, "failed");
+    const transcript = await getTranscript(eventId);
+    expect(transcript.run).toMatchObject({ status: "done" });
+    expect(transcript.possiblyCharged).toBe(false);
+    expect(content(eventId)).toContain("Hello, this is Alex.");
+  });
 });
 
 describe("naming the speakers", () => {

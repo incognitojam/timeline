@@ -11,7 +11,8 @@
  * `events.content` are written last, together with `done`.
  *
  * Runs left `sending` by a job that is gone (a crash, a cancelled job) are
- * settled when the recording is next looked at, by `settleOrphan`.
+ * settled when the recording is next looked at, by `settleOrphan`, as is an
+ * interrupted run whose response was saved but not yet finished.
  */
 import type { Database } from "bun:sqlite";
 import { getAppStateDb } from "../../../db/app-state";
@@ -197,9 +198,10 @@ export function reservedCredits(db: Database, options: { queued: boolean; except
   return row.credits;
 }
 
-/** Settles every run left `sending` by a job that is gone, so none holds credits back. */
+/** Settles every run `settleOrphan` would, so none holds credits back or leaves a saved response unused. */
 export function settleOrphans(db: Database, appDb: Database = getAppStateDb()): void {
-  for (const run of db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending'").all() as RunRow[]) settleOrphan(db, run, appDb);
+  const runs = db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending' OR (status = 'interrupted' AND response IS NOT NULL AND is_current = 1)").all() as RunRow[];
+  for (const run of runs) settleOrphan(db, run, appDb);
 }
 
 export class RunChanged extends Error {
@@ -229,6 +231,8 @@ export function startRun(
     if (current && (current.status === "sending" || current.status === "done")) {
       throw new RunChanged("This recording is already transcribed or being transcribed");
     }
+    // A response that arrived since, even one that could not be read, makes asking again pointless.
+    if (current && current.response !== null) throw new RunChanged("An answer for this recording arrived since; check the recording and confirm again");
     db.prepare(
       "UPDATE call_transcripts SET is_current = 0 WHERE event_id = ? AND is_current = 1 AND status IN ('failed', 'interrupted')",
     ).run(recording.eventId);
@@ -460,9 +464,16 @@ function failWithResponse(db: Database, id: number, error: string): void {
  * Settles a `sending` run whose job is no longer queued or running: one with
  * a saved response is finished, one that was being sent is interrupted, and
  * one never sent failed. The run is read again under the write lock, so the
- * worker cannot mark it sent in between. Returns the run as it stands after.
+ * worker cannot mark it sent in between. An interrupted run whose late
+ * response was saved by a job that stopped before finishing it is finished
+ * too; `finishRun` guards that against a running job doing the same. Returns
+ * the run as it stands after.
  */
 export function settleOrphan(db: Database, run: RunRow, appDb: Database = getAppStateDb()): RunRow {
+  if (run.status === "interrupted" && run.response !== null) {
+    finishRun(db, run.id);
+    return getRun(db, run.id) ?? run;
+  }
   if (run.status !== "sending" || isJobActive(run.event_id, appDb)) return run;
   const settled = db.transaction(() => {
     const current = getRun(db, run.id);
