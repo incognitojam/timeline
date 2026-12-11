@@ -16,6 +16,9 @@ import android.provider.DocumentsContract.Document
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.net.URL
 import java.text.DateFormat
 import java.util.Date
@@ -25,6 +28,9 @@ private const val SECOND_LOOK_MILLIS = 3000L
 private const val JOB_ID = 1
 private const val PERIOD_MILLIS = 15 * 60 * 1000L
 private const val BACKOFF_MILLIS = 5 * 60 * 1000L
+const val WHATSAPP_JOB_ID = 2
+/** Finding no new backup costs one look at the folder, so hourly is cheap. */
+const val WHATSAPP_PERIOD_MILLIS = 60 * 60 * 1000L
 
 /** Runs passes from the saved settings, for the screen and the background job alike, one at a time. */
 object Uploader {
@@ -35,13 +41,13 @@ object Uploader {
 
     val running get() = busy.get()
 
-    /** The upload in flight, and whether it belongs to a background pass; see [stopBackground]. */
+    /** The upload in flight, and the job it belongs to, or 0 for the screen's; see [stopBackground]. */
     @Volatile private var active: HttpURLConnection? = null
-    @Volatile private var inBackground = false
+    @Volatile private var activeJob = 0
 
-    /** Ends a background pass's transfer at once; closing the connection also ends a blocked write. */
-    fun stopBackground() {
-        if (inBackground) active?.disconnect()
+    /** Ends job [jobId]'s transfer at once; closing the connection also ends a blocked write. */
+    fun stopBackground(jobId: Int) {
+        if (activeJob == jobId) active?.disconnect()
     }
 
     fun prefs(context: Context): SharedPreferences = context.getSharedPreferences("companion", Context.MODE_PRIVATE)
@@ -81,6 +87,32 @@ object Uploader {
 
     fun scheduled(context: Context) = context.getSystemService(JobScheduler::class.java).getPendingJob(JOB_ID) != null
 
+    fun whatsAppScheduled(context: Context) =
+        context.getSystemService(JobScheduler::class.java).getPendingJob(WHATSAPP_JOB_ID) != null
+
+    /**
+     * Schedules the hourly check for a new WhatsApp backup, unless it already is. It waits for an
+     * unmetered network, since a backup can be large, and skips a low battery.
+     */
+    fun scheduleWhatsApp(context: Context) {
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        if (scheduler.getPendingJob(WHATSAPP_JOB_ID) != null) return
+        val job = JobInfo.Builder(WHATSAPP_JOB_ID, ComponentName(context, UploadJob::class.java))
+            .setPeriodic(WHATSAPP_PERIOD_MILLIS)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+            .setRequiresBatteryNotLow(true)
+            .setPersisted(true)
+            .build()
+        scheduler.schedule(job)
+    }
+
+    /** Schedules whichever background work is set up; a force stop cancels it, and opening the app brings it back. */
+    fun scheduleAll(context: Context) {
+        val prefs = prefs(context)
+        if (problem(prefs) == null && prefs.contains("report")) schedule(context)
+        if (whatsAppProblem(prefs) == null) scheduleWhatsApp(context)
+    }
+
     /** Schedules the periodic pass, unless it already is; it survives reboots. A refusal shows as not scheduled. */
     fun schedule(context: Context) {
         val scheduler = context.getSystemService(JobScheduler::class.java)
@@ -100,7 +132,7 @@ object Uploader {
      */
     fun run(context: Context, label: String, background: Boolean = false, cancelled: () -> Boolean = { false }): Boolean {
         if (!busy.compareAndSet(false, true)) return true
-        inBackground = background
+        activeJob = if (background) JOB_ID else 0
         val prefs = prefs(context)
         var stop: Stop? = null
         var uploaded = false
@@ -121,7 +153,7 @@ object Uploader {
             val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
             prefs.edit().putString("report", "$label pass at $time\n$text").commit()
         } finally {
-            inBackground = false
+            activeJob = 0
             busy.set(false)
             Handler(Looper.getMainLooper()).post { onFinished?.invoke(uploaded) }
         }
@@ -180,49 +212,78 @@ object Uploader {
 
     /**
      * Sends WhatsApp's backup on the calling thread, unless another upload is running or the
-     * service already has this one. The outcome is saved as `whatsapp_report`.
+     * service already has this one. The outcome is saved as `whatsapp_report`. A [background]
+     * check waits out the token's rate limit, and stops before sending once [cancelled]. Returns
+     * false when another upload was running, so nothing was checked.
      */
-    fun uploadWhatsApp(context: Context) {
-        if (!busy.compareAndSet(false, true)) return
+    fun uploadWhatsApp(context: Context, background: Boolean = false, cancelled: () -> Boolean = { false }): Boolean {
+        if (!busy.compareAndSet(false, true)) return false
         sendingBackup = true
+        activeJob = if (background) WHATSAPP_JOB_ID else 0
         val prefs = prefs(context)
         var uploaded = false
-        val stamp = { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date()) }
-        // Replaced when the upload ends; if Android stops the app first, this is what the screen shows.
-        prefs.edit().putString("whatsapp_report", "${stamp()}: Upload started but didn't finish; tap Upload WhatsApp backup again.").commit()
         try {
+            // A refusal seen by a recordings pass may be about recordings alone, so only the limit counts.
+            if (background && hold(prefs).pausedUntil > System.currentTimeMillis()) return true
             val text = try {
                 whatsAppProblem(prefs)?.let { error(it) }
-                sendBackup(context, prefs).also { uploaded = it.second }.first
+                sendBackup(context, prefs, cancelled).also { uploaded = it.second }.first
             } catch (e: Exception) {
-                "Upload failed: " + (if (e is BackupChanged) e.message else e.toString())
+                when (e) {
+                    is BackupChanged -> "Upload failed: ${e.message}"
+                    is SocketException, is SocketTimeoutException, is UnknownHostException ->
+                        "Couldn't reach Timeline; is Tailscale connected? ($e)"
+                    else -> "Upload failed: $e"
+                }
             }
-            prefs.edit().putString("whatsapp_report", "${stamp()}: $text").commit()
+            val label = if (background) "Automatic check" else "Upload"
+            prefs.edit().putString("whatsapp_report", "${stamp()} ($label): $text").commit()
         } finally {
+            activeJob = 0
             sendingBackup = false
             busy.set(false)
             Handler(Looper.getMainLooper()).post { onFinished?.invoke(uploaded) }
         }
+        return true
     }
 
+    private fun stamp() = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date())
+
     /** The report line, and whether the service accepted a new backup. */
-    private fun sendBackup(context: Context, prefs: SharedPreferences): Pair<String, Boolean> {
+    private fun sendBackup(context: Context, prefs: SharedPreferences, cancelled: () -> Boolean): Pair<String, Boolean> {
         val settings = prefs.all
         val server = settings["url"] as String
         val secret = settings["token"] as String
         val tree = Uri.parse(settings["whatsapp_folder"] as String)
+        if (context.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isReadPermission }) {
+            return "Timeline Companion can no longer read WhatsApp's folder; tap Pick WhatsApp folder." to false
+        }
         val backup = listFolder(context, tree).find { it.name == WHATSAPP_BACKUP } ?: return "No $WHATSAPP_BACKUP in the picked folder; pick WhatsApp's Databases folder." to false
         // The upload's name and the already-received check both come from the size and time.
         if (backup.size < 0 || backup.lastModified <= 0) return "The picked folder doesn't report the backup's size and time." to false
+        val times = backupTimes(prefs.getString("whatsapp_times", "")!!, backup.lastModified)
+        prefs.edit().putString("whatsapp_times", times.joinToString(",")).putLong("whatsapp_checked_at", System.currentTimeMillis()).commit()
         if (prefs.getString(backupSentKey(server), null) == backupKey(backup)) return "No new backup since the last one Timeline received." to false
         if (backup.size > MAX_WHATSAPP_BYTES) return "Backup is too large to send (${sizeLabel(backup.size)})." to false
+        if (cancelled()) return "Android stopped the check before it sent the new backup; the next check sends it." to false
         val document = DocumentsContract.buildDocumentUriUsingTree(tree, backup.id)
+        // Replaced when the upload ends; if Android stops the app first, this is what the screen shows.
+        prefs.edit().putString("whatsapp_report", "${stamp()}: Upload started but didn't finish; the next check tries again.").commit()
         val response = upload(server + streamedPath(WHATSAPP_SOURCE, backupName(backup.lastModified)), secret, "PUT",
             "application/octet-stream", backup.size) { out ->
             context.contentResolver.openInputStream(document)!!.use { copyBackup(it, out, backup.size) }
         }
-        if (judge(response).first != Outcome.UPLOADED) {
-            val why = if (SCOPE_REFUSAL.containsMatchIn(response.body)) "the token can't upload to $WHATSAPP_SOURCE" else detail(response)
+        val (outcome, stop) = judge(response)
+        if (stop is Stop.RateLimited) {
+            // The limit is the token's, so background passes wait for it too.
+            prefs.edit().putLong("paused_until", hold(prefs).after(stop, System.currentTimeMillis()).pausedUntil).commit()
+        }
+        if (outcome != Outcome.UPLOADED) {
+            val why = when {
+                SCOPE_REFUSAL.containsMatchIn(response.body) -> "the token can't upload to $WHATSAPP_SOURCE"
+                stop == Stop.Rejected -> "Timeline refused the upload token (HTTP ${response.code}); paste a new one"
+                else -> detail(response)
+            }
             return "Backup not uploaded: $why." to false
         }
         prefs.edit().putString(backupSentKey(server), backupKey(backup)).putLong(backupSentAtKey(server), System.currentTimeMillis()).commit()

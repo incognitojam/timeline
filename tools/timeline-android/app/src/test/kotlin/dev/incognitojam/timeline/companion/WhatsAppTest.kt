@@ -54,4 +54,13 @@ class WhatsAppTest {
             assertTrue(out.size() < size)
         }
     }
+
+    @Test
+    fun backupTimesKeepTheFiveNewestOnce() {
+        assertEquals(listOf(5L), backupTimes("", 5))
+        assertEquals(listOf(5L, 3L), backupTimes("5,3", 5))
+        assertEquals(listOf(9L, 7L, 5L, 3L, 2L), backupTimes("7,5,3,2,1", 9))
+        // A damaged list starts again rather than failing the check.
+        assertEquals(listOf(4L), backupTimes("x", 4))
+    }
 }

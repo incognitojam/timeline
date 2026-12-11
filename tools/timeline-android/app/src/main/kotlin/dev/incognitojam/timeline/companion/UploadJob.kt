@@ -4,24 +4,35 @@ import android.app.job.JobParameters
 import android.app.job.JobService
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** The periodic background pass. A pass that could not reach the host is retried with backoff. */
+/**
+ * The periodic background work: the recordings pass, retried with backoff when it could not
+ * reach the host, and the hourly WhatsApp check, retried only when another upload held it up.
+ */
 class UploadJob : JobService() {
-    private var stopped: AtomicBoolean? = null
+    /** Each job's stop flag; Android runs both jobs on one instance, sometimes together. */
+    private val stopped = mutableMapOf<Int, AtomicBoolean>()
 
     override fun onStartJob(params: JobParameters): Boolean {
-        if (Uploader.problem(Uploader.prefs(this)) != null) return false
-        val stopped = AtomicBoolean(false).also { this.stopped = it }
+        val whatsApp = params.jobId == WHATSAPP_JOB_ID
+        val prefs = Uploader.prefs(this)
+        if ((if (whatsApp) Uploader.whatsAppProblem(prefs) else Uploader.problem(prefs)) != null) return false
+        val stopped = AtomicBoolean(false).also { synchronized(this.stopped) { this.stopped[params.jobId] = it } }
         Thread {
-            val retry = Uploader.run(applicationContext, "Background", background = true, cancelled = stopped::get)
+            // A check that found another upload running is retried soon, with backoff; a failed one waits for the next run.
+            val retry = if (whatsApp) {
+                !Uploader.uploadWhatsApp(applicationContext, background = true, cancelled = stopped::get)
+            } else {
+                Uploader.run(applicationContext, "Background", background = true, cancelled = stopped::get)
+            }
             if (!stopped.get()) jobFinished(params, retry)
         }.start()
         return true
     }
 
-    /** The pass stops before its next file; the job runs again later. */
+    /** The upload in flight ends at once; the job runs again later. */
     override fun onStopJob(params: JobParameters): Boolean {
-        stopped?.set(true)
-        Uploader.stopBackground()
+        synchronized(stopped) { stopped[params.jobId] }?.set(true)
+        Uploader.stopBackground(params.jobId)
         return true
     }
 }
