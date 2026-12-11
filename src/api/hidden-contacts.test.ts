@@ -29,6 +29,7 @@ const exempt = {
   "/api/attachments/:id": "Direct attachment lookup is an explicit resource access path.",
   "/api/call-recordings/:id/audio": "Direct recording audio lookup is an explicit resource access path.",
   "/api/call-recordings/:id/transcript": "Direct recording transcript lookup is an explicit resource access path.",
+  "/api/call-recordings/:id/transcript/compare": "Comparing a recording's transcript versions is an explicit resource access path.",
   "/api/attachments/description-history": "Returns aggregate attachment-description history only.",
   "/api/attachments/stats": "Returns attachment aggregates only.",
   "/api/auth/status": "Returns authentication state only.",

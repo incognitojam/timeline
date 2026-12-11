@@ -279,8 +279,10 @@ describe("ConversationMessage", () => {
       estimate: { credits: 5, withKeyterms: false, quote: "quote" },
       possiblyCharged: false,
       parties: null,
+      newVersion: null,
+      previous: null,
       run: {
-        status: "done", engine: "elevenlabs/scribe_v2", requestedAt: "2026-07-14T10:00:00.000Z", finishedAt: "2026-07-14T10:01:00.000Z",
+        id: 1, words: 16, status: "done", engine: "elevenlabs/scribe_v2", requestedAt: "2026-07-14T10:00:00.000Z", finishedAt: "2026-07-14T10:01:00.000Z",
         creditsEstimate: 5, error: null, canRetry: false, turns: Array.from({ length: 8 }, (_, index) => turn(index)), speakers: [],
       },
     });

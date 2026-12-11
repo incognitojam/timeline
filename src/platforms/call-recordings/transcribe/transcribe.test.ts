@@ -13,8 +13,10 @@ import type { TimelineEvent } from "../../../db/schema";
 import { importRecordingFile } from "../parser";
 import { type AudioTools, setAudioToolsOverride } from "./audio";
 import { runTranscribeJob } from "./job";
-import { renderContent, renderTurns } from "./render";
-import { currentRun, readRecordingEvent, runTurns, SILENT_ERROR } from "./store";
+import { compareTranscripts } from "./compare";
+import { labelledWords, renderContent, renderTurns } from "./render";
+import { scribeSettings } from "./scribe";
+import { currentRun, discardUnsentRun, finishRun, latestRunId, readRecordingEvent, RunChanged, runTurns, SILENT_ERROR, startRun } from "./store";
 
 const KEY = "planted-scribe-key-5e2a91";
 const OWNER = "Alex Rivera";
@@ -66,7 +68,9 @@ function amrNb(seconds: number): Uint8Array {
 /** Imports a synthetic recording with a call from NUMBER and returns its event id. */
 async function recording(seconds = 90): Promise<number> {
   file++;
-  const path = join(dir, `phone_20261201-10${String(file).padStart(2, "0")}00_07700900461.amr`);
+  const minutes = 10 * 60 + file;
+  const at = `${String(Math.floor(minutes / 60)).padStart(2, "0")}${String(minutes % 60).padStart(2, "0")}00`;
+  const path = join(dir, `phone_20261201-${at}_07700900461.amr`);
   writeFileSync(path, amrNb(seconds));
   const outcome = await importRecordingFile(db, path, {
     sourceAccount: "owner",
@@ -340,6 +344,8 @@ describe("asking for a transcription", () => {
       estimate: { credits: 35, withKeyterms: true, quote: expect.any(String) },
       possiblyCharged: false,
       run: null,
+      newVersion: null,
+      previous: null,
       parties: null,
     });
     for (const secret of [OWNER, CALLER, KEY]) expect(text).not.toContain(secret);
@@ -484,7 +490,6 @@ describe("the transcribe job", () => {
     // The names Timeline knows are offered for naming the speakers, and appear nowhere else.
     expect(transcript.parties).toEqual({ self: OWNER, others: [CALLER], allOthers: true });
     expect(JSON.stringify({ ...transcript, parties: null })).not.toContain(OWNER);
-    expect((await postTranscribe(eventId, transcript.estimate.quote)).status).toBe(409);
   });
 
   test("a silent recording is refused without sending anything", async () => {
@@ -640,7 +645,11 @@ describe("naming the speakers", () => {
   }
 
   function patchNames(eventId: number, names: unknown, previous: unknown = storedNames(eventId)) {
-    return app.request(`/api/call-recordings/${eventId}/transcript`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ names, previous }) });
+    return app.request(`/api/call-recordings/${eventId}/transcript`, {
+      method: "PATCH",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ names, previous, runId: currentRun(db, eventId)?.id }),
+    });
   }
 
   function fts(term: string): number[] {
@@ -740,7 +749,7 @@ describe("naming the speakers", () => {
       expect(res.status).toBe(status);
       expect(await res.text()).not.toContain("Casey");
     }
-    const huge = await app.request(`/api/call-recordings/${eventId}/transcript`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ names: { speaker_0: "Casey".repeat(8000) }, previous: {} }) });
+    const huge = await app.request(`/api/call-recordings/${eventId}/transcript`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ names: { speaker_0: "Casey".repeat(8000) }, previous: {}, runId: currentRun(db, eventId)?.id }) });
     expect(huge.status).toBe(413);
     const proto = await app.request(`/api/call-recordings/${eventId}/transcript`, { method: "PATCH", headers: JSON_HEADERS, body: '{"names":{"__proto__":"Casey Placeholder"},"previous":{}}' });
     expect(proto.status).toBe(400);
@@ -858,5 +867,486 @@ describe("naming the speakers", () => {
     expect((await res.json()).error).toBe("The recording's text has changed since it was transcribed, so it was left as it was");
     expect(content(eventId)).toBe("Text written by something else");
     expect(runs(eventId)[0]?.speaker_names).toBeNull();
+  });
+});
+
+/** A synthetic Scribe response: each line is a speaker saying `text` from `start` seconds, a word every 0.3 s. */
+function scribeLines(lines: [speaker: string, start: number, text: string][]) {
+  const words: unknown[] = [];
+  for (const [speaker, start, text] of lines) {
+    text.split(" ").forEach((word, i) => {
+      if (i > 0) words.push({ text: " ", start: start + i * 0.3 - 0.05, end: start + i * 0.3, type: "spacing", speaker_id: speaker });
+      words.push({ text: word, start: start + i * 0.3, end: start + i * 0.3 + 0.25, type: "word", speaker_id: speaker });
+    });
+  }
+  return { language_code: "en", text: "", words };
+}
+
+const FIRST_VERSION = scribeLines([
+  ["speaker_0", 1, "Hi, have you got a minute about the flat?"],
+  ["speaker_1", 4, "Yeah, go on."],
+  ["speaker_0", 40, "The agent can do Thursday after six."],
+  ["speaker_0", 70, "Right, I will tell them half six."],
+]);
+// The quieter speaker heard where the first version missed them.
+const LEVELLED_VERSION = scribeLines([
+  ["speaker_0", 1, "Hi, have you got a minute about the flat?"],
+  ["speaker_1", 4, "Yeah, go on."],
+  ["speaker_0", 40, "The agent can do Thursday after six."],
+  ["speaker_1", 45, "Six is fine, but can we make it half past?"],
+  ["speaker_0", 70, "Right, I will tell them half six."],
+]);
+
+describe("comparing versions", () => {
+  test("the same words at slightly different times, or in different case and punctuation, do not differ", () => {
+    const shifted = scribeLines([
+      ["speaker_0", 1.4, "hi have you got a minute about the flat"],
+      ["speaker_1", 4.2, "Yeah, go on."],
+      // Across a window's edge from where the first version put it.
+      ["speaker_0", 39.4, "The agent can do Thursday after six."],
+      ["speaker_0", 70.3, "Right, I will tell them half six."],
+    ]);
+    expect(compareTranscripts(labelledWords(FIRST_VERSION), labelledWords(shifted))).toEqual([]);
+  });
+
+  test("lists at most the stretches that differ most, in time order, joining neighbours", () => {
+    const none = scribeLines([["speaker_0", 1, "Hello."]]);
+    // Twenty differing windows in a row join into stretches of at most three.
+    const run = Array.from({ length: 20 }, (_, i): [string, number, string] => ["speaker_1", i * 30 + 10, `extra words number ${i}`]);
+    const joined = compareTranscripts(labelledWords(none), labelledWords(scribeLines(run)));
+    expect(joined.map((stretch) => stretch.start)).toEqual([0, 90, 180, 270, 360, 450, 540]);
+    // Each plays to the end of the last word in it.
+    expect(joined.map((stretch) => stretch.end)).toEqual([72, 162, 252, 342, 432, 522, 582]);
+    // Thirty apart, the twelve that differ most are kept, in time order.
+    const apart = Array.from({ length: 30 }, (_, i): [string, number, string] => ["speaker_1", i * 60 + 10, `extra words number ${i}${i % 5 === 0 ? " and some more" : ""}`]);
+    const kept = compareTranscripts(labelledWords(none), labelledWords(scribeLines(apart)));
+    expect(kept).toHaveLength(12);
+    expect(kept.filter((stretch) => stretch.changed >= 7)).toHaveLength(6);
+    expect(kept.map((stretch) => stretch.start)).toEqual([...kept.map((stretch) => stretch.start)].sort((a, b) => a - b));
+  });
+});
+
+describe("new versions", () => {
+  async function runJob(eventId: number, response: unknown, respond?: () => Response) {
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(respond ?? (() => Response.json(response)));
+    const result = await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch });
+    finishJobs(eventId);
+    return { runId, result };
+  }
+
+  /** A recording transcribed once, with its first speaker named. */
+  async function transcribedOnce(): Promise<{ eventId: number; firstId: number }> {
+    const eventId = await recording(90);
+    const { runId } = await runJob(eventId, FIRST_VERSION);
+    const named = await app.request(`/api/call-recordings/${eventId}/transcript`, {
+      method: "PATCH",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ names: { speaker_0: OWNER }, previous: {}, runId }),
+    });
+    expect(named.status).toBe(200);
+    return { eventId, firstId: runId };
+  }
+
+  async function choose(eventId: number, runId: number, currentRunId: number) {
+    const shown = (await getTranscript(eventId)).newVersion;
+    return app.request(`/api/call-recordings/${eventId}/transcript/current`, {
+      method: "PUT",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ runId, currentRunId, newVersion: shown && { id: shown.id, status: shown.status } }),
+    });
+  }
+
+  function textChanges(eventId: number): number {
+    return (db.prepare("SELECT COUNT(*) AS n FROM event_text_changes WHERE event_id = ?").get(eventId) as { n: number }).n;
+  }
+
+  test("is made beside the current transcript, which stays the card's, the event's text and search's until chosen", async () => {
+    const { eventId, firstId } = await transcribedOnce();
+    const before = content(eventId);
+    const runId = await requestRun(eventId);
+    expect(runs(eventId).map((row) => [row.id, row.status, row.is_current])).toEqual([[firstId, "done", 1], [runId, "sending", 0]]);
+    const sending = await getTranscript(eventId);
+    expect(sending.run).toMatchObject({ id: firstId, status: "done" });
+    expect(sending.run.turns[0].speaker).toBe(OWNER);
+    expect(sending.newVersion).toMatchObject({ id: runId, status: "sending", turns: null });
+    // A second press while it is being made is refused.
+    expect((await postTranscribe(eventId, sending.estimate.quote)).status).toBe(409);
+
+    const scribe = fakeScribe(() => Response.json(LEVELLED_VERSION));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
+    finishJobs(eventId);
+    expect(content(eventId)).toBe(before);
+    const ready = await getTranscript(eventId);
+    expect(ready.run.id).toBe(firstId);
+    expect(ready.newVersion).toMatchObject({ id: runId, status: "done", words: ready.run.words + 10, turns: null });
+    expect(ready.previous).toBeNull();
+  });
+
+  test("compares only where the versions differ, with the current one's names", async () => {
+    const { eventId, firstId } = await transcribedOnce();
+    const { runId } = await runJob(eventId, LEVELLED_VERSION);
+    const res = await app.request(`/api/call-recordings/${eventId}/transcript/compare?with=${runId}`);
+    expect(res.status).toBe(200);
+    const comparison = await res.json();
+    expect(comparison.current).toMatchObject({ id: firstId, speakerCount: 2 });
+    expect(comparison.other).toMatchObject({ id: runId, speakerCount: 2 });
+    expect(comparison.stretches).toHaveLength(1);
+    const [stretch] = comparison.stretches;
+    // To the end of the last word said in it.
+    expect(stretch).toMatchObject({ start: 30, end: 48, changed: 10, from: expect.stringMatching(/^\d\d:\d\d:30$/) });
+    expect(stretch.current).toEqual([{ speaker: OWNER, parts: [{ text: "The agent can do Thursday after six.", changed: false }] }]);
+    expect(stretch.other).toEqual([
+      { speaker: "Speaker 1", parts: [{ text: "The agent can do Thursday after six.", changed: false }] },
+      { speaker: "Speaker 2", parts: [{ text: "Six is fine, but can we make it half past?", changed: true }] },
+    ]);
+
+    expect((await app.request(`/api/call-recordings/${eventId}/transcript/compare?with=${firstId}`)).status).toBe(404);
+    expect((await app.request(`/api/call-recordings/${eventId}/transcript/compare?with=nope`)).status).toBe(404);
+  });
+
+  test("choosing a version rewrites the event's text for search and embeddings, and the replaced one can be chosen again", async () => {
+    const { eventId, firstId } = await transcribedOnce();
+    const first = content(eventId);
+    const { runId } = await runJob(eventId, LEVELLED_VERSION);
+    const changesBefore = textChanges(eventId);
+    db.prepare("DELETE FROM event_text_changes WHERE event_id = ?").run(eventId);
+
+    const res = await choose(eventId, runId, firstId);
+    expect(res.status).toBe(200);
+    const chosen = await res.json();
+    expect(chosen.run).toMatchObject({ id: runId, status: "done" });
+    expect(chosen.newVersion).toBeNull();
+    expect(chosen.previous).toMatchObject({ id: firstId, status: "done" });
+    expect(content(eventId)).toContain("Speaker 2: Six is fine, but can we make it half past?");
+    // Names belong to the run they were given on.
+    expect(content(eventId)).not.toContain(OWNER);
+    expect(textChanges(eventId)).toBe(1);
+    const found = (db.prepare("SELECT rowid FROM events_fts WHERE events_fts MATCH '\"half past\"'").all() as { rowid: number }[]).map((row) => row.rowid);
+    expect(found).toContain(eventId);
+    expect(changesBefore).toBeGreaterThan(0);
+
+    // A choice made from a stale view is refused.
+    expect((await choose(eventId, firstId, firstId)).status).toBe(409);
+    const back = await choose(eventId, firstId, runId);
+    expect(back.status).toBe(200);
+    expect(content(eventId)).toBe(first);
+    expect((await back.json()).previous).toMatchObject({ id: runId });
+    expect(runs(eventId).filter((row) => row.is_current === 1).map((row) => row.id)).toEqual([firstId]);
+  });
+
+  test("keeping the current one settles the offer, and the version declined is kept but not offered as previous", async () => {
+    const { eventId, firstId } = await transcribedOnce();
+    const before = content(eventId);
+    const { runId } = await runJob(eventId, LEVELLED_VERSION);
+    const kept = await choose(eventId, firstId, firstId);
+    expect(kept.status).toBe(200);
+    expect(await kept.json()).toMatchObject({ run: { id: firstId }, newVersion: null, previous: null });
+    expect(runs(eventId).find((row) => row.id === runId)?.status).toBe("done");
+    expect(content(eventId)).toBe(before);
+  });
+
+  test("a failed new version leaves the transcript alone, says why, and can be dismissed", async () => {
+    const { eventId, firstId } = await transcribedOnce();
+    const before = content(eventId);
+    const { runId, result } = await runJob(eventId, null, () => new Response("upstream gone", { status: 503 }));
+    expect(result).toEqual({ status: "interrupted" });
+    const failed = await getTranscript(eventId);
+    expect(failed).toMatchObject({ possiblyCharged: true, run: { id: firstId, status: "done" }, newVersion: { id: runId, status: "interrupted", canRetry: true } });
+    expect(failed.newVersion.error).toContain("may have charged");
+    expect(content(eventId)).toBe(before);
+    expect((await choose(eventId, runId, firstId)).status).toBe(404);
+    expect((await (await choose(eventId, firstId, firstId)).json()).newVersion).toBeNull();
+  });
+
+  test("a version is not chosen over text that something else wrote", async () => {
+    const { eventId, firstId } = await transcribedOnce();
+    const { runId } = await runJob(eventId, LEVELLED_VERSION);
+    db.prepare("UPDATE events SET content = 'edited elsewhere' WHERE id = ?").run(eventId);
+    const res = await choose(eventId, runId, firstId);
+    expect(res.status).toBe(409);
+    expect(content(eventId)).toBe("edited elsewhere");
+    expect(runs(eventId).find((row) => row.is_current === 1)?.id).toBe(firstId);
+  });
+
+  test("a version whose job could not be queued is removed without making an earlier failed version current", async () => {
+    const { eventId, firstId } = await transcribedOnce();
+    await runJob(eventId, null, () => Response.json({ detail: { status: "invalid_request" } }, { status: 400 }));
+    enqueueJob({ kind: "transcribe", source: "call-recordings", payload: { runId: -1 }, dedupeKey: `transcribe:${eventId}`, maxAttempts: 1 });
+    expect((await postTranscribe(eventId, await quoteFor(eventId))).status).toBe(409);
+    finishJobs(eventId, "cancelled");
+    expect(runs(eventId).map((row) => [row.status, row.is_current])).toEqual([["done", 1], ["failed", 0]]);
+    expect(currentRun(db, eventId)?.id).toBe(firstId);
+  });
+});
+
+describe("guards around versions", () => {
+  async function transcribedWith(response: unknown) {
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId);
+    await runTranscribeJob(db, runId, new AbortController().signal, { fetch: fakeScribe(() => Response.json(response)).fetch });
+    finishJobs(eventId);
+    return { eventId, runId };
+  }
+
+  async function newVersion(eventId: number, response: unknown): Promise<number> {
+    const runId = await requestRun(eventId);
+    await runTranscribeJob(db, runId, new AbortController().signal, { fetch: fakeScribe(() => Response.json(response)).fetch });
+    finishJobs(eventId);
+    return runId;
+  }
+
+  /** Chooses as a card showing `newVersion` would; by default, the new version offered now. */
+  async function choose(eventId: number, runId: number, currentRunId: number, newVersion?: { id: number; status: string } | null) {
+    const shown = (await getTranscript(eventId)).newVersion;
+    const seen = newVersion === undefined ? shown && { id: shown.id, status: shown.status } : newVersion;
+    return app.request(`/api/call-recordings/${eventId}/transcript/current`, {
+      method: "PUT",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ runId, currentRunId, newVersion: seen }),
+    });
+  }
+
+  test("a confirmation made before another version was tried is refused, so a possible charge is never skipped", async () => {
+    const { eventId, runId } = await transcribedWith(FIRST_VERSION);
+    const staleQuote = await quoteFor(eventId);
+    const staleLatest = latestRunId(db, eventId);
+    // Another window tries a version that stops while sending.
+    const other = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ? WHERE id = ?").run(new Date().toISOString(), other);
+    finishJobs(eventId, "failed");
+    expect((await postTranscribe(eventId, staleQuote, true)).status).toBe(409);
+    // A request whose checks passed before that run started is refused under the write lock.
+    const recordingRow = readRecordingEvent(db, eventId);
+    if (!recordingRow) throw new Error("no recording");
+    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId, runStatus: "done", latestId: staleLatest, acceptedCharge: true })).toThrow(RunChanged);
+    expect(runs(eventId)).toHaveLength(2);
+  });
+
+  test("names saved from a view of another version are refused, since its speaker ids mean other people", async () => {
+    const { eventId, runId } = await transcribedWith(FIRST_VERSION);
+    const second = await newVersion(eventId, LEVELLED_VERSION);
+    expect((await choose(eventId, second, runId)).status).toBe(200);
+    const stale = await app.request(`/api/call-recordings/${eventId}/transcript`, {
+      method: "PATCH",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ names: { speaker_0: OWNER }, previous: {}, runId }),
+    });
+    expect(stale.status).toBe(409);
+    expect(runs(eventId).find((row) => row.id === second)?.speaker_names).toBeNull();
+    const missing = await app.request(`/api/call-recordings/${eventId}/transcript`, {
+      method: "PATCH",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ names: { speaker_0: OWNER }, previous: {} }),
+    });
+    expect(missing.status).toBe(400);
+  });
+
+  test("the previous version is the one the choice replaced, not one never chosen", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const b = await newVersion(eventId, LEVELLED_VERSION);
+    expect((await choose(eventId, a, a)).status).toBe(200);
+    const c = await newVersion(eventId, FIRST_VERSION);
+    expect((await getTranscript(eventId)).newVersion.id).toBe(c);
+    const chosen = await (await choose(eventId, c, a)).json();
+    expect(chosen.previous.id).toBe(a);
+    expect(b).not.toBe(a);
+  });
+
+  test("a version being made can be neither hidden by a switch back nor charged for again unconfirmed", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const b = await newVersion(eventId, LEVELLED_VERSION);
+    expect((await choose(eventId, b, a)).status).toBe(200);
+    const c = await requestRun(eventId);
+    expect((await choose(eventId, a, b)).status).toBe(409);
+    expect((await choose(eventId, b, b)).status).toBe(409);
+    expect((await getTranscript(eventId)).newVersion).toMatchObject({ id: c, status: "sending" });
+    // Its job is gone after it was sent: the next look settles it, so the quote asks about a possible charge.
+    db.prepare("UPDATE call_transcripts SET sent_at = ? WHERE id = ?").run(new Date().toISOString(), c);
+    finishJobs(eventId, "failed");
+    const after = await getTranscript(eventId);
+    expect(after.possiblyCharged).toBe(true);
+    expect(after.newVersion).toMatchObject({ id: c, status: "interrupted" });
+    expect((await postTranscribe(eventId, after.estimate.quote)).status).toBe(409);
+  });
+
+  test("another version is refused while a finished one waits to be compared", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const b = await newVersion(eventId, LEVELLED_VERSION);
+    expect((await postTranscribe(eventId, await quoteFor(eventId))).status).toBe(409);
+    expect(runs(eventId).map((row) => row.id)).toEqual([a, b]);
+    expect((await getTranscript(eventId)).newVersion).toMatchObject({ id: b, status: "done" });
+  });
+
+  test("a choice from a card that did not show the newest version is refused, so it stays offered", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const b = await newVersion(eventId, LEVELLED_VERSION);
+    expect((await choose(eventId, b, a)).status).toBe(200);
+    // A card opened "Compare with previous" with no new version; another made one since.
+    const c = await newVersion(eventId, FIRST_VERSION);
+    expect((await choose(eventId, a, b, null)).status).toBe(409);
+    expect((await choose(eventId, b, b, null)).status).toBe(409);
+    expect((await getTranscript(eventId)).newVersion).toMatchObject({ id: c, status: "done" });
+    expect((await choose(eventId, b, b)).status).toBe(200);
+    expect((await getTranscript(eventId)).newVersion).toBeNull();
+  });
+
+  test("a dismissed failure whose response arrives after all is offered again", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const c = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), c);
+    finishJobs(eventId, "failed");
+    expect((await choose(eventId, a, a)).status).toBe(200);
+    expect((await getTranscript(eventId)).newVersion).toBeNull();
+    db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(LEVELLED_VERSION), c);
+    finishRun(db, c);
+    expect((await getTranscript(eventId)).newVersion).toMatchObject({ id: c, status: "done" });
+  });
+
+  test("a run settled as possibly charged while a request was checked is not started unconfirmed", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const c = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET sent_at = ? WHERE id = ?").run(new Date().toISOString(), c);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted' WHERE id = ?").run(c);
+    finishJobs(eventId, "failed");
+    const recordingRow = readRecordingEvent(db, eventId);
+    if (!recordingRow) throw new Error("no recording");
+    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId: a, runStatus: "done", latestId: c, acceptedCharge: false })).toThrow(RunChanged);
+    expect(runs(eventId)).toHaveLength(2);
+  });
+
+  test("a version whose current text was changed elsewhere is neither started nor sent", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const recordingRow = readRecordingEvent(db, eventId);
+    if (!recordingRow) throw new Error("no recording");
+    const c = await requestRun(eventId);
+    db.prepare("UPDATE events SET content = 'Edited elsewhere.' WHERE id = ?").run(eventId);
+    const scribe = fakeScribe(() => Response.json(LEVELLED_VERSION));
+    expect(await runTranscribeJob(db, c, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    expect(scribe.sent).toHaveLength(0);
+    finishJobs(eventId);
+    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId: a, runStatus: "done", latestId: c, acceptedCharge: true })).toThrow(RunChanged);
+  });
+
+  test("dismissing a failure that has since finished is refused, so the finished version stays offered", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const c = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), c);
+    finishJobs(eventId, "failed");
+    db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(LEVELLED_VERSION), c);
+    finishRun(db, c);
+    expect((await choose(eventId, a, a, { id: c, status: "interrupted" })).status).toBe(409);
+    expect((await getTranscript(eventId)).newVersion).toMatchObject({ id: c, status: "done" });
+  });
+
+  test("a late response to a retired attempt leaves it retired, and a retry confirmed before it is refused", async () => {
+    const eventId = await recording(90);
+    const a = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), a);
+    finishJobs(eventId, "failed");
+    const recordingRow = readRecordingEvent(db, eventId);
+    if (!recordingRow) throw new Error("no recording");
+    // A retry confirmed while A was interrupted, refused once A has finished after all.
+    db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(FIRST_VERSION), a);
+    finishRun(db, a);
+    expect(currentRun(db, eventId)).toMatchObject({ id: a, status: "done" });
+    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId: a, runStatus: "interrupted", latestId: a, acceptedCharge: true })).toThrow(RunChanged);
+
+    // A retired attempt that answers late is left as it was; an unsent retry rolls back to it, and it finishes then.
+    const other = await recording(90);
+    const first = await requestRun(other);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), first);
+    finishJobs(other, "failed");
+    const otherRow = readRecordingEvent(db, other);
+    if (!otherRow) throw new Error("no recording");
+    const retry = startRun(db, otherRow, "sha", scribeSettings([]), 35, { runId: first, runStatus: "interrupted", latestId: first, acceptedCharge: true });
+    db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(FIRST_VERSION), first);
+    finishRun(db, first);
+    expect(runs(other).find((row) => row.id === first)?.status).toBe("interrupted");
+    discardUnsentRun(db, retry);
+    expect(currentRun(db, other)).toMatchObject({ id: first, status: "done" });
+    expect(content(other)).toContain("Speaker 1:");
+  });
+
+  test("a confirmation made while the transcript was missing is refused once it has arrived", async () => {
+    const eventId = await recording(90);
+    const a = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), a);
+    finishJobs(eventId, "failed");
+    const b = await requestRun(eventId, true);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), b);
+    finishJobs(eventId, "failed");
+    const staleQuote = await quoteFor(eventId);
+    db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(FIRST_VERSION), b);
+    finishRun(db, b);
+    expect(currentRun(db, eventId)).toMatchObject({ id: b, status: "done" });
+    expect((await postTranscribe(eventId, staleQuote, true)).status).toBe(409);
+    expect(runs(eventId)).toHaveLength(2);
+  });
+
+  test("a version answered while the retry after it waited is offered once that retry is rolled back", async () => {
+    const { eventId, runId: a } = await transcribedWith(FIRST_VERSION);
+    const b = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), b);
+    finishJobs(eventId, "failed");
+    const recordingRow = readRecordingEvent(db, eventId);
+    if (!recordingRow) throw new Error("no recording");
+    const c = startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId: a, runStatus: "done", latestId: b, acceptedCharge: true });
+    db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(LEVELLED_VERSION), b);
+    finishRun(db, b);
+    expect(runs(eventId).find((row) => row.id === b)?.status).toBe("interrupted");
+    discardUnsentRun(db, c);
+    expect((await getTranscript(eventId)).newVersion).toMatchObject({ id: b, status: "done" });
+  });
+
+  test("an unreadable late answer to a retired attempt leaves it saying it may have been charged", async () => {
+    const eventId = await recording(90);
+    const a = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), a);
+    finishJobs(eventId, "failed");
+    await requestRun(eventId, true);
+    db.prepare("UPDATE call_transcripts SET response = '{}' WHERE id = ?").run(a);
+    finishRun(db, a);
+    expect(runs(eventId).find((row) => row.id === a)?.status).toBe("interrupted");
+    expect((await getTranscript(eventId)).possiblyCharged).toBe(true);
+  });
+
+  test("a version retired before its unreadable answer is read still says it may have been charged", async () => {
+    const { eventId } = await transcribedWith(FIRST_VERSION);
+    const b = await requestRun(eventId);
+    db.prepare("UPDATE call_transcripts SET status = 'interrupted', sent_at = ?, error = 'stopped' WHERE id = ?").run(new Date().toISOString(), b);
+    finishJobs(eventId, "failed");
+    // A later attempt retired B; its failure is not written, here or if it lands after the check.
+    db.prepare("UPDATE call_transcripts SET response = '{}' WHERE id = ?").run(b);
+    db.prepare("INSERT INTO call_transcripts (event_id, audio_sha256, engine, settings, status, credits_estimate, requested_at, is_current) VALUES (?, 'sha', 'elevenlabs/scribe_v3', '{}', 'failed', 35, ?, 0)").run(eventId, new Date().toISOString());
+    finishRun(db, b);
+    expect(runs(eventId).find((row) => row.id === b)?.status).toBe("interrupted");
+    expect((await getTranscript(eventId)).possiblyCharged).toBe(true);
+  });
+
+  test("no version is offered for sale once the event's text is no longer the transcript's", async () => {
+    const { eventId } = await transcribedWith(FIRST_VERSION);
+    db.prepare("UPDATE events SET content = 'Edited elsewhere.' WHERE id = ?").run(eventId);
+    const transcript = await getTranscript(eventId);
+    expect(transcript.unavailable).toBe("The recording's text has changed since it was transcribed");
+    expect((await postTranscribe(eventId, transcript.estimate.quote)).status).toBe(409);
+  });
+
+  test("one changed word still shows, a stretch plays to the end of its last word, and untimed words cannot exhaust memory", async () => {
+    const approve = scribeLines([["speaker_0", 10, "We approve the transfer today."]]);
+    const reject = scribeLines([["speaker_0", 10, "We reject the transfer today."]]);
+    const [stretch, ...rest] = compareTranscripts(labelledWords(approve), labelledWords(reject));
+    expect(rest).toEqual([]);
+    expect(stretch?.changed).toBe(2);
+
+    const atBoundary = scribeLines([["speaker_0", 1, "hello"], ["speaker_0", 30, "one two three"]]);
+    const [late] = compareTranscripts(labelledWords(scribeLines([["speaker_0", 1, "hello"]])), labelledWords(atBoundary));
+    expect(late?.start).toBe(30);
+    expect(late?.end).toBeGreaterThan(30.85);
+
+    const untimed = (word: string) => ({ language_code: "en", text: "", words: Array.from({ length: 4_000 }, (_, i) => ({ text: `${word}${i % 50}`, type: "word", speaker_id: "speaker_0" })) });
+    const started = performance.now();
+    expect(compareTranscripts(labelledWords(untimed("a")), labelledWords(untimed("b")))).toHaveLength(1);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

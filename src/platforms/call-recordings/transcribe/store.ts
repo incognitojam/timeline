@@ -3,7 +3,7 @@
  * from being paid for twice by accident.
  *
  * A run's life: the API inserts it as `sending` (a partial unique index
- * allows one live run per recording) and enqueues one job with a single
+ * allows one `sending` run per recording) and enqueues one job with a single
  * attempt. The job prepares the audio, then sets `sent_at` just before the
  * upload: a run with `sent_at` and no response may have been charged, so it
  * becomes `interrupted` and asking again needs a second confirmation. The
@@ -12,6 +12,14 @@
  *
  * Runs left `sending` by a job that is gone (a crash, a cancelled job) are
  * settled when the recording is next looked at, by `settleOrphan`.
+ *
+ * One run is current (`is_current`): the recording's transcript, or the
+ * attempt at one. Once it is done, a further run is a new version made beside
+ * it: it is never current while it runs, and when done it waits until the
+ * owner compares the two and chooses (`chooseRun`). The run not chosen is
+ * kept, so the choice can be undone. One version is in play at a time: none
+ * is started while another is being made or waits, and no choice is made
+ * while one is being made, so a paid version is never left unreachable.
  */
 import type { Database } from "bun:sqlite";
 import { getAppStateDb } from "../../../db/app-state";
@@ -50,6 +58,10 @@ export interface RunRow {
   /** JSON SpeakerNames, or null while no speaker is named. */
   speaker_names: string | null;
   is_current: number;
+  /** When the owner last chose this run over another; null for one never compared. */
+  dismissed_at: string | null;
+  /** When the owner last chose another run over this one while it was current; null for one never replaced. */
+  replaced_at: string | null;
 }
 
 export interface Recording {
@@ -153,6 +165,32 @@ export function currentRun(db: Database, eventId: number): RunRow | null {
     .get(eventId) as RunRow | null;
 }
 
+/**
+ * The version asked for beside the current, done run and not yet chosen or
+ * set aside, whatever its state, or null: the recording's newest run, unless
+ * it is the current one, one it replaced, or one dismissed.
+ */
+export function newVersionRun(db: Database, current: RunRow): RunRow | null {
+  if (current.status !== "done") return null;
+  const latest = db.prepare("SELECT * FROM call_transcripts WHERE event_id = ? ORDER BY id DESC LIMIT 1").get(current.event_id) as RunRow | null;
+  return latest && latest.is_current === 0 && latest.replaced_at === null && latest.dismissed_at === null ? latest : null;
+}
+
+/** The version the owner most recently replaced with another, to switch back to, or null. */
+export function previousRun(db: Database, current: RunRow): RunRow | null {
+  return db
+    .prepare(
+      `SELECT * FROM call_transcripts WHERE event_id = ? AND is_current = 0 AND status = 'done' AND response IS NOT NULL AND replaced_at IS NOT NULL
+       ORDER BY replaced_at DESC, id DESC LIMIT 1`,
+    )
+    .get(current.event_id) as RunRow | null;
+}
+
+/** The id of the recording's newest run, whatever its state, or null. */
+export function latestRunId(db: Database, eventId: number): number | null {
+  return (db.prepare("SELECT MAX(id) AS id FROM call_transcripts WHERE event_id = ?").get(eventId) as { id: number | null }).id;
+}
+
 export function getRun(db: Database, id: number): RunRow | null {
   return db.prepare("SELECT * FROM call_transcripts WHERE id = ?").get(id) as RunRow | null;
 }
@@ -197,9 +235,12 @@ export function reservedCredits(db: Database, options: { queued: boolean; except
   return row.credits;
 }
 
-/** Settles every run left `sending` by a job that is gone, so none holds credits back. */
-export function settleOrphans(db: Database, appDb: Database = getAppStateDb()): void {
-  for (const run of db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending'").all() as RunRow[]) settleOrphan(db, run, appDb);
+/** Settles every run left `sending` by a job that is gone, of one recording or all, so none holds credits back. */
+export function settleOrphans(db: Database, eventId?: number): void {
+  const sending = eventId === undefined
+    ? db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending'").all()
+    : db.prepare("SELECT * FROM call_transcripts WHERE event_id = ? AND status = 'sending'").all(eventId);
+  for (const run of sending as RunRow[]) settleOrphan(db, run);
 }
 
 export class RunChanged extends Error {
@@ -209,11 +250,38 @@ export class RunChanged extends Error {
   }
 }
 
+/** What the person saw when they confirmed a paid run. */
+export interface Confirmed {
+  /** The current run, or null for none. */
+  runId: number | null;
+  /** Its state then; a failed attempt that finished late would otherwise turn a retry into a new version. */
+  runStatus: RunStatus | null;
+  /** The newest run of the recording, or null for none; beside a done transcript, whose id stays the same while versions are made, any of which may have been charged. */
+  latestId: number | null;
+  /** They confirmed paying again after a possible charge. */
+  acceptedCharge: boolean;
+}
+
+/** Why a run cannot be started as confirmed, under the write lock, or null. */
+function startRefusal(db: Database, current: RunRow | null, recording: Recording, confirmed: Confirmed): string | null {
+  if ((current?.id ?? null) !== confirmed.runId || (current?.status ?? null) !== confirmed.runStatus || latestRunId(db, recording.eventId) !== confirmed.latestId) {
+    return "Another attempt started since; check the recording and confirm again";
+  }
+  if (current?.status === "sending") return "This recording is already being transcribed";
+  if (!confirmed.acceptedCharge && possiblyCharged(db, recording.eventId)) return "An earlier attempt may have been charged; check the recording and confirm again";
+  if (current?.status !== "done") return null;
+  // A further version would hide the one waiting, which was paid for.
+  if (newVersionRun(db, current)?.status === "done") return "A new version is waiting to be compared; compare it before making another";
+  // No version could be chosen over text written by something else.
+  if (!holdsRunText(db, current, recording)) return TEXT_CHANGED;
+  return null;
+}
+
 /**
- * Inserts a `sending` run, retiring the failed or interrupted run before it.
- * `confirmedRunId` is the current run the person saw when they confirmed, or
- * null for none: if another run has started since, nothing is inserted and
- * RunChanged is thrown.
+ * Inserts a `sending` run: beside a done current run, as a new version, and
+ * otherwise as the current run, retiring the failed or interrupted run before
+ * it. Nothing is inserted, and RunChanged is thrown, if anything `confirmed`
+ * describes has changed since.
  */
 export function startRun(
   db: Database,
@@ -221,48 +289,72 @@ export function startRun(
   audioSha256: string,
   settings: ScribeSettings,
   credits: number,
-  confirmedRunId: number | null,
+  confirmed: Confirmed,
 ): number {
   return db.transaction(() => {
     const current = currentRun(db, recording.eventId);
-    if ((current?.id ?? null) !== confirmedRunId) throw new RunChanged("Another attempt started since; check the recording and confirm again");
-    if (current && (current.status === "sending" || current.status === "done")) {
-      throw new RunChanged("This recording is already transcribed or being transcribed");
+    const refused = startRefusal(db, current, recording, confirmed);
+    if (refused) throw new RunChanged(refused);
+    const beside = current?.status === "done";
+    if (!beside) {
+      db.prepare(
+        "UPDATE call_transcripts SET is_current = 0 WHERE event_id = ? AND is_current = 1 AND status IN ('failed', 'interrupted')",
+      ).run(recording.eventId);
     }
-    db.prepare(
-      "UPDATE call_transcripts SET is_current = 0 WHERE event_id = ? AND is_current = 1 AND status IN ('failed', 'interrupted')",
-    ).run(recording.eventId);
     const inserted = db
       .prepare(
-        `INSERT INTO call_transcripts (event_id, audio_sha256, engine, settings, status, credits_estimate, requested_at)
-         VALUES (?, ?, ?, ?, 'sending', ?, ?)
+        `INSERT INTO call_transcripts (event_id, audio_sha256, engine, settings, status, credits_estimate, requested_at, is_current)
+         VALUES (?, ?, ?, ?, 'sending', ?, ?, ?)
          ON CONFLICT DO NOTHING RETURNING id`,
       )
-      .get(recording.eventId, audioSha256, `elevenlabs/${settings.model_id}`, JSON.stringify(settings), credits, now()) as { id: number } | null;
-    if (!inserted) throw new RunChanged("This recording is already transcribed or being transcribed");
+      .get(recording.eventId, audioSha256, `elevenlabs/${settings.model_id}`, JSON.stringify(settings), credits, now(), beside ? 0 : 1) as { id: number } | null;
+    if (!inserted) throw new RunChanged("This recording is already being transcribed");
     return inserted.id;
   }).immediate();
 }
 
 /**
- * Removes a run whose job could not be enqueued, and makes the run it
- * retired current again. Nothing was sent.
+ * Removes a run whose job could not be enqueued, and, when it was current,
+ * makes the run it retired current again. Nothing was sent.
  */
 export function discardUnsentRun(db: Database, id: number): void {
-  db.transaction(() => {
+  const eventId = db.transaction(() => {
     const run = getRun(db, id);
-    if (!run || run.status !== "sending" || run.sent_at !== null) return;
+    if (!run || run.status !== "sending" || run.sent_at !== null) return null;
     db.prepare("DELETE FROM call_transcripts WHERE id = ?").run(id);
-    db.prepare(
-      `UPDATE call_transcripts SET is_current = 1
-       WHERE id = (SELECT MAX(id) FROM call_transcripts WHERE event_id = ?) AND status IN ('failed', 'interrupted')`,
-    ).run(run.event_id);
+    // A new version retired nothing, and the run before it may be a failed version.
+    if (run.is_current === 1) {
+      db.prepare(
+        `UPDATE call_transcripts SET is_current = 1
+         WHERE id = (SELECT MAX(id) FROM call_transcripts WHERE event_id = ?) AND status IN ('failed', 'interrupted')`,
+      ).run(run.event_id);
+    }
+    return run.event_id;
   }).immediate();
+  // The run before may have been answered while this one waited, and is in play again.
+  const latest = eventId === null ? null : latestRunId(db, eventId);
+  if (latest !== null) finishRun(db, latest);
 }
 
-/** Marks the run as being sent. False when it is no longer waiting to be sent. */
+/**
+ * Marks the run as being sent. False when it is no longer waiting to be sent,
+ * or when it is a version and the event's text is no longer the current
+ * run's, so it could never be chosen; it is then failed unsent.
+ */
 export function claimSend(db: Database, id: number): boolean {
-  return db.prepare("UPDATE call_transcripts SET sent_at = ? WHERE id = ? AND status = 'sending' AND sent_at IS NULL").run(now(), id).changes === 1;
+  return db.transaction(() => {
+    const run = getRun(db, id);
+    if (!run || run.status !== "sending" || run.sent_at !== null) return false;
+    if (run.is_current === 0) {
+      const current = currentRun(db, run.event_id);
+      const recording = readRecordingEvent(db, run.event_id);
+      if (!current || !recording || !holdsRunText(db, current, recording)) {
+        markUnsent(db, id, `${TEXT_CHANGED}, so nothing was sent`);
+        return false;
+      }
+    }
+    return db.prepare("UPDATE call_transcripts SET sent_at = ? WHERE id = ? AND status = 'sending' AND sent_at IS NULL").run(now(), id).changes === 1;
+  }).immediate();
 }
 
 /** Fails a run that was never sent. */
@@ -372,12 +464,13 @@ function sameNames(a: SpeakerNames, b: SpeakerNames): boolean {
  * Replaces the names of the current, done run's speakers with `names` (by
  * Scribe speaker_id; an empty map clears them) and re-renders the event's
  * `content` from the saved response. Nothing is sent anywhere. `previous` is
- * the names the editor saw: a replacement made from a stale view is refused
- * rather than dropping names saved meanwhile. Refused too when the event's
+ * the names the editor saw, and `runId` the run it showed: a replacement made
+ * from a stale view is refused rather than dropping names saved meanwhile or
+ * naming another version's speakers, whose ids mean other people. Refused too when the event's
  * text is no longer what the run rendered, so text written by anything else
  * is never overwritten. Returns the run as it stands after.
  */
-export function setSpeakerNames(db: Database, eventId: number, input: unknown, previousInput: unknown): RunRow {
+export function setSpeakerNames(db: Database, eventId: number, input: unknown, previousInput: unknown, runId: unknown): RunRow {
   const names = readNames(input, cleanName);
   const previous = readNames(previousInput, (value) => {
     if (typeof value !== "string") throw new NamingRefused("A speaker's name must be text", 400);
@@ -386,6 +479,8 @@ export function setSpeakerNames(db: Database, eventId: number, input: unknown, p
   return db.transaction(() => {
     const run = currentRun(db, eventId);
     if (!run || run.status !== "done" || run.response === null) throw new NamingRefused("This recording has no finished transcript", 409);
+    if (!Number.isSafeInteger(runId)) throw new NamingRefused("Reload the page to name the speakers", 400);
+    if (run.id !== runId) throw new NamingRefused("Another version of the transcript was chosen in another window; check the names and try again", 409);
     if (!sameNames(previous, storedNamesStrict(run))) throw new NamingRefused("The names were changed in another window; check them and try again", 409);
     const recording = readRecordingEvent(db, eventId);
     if (!recording) throw new NamingRefused("Recording not found", 404);
@@ -400,9 +495,7 @@ export function setSpeakerNames(db: Database, eventId: number, input: unknown, p
       if (!speakers.has(id)) throw new NamingRefused("A name was given for a speaker this transcript does not have", 400);
     }
     const after = renderContent(runTurns(run, recording, names));
-    const event = db.prepare("SELECT content FROM events WHERE id = ? AND source = ?").get(eventId, EVENT_SOURCE) as { content: string | null } | null;
-    // Text written before stray speakers were folded is still the run's own, and naming rewrites it folded.
-    if (event?.content !== renderContent(before) && event?.content !== renderContent(runTurns(run, recording, undefined, false))) {
+    if (!holdsRunText(db, run, recording)) {
       throw new NamingRefused("The recording's text has changed since it was transcribed, so it was left as it was", 409);
     }
     db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE id = ?").run(Object.keys(names).length > 0 ? JSON.stringify(names) : null, run.id);
@@ -411,18 +504,100 @@ export function setSpeakerNames(db: Database, eventId: number, input: unknown, p
   }).immediate();
 }
 
+/**
+ * Whether the event's text is still what `run` rendered, so rewriting it
+ * loses nothing written by anything else. Text written before stray speakers
+ * were folded is still the run's own.
+ */
+export function holdsRunText(db: Database, run: RunRow, recording: Recording): boolean {
+  const event = db.prepare("SELECT content FROM events WHERE id = ? AND source = ?").get(run.event_id, EVENT_SOURCE) as { content: string | null } | null;
+  if (typeof event?.content !== "string") return false;
+  try {
+    return event.content === renderContent(runTurns(run, recording)) || event.content === renderContent(runTurns(run, recording, undefined, false));
+  } catch {
+    return false;
+  }
+}
+
+/** Why choosing a version was refused. The message is fixed text. */
+export const TEXT_CHANGED = "The recording's text has changed since it was transcribed";
+
+export class ChoiceRefused extends Error {
+  constructor(message: string, readonly status: 404 | 409) {
+    super(message);
+    this.name = "ChoiceRefused";
+  }
+}
+
+/**
+ * Makes `runId` the recording's transcript and re-renders the event's text
+ * from its saved response, with its own speaker names; sends nothing.
+ * Choosing the current run keeps it, and sets aside the new version offered
+ * beside it. `expectedCurrentId` and `expectedNew` are the current run and
+ * the new version (or null) the owner saw, with its state, so dismissing a
+ * failure never sets aside a version that finished meanwhile: refused if
+ * either has changed since, or if the event's text is no longer the current
+ * run's. The run replaced stays, to be chosen again.
+ */
+export function chooseRun(
+  db: Database,
+  eventId: number,
+  runId: number,
+  expectedCurrentId: number,
+  expectedNew: { id: number; status: string } | null,
+): RunRow {
+  return db.transaction(() => {
+    const current = currentRun(db, eventId);
+    if (!current || current.status !== "done") throw new ChoiceRefused("This recording has no finished transcript", 409);
+    const offered = newVersionRun(db, current);
+    const seen = offered === null ? expectedNew === null : offered.id === expectedNew?.id && offered.status === expectedNew.status;
+    if (current.id !== expectedCurrentId || !seen) {
+      throw new ChoiceRefused("The transcript was changed in another window; compare again", 409);
+    }
+    if (db.prepare("SELECT 1 FROM call_transcripts WHERE event_id = ? AND status = 'sending'").get(eventId) !== null) {
+      throw new ChoiceRefused("A new version is being made; choose once it is ready", 409);
+    }
+    if (runId === current.id) {
+      if (offered) db.prepare("UPDATE call_transcripts SET dismissed_at = ? WHERE id = ?").run(now(), offered.id);
+      return getRun(db, current.id) as RunRow;
+    }
+    const chosen = getRun(db, runId);
+    if (!chosen || chosen.event_id !== eventId || chosen.status !== "done" || chosen.response === null) {
+      throw new ChoiceRefused("That version of the transcript is not available", 404);
+    }
+    const recording = readRecordingEvent(db, eventId);
+    if (!recording) throw new ChoiceRefused("Recording not found", 404);
+    if (!holdsRunText(db, current, recording)) {
+      throw new ChoiceRefused(`${TEXT_CHANGED}, so it was left as it was`, 409);
+    }
+    let content: string;
+    try {
+      content = renderContent(runTurns(chosen, recording));
+    } catch {
+      throw new ChoiceRefused("That version of the transcript could not be read", 409);
+    }
+    db.prepare("UPDATE call_transcripts SET is_current = 0, replaced_at = ? WHERE id = ?").run(now(), current.id);
+    db.prepare("UPDATE call_transcripts SET is_current = 1 WHERE id = ?").run(chosen.id);
+    db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(content, eventId, EVENT_SOURCE);
+    return getRun(db, chosen.id) as RunRow;
+  }).immediate();
+}
+
 class EventHasText extends Error {}
 
 /**
  * Writes the transcript to the event and marks the run done, in one
- * transaction. A run settled as interrupted whose response arrived after all
- * is finished too, while it is still current. A response that cannot be
- * read, or an event that gained text meanwhile, fails the run and leaves the
- * event as it was; the response stays.
+ * transaction; a new version is marked done and leaves the event alone. A run
+ * settled as interrupted whose response arrived after all is finished too. A
+ * response that cannot be read, or an event that gained text meanwhile, fails
+ * the run and leaves the event as it was; the response stays.
  */
 export function finishRun(db: Database, id: number): void {
   const run = getRun(db, id);
-  if (!run || run.response === null || run.is_current !== 1 || (run.status !== "sending" && run.status !== "interrupted")) return;
+  if (!run || run.response === null || (run.status !== "sending" && run.status !== "interrupted")) return;
+  // Only a version is finished besides the current run: the newest run, beside a done transcript.
+  // A retired attempt stays as it was, its response kept, still saying it may have been charged.
+  if (run.is_current !== 1 && (latestRunId(db, run.event_id) !== id || currentRun(db, run.event_id)?.status !== "done")) return;
   const recording = readRecordingEvent(db, run.event_id);
   let content: string;
   try {
@@ -430,6 +605,16 @@ export function finishRun(db: Database, id: number): void {
     content = renderContent(runTurns(run, recording));
   } catch {
     failWithResponse(db, id, "Transcribed, but the transcript could not be read; the response is kept");
+    return;
+  }
+  if (run.is_current !== 1) {
+    // Checked again in the write. A version dismissed as failed is offered again.
+    db.prepare(
+      `UPDATE call_transcripts SET status = 'done', error = NULL, finished_at = ?, dismissed_at = NULL
+       WHERE id = ? AND is_current = 0 AND status IN ('sending', 'interrupted') AND response IS NOT NULL
+         AND id = (SELECT MAX(id) FROM call_transcripts WHERE event_id = ?)
+         AND EXISTS (SELECT 1 FROM call_transcripts WHERE event_id = ? AND is_current = 1 AND status = 'done')`,
+    ).run(now(), id, run.event_id, run.event_id);
     return;
   }
   try {
@@ -452,8 +637,14 @@ export function finishRun(db: Database, id: number): void {
   }
 }
 
+/** Fails a run whose response could not be used, unless it was retired meanwhile: that one still says it may have been charged. */
 function failWithResponse(db: Database, id: number, error: string): void {
-  db.prepare("UPDATE call_transcripts SET status = 'failed', error = ?, finished_at = ? WHERE id = ? AND status IN ('sending', 'interrupted')").run(error, now(), id);
+  db.prepare(
+    `UPDATE call_transcripts SET status = 'failed', error = ?, finished_at = ?
+     WHERE id = ? AND status IN ('sending', 'interrupted')
+       AND (is_current = 1 OR (id = (SELECT MAX(id) FROM call_transcripts AS later WHERE later.event_id = call_transcripts.event_id)
+         AND EXISTS (SELECT 1 FROM call_transcripts AS kept WHERE kept.event_id = call_transcripts.event_id AND kept.is_current = 1 AND kept.status = 'done')))`,
+  ).run(error, now(), id);
 }
 
 /**
