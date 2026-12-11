@@ -69,6 +69,7 @@ export default function CompareTranscripts(props: {
   const comparison = useTranscriptComparison(() => props.eventId, () => props.currentRunId, () => props.otherRunId);
   const choosing = useChooseTranscript();
   const [all, setAll] = createSignal(false);
+  const [carryNames, setCarryNames] = createSignal(true);
   const [playing, setPlaying] = createSignal<number | null>(null);
   const [audioFailed, setAudioFailed] = createSignal(false);
   let audio: HTMLAudioElement | undefined;
@@ -86,9 +87,16 @@ export default function CompareTranscripts(props: {
     audio.play().catch(() => setPlaying(null));
   }
 
+  /** The names to give the other version, as the owner left the choice. */
+  function names(runId: number): { names: Record<string, string>; namesFrom: Record<string, string> } | undefined {
+    const data = comparison.data;
+    if (!data || runId !== props.otherRunId || !carryNames() || data.carriedNames.length === 0) return undefined;
+    return { names: Object.fromEntries(data.carriedNames.map((each) => [each.speakerId, each.name])), namesFrom: data.currentNames };
+  }
+
   async function choose(runId: number) {
     try {
-      await choosing.mutateAsync({ eventId: props.eventId, runId, currentRunId: props.currentRunId, newVersion: props.newVersion });
+      await choosing.mutateAsync({ eventId: props.eventId, runId, currentRunId: props.currentRunId, newVersion: props.newVersion, names: names(runId) });
       props.onClose();
     } catch {
       // Shown from choosing.error.
@@ -155,6 +163,15 @@ export default function CompareTranscripts(props: {
                     <button type="button" class="text-foreground hover:underline" onClick={() => setAll(true)}>Show them</button>
                   </p>
                 </Show>
+              </Show>
+              <Show when={data().carriedNames.length > 0}>
+                <label class="flex items-start gap-2 text-xs text-muted-foreground">
+                  <input type="checkbox" class="mt-0.5 accent-primary" checked={carryNames()} onChange={(event) => setCarryNames(event.currentTarget.checked)} />
+                  <span>
+                    Keep the names, by who was talking at the same time:{" "}
+                    {data().carriedNames.map((each) => `${each.label} as ${each.name}`).join(", ")}.
+                  </span>
+                </label>
               </Show>
               <Show when={choosing.error}>{(error) => <p role="alert" class="text-xs text-destructive">{error().message}</p>}</Show>
               <div class="flex justify-end gap-2 pt-1">
