@@ -2,6 +2,22 @@
   "accepted": [
     {
       "database": "timeline",
+      "sql": "SELECT count ( * ) count FROM \"artwork\"",
+      "reason": "The SQLite compatibility diagnostic counts every row of each table to compare database copies, including all stored artwork.",
+      "findings": [
+        "artwork:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT COUNT ( * ) AS n FROM artwork WHERE status = 'failed'",
+      "reason": "The media inventory counts failed rows in every media table before an upload or eviction run. Artwork holds a few rows per film, episode or series played.",
+      "findings": [
+        "artwork:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
       "sql": "SELECT count ( * ) count FROM \"jellyfin_activity_evidence\"",
       "reason": "The SQLite compatibility diagnostic counts every row of each table to compare database copies, including all Jellyfin activity evidence.",
       "findings": [

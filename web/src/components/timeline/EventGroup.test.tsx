@@ -1,5 +1,7 @@
 import { fireEvent, render } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EventArtwork } from "@shared/artwork";
 import { groupEvents } from "@shared/grouping";
 import { clearCache, populateCacheFromParticipants } from "../../lib/identities";
 import type { TimelineEvent } from "../../lib/types";
@@ -147,12 +149,29 @@ describe("EventGroup described cards", () => {
         item: { Name: "Low Water", SeriesName: "Lantern Row", ParentIndexNumber: 1, IndexNumber: 2, Overview: overview },
       }),
     })]);
-    const { container, queryByRole } = render(() => <EventGroup group={groups[0]} highlightEventId={1} />);
+    const [artwork, setArtwork] = createSignal<Record<number, EventArtwork>>({});
+    const { container, queryByRole } = render(() => (
+      <EventGroup group={groups[0]} highlightEventId={1} artworkByEvent={artwork()} />
+    ));
+    expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("#event-1")?.textContent).toContain(`${fmt("2026-07-10T10:20:00.000Z")}JellyfinEpisodeLow WaterLantern Row · S1 E2Watched 42m`);
     expect(container.textContent).not.toContain("jellyfin:episode");
     expect(container.querySelector(".ring-ring")).not.toBeNull();
     // jsdom lays nothing out, so the overview is never measured as cut off: no button to open what already fits.
     expect(container.textContent).toContain(overview);
     expect(queryByRole("button")).toBeNull();
+
+    // With a stored image the same description takes the media layout.
+    setArtwork({ 1: { path: "jellyfin/artwork/server/item/primary-v1.webp", thumbhash: null } });
+    const image = container.querySelector("img");
+    expect(image?.getAttribute("src")).toBe("/api/media/jellyfin/artwork/server/item/primary-v1.webp");
+    expect(container.querySelector("#event-1")?.textContent).toContain("Low WaterLantern Row · S1 E2");
+    // An image that fails to load leaves the compact card, time column and all, not an empty tile.
+    fireEvent.error(image!);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("#event-1")?.textContent).toContain(`${fmt("2026-07-10T10:20:00.000Z")}JellyfinEpisodeLow Water`);
+    // A different image gets its own try.
+    setArtwork({ 1: { path: "jellyfin/artwork/server/item/primary-v2.webp", thumbhash: null } });
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("/api/media/jellyfin/artwork/server/item/primary-v2.webp");
   });
 });
