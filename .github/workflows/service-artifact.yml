@@ -10,12 +10,9 @@ jobs:
   artifact:
     name: Linux service artifact
     runs-on: ubuntu-26.04
-    container: swift:6.4.3-noble@sha256:2bc2056cd84d930f86b8a292858f7696b0e469e95d06cd74f4a542666dd32222
     env:
       VITE_MAPTILER_API_KEY: ci-test
     steps:
-      - name: Install artifact smoke tools
-        run: apt-get update && apt-get install -y --no-install-recommends curl python3
       - run: swiftc --version
       - uses: actions/checkout@v7
         with:
@@ -23,8 +20,6 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install_args: bun go
-      - name: Trust the checkout for container Git commands
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile
         working-directory: web
