@@ -978,6 +978,11 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
   if (!transcriptColumns.some((column) => column.name === "dismissed_at")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN dismissed_at TEXT`);
   // When the owner last chose another run over this one while it was current.
   if (!transcriptColumns.some((column) => column.name === "replaced_at")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN replaced_at TEXT`);
+  // How the audio was prepared before it was sent (Preparation in transcribe/audio.ts). Runs made
+  // before it was recorded all sent the original audio, which the default says.
+  if (!transcriptColumns.some((column) => column.name === "preparation")) {
+    db.exec(`ALTER TABLE call_transcripts ADD COLUMN preparation JSON NOT NULL DEFAULT '{"audio":"original"}'`);
+  }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_call_transcripts_event ON call_transcripts(event_id, id)`);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_call_transcripts_one_live

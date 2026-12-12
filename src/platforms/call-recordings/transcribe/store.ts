@@ -27,6 +27,7 @@ import { parseIdentifier } from "../../../db/identities";
 import { readRecording } from "../shared/recording";
 import { EVENT_SOURCE } from "../parser";
 import { renderContent, renderTurns, type SpeakerNames, type Turn } from "./render";
+import type { Preparation } from "./audio";
 import { SCRIBE_MODEL, type ScribeSettings } from "./scribe";
 
 export const ENGINE = `elevenlabs/${SCRIBE_MODEL}`;
@@ -62,6 +63,8 @@ export interface RunRow {
   dismissed_at: string | null;
   /** When the owner last chose another run over this one while it was current; null for one never replaced. */
   replaced_at: string | null;
+  /** JSON Preparation. */
+  preparation: string;
 }
 
 export interface Recording {
@@ -191,6 +194,14 @@ export function latestRunId(db: Database, eventId: number): number | null {
   return (db.prepare("SELECT MAX(id) AS id FROM call_transcripts WHERE event_id = ?").get(eventId) as { id: number | null }).id;
 }
 
+/** How the run's audio was prepared; throws for a value no version of Timeline wrote. */
+export function runPreparation(run: RunRow): Preparation {
+  const parsed = JSON.parse(run.preparation) as Partial<{ audio: unknown; filter: unknown }>;
+  if (parsed.audio === "original") return { audio: "original" };
+  if (parsed.audio === "levelled" && typeof parsed.filter === "string") return { audio: "levelled", filter: parsed.filter };
+  throw new Error(`Transcript run ${run.id} has an unknown preparation`);
+}
+
 export function getRun(db: Database, id: number): RunRow | null {
   return db.prepare("SELECT * FROM call_transcripts WHERE id = ?").get(id) as RunRow | null;
 }
@@ -288,6 +299,7 @@ export function startRun(
   recording: Recording,
   audioSha256: string,
   settings: ScribeSettings,
+  preparation: Preparation,
   credits: number,
   confirmed: Confirmed,
 ): number {
@@ -303,11 +315,11 @@ export function startRun(
     }
     const inserted = db
       .prepare(
-        `INSERT INTO call_transcripts (event_id, audio_sha256, engine, settings, status, credits_estimate, requested_at, is_current)
-         VALUES (?, ?, ?, ?, 'sending', ?, ?, ?)
+        `INSERT INTO call_transcripts (event_id, audio_sha256, engine, settings, preparation, status, credits_estimate, requested_at, is_current)
+         VALUES (?, ?, ?, ?, ?, 'sending', ?, ?, ?)
          ON CONFLICT DO NOTHING RETURNING id`,
       )
-      .get(recording.eventId, audioSha256, `elevenlabs/${settings.model_id}`, JSON.stringify(settings), credits, now(), beside ? 0 : 1) as { id: number } | null;
+      .get(recording.eventId, audioSha256, `elevenlabs/${settings.model_id}`, JSON.stringify(settings), JSON.stringify(preparation), credits, now(), beside ? 0 : 1) as { id: number } | null;
     if (!inserted) throw new RunChanged("This recording is already being transcribed");
     return inserted.id;
   }).immediate();

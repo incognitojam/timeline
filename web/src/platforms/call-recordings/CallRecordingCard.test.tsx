@@ -34,12 +34,13 @@ function render(ui: () => JSX.Element) {
 }
 
 function transcript(overrides: Partial<RecordingTranscript> = {}): RecordingTranscript {
-  return { unavailable: null, estimate: { credits: 58, withKeyterms: true, quote: "quote-1" }, possiblyCharged: false, run: null, newVersion: null, previous: null, parties: null, ...overrides };
+  return { unavailable: null, levellingUnavailable: null, estimate: { credits: 58, withKeyterms: true, quote: "quote-1" }, possiblyCharged: false, run: null, newVersion: null, previous: null, parties: null, ...overrides };
 }
 
 const DONE: NonNullable<RecordingTranscript["run"]> = {
   id: 1,
   words: 13,
+  preparation: "original",
   status: "done",
   engine: "elevenlabs/scribe_v3",
   requestedAt: "2026-12-07T10:00:00.000Z",
@@ -257,7 +258,7 @@ describe("CallRecordingCard", () => {
     expect(dialog.textContent).toContain("names of the people on the call");
     fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
 
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "original"));
     await waitFor(() => expect(view.getByRole("status").textContent).toBe("Transcribing…"));
   });
 
@@ -459,7 +460,7 @@ describe("CallRecordingCard", () => {
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Pay to transcribe again?");
     fireEvent.click(screen.getByRole("button", { name: "Pay again" }));
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", true));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", true, "original"));
     await waitFor(() => expect(dialog.textContent).toContain("What would be sent or charged has changed"));
   });
 
@@ -523,7 +524,7 @@ describe("CallRecordingCard", () => {
       const dialog = await screen.findByRole("dialog", { name: "Make a new version of this transcript?" });
       expect(dialog.textContent).toContain("The current transcript stays until you choose the new one.");
       fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
-      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "original"));
       expect(await screen.findByText("Making a new version…")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Regenerate…" })).toBeNull();
       // The current transcript stays on the card meanwhile.
@@ -575,6 +576,40 @@ describe("CallRecordingCard", () => {
       fireEvent.click(await within(dialog).findByRole("button", { name: "Keep current" }));
       await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "done" }));
       await waitFor(() => expect(screen.queryByText(/A new version is ready/)).toBeNull());
+    });
+
+    it("levels the audio when asked, and labels what was levelled", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
+      vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE, newVersion: { ...NEW, status: "sending", preparation: "levelled", words: null, finishedAt: null } }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Make a new version of this transcript?" });
+      expect(within(dialog).getByRole("radio", { name: /^Original audio/ })).toHaveProperty("checked", true);
+      fireEvent.click(within(dialog).getByRole("radio", { name: /^Level the volume/ }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "levelled"));
+      expect(await screen.findByText("Making a new version, levelled…")).toBeTruthy();
+    });
+
+    it("says what levelling needs where it is not available", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, levellingUnavailable: "Levelling needs ffmpeg on the Timeline host (brew install ffmpeg)" }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+      const dialog = await screen.findByRole("dialog");
+      const level = within(dialog).getByRole("radio", { name: /^Level the volume/ });
+      expect(level).toHaveProperty("disabled", true);
+      expect(level.closest("label")?.textContent).toContain("Levelling needs ffmpeg on the Timeline host (brew install ffmpeg)");
+    });
+
+    it("names a levelled version on the card and in the comparison", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: { ...DONE, preparation: "levelled" }, newVersion: { ...NEW, preparation: "levelled" } }));
+      vi.mocked(fetchTranscriptComparison).mockResolvedValue(COMPARISON);
+      const { container } = render(() => <CallRecordingCard event={recordingEvent()} />);
+      expect(await screen.findByText(/A levelled version is ready/)).toBeTruthy();
+      expect(container.textContent).toMatch(/Scribe v3 · levelled · /);
+      fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+      const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
+      expect(await within(dialog).findByText(/^New · levelled · /)).toBeTruthy();
     });
 
     it("says why a new version failed, and dismisses it", async () => {

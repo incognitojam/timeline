@@ -1,13 +1,34 @@
 /**
  * Prepares a recording for Scribe: decodes the AMR original to 16-bit PCM,
- * refuses digital silence, and encodes FLAC to upload. All with macOS's
- * built-in afconvert; there is no converter on other systems.
+ * refuses digital silence, levels the volume when asked, and encodes FLAC to
+ * upload. Decoding and encoding use macOS's built-in afconvert; there is no
+ * converter on other systems. Levelling uses Homebrew's ffmpeg, where it is
+ * installed. The stored original is only ever read.
  *
- * Errors never quote afconvert's output, which names the file.
+ * Errors never quote either tool's output, which names the file.
  */
+import { existsSync } from "node:fs";
 import { backgroundCommand } from "../../../lib/background-priority";
 
 const AFCONVERT_TIMEOUT_MS = 10 * 60_000;
+const FFMPEG_TIMEOUT_MS = 10 * 60_000;
+/** Where Homebrew installs ffmpeg on Apple silicon and on Intel Macs. */
+const FFMPEG_PATHS = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"];
+export const FFMPEG_MISSING = "Levelling needs ffmpeg on the Timeline host (brew install ffmpeg)";
+
+/**
+ * Adaptive volume levelling, which lifts the quieter side of a mono call
+ * frame by frame. These are the settings it was measured with before being
+ * offered; a run records the filter it was made with.
+ */
+export const LEVELLING_FILTER = "dynaudnorm=f=150:g=7:p=0.85:m=12:r=0.15:b=1";
+
+/** How a run's audio was prepared before it was sent, as stored with the run. */
+export type Preparation = { audio: "original" } | { audio: "levelled"; filter: string };
+
+export function preparationFor(audio: "original" | "levelled"): Preparation {
+  return audio === "levelled" ? { audio, filter: LEVELLING_FILTER } : { audio };
+}
 /** Below −80 dBFS, the peak of the files Cube wrote when it recorded nothing. */
 export const SILENCE_PEAK = Math.floor(32768 * 10 ** (-80 / 20));
 
@@ -24,6 +45,8 @@ export interface AudioTools {
   toWav(input: string, output: string, signal: AbortSignal): Promise<void>;
   /** Encodes the WAV at `input` as FLAC at `output`. */
   toFlac(input: string, output: string, signal: AbortSignal): Promise<void>;
+  /** Levels the WAV at `input` into a 16-bit WAV at `output` with LEVELLING_FILTER, or null where ffmpeg is not installed. */
+  level: ((input: string, output: string, signal: AbortSignal) => Promise<void>) | null;
 }
 
 async function afconvert(args: string[], step: string, signal: AbortSignal): Promise<void> {
@@ -37,10 +60,25 @@ async function afconvert(args: string[], step: string, signal: AbortSignal): Pro
   if (code !== 0) throw new AudioError(`afconvert could not ${step} the recording (exit ${proc.signalCode ?? code})`);
 }
 
-const afconvertTools: AudioTools = {
-  toWav: (input, output, signal) => afconvert(["-f", "WAVE", "-d", "LEI16", "-c", "1", input, output], "decode", signal),
-  toFlac: (input, output, signal) => afconvert(["-f", "flac", "-d", "flac", input, output], "encode", signal),
-};
+/** Levels with the ffmpeg at `path`. */
+export function ffmpegLeveller(path: string): NonNullable<AudioTools["level"]> {
+  return async (input, output, signal) => {
+    const args: [string, ...string[]] = [path, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", input, "-af", LEVELLING_FILTER, "-ac", "1", "-c:a", "pcm_s16le", "-y", output];
+    const proc = Bun.spawn(backgroundCommand(args), { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: FFMPEG_TIMEOUT_MS, signal });
+    const code = await proc.exited;
+    if (code !== 0) throw new AudioError(`ffmpeg could not level the recording (exit ${proc.signalCode ?? code})`);
+  };
+}
+
+/** Looked for on each use, so installing ffmpeg needs no restart. */
+function afconvertTools(): AudioTools {
+  const ffmpeg = FFMPEG_PATHS.find((path) => existsSync(path));
+  return {
+    toWav: (input, output, signal) => afconvert(["-f", "WAVE", "-d", "LEI16", "-c", "1", input, output], "decode", signal),
+    toFlac: (input, output, signal) => afconvert(["-f", "flac", "-d", "flac", input, output], "encode", signal),
+    level: ffmpeg ? ffmpegLeveller(ffmpeg) : null,
+  };
+}
 
 let override: AudioTools | null | undefined;
 
@@ -52,7 +90,7 @@ export function setAudioToolsOverride(tools: AudioTools | null | undefined): voi
 /** The converter, or null where Timeline cannot convert audio. */
 export function audioTools(): AudioTools | null {
   if (override !== undefined) return override;
-  return process.platform === "darwin" ? afconvertTools : null;
+  return process.platform === "darwin" ? afconvertTools() : null;
 }
 
 function findDataChunk(header: Uint8Array): { offset: number; size: number } {

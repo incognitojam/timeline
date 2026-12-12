@@ -5,7 +5,7 @@ import { bodyLimit } from "hono/body-limit";
 import { getSecretStatus, type SecretStatus } from "../config/secrets";
 import { enqueueJob } from "../jobs/store";
 import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
-import { audioTools } from "../platforms/call-recordings/transcribe/audio";
+import { audioTools, FFMPEG_MISSING, LEVELLING_FILTER, preparationFor } from "../platforms/call-recordings/transcribe/audio";
 import { compareTranscripts, type Stretch } from "../platforms/call-recordings/transcribe/compare";
 import { labelledWords, type Turn, wallClock } from "../platforms/call-recordings/transcribe/render";
 import { balance, type Balance, ELEVENLABS_API_KEY, SCRIBE_MODEL, ScribeError, scribeSettings } from "../platforms/call-recordings/transcribe/scribe";
@@ -32,6 +32,7 @@ import {
   readRecordingEvent,
   reservedCredits,
   RunChanged,
+  runPreparation,
   type RunRow,
   runTurns,
   speakerNames,
@@ -79,6 +80,8 @@ export interface TranscriptRunView {
   id: number;
   status: RunRow["status"];
   engine: string;
+  /** How the audio was prepared before it was sent. */
+  preparation: "original" | "levelled";
   requestedAt: string;
   finishedAt: string | null;
   creditsEstimate: number;
@@ -128,6 +131,8 @@ function speakerViews(run: RunRow, recording: Recording): SpeakerView[] {
 export interface RecordingTranscript {
   /** Why it cannot be transcribed now, or null when it can. */
   unavailable: string | null;
+  /** Why the audio cannot be levelled first, or null when it can. */
+  levellingUnavailable: string | null;
   /**
    * `quote` stands for everything the confirmation agrees to: the credits,
    * what goes with the audio, and the run it follows. The request carries it
@@ -175,6 +180,7 @@ function runView(run: RunRow, recording: Recording, full = true): TranscriptRunV
     id: run.id,
     status: run.status,
     engine: run.engine,
+    preparation: runPreparation(run).audio,
     requestedAt: run.requested_at,
     finishedAt: run.finished_at,
     creditsEstimate: run.credits_estimate,
@@ -217,7 +223,7 @@ function namingChoices(parties: { self: string | null; others: string[] }): Reco
 const QUOTE_SECRET = randomBytes(32);
 
 function quote(recording: Recording, credits: number, keyterms: readonly string[], run: RunRow | null, latest: number | null, charged: boolean): string {
-  const terms = JSON.stringify([recording.eventId, credits, keyterms, SCRIBE_MODEL, run?.id ?? null, run?.status ?? null, latest, charged]);
+  const terms = JSON.stringify([recording.eventId, credits, keyterms, SCRIBE_MODEL, LEVELLING_FILTER, run?.id ?? null, run?.status ?? null, latest, charged]);
   return createHmac("sha256", QUOTE_SECRET).update(terms).digest("base64url");
 }
 
@@ -233,6 +239,7 @@ function readTranscript(db: Database, recording: Recording) {
   const latest = latestRunId(db, recording.eventId);
   const transcript: RecordingTranscript = {
     unavailable: unavailableReason(db, recording, run, newVersion),
+    levellingUnavailable: audioTools()?.level ? null : FFMPEG_MISSING,
     estimate: { credits, withKeyterms: keyterms.length > 0, quote: quote(recording, credits, keyterms, run, latest, charged) },
     possiblyCharged: charged,
     run: run ? runView(run, recording) : null,
@@ -361,10 +368,14 @@ export function createTranscriptionRoutes(db: Database) {
     .post("/api/call-recordings/:id/transcribe", async (c) => {
       const recording = recordingFor(db, c.req.param("id"));
       if (!recording) return c.json({ error: "Recording not found" }, 404);
-      const body = await c.req.json().catch(() => null) as { quote?: unknown; acceptPossibleCharge?: unknown } | null;
+      const body = await c.req.json().catch(() => null) as { quote?: unknown; acceptPossibleCharge?: unknown; preparation?: unknown } | null;
+      // A page loaded before levelling was offered sends none, and meant the original.
+      const audio = body?.preparation === undefined ? "original" : body.preparation;
+      if (audio !== "original" && audio !== "levelled") return c.json({ error: "Unknown audio preparation" }, 400);
       const current = readTranscript(db, recording);
       const refused = refusal(current, body);
       if (refused) return c.json({ error: refused }, 409);
+      if (audio === "levelled" && current.transcript.levellingUnavailable) return c.json({ error: current.transcript.levellingUnavailable }, 409);
 
       const credits = current.transcript.estimate.credits;
       const plan = await readBalance(c.req.raw.signal);
@@ -378,7 +389,7 @@ export function createTranscriptionRoutes(db: Database) {
       let runId: number;
       try {
         // Refused if another run started while the balance was read.
-        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms), credits, confirmation(current, body));
+        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms), preparationFor(audio), credits, confirmation(current, body));
       } catch (error) {
         if (error instanceof RunChanged) return c.json({ error: error.message }, 409);
         throw error;

@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getMediaStore, type MediaStore } from "../../../media/storage";
-import { AudioError, type AudioTools, audioTools, SILENCE_PEAK, wavPeak } from "./audio";
+import { AudioError, type AudioTools, audioTools, FFMPEG_MISSING, LEVELLING_FILTER, SILENCE_PEAK, wavPeak } from "./audio";
 import { balance, type Fetch, ScribeError, type ScribeSettings, transcribe } from "./scribe";
 import {
   claimSend,
@@ -20,6 +20,7 @@ import {
   markUnsent,
   readRecordingEvent,
   reservedCredits,
+  runPreparation,
   type RunRow,
   saveResponse,
   SILENT_ERROR,
@@ -55,9 +56,10 @@ async function originalPath(db: Database, store: MediaStore, eventId: number, sh
 }
 
 /**
- * Decodes, checks and encodes the audio in `dir`. Returns the FLAC's path, or
- * why nothing will be sent. Messages of errors other than AudioError can name
- * the file, so they are replaced.
+ * Decodes, checks, levels when the run asks for it, and encodes the audio in
+ * `dir`. Silence is judged before levelling, which would lift it. Returns the
+ * FLAC's path, or why nothing will be sent. Messages of errors other than
+ * AudioError can name the file, so they are replaced.
  */
 async function prepareAudio(
   db: Database,
@@ -69,9 +71,20 @@ async function prepareAudio(
 ): Promise<{ flac: string } | { refused: string }> {
   try {
     const amr = await originalPath(db, deps.mediaStore ?? (await getMediaStore()), run.event_id, run.audio_sha256, dir);
-    const wav = join(dir, "audio.wav");
-    await tools.toWav(amr, wav, signal);
-    if ((await wavPeak(wav)) <= SILENCE_PEAK) return { refused: SILENT_ERROR };
+    const preparation = runPreparation(run);
+    if (preparation.audio === "levelled") {
+      if (!tools.level) return { refused: `${FFMPEG_MISSING}; nothing was sent` };
+      // Asked for before an update changed the settings: what was confirmed can no longer be made.
+      if (preparation.filter !== LEVELLING_FILTER) return { refused: "The levelling settings have changed since this was asked for; nothing was sent" };
+    }
+    const decoded = join(dir, "audio.wav");
+    await tools.toWav(amr, decoded, signal);
+    if ((await wavPeak(decoded)) <= SILENCE_PEAK) return { refused: SILENT_ERROR };
+    let wav = decoded;
+    if (preparation.audio === "levelled" && tools.level) {
+      wav = join(dir, "levelled.wav");
+      await tools.level(decoded, wav, signal);
+    }
     const flac = join(dir, "audio.flac");
     await tools.toFlac(wav, flac, signal);
     return { flac };

@@ -11,7 +11,7 @@ import { getDb } from "../../../db/schema";
 import { eventsForDayContext } from "../../../summary/day-summary";
 import type { TimelineEvent } from "../../../db/schema";
 import { importRecordingFile } from "../parser";
-import { type AudioTools, setAudioToolsOverride } from "./audio";
+import { type AudioTools, FFMPEG_MISSING, ffmpegLeveller, LEVELLING_FILTER, setAudioToolsOverride } from "./audio";
 import { runTranscribeJob } from "./job";
 import { compareTranscripts } from "./compare";
 import { labelledWords, renderContent, renderTurns } from "./render";
@@ -49,11 +49,12 @@ function wav(seconds: number, amplitude: number): Uint8Array {
   return bytes;
 }
 
-/** Stands in for afconvert: "decodes" to a WAV of the given amplitude. */
-function tools(amplitude: number): AudioTools {
+/** Stands in for afconvert: "decodes" to a WAV of the given amplitude. Without ffmpeg unless `level` is given. */
+function tools(amplitude: number, level: AudioTools["level"] = null): AudioTools {
   return {
     toWav: async (_input, output) => writeFileSync(output, wav(2, amplitude)),
     toFlac: async (input, output) => writeFileSync(output, readFileSync(input)),
+    level,
   };
 }
 
@@ -150,11 +151,11 @@ async function getTranscript(eventId: number) {
   return (await app.request(`/api/call-recordings/${eventId}/transcript`)).json();
 }
 
-async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCharge = false) {
+async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCharge = false, preparation?: unknown) {
   return app.request(`/api/call-recordings/${eventId}/transcribe`, {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ quote, acceptPossibleCharge }),
+    body: JSON.stringify({ quote, acceptPossibleCharge, preparation }),
   });
 }
 
@@ -182,6 +183,7 @@ function runs(eventId: number) {
     speaker_names: string | null;
     is_current: number;
     settings: string;
+    preparation: string;
   }[];
 }
 
@@ -190,8 +192,8 @@ function content(eventId: number): string | null {
 }
 
 /** Asks for a transcription at the shown estimate and returns the queued job's run id. */
-async function requestRun(eventId: number, acceptPossibleCharge = false): Promise<number> {
-  const res = await postTranscribe(eventId, await quoteFor(eventId), acceptPossibleCharge);
+async function requestRun(eventId: number, acceptPossibleCharge = false, preparation?: "original" | "levelled"): Promise<number> {
+  const res = await postTranscribe(eventId, await quoteFor(eventId), acceptPossibleCharge, preparation);
   expect(res.status).toBe(202);
   const job = jobsFor(eventId).find((row) => row.status === "queued");
   if (!job) throw new Error("no queued job");
@@ -341,6 +343,7 @@ describe("asking for a transcription", () => {
     const text = await res.text();
     expect(JSON.parse(text)).toEqual({
       unavailable: null,
+      levellingUnavailable: FFMPEG_MISSING,
       estimate: { credits: 35, withKeyterms: true, quote: expect.any(String) },
       possiblyCharged: false,
       run: null,
@@ -1119,7 +1122,7 @@ describe("guards around versions", () => {
     // A request whose checks passed before that run started is refused under the write lock.
     const recordingRow = readRecordingEvent(db, eventId);
     if (!recordingRow) throw new Error("no recording");
-    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId, runStatus: "done", latestId: staleLatest, acceptedCharge: true })).toThrow(RunChanged);
+    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), { audio: "original" }, 35, { runId, runStatus: "done", latestId: staleLatest, acceptedCharge: true })).toThrow(RunChanged);
     expect(runs(eventId)).toHaveLength(2);
   });
 
@@ -1211,7 +1214,7 @@ describe("guards around versions", () => {
     finishJobs(eventId, "failed");
     const recordingRow = readRecordingEvent(db, eventId);
     if (!recordingRow) throw new Error("no recording");
-    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId: a, runStatus: "done", latestId: c, acceptedCharge: false })).toThrow(RunChanged);
+    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), { audio: "original" }, 35, { runId: a, runStatus: "done", latestId: c, acceptedCharge: false })).toThrow(RunChanged);
     expect(runs(eventId)).toHaveLength(2);
   });
 
@@ -1225,7 +1228,7 @@ describe("guards around versions", () => {
     expect(await runTranscribeJob(db, c, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
     expect(scribe.sent).toHaveLength(0);
     finishJobs(eventId);
-    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId: a, runStatus: "done", latestId: c, acceptedCharge: true })).toThrow(RunChanged);
+    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), { audio: "original" }, 35, { runId: a, runStatus: "done", latestId: c, acceptedCharge: true })).toThrow(RunChanged);
   });
 
   test("dismissing a failure that has since finished is refused, so the finished version stays offered", async () => {
@@ -1250,7 +1253,7 @@ describe("guards around versions", () => {
     db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(FIRST_VERSION), a);
     finishRun(db, a);
     expect(currentRun(db, eventId)).toMatchObject({ id: a, status: "done" });
-    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId: a, runStatus: "interrupted", latestId: a, acceptedCharge: true })).toThrow(RunChanged);
+    expect(() => startRun(db, recordingRow, "sha", scribeSettings([]), { audio: "original" }, 35, { runId: a, runStatus: "interrupted", latestId: a, acceptedCharge: true })).toThrow(RunChanged);
 
     // A retired attempt that answers late is left as it was; an unsent retry rolls back to it, and it finishes then.
     const other = await recording(90);
@@ -1259,7 +1262,7 @@ describe("guards around versions", () => {
     finishJobs(other, "failed");
     const otherRow = readRecordingEvent(db, other);
     if (!otherRow) throw new Error("no recording");
-    const retry = startRun(db, otherRow, "sha", scribeSettings([]), 35, { runId: first, runStatus: "interrupted", latestId: first, acceptedCharge: true });
+    const retry = startRun(db, otherRow, "sha", scribeSettings([]), { audio: "original" }, 35, { runId: first, runStatus: "interrupted", latestId: first, acceptedCharge: true });
     db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(FIRST_VERSION), first);
     finishRun(db, first);
     expect(runs(other).find((row) => row.id === first)?.status).toBe("interrupted");
@@ -1291,7 +1294,7 @@ describe("guards around versions", () => {
     finishJobs(eventId, "failed");
     const recordingRow = readRecordingEvent(db, eventId);
     if (!recordingRow) throw new Error("no recording");
-    const c = startRun(db, recordingRow, "sha", scribeSettings([]), 35, { runId: a, runStatus: "done", latestId: b, acceptedCharge: true });
+    const c = startRun(db, recordingRow, "sha", scribeSettings([]), { audio: "original" }, 35, { runId: a, runStatus: "done", latestId: b, acceptedCharge: true });
     db.prepare("UPDATE call_transcripts SET response = ? WHERE id = ?").run(JSON.stringify(LEVELLED_VERSION), b);
     finishRun(db, b);
     expect(runs(eventId).find((row) => row.id === b)?.status).toBe("interrupted");
@@ -1348,5 +1351,133 @@ describe("guards around versions", () => {
     const started = performance.now();
     expect(compareTranscripts(labelledWords(untimed("a")), labelledWords(untimed("b")))).toHaveLength(1);
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("levelling the volume", () => {
+  /** A fake ffmpeg that writes a marker WAV and records what it was given. */
+  function fakeLevel() {
+    const calls: string[] = [];
+    const level: NonNullable<AudioTools["level"]> = async (input, output) => {
+      calls.push(input);
+      writeFileSync(output, wav(2, 20_000));
+    };
+    return { calls, level };
+  }
+
+  test("is offered only where ffmpeg is installed, and refused without it", async () => {
+    const eventId = await recording(90);
+    expect((await getTranscript(eventId)).levellingUnavailable).toBe(FFMPEG_MISSING);
+    const refused = await postTranscribe(eventId, await quoteFor(eventId), false, "levelled");
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toBe(FFMPEG_MISSING);
+    expect((await postTranscribe(eventId, await quoteFor(eventId), false, "louder")).status).toBe(400);
+    expect((await postTranscribe(eventId, await quoteFor(eventId), false, null)).status).toBe(400);
+    expect(runs(eventId)).toEqual([]);
+    setAudioToolsOverride(tools(9_000, fakeLevel().level));
+    expect((await getTranscript(eventId)).levellingUnavailable).toBeNull();
+  });
+
+  test("levels the decoded audio after the silence check and sends that, recording what was done", async () => {
+    const leveller = fakeLevel();
+    const flacInputs: string[] = [];
+    const base = tools(9_000, leveller.level);
+    setAudioToolsOverride({ ...base, toFlac: async (input, output, signal) => { flacInputs.push(input); await base.toFlac(input, output, signal); } });
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId, false, "levelled");
+    expect(JSON.parse(runs(eventId)[0]?.preparation ?? "")).toEqual({ audio: "levelled", filter: LEVELLING_FILTER });
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
+    finishJobs(eventId);
+    expect(leveller.calls.map((path) => path.split("/").at(-1))).toEqual(["audio.wav"]);
+    expect(flacInputs.map((path) => path.split("/").at(-1))).toEqual(["levelled.wav"]);
+    expect(scribe.sent).toHaveLength(1);
+    expect((await getTranscript(eventId)).run).toMatchObject({ status: "done", preparation: "levelled" });
+
+    // The original audio is sent as before, and said so.
+    const plain = await recording(90);
+    const plainRun = await requestRun(plain);
+    expect(JSON.parse(runs(plain)[0]?.preparation ?? "")).toEqual({ audio: "original" });
+    await runTranscribeJob(db, plainRun, new AbortController().signal, { fetch: fakeScribe(() => Response.json(SCRIBE_RESPONSE)).fetch });
+    finishJobs(plain);
+    expect(leveller.calls).toHaveLength(1);
+    expect((await getTranscript(plain)).run.preparation).toBe("original");
+  });
+
+  test("a silent recording is refused before levelling could lift its noise", async () => {
+    const leveller = fakeLevel();
+    setAudioToolsOverride(tools(2, leveller.level));
+    const eventId = await recording(60);
+    const runId = await requestRun(eventId, false, "levelled");
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    expect(leveller.calls).toEqual([]);
+    expect(scribe.sent).toEqual([]);
+    expect(runs(eventId)[0]?.error).toBe(SILENT_ERROR);
+  });
+
+  test("nothing is sent when ffmpeg went away, or the settings changed, after it was asked for", async () => {
+    setAudioToolsOverride(tools(9_000, fakeLevel().level));
+    const eventId = await recording(90);
+    const runId = await requestRun(eventId, false, "levelled");
+    setAudioToolsOverride(tools(9_000));
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    expect(runs(eventId)[0]).toMatchObject({ status: "failed", sent_at: null, error: `${FFMPEG_MISSING}; nothing was sent` });
+
+    setAudioToolsOverride(tools(9_000, fakeLevel().level));
+    const again = await requestRun(eventId, false, "levelled");
+    db.prepare("UPDATE call_transcripts SET preparation = ? WHERE id = ?").run(JSON.stringify({ audio: "levelled", filter: "dynaudnorm=f=500" }), again);
+    expect(await runTranscribeJob(db, again, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "failed" });
+    finishJobs(eventId);
+    expect(runs(eventId)[1]?.error).toBe("The levelling settings have changed since this was asked for; nothing was sent");
+    expect(scribe.sent).toEqual([]);
+  });
+
+  const ffmpeg = Bun.which("ffmpeg");
+  test.skipIf(!ffmpeg)("the real filter lifts the quiet half of a call and leaves a 16-bit mono WAV", async () => {
+    // Two seconds of a quiet 300 Hz tone, then two loud, at 8 kHz as narrowband AMR decodes.
+    const rate = 8_000;
+    const samples = rate * 4;
+    const input = new Uint8Array(44 + samples * 2);
+    const view = new DataView(input.buffer);
+    const text = (at: number, value: string) => input.set(new TextEncoder().encode(value), at);
+    text(0, "RIFF");
+    view.setUint32(4, 36 + samples * 2, true);
+    text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    text(36, "data");
+    view.setUint32(40, samples * 2, true);
+    for (let i = 0; i < samples; i++) view.setInt16(44 + i * 2, Math.round(Math.sin((2 * Math.PI * 300 * i) / rate) * (i < samples / 2 ? 600 : 16_000)), true);
+    const inputPath = join(dir, "in.wav");
+    const outputPath = join(dir, "out.wav");
+    writeFileSync(inputPath, input);
+    await ffmpegLeveller(ffmpeg as string)(inputPath, outputPath, new AbortController().signal);
+
+    const output = new Uint8Array(readFileSync(outputPath));
+    const out = new DataView(output.buffer);
+    expect(out.getUint16(22, true)).toBe(1);
+    expect(out.getUint16(34, true)).toBe(16);
+    let at = 12;
+    while (new TextDecoder().decode(output.subarray(at, at + 4)) !== "data") at += 8 + out.getUint32(at + 4, true);
+    const data = at + 8;
+    const peak = (from: number, to: number) => {
+      let max = 0;
+      for (let i = from; i < to; i++) max = Math.max(max, Math.abs(out.getInt16(data + i * 2, true)));
+      return max;
+    };
+    // The middle of each half, away from where the filter crosses over.
+    const quiet = peak(rate / 2, rate);
+    const loud = peak(rate * 3, rate * 3.5);
+    expect(quiet).toBeGreaterThan(600 * 4);
+    expect(loud).toBeGreaterThan(quiet);
   });
 });
