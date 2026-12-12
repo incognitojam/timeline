@@ -2543,8 +2543,8 @@ export function useRecordingTranscript(eventId: () => number) {
 export function useRequestTranscription() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
-    mutationFn: (request: { eventId: number; quote: string; acceptPossibleCharge: boolean; preparation: AudioPreparation }) =>
-      requestTranscription(request.eventId, request.quote, request.acceptPossibleCharge, request.preparation),
+    mutationFn: (request: { eventId: number; quote: string; acceptPossibleCharge: boolean; preparation: AudioPreparation; engine: string }) =>
+      requestTranscription(request.eventId, request.quote, request.acceptPossibleCharge, request.preparation, request.engine),
     onSuccess: (transcript, request) => {
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
     },

@@ -27,10 +27,8 @@ import { parseIdentifier } from "../../../db/identities";
 import { readRecording } from "../shared/recording";
 import { EVENT_SOURCE } from "../parser";
 import { renderContent, renderTurns, type SpeakerNames, type Turn } from "./render";
-import type { Preparation } from "./audio";
+import { LEVELLING_FILTER, type Preparation } from "./audio";
 import { SCRIBE_MODEL, type ScribeSettings } from "./scribe";
-
-export const ENGINE = `elevenlabs/${SCRIBE_MODEL}`;
 /**
  * Credits per minute of audio. ElevenLabs adds 20% when key terms are sent
  * (19 × 1.2 = 22.8); 23 is the rate the separate project measured with them.
@@ -200,6 +198,18 @@ export function runPreparation(run: RunRow): Preparation {
   if (parsed.audio === "original") return { audio: "original" };
   if (parsed.audio === "levelled" && typeof parsed.filter === "string") return { audio: "levelled", filter: parsed.filter };
   throw new Error(`Transcript run ${run.id} has an unknown preparation`);
+}
+
+/**
+ * Why the run was made with inputs a new run would not use: a model that is
+ * no longer the default, or levelling settings that have changed since. Null
+ * when a new run with the same choices would be made the same way.
+ */
+export function olderInputs(run: RunRow): "model" | "levelling" | null {
+  if (run.engine !== `elevenlabs/${SCRIBE_MODEL}`) return "model";
+  const preparation = runPreparation(run);
+  if (preparation.audio === "levelled" && preparation.filter !== LEVELLING_FILTER) return "levelling";
+  return null;
 }
 
 export function getRun(db: Database, id: number): RunRow | null {

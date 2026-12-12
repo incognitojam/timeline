@@ -8,7 +8,17 @@ import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
 import { audioTools, FFMPEG_MISSING, LEVELLING_FILTER, preparationFor } from "../platforms/call-recordings/transcribe/audio";
 import { carriedNames, compareTranscripts, type Stretch } from "../platforms/call-recordings/transcribe/compare";
 import { labelledWords, type Turn, wallClock } from "../platforms/call-recordings/transcribe/render";
-import { balance, type Balance, ELEVENLABS_API_KEY, SCRIBE_MODEL, ScribeError, scribeSettings } from "../platforms/call-recordings/transcribe/scribe";
+import {
+  balance,
+  type Balance,
+  ELEVENLABS_API_KEY,
+  isScribeModel,
+  SCRIBE_MODEL,
+  SCRIBE_MODELS,
+  ScribeError,
+  type ScribeModel,
+  scribeSettings,
+} from "../platforms/call-recordings/transcribe/scribe";
 import {
   ChoiceRefused,
   type Confirmed,
@@ -25,6 +35,7 @@ import {
   isStorableName,
   NamingRefused,
   newVersionRun,
+  olderInputs,
   partiesFor,
   possiblyCharged,
   previousRun,
@@ -90,6 +101,8 @@ export interface TranscriptRunView {
   canRetry: boolean;
   /** How many words the transcript has, once done. */
   words: number | null;
+  /** What a new run would make differently: the default model has changed, or the levelling settings have; null when nothing has. */
+  olderInputs: "model" | "levelling" | null;
   /** Null for a version other than the current one, which the card shows only by comparing. */
   turns: Turn[] | null;
   /** Each of the transcript's speakers, in the order they first speak, once done. */
@@ -133,6 +146,8 @@ export interface RecordingTranscript {
   unavailable: string | null;
   /** Why the audio cannot be levelled first, or null when it can. */
   levellingUnavailable: string | null;
+  /** The engines a run can be made with, as runs record them, the default first. */
+  engines: string[];
   /**
    * `quote` stands for everything the confirmation agrees to: the credits,
    * what goes with the audio, and the run it follows. The request carries it
@@ -196,6 +211,7 @@ function runView(run: RunRow, recording: Recording, full = true): TranscriptRunV
     error: run.error,
     canRetry: canRetry(run),
     words: wordCount(run),
+    olderInputs: olderInputs(run),
     turns: done ? runTurns(run, recording) : null,
     speakers: done ? speakerViews(run, recording) : null,
   };
@@ -232,7 +248,7 @@ function namingChoices(parties: { self: string | null; others: string[] }): Reco
 const QUOTE_SECRET = randomBytes(32);
 
 function quote(recording: Recording, credits: number, keyterms: readonly string[], run: RunRow | null, latest: number | null, charged: boolean): string {
-  const terms = JSON.stringify([recording.eventId, credits, keyterms, SCRIBE_MODEL, LEVELLING_FILTER, run?.id ?? null, run?.status ?? null, latest, charged]);
+  const terms = JSON.stringify([recording.eventId, credits, keyterms, SCRIBE_MODELS, LEVELLING_FILTER, run?.id ?? null, run?.status ?? null, latest, charged]);
   return createHmac("sha256", QUOTE_SECRET).update(terms).digest("base64url");
 }
 
@@ -249,6 +265,7 @@ function readTranscript(db: Database, recording: Recording) {
   const transcript: RecordingTranscript = {
     unavailable: unavailableReason(db, recording, run, newVersion),
     levellingUnavailable: audioTools()?.level ? null : FFMPEG_MISSING,
+    engines: SCRIBE_MODELS.map((model) => `elevenlabs/${model}`),
     estimate: { credits, withKeyterms: keyterms.length > 0, quote: quote(recording, credits, keyterms, run, latest, charged) },
     possiblyCharged: charged,
     run: run ? runView(run, recording) : null,
@@ -283,6 +300,20 @@ function confirmation(current: ReturnType<typeof readTranscript>, body: { accept
     latestId: current.latest,
     acceptedCharge: body?.acceptPossibleCharge === true,
   };
+}
+
+/**
+ * The audio preparation and model a request asks for, or why they are not
+ * ones Timeline offers. A page loaded before either was offered sends
+ * neither, and meant the original audio and the default model.
+ */
+function runChoices(body: { preparation?: unknown; engine?: unknown } | null): { audio: "original" | "levelled"; model: ScribeModel } | string {
+  const audio = body?.preparation === undefined ? "original" : body.preparation;
+  if (audio !== "original" && audio !== "levelled") return "Unknown audio preparation";
+  const engine = body?.engine === undefined ? `elevenlabs/${SCRIBE_MODEL}` : body.engine;
+  const model = typeof engine === "string" && engine.startsWith("elevenlabs/") ? engine.slice("elevenlabs/".length) : null;
+  if (!isScribeModel(model)) return "Unknown model";
+  return { audio, model };
 }
 
 function recordingFor(db: Database, id: string): Recording | null {
@@ -383,10 +414,10 @@ export function createTranscriptionRoutes(db: Database) {
     .post("/api/call-recordings/:id/transcribe", async (c) => {
       const recording = recordingFor(db, c.req.param("id"));
       if (!recording) return c.json({ error: "Recording not found" }, 404);
-      const body = await c.req.json().catch(() => null) as { quote?: unknown; acceptPossibleCharge?: unknown; preparation?: unknown } | null;
-      // A page loaded before levelling was offered sends none, and meant the original.
-      const audio = body?.preparation === undefined ? "original" : body.preparation;
-      if (audio !== "original" && audio !== "levelled") return c.json({ error: "Unknown audio preparation" }, 400);
+      const body = await c.req.json().catch(() => null) as { quote?: unknown; acceptPossibleCharge?: unknown; preparation?: unknown; engine?: unknown } | null;
+      const choices = runChoices(body);
+      if (typeof choices === "string") return c.json({ error: choices }, 400);
+      const { audio, model } = choices;
       const current = readTranscript(db, recording);
       const refused = refusal(current, body);
       if (refused) return c.json({ error: refused }, 409);
@@ -404,7 +435,7 @@ export function createTranscriptionRoutes(db: Database) {
       let runId: number;
       try {
         // Refused if another run started while the balance was read.
-        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms), preparationFor(audio), credits, confirmation(current, body));
+        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms, model), preparationFor(audio), credits, confirmation(current, body));
       } catch (error) {
         if (error instanceof RunChanged) return c.json({ error: error.message }, 409);
         throw error;

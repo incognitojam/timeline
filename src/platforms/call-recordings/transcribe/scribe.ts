@@ -119,8 +119,19 @@ export async function balance(fetchFn: Fetch = fetch, signal?: AbortSignal): Pro
   };
 }
 
-/** The Scribe model every new run uses. Changing it re-transcribes nothing; each run records its own. */
-export const SCRIBE_MODEL = "scribe_v3";
+/**
+ * The Scribe models a run can be made with, the default first; ElevenLabs
+ * charges the same for each. Changing the default re-transcribes nothing:
+ * each run records its own, and a transcript made with another model is
+ * shown as made with older inputs.
+ */
+export const SCRIBE_MODELS = ["scribe_v3", "scribe_v2"] as const;
+export type ScribeModel = (typeof SCRIBE_MODELS)[number];
+export const SCRIBE_MODEL: ScribeModel = SCRIBE_MODELS[0];
+
+export function isScribeModel(value: unknown): value is ScribeModel {
+  return SCRIBE_MODELS.some((model) => model === value);
+}
 
 /** What a run sends besides the audio, stored with the run. */
 export interface ScribeSettings {
@@ -134,9 +145,9 @@ export interface ScribeSettings {
   keyterms: string[];
 }
 
-export function scribeSettings(keyterms: string[]): ScribeSettings {
+export function scribeSettings(keyterms: string[], model: ScribeModel = SCRIBE_MODEL): ScribeSettings {
   return {
-    model_id: SCRIBE_MODEL,
+    model_id: model,
     language_code: "en",
     num_speakers: 2,
     diarize: true,

@@ -151,11 +151,11 @@ async function getTranscript(eventId: number) {
   return (await app.request(`/api/call-recordings/${eventId}/transcript`)).json();
 }
 
-async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCharge = false, preparation?: unknown) {
+async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCharge = false, preparation?: unknown, engine?: unknown) {
   return app.request(`/api/call-recordings/${eventId}/transcribe`, {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ quote, acceptPossibleCharge, preparation }),
+    body: JSON.stringify({ quote, acceptPossibleCharge, preparation, engine }),
   });
 }
 
@@ -344,6 +344,7 @@ describe("asking for a transcription", () => {
     expect(JSON.parse(text)).toEqual({
       unavailable: null,
       levellingUnavailable: FFMPEG_MISSING,
+      engines: ["elevenlabs/scribe_v3", "elevenlabs/scribe_v2"],
       estimate: { credits: 35, withKeyterms: true, quote: expect.any(String) },
       possiblyCharged: false,
       run: null,
@@ -488,7 +489,7 @@ describe("the transcribe job", () => {
     expect(found.map((row) => row.rowid)).toContain(eventId);
 
     const transcript = await getTranscript(eventId);
-    expect(transcript.run).toMatchObject({ status: "done", engine: "elevenlabs/scribe_v3", canRetry: false });
+    expect(transcript.run).toMatchObject({ status: "done", engine: "elevenlabs/scribe_v3", canRetry: false, olderInputs: null });
     expect(transcript.run.turns).toHaveLength(2);
     // The names Timeline knows are offered for naming the speakers, and appear nowhere else.
     expect(transcript.parties).toEqual({ self: OWNER, others: [CALLER], allOthers: true });
@@ -1568,5 +1569,41 @@ describe("carrying names to a new version", () => {
     expect((await choose(eventId, { runId: second, currentRunId: first, names: { speaker_0: OWNER }, namesFrom })).status).toBe(409);
     expect(content(eventId)).toBe(before);
     expect(currentRun(db, eventId)?.id).toBe(first);
+  });
+});
+
+describe("choosing a model", () => {
+  async function made(engine: unknown, preparation?: "levelled") {
+    const eventId = await recording(90);
+    const res = await postTranscribe(eventId, await quoteFor(eventId), false, preparation, engine);
+    expect(res.status).toBe(202);
+    const job = jobsFor(eventId).find((row) => row.status === "queued");
+    if (!job) throw new Error("no queued job");
+    getAppStateDb().prepare("UPDATE jobs SET status = 'running' WHERE id = ?").run(job.id);
+    const runId = (JSON.parse(job.payload) as { runId: number }).runId;
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
+    finishJobs(eventId);
+    return { eventId, runId, scribe };
+  }
+
+  test("sends the model asked for, and says a transcript made with one that is not the default was made with older inputs", async () => {
+    const { eventId, scribe } = await made("elevenlabs/scribe_v2");
+    expect(scribe.sent[0]?.fields.model_id).toEqual(["scribe_v2"]);
+    expect((await getTranscript(eventId)).run).toMatchObject({ engine: "elevenlabs/scribe_v2", olderInputs: "model" });
+
+    const unknown = await recording(90);
+    for (const engine of ["elevenlabs/scribe_v9", "scribe_v2", "other/scribe_v2", 3, null]) {
+      expect((await postTranscribe(unknown, await quoteFor(unknown), false, undefined, engine)).status).toBe(400);
+    }
+    expect(runs(unknown)).toEqual([]);
+  });
+
+  test("a levelled transcript made with settings since changed was made with older inputs", async () => {
+    setAudioToolsOverride(tools(9_000, async (_input, output) => writeFileSync(output, wav(2, 20_000))));
+    const { eventId, runId } = await made(undefined, "levelled");
+    expect((await getTranscript(eventId)).run.olderInputs).toBeNull();
+    db.prepare("UPDATE call_transcripts SET preparation = ? WHERE id = ?").run(JSON.stringify({ audio: "levelled", filter: "dynaudnorm=f=500" }), runId);
+    expect((await getTranscript(eventId)).run.olderInputs).toBe("levelling");
   });
 });
