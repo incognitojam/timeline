@@ -1,5 +1,52 @@
 # Timeline
 
+## 0.23.0
+
+### Minor Changes
+
+- 6d307c5: Google Messages has a **Live updates** setting, off by default. With it on, Timeline stays connected to the phone and stores each message and reaction as the phone sends it, instead of waiting for the next sync. Syncs keep running on their interval over the same connection. If the phone rejects the pairing, the source shows **Re-auth required** until a sync succeeds after you pair again.
+- b297b3e: Add and edit inbox sources on the Sync page, with changes applied without a restart. Sources in `config.toml`'s `[inbox.sources.*]` are copied into Timeline's database on the first start after updating, keep working as before, and are edited on the Sync page from then on; the TOML sections are ignored after that.
+- f306141: A transcribed recording asks who Speaker 1 is, You, the person on the call or someone else, and names the other speaker by elimination. Names show on the card and in the event's text, so search and the MCP tools attribute each line to a person, and Rename speakers changes them later. A long transcript now scrolls within its card when expanded.
+- 8c54ff6: A contact with a phone number has a Conversation entry at the top of their page. It opens their Google Messages texts and phone calls in one stream, oldest at the top, with each call's recording and transcript under it.
+- db7280d: The menu bar app has a single **Public Access** switch in place of the duration picker and **Stop Public Access**. Turning it on makes the MCP endpoint public for 30 minutes, extended to 20 minutes after a client's last use and never past a day, and the line under it says until when.
+- 60dffa5: Upload tokens can stream files of up to 100 MiB with `PUT /api/inbox/upload/<source>/<filename>`.
+- c2461f5: Call recordings can be transcribed with ElevenLabs Scribe from their card on the macOS service. The card shows an estimate in credits and asks for confirmation with your plan's balance before sending anything; the transcript then appears under the player and in search and the MCP tools, but not in day summaries.
+- 2371a59: Settings has a Transcription section where you can enter an ElevenLabs API key, which Timeline stores write-only, and see the credits left on your ElevenLabs plan.
+- e436bff: The Android companion app checks for a new WhatsApp backup about every hour on Wi-Fi and uploads it, sending nothing when the backup is unchanged. The screen shows when WhatsApp last wrote its backup and the times before that, when Timeline last received one, and the last check's outcome.
+- b4a8ae8: The Android companion app can send WhatsApp's encrypted backup to Timeline. Pick WhatsApp's backup folder once, then tap **Upload WhatsApp backup**. An upload token can now include a source with the **WhatsApp encrypted backup** parser, and such a source takes streamed uploads of up to 1 GiB. Streamed uploads are refused when they would leave less than 10 GiB free.
+- 6ca04ef: Import WhatsApp text messages from the encrypted Android backup (`msgstore.db.crypt15`) dropped into a `whatsapp-backup` inbox folder, decrypted in memory with `WHATSAPP_BACKUP_KEY`.
+- 7cfbce1: Import WhatsApp text messages from an Android `msgstore.db` with `bun run src/platforms/whatsapp/parser.ts`.
+
+### Patch Changes
+
+- ec2a80b: The MCP page is split in two under **More**. **Agent access** holds the tokens and one **Connect a client** section, which shows the steps for one client at a time. **Agent activity**, at the same address as before, holds the checkpoints and sessions. Tokens are created in a form on the page rather than in a dialog: the new token's row shows its text with Copy and Show until you leave the page, and the connect steps fill it in.
+- 3360811: A call's recording on a phone conversation page shows its transcript under the player, as the recording card on the day view does: the first turns, with Show all, Copy transcript and speaker naming.
+- a996083: A recording's transcript has a Copy transcript button that copies the whole transcript as plain text, one line per turn with its time and speaker.
+- bb36d56: On wide windows the day keeps one width when a conversation, map, summary or journal opens beside it, so nothing in it reflows. The day sits centred until something opens, the date sidebar steps aside to make room, and the row you clicked stays where it was. On a phone, closing a conversation returns the day to the row you opened it from.
+- 6e7b3c8: Google Messages syncs start when the phone reports the session active instead of always waiting five seconds after connecting, and an interrupted sync can no longer leave the saved pairing half-written.
+- f58b49b: With Google Messages **Live updates** on, the Sync page, the status page and MCP freshness show the connection: live with its last push, reconnecting, phone not responding, restarting, or re-pair needed.
+- 66fa908: Only one Google Messages sidecar can use the pairing at a time. A second one, such as a hand-run `timeline-gmessages` command while a sync is running, now stops at once with an error instead of connecting beside the first and taking its replies.
+- 028abf7: A Judge page (`/eval/judge`, linked as Judge from search and as Judge a search from `/eval`) runs a question through semantic and keyword search, shows their top 10s as one unlabelled list to mark Right or Related, and saves it as an eval case in the `judged` category. After saving, each result shows which search found it and at what rank, and the page shows how often each search has found the marked answers across all judged searches.
+- 58c0b95: Two different judged searches saved in the same millisecond are both stored instead of the second failing, and saving a judgement again after its reply was lost returns the one already stored instead of counting the question twice.
+- 17f263b: A short phone call recording links to the outgoing call it recorded when nobody answered, instead of sitting apart from it.
+- 562ec68: **Connect a client** on the Agent access page offers Claude Code on a Mac: a command that saves the token in the Keychain and one that adds Timeline to Claude Code, which reads the token from the Keychain each time it connects instead of keeping it in its config.
+- 2f0f4ea: MCP clients are told which search fits a question: semantic search for a half-remembered topic (when embeddings are configured), keyword search for keywords and names, and SQL for counting, grouping and joins. `get_schema` shows a keyword search over a date range with the full-text index in place of a slow `LIKE` on title and content.
+- 4cd65fc: Problems in the menu bar menu, such as a failed service update, a paused app update, a recall error or a failed public access check, show as a short line. When there is an error message behind it, the line ends in "…" and choosing it shows the full message, which can be copied.
+- a80cbb5: Call recording players work in Chrome and other Chromium browsers on every day view, not only on some. When a recording's audio fails to load, for example while the service restarts, the card says so and offers to try again. Recordings under a minute show their length in seconds instead of "0m".
+- b9af295: A call recording no longer also lists the call just before or after it with the same person, such as a redial or a call back, while that call's own recording hasn't arrived.
+- 93b762e: A call recording's player shows how long the recording is before you press play, instead of 0:00.
+- 657ad27: A phone call's recording plays under the call in its conversation, as it does on the day timeline.
+- ec30473: Semantic search follows events whose text changes after they were indexed. The next background embeddings run re-embeds a call recording that gains a transcript, a transcript whose speakers are renamed, an edited message or a note, and an event whose text is removed stops matching. Call recordings that already have a transcript are checked once after updating.
+- 3ca7559: When refused MCP requests are dropped from the log during a flood, the line reporting how many were dropped now says which minute they were in, since it is written only when the next refusal arrives.
+- 2daa404: Retry waiting call recordings when an inbox import adds calls to the call log.
+- 584dc42: Service updates are now recorded in `~/Library/Logs/timeline/service-payloads.log`, with UTC timestamps: which build every service start runs, including the bundled one, and why it passed over others, and each install's outcome: how long the new build took to report health, nothing newer to install, or a wait, failure or rejection.
+- 206e417: **Install Service Update…** on a Mac whose service is already up to date says there is nothing to install, instead of reporting "Service update failed" in an alert and in the menu.
+- 8f14d7d: A phone call on its own in the timeline reads as a call, with its direction and its length or "no answer", instead of as a generic conversation. Calls shown on a recording's card say "no answer" the same way.
+- 5654415: The menu bar menu no longer rebuilds its items, shifts them under the pointer or closes an open submenu when a status changes while it is open. Status changes appear the next time the menu opens; the last capture time still counts up while it is open.
+- 6f45155: A transcript no longer shows a third speaker for a few words that Scribe split off a two-person call: a speaker beyond the two who say most, with at most 10 words and at most 2% of the call's, is folded into the speaker talking around them, unless you have named them.
+- 7c5265a: When naming a transcript's speakers, the choice for your own voice reads "Me" instead of "You".
+- a54fffa: Settings → Transcription links to the ElevenLabs page for creating a key and names the two permissions a restricted key needs. A key without one of them now says which permission is missing, instead of saying ElevenLabs refused the key.
+
 ## 0.22.0
 
 ### Minor Changes
