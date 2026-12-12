@@ -1,7 +1,7 @@
 import { createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
 import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
-import { formatDuration } from "../../lib/format";
+import { formatShortDuration } from "../../lib/format";
 import Dialog from "../../ui/Dialog";
 import CompareTranscripts from "./CompareTranscripts";
 
@@ -389,7 +389,7 @@ function ModelChoice(props: { id: string; engines: string[]; chosen: string | nu
           onChange={(event) => props.onChoose(event.currentTarget.value)}
         >
           <For each={props.engines}>
-            {(each, index) => <option value={each}>{index() === 0 ? engineLabel(each) : `${engineLabel(each)}, older`}</option>}
+            {(each) => <option value={each}>{engineLabel(each)}</option>}
           </For>
         </select>
       </dd>
@@ -403,13 +403,14 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   const request = useRequestTranscription();
   const dismissing = useChooseTranscript();
   const [confirming, setConfirming] = createSignal(false);
-  const [preparation, setPreparation] = createSignal<AudioPreparation>("original");
+  const [chosenPreparation, setPreparation] = createSignal<AudioPreparation>("original");
   /** The engine chosen in the confirmation, or null for the default. */
   const [engine, setEngine] = createSignal<string | null>(null);
   const [comparing, setComparing] = createSignal<{ run: TranscriptRun; other: TranscriptRun; isNew: boolean; newVersion: SeenVersion | null } | null>(null);
   const plan = useTranscriptionStatus(confirming);
 
   const transcript = () => query.data;
+  const preparation = () => transcript()?.levellingUnavailable === null ? chosenPreparation() : "original";
   const run = () => transcript()?.run ?? null;
   const newVersion = () => transcript()?.newVersion ?? null;
   /** A new version is offered beside a done transcript; the first transcription is asked for below. */
@@ -435,7 +436,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
 
   function open() {
     request.reset();
-    setPreparation("original");
+    setPreparation(regenerating() ? "levelled" : "original");
     setEngine(null);
     setConfirming(true);
   }
@@ -565,7 +566,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                 <p class="text-muted-foreground">The current transcript stays until you choose the new one.</p>
               </Show>
               <p class="text-muted-foreground">
-                The audio<Show when={props.durationMs}>{(ms) => <> ({formatDuration(ms())})</>}</Show> goes to ElevenLabs Scribe.
+                The audio<Show when={props.durationMs}>{(ms) => <> ({formatShortDuration(ms())})</>}</Show> goes to ElevenLabs Scribe.
                 <Show when={current().estimate.withKeyterms}> The names of the people on the call go with it, so Scribe spells them right.</Show>
               </p>
               <fieldset class="space-y-2">
