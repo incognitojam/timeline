@@ -15,6 +15,7 @@ import {
   claimSend,
   finishRun,
   getRun,
+  originalStoragePath,
   markFailed,
   markInterrupted,
   markUnsent,
@@ -38,17 +39,11 @@ function refusedBeforeWork(error: unknown): error is ScribeError {
 
 /** The AMR original as a local path: the media store's file, or a copy restored into `dir`. */
 async function originalPath(db: Database, store: MediaStore, eventId: number, sha256: string, dir: string): Promise<string> {
-  const row = db
-    .prepare(
-      `SELECT storage_path FROM attachments
-       WHERE event_id = ? AND status = 'stored' AND mime_type LIKE 'audio/amr%' AND content_hash = ?
-       ORDER BY id LIMIT 1`,
-    )
-    .get(eventId, sha256) as { storage_path: string } | null;
-  if (!row) throw new AudioError("The recording's original audio is not stored");
-  const local = store.getAbsolutePath(row.storage_path);
+  const storagePath = originalStoragePath(db, eventId, sha256);
+  if (!storagePath) throw new AudioError("The recording's original audio is not stored");
+  const local = store.getAbsolutePath(storagePath);
   if (existsSync(local)) return local;
-  const bytes = await store.readUncached(row.storage_path, sha256);
+  const bytes = await store.readUncached(storagePath, sha256);
   if (!bytes) throw new AudioError("The recording's original audio could not be read");
   const restored = join(dir, "original.amr");
   await writeFile(restored, bytes);

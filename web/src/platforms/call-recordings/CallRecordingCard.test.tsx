@@ -1,9 +1,10 @@
 import { fireEvent, render as renderRaw, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
-import type { JSX } from "solid-js";
+import { createSignal, type JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chooseTranscript,
+  fetchLevellingSuggestion,
   fetchRecordingTranscript,
   fetchTranscriptComparison,
   fetchTranscriptionStatus,
@@ -21,6 +22,7 @@ vi.mock("../../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/api")>()),
   fetchAuthStatus: vi.fn(async () => ({ ...authStatus })),
   fetchRecordingTranscript: vi.fn(),
+  fetchLevellingSuggestion: vi.fn(),
   fetchTranscriptionStatus: vi.fn(),
   requestTranscription: vi.fn(),
   nameTranscriptSpeakers: vi.fn(),
@@ -75,6 +77,7 @@ function named(names: Record<string, string>): RecordingTranscript {
 }
 
 beforeEach(() => {
+  vi.mocked(fetchLevellingSuggestion).mockReset().mockResolvedValue(false);
   vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript());
   vi.mocked(fetchTranscriptionStatus).mockResolvedValue({
     key: { name: "ELEVENLABS_API_KEY", label: "Key", source: "store", updatedAt: "2026-12-01T00:00:00.000Z", origin: null },
@@ -243,6 +246,48 @@ describe("CallRecordingCard", () => {
       window.removeEventListener("auth:required", authRequired);
       authStatus.authenticated = true;
     }
+  });
+
+  it("suggests levelling only on opening and leaves the choice to the user", async () => {
+    vi.mocked(fetchLevellingSuggestion).mockResolvedValue(true);
+    vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE }));
+    render(() => <CallRecordingCard event={recordingEvent()} />);
+    const button = await screen.findByRole("button", { name: /^Transcribe/ });
+    expect(fetchLevellingSuggestion).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    const hint = await screen.findByText(/Some speech is much quieter/);
+    expect(screen.getByRole("radio", { name: /^Level the volume/ })).toHaveAccessibleDescription(hint.textContent ?? "");
+    expect(screen.getByRole("radio", { name: /^Original/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: /^Level the volume/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false, "levelled", "elevenlabs/scribe_v3"));
+  });
+
+  it("skips analysis when levelling is unavailable for a first run", async () => {
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ levellingUnavailable: "Needs ffmpeg" }));
+    render(() => <CallRecordingCard event={recordingEvent()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    expect(await screen.findByRole("radio", { name: /^Level the volume/ })).toBeDisabled();
+    expect(fetchLevellingSuggestion).not.toHaveBeenCalled();
+    expect(screen.getByRole("radio", { name: /^Original/ })).toBeChecked();
+  });
+
+  it("ignores a late suggestion after switching recordings and tolerates failure", async () => {
+    let finish = (_value: boolean) => {};
+    vi.mocked(fetchLevellingSuggestion).mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockRejectedValueOnce(new Error("offline"));
+    const [id, setId] = createSignal(1);
+    render(() => <CallRecordingCard event={recordingEvent({ id: id() })} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    await screen.findByRole("dialog");
+    setId(2);
+    await waitFor(() => expect(fetchLevellingSuggestion).toHaveBeenCalledWith(2, expect.any(AbortSignal)));
+    expect(vi.mocked(fetchLevellingSuggestion).mock.calls[0][1].aborted).toBe(true);
+    finish(true);
+    expect(await screen.findByRole("radio", { name: /^Original/ })).toBeChecked();
+    expect(screen.queryByText(/Some speech is much quieter/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Transcribe" })).toBeEnabled();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(vi.mocked(fetchLevellingSuggestion).mock.calls[1][1].aborted).toBe(true);
   });
 
   it("transcribes after a confirmation that shows the estimate and the balance", async () => {
@@ -635,6 +680,7 @@ describe("CallRecordingCard", () => {
       expect(container.textContent).toContain("Scribe v3 is available");
       fireEvent.click(screen.getByRole("button", { name: "Regenerate…" }));
       const dialog = await screen.findByRole("dialog");
+      expect(fetchLevellingSuggestion).not.toHaveBeenCalled();
       const model = within(dialog).getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
       expect([...model.options].map((option) => option.textContent)).toEqual(["Scribe v3", "Scribe v2, older"]);
       expect(model.value).toBe("elevenlabs/scribe_v3");

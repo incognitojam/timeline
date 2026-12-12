@@ -41,6 +41,7 @@ export class AudioError extends Error {
 }
 
 export interface AudioTools {
+  ffmpegPath?: string;
   /** Decodes `input` to a mono 16-bit little-endian PCM WAV at `output`. */
   toWav(input: string, output: string, signal: AbortSignal): Promise<void>;
   /** Encodes the WAV at `input` as FLAC at `output`. */
@@ -74,6 +75,7 @@ export function ffmpegLeveller(path: string): NonNullable<AudioTools["level"]> {
 function afconvertTools(): AudioTools {
   const ffmpeg = FFMPEG_PATHS.find((path) => existsSync(path));
   return {
+    ffmpegPath: ffmpeg,
     toWav: (input, output, signal) => afconvert(["-f", "WAVE", "-d", "LEI16", "-c", "1", input, output], "decode", signal),
     toFlac: (input, output, signal) => afconvert(["-f", "flac", "-d", "flac", input, output], "encode", signal),
     level: ffmpeg ? ffmpegLeveller(ffmpeg) : null,

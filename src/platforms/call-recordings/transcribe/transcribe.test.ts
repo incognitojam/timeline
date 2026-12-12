@@ -1485,6 +1485,29 @@ describe("levelling the volume", () => {
     return { calls, level };
   }
 
+  test("checks only the selected original and needs no balance or submission", async () => {
+    const eventId = await recording();
+    const check = async () => (await app.request(`/api/call-recordings/${eventId}/levelling`)).json();
+    expect(await check()).toBe(false);
+    expect((await app.request("/api/call-recordings/invalid/levelling")).status).toBe(404);
+    const ffmpegPath = join(dir, "ffmpeg");
+    setAudioToolsOverride({ ...tools(9000, fakeLevel().level), ffmpegPath });
+    expect(await check()).toBe(false);
+    const pcm = new Int16Array(8000 * 5);
+    for (let i = 8000; i < pcm.length; i++) {
+      pcm[i] = (i < 24000 ? 90 : 15000) * Math.sin(i / 8);
+    }
+    writeFileSync(join(dir, "sample.raw"), pcm);
+    writeFileSync(ffmpegPath, `#!/bin/sh
+while [ "$1" != "-i" ] && [ "$#" -gt 0 ]; do shift; done
+test -f "$2" || exit 1
+cat "$(dirname "$0")/sample.raw"
+`, { mode: 0o755 });
+    expect(await check()).toBe(true);
+    expect(balanceSpy).not.toHaveBeenCalled();
+    expect(runs(eventId)).toEqual([]);
+  });
+
   test("is offered only where ffmpeg is installed, and refused without it", async () => {
     const eventId = await recording(90);
     expect((await getTranscript(eventId)).levellingUnavailable).toBe(FFMPEG_MISSING);

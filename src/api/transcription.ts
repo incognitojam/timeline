@@ -3,6 +3,8 @@ import { createHmac, randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getSecretStatus, type SecretStatus } from "../config/secrets";
+import { getAbsolutePath } from "../media/storage";
+import { suggestLevelling } from "../platforms/call-recordings/transcribe/levels";
 import { enqueueJob } from "../jobs/store";
 import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
 import { audioTools, FFMPEG_MISSING, LEVELLING_FILTER, preparationFor } from "../platforms/call-recordings/transcribe/audio";
@@ -36,6 +38,7 @@ import {
   NamingRefused,
   newVersionRun,
   olderInputs,
+  originalStoragePath,
   partiesFor,
   possiblyCharged,
   previousRun,
@@ -336,6 +339,24 @@ export function createTranscriptionRoutes(db: Database) {
       const recording = recordingFor(db, c.req.param("id"));
       if (!recording) return c.json({ error: "Recording not found" }, 404);
       return c.json(readTranscript(db, recording).transcript);
+    })
+
+    // Only check the local copy. A hint should never trigger a remote restore.
+    .get("/api/call-recordings/:id/levelling", async (c) => {
+      const recording = recordingFor(db, c.req.param("id"));
+      if (!recording) return c.json({ error: "Recording not found" }, 404);
+      const tools = audioTools();
+      if (!tools?.level || !tools.ffmpegPath || !recording.audioSha256 || recording.hasContent || currentRun(db, recording.eventId)) {
+        return c.json(false);
+      }
+      const path = originalStoragePath(db, recording.eventId, recording.audioSha256);
+      if (!path) return c.json(false);
+      try {
+        return c.json(await suggestLevelling(tools.ffmpegPath, await getAbsolutePath(path), c.req.raw.signal));
+      } catch {
+        // Missing media, converter errors and cancellation all mean no suggestion.
+        return c.json(false);
+      }
     })
 
     // Names the speakers and re-renders the event's text from the saved response; sends nothing.

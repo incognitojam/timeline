@@ -744,3 +744,14 @@ export function settleOrphan(db: Database, run: RunRow, appDb: Database = getApp
   if (settled) finishRun(db, run.id);
   return getRun(db, run.id) ?? run;
 }
+
+export function originalStoragePath(db: Database, eventId: number, sha256: string): string | null {
+  const row = db
+    .prepare(
+      `SELECT storage_path FROM attachments
+       WHERE event_id = ? AND status = 'stored' AND mime_type LIKE 'audio/amr%' AND content_hash = ?
+       ORDER BY id LIMIT 1`,
+    )
+    .get(eventId, sha256) as { storage_path: string } | null;
+  return row?.storage_path ?? null;
+}
