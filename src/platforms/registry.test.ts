@@ -106,6 +106,7 @@ const EXPECTED_SEED_ORDER = [
   "instagram",
   "skype",
   "sms-backup-restore",
+  "pixel-recorder",
   "linkedin",
   "reddit",
   "claude",
@@ -191,6 +192,7 @@ const EXPECTED_SOURCES = [
   ["monzo", "Monzo", "#FF5F5F"],
   ["opencode", "OpenCode", "#9ca3af"],
   ["phone", "Phone", "#2dd4bf"],
+  ["pixel-recorder", "Pixel Recorder", "#ce473a"],
   ["recall", "Recall", "#7c8aa3"],
   ["reddit", "Reddit", "#FF4500"],
   ["remote-agents", "Remote Agents", "#0ea5e9"],
@@ -286,7 +288,7 @@ describe("source groups derived from traits", () => {
       sorted([
         "facebook", "discord", "skype", "reddit", "phone", "google-messages", "claude", "chatgpt", "claude-code",
         "conductor", "codex", "amp", "t3code", "opencode", "google-keep", "google-calendar", "google-chat",
-        "instagram", "linkedin", "github", "journal", "manual", "call-recordings", "whatsapp",
+        "instagram", "linkedin", "github", "journal", "manual", "call-recordings", "pixel-recorder", "whatsapp",
       ]),
     );
     expect(EVENT_CORPUS_POLICY.excluded).toEqual([

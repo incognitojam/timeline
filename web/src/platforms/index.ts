@@ -17,6 +17,7 @@ import { minecraftDisplay } from "./minecraft";
 import { monzoDisplay } from "./monzo";
 import { opencodeDisplay } from "./opencode";
 import { phoneDisplay } from "./phone";
+import { pixelRecorderDisplay } from "./pixel-recorder";
 import { recallDisplay } from "./recall";
 import { redditDisplay } from "./reddit";
 import { skypeDisplay } from "./skype";
@@ -55,6 +56,7 @@ export const PLATFORM_DISPLAYS: readonly PlatformDisplay[] = [
   instagramDisplay,
   skypeDisplay,
   phoneDisplay,
+  pixelRecorderDisplay,
   linkedinDisplay,
   redditDisplay,
   claudeDisplay,

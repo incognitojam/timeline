@@ -1,0 +1,54 @@
+import { passages } from "./shared/transcript";
+import { expect, test } from "bun:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { wrapDatabase } from "../../db/pool";
+import { initDb } from "../../db/schema";
+import { Database } from "../../db/sqlite";
+import { recordingAudioResponse } from "../call-recordings/audio";
+import { decode, recordingStart } from "./decode";
+import { importPixelRecording } from "./parser";
+import { sample } from "./seed";
+
+test("imports once, indexes the Google text and serves the original including byte ranges", async () => {
+  const db = new Database(":memory:");
+  try {
+    initDb(db);
+    const start = new Date(2026, 2, 12, 12, 15, 55);
+    const { bytes, file } = sample(start);
+    const path = join(tmpdir(), file);
+    await Bun.write(path, bytes);
+    expect((await importPixelRecording(db, path)).eventsAdded).toBe(1);
+    expect((await importPixelRecording(db, path)).eventsAdded).toBe(0);
+    const row = db
+      .prepare(
+        "SELECT id,timestamp,raw_data FROM events WHERE source='pixel-recorder' AND id IN (SELECT rowid FROM events_fts WHERE events_fts MATCH 'rosemary')",
+      )
+      .get() as { id: number; timestamp: string; raw_data: string };
+    expect(row.timestamp).toBe(start.toISOString());
+    expect(passages(JSON.parse(row.raw_data).words)[1]).toEqual({ start: 6000, text: "Plant rosemary." });
+    const response = await recordingAudioResponse(wrapDatabase(db), row.id, undefined);
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
+    const range = await recordingAudioResponse(wrapDatabase(db), row.id, "bytes=10-19");
+    expect(range.status).toBe(206);
+    expect(Buffer.from(await range.arrayBuffer())).toEqual(bytes.subarray(10, 20));
+  } finally {
+    db.close();
+  }
+});
+
+test("rejects ambiguous, missing and corrupt metadata", () => {
+  const t = Date.parse("2026-03-12T12:15:30Z");
+  expect(() => recordingStart("12 Mar at 12_15.m4a", t, 12000, "UTC")).toThrow("unique start");
+  expect(() => recordingStart("other.m4a", t, 12000, "UTC")).toThrow("expected a name");
+  const { bytes } = sample(new Date(t));
+  const corrupt = Buffer.from(bytes);
+  corrupt.writeUInt32BE(1, corrupt.lastIndexOf("mdat") + 4);
+  expect(() => decode(corrupt)).toThrow("transcript length");
+  const noTranscript = Buffer.from(bytes);
+  noTranscript.write("x", noTranscript.indexOf("application/transcription_2"));
+  expect(() => decode(noTranscript)).toThrow("embedded Google transcript");
+  expect(() => decode(bytes.subarray(0, -1))).toThrow();
+  bytes.writeUInt32BE(0, bytes.indexOf("mvhd") + 8);
+  expect(() => decode(bytes)).toThrow("creation time");
+});

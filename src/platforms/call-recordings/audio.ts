@@ -1,8 +1,4 @@
-/**
- * Serves a recording's playable copy from Timeline's media store, with byte
- * ranges so every browser can seek it. The copy is the event's attachment;
- * the AMR original is never served, since browsers can't play it.
- */
+import { pixelRecorderMeta } from "../pixel-recorder/meta";
 import type { QueryExecutor } from "../../db/pool";
 import { getMediaStore, readOrRestore } from "../../media/storage";
 import { EVENT_SOURCE } from "./parser";
@@ -29,9 +25,9 @@ export function parseRange(header: string | undefined, size: number): { start: n
   return { start, end };
 }
 
-/** The response for `GET /api/call-recordings/:id/audio`. */
+/** Serve the playable call copy or the original Pixel Recorder audio, with byte ranges for seeking. */
 export async function recordingAudioResponse(db: QueryExecutor, eventId: number, rangeHeader: string | undefined): Promise<Response> {
-  const event = await db.get<{ id: number }>("SELECT id FROM events WHERE id = ? AND source = ?", eventId, EVENT_SOURCE);
+  const event = await db.get<{ id: number }>("SELECT id FROM events WHERE id = ? AND source IN (?, ?)", eventId, EVENT_SOURCE, pixelRecorderMeta.id);
   if (!event) return json(404, "Recording not found");
   const copy = await db.get<{ storage_path: string; content_hash: string; mime_type: string }>(
     `SELECT storage_path, content_hash, mime_type FROM attachments

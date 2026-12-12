@@ -1,3 +1,4 @@
+import { pixelRecorderMeta } from "@platforms/pixel-recorder/meta";
 import { Show, For, Match, Switch, createSignal, createEffect, createMemo } from "solid-js";
 import type { Attachment } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
@@ -9,6 +10,7 @@ import JournalCard from "./JournalCard";
 import RecallCard from "../../platforms/recall/RecallCard";
 import RecallSessionCard from "../../platforms/recall/RecallSessionCard";
 import CallRecordingCard from "../../platforms/call-recordings/CallRecordingCard";
+import PixelRecordingCard from "../../platforms/pixel-recorder/PixelRecordingCard";
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
 import SleepCard from "../../platforms/google/health/SleepCard";
 import CheckinCard from "../../platforms/swarm/CheckinCard";
@@ -127,6 +129,9 @@ function SingleEventCard(props: Props & { event: TimelineEvent }) {
             onEditEvent={props.onEditEvent}
             onDeleteEvent={props.onDeleteEvent}
           />
+        </Match>
+        <Match when={props.event.source === pixelRecorderMeta.id}>
+          <PixelRecordingCard event={props.event} highlighted={isHighlighted()} />
         </Match>
         <Match when={props.event.source === callRecordingsMeta.id}>
           <CallRecordingCard
