@@ -398,21 +398,19 @@ function ModelChoice(props: { id: string; engines: string[]; chosen: string | nu
 }
 
 /** The transcript of a recording, or what can be done to get one. */
-/** The audio a confirmation starts with when levelling is available; without ffmpeg it is always the original. */
-const DEFAULT_PREPARATION: AudioPreparation = "original";
-
 export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean }) {
   const query = useRecordingTranscript(() => props.eventId);
   const request = useRequestTranscription();
   const dismissing = useChooseTranscript();
   const [confirming, setConfirming] = createSignal(false);
-  const [preparation, setPreparation] = createSignal<AudioPreparation>("original");
+  const [chosenPreparation, setPreparation] = createSignal<AudioPreparation>("original");
   /** The engine chosen in the confirmation, or null for the default. */
   const [engine, setEngine] = createSignal<string | null>(null);
   const [comparing, setComparing] = createSignal<{ run: TranscriptRun; other: TranscriptRun; isNew: boolean; newVersion: SeenVersion | null } | null>(null);
   const plan = useTranscriptionStatus(confirming);
 
   const transcript = () => query.data;
+  const preparation = () => transcript()?.levellingUnavailable === null ? chosenPreparation() : "original";
   const run = () => transcript()?.run ?? null;
   const newVersion = () => transcript()?.newVersion ?? null;
   /** A new version is offered beside a done transcript; the first transcription is asked for below. */
@@ -438,7 +436,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
 
   function open() {
     request.reset();
-    setPreparation(transcript()?.levellingUnavailable === null ? DEFAULT_PREPARATION : "original");
+    setPreparation(regenerating() ? "levelled" : "original");
     setEngine(null);
     setConfirming(true);
   }
