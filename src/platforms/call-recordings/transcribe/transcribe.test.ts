@@ -1,3 +1,5 @@
+import { sample } from "../../pixel-recorder/seed";
+import { importPixelRecording } from "../../pixel-recorder/parser";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1037,6 +1039,64 @@ describe("new versions", () => {
       body: JSON.stringify({ runId, currentRunId, newVersion: shown && { id: shown.id, status: shown.status } }),
     });
   }
+
+  test("Pixel versions preserve Google, omit call hints, and switch search and names locally", async () => {
+    const { bytes, file } = sample(new Date(2026, 2, 12, 12, 15, 55));
+    const path = join(dir, file);
+    writeFileSync(path, bytes);
+    await importPixelRecording(db, path);
+    const { id } = db.prepare("SELECT id FROM events WHERE source = 'pixel-recorder' ORDER BY id DESC LIMIT 1").get() as { id: number };
+    const indexed = (term: string) => !!db.prepare("SELECT 1 FROM events_fts WHERE rowid = ? AND events_fts MATCH ?").get(id, term);
+    const initial = await getTranscript(id);
+    const google = initial.run.id;
+    expect(initial.run).toMatchObject({ engine: "Google Recorder", speakers: [], words: 4 });
+    expect(initial.run.turns[1]).toMatchObject({ start: 6, speaker: "", text: "Plant rosemary." });
+    expect(initial.estimate.withKeyterms).toBe(false);
+    expect((await postTranscribe(id, "wrong")).status).toBe(409);
+    expect(jobsFor(id)).toHaveLength(0);
+    const original = content(id);
+    const runId = await requestRun(id);
+    const scribe = fakeScribe(() => Response.json(scribeLines([["a", 1, "Garden design"], ["b", 6, "Plant basil"]])));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
+    finishJobs(id);
+    expect(scribe.sent).toHaveLength(1);
+    expect(scribe.sent[0]?.fields.diarize).toEqual(["true"]);
+    expect(scribe.sent[0]?.fields.num_speakers).toBeUndefined();
+    expect(scribe.sent[0]?.fields.language_code).toBeUndefined();
+    expect(scribe.sent[0]?.fields.keyterms).toBeUndefined();
+    expect(indexed("rosemary")).toBe(true);
+    expect(indexed("basil")).toBe(false);
+    const comparison = await (await app.request(`/api/call-recordings/${id}/transcript/compare?with=${runId}`)).json();
+    expect(comparison.current.speakerCount).toBe(0);
+    expect(comparison.other.speakerCount).toBe(2);
+    expect(comparison.stretches.length).toBeGreaterThan(0);
+    expect((await choose(id, runId, google)).status).toBe(200);
+    const named = await app.request(`/api/call-recordings/${id}/transcript`, {
+      method: "PATCH", headers: JSON_HEADERS,
+      body: JSON.stringify({ names: { a: "Alice" }, previous: {}, runId }),
+    });
+    expect(named.status).toBe(200);
+    expect((await getTranscript(id)).saved[0].id).toBe(google);
+    expect(indexed("Alice")).toBe(true);
+    expect(indexed("basil")).toBe(true);
+    expect(indexed("rosemary")).toBe(false);
+    expect((await choose(id, google, runId)).status).toBe(200);
+    expect(content(id)).toBe(original);
+    expect(indexed("rosemary")).toBe(true);
+    expect(indexed("basil")).toBe(false);
+    expect((await choose(id, runId, google)).status).toBe(200);
+    expect(indexed("Alice")).toBe(true);
+    expect(scribe.sent).toHaveLength(1);
+
+    // A brief third voice would be folded into the previous speaker on a call.
+    const next = await runJob(id, scribeSegments([["a", 25], ["b", 25], ["c", 1]]));
+    expect((await choose(id, runId, runId)).status).toBe(200);
+    expect((await getTranscript(id)).saved.map((run: { id: number }) => run.id)).toEqual([next.runId, google]);
+    expect((await choose(id, next.runId, runId)).status).toBe(200);
+    expect((await getTranscript(id)).run.speakers).toHaveLength(3);
+    expect((await choose(id, google, next.runId)).status).toBe(200);
+    expect(content(id)).toBe(original);
+  });
 
   function textChanges(eventId: number): number {
     return (db.prepare("SELECT COUNT(*) AS n FROM event_text_changes WHERE event_id = ?").get(eventId) as { n: number }).n;

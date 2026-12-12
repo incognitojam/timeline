@@ -4,6 +4,10 @@ export interface GoogleWord {
   text: string;
 }
 
+export function googleText(words: GoogleWord[]) {
+  return words.map(word => word.text).join(" ");
+}
+
 export function passages(words: GoogleWord[]) {
   const cues: { start: number; text: string }[] = [];
   for (const word of words) {

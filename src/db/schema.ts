@@ -952,7 +952,7 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       PRIMARY KEY (source_account, lid_jid, phone_jid)
     )
   `);
-  // One row per paid transcription of a call recording; see
+  // One row per recording transcript version; see
   // src/platforms/call-recordings/transcribe/store.ts for its life cycle.
   db.exec(`
     CREATE TABLE IF NOT EXISTS call_transcripts (
