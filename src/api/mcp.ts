@@ -21,7 +21,7 @@ function crossSite(c: Context): boolean {
   return site !== undefined && site !== "same-origin";
 }
 
-function loadMcpSessionDetail(id: string, query: Record<string, string>) {
+function loadMcpSessionDetail(id: string, query: Record<string, string | undefined>) {
   const session = getMcpSession(id);
   if (!session) return null;
 

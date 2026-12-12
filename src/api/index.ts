@@ -1,4 +1,5 @@
 import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
+import { z } from "zod";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -1266,10 +1267,23 @@ app.get("/api/day/:date/summary", (c) => {
   });
 });
 
+async function parseBody<T>(c: Context, schema: z.ZodType<T>) {
+  const result = schema.safeParse(await c.req.json().catch(() => null));
+  return result.success ? result.data : c.json({ error: result.error.issues[0].message }, 400);
+}
+
 // Journal endpoints
+const journalOptions = z.object({ model: z.string().optional(), regenerate: z.boolean().optional() });
+
+async function readJournalOptions(c: Context) {
+  const text = await c.req.text();
+  return journalOptions.safeParse(text ? await c.req.json().catch(() => null) : {}).data;
+}
+
 app.post("/api/journal/:date/questions", async (c) => {
   const date = c.req.param("date");
-  const body = await c.req.json().catch(() => ({}));
+  const body = await readJournalOptions(c);
+  if (!body) return c.json({ error: "Invalid journal options" }, 400);
   const model = body.model || getDefaultModel();
   const regenerate = body.regenerate === true;
 
@@ -1362,20 +1376,17 @@ app.get("/api/journal/:date", async (c) => {
 
 app.post("/api/journal/:date/answer", async (c) => {
   const date = c.req.param("date");
-  const body = await c.req.json();
-
-  if (!body.question || typeof body.question !== "string") {
-    return c.json({ error: "question is required" }, 400);
-  }
-  if (!body.answer || typeof body.answer !== "string" || body.answer.trim() === "") {
-    return c.json({ error: "answer is required" }, 400);
-  }
-  if (
-    body.event_id !== undefined &&
-    (!Number.isInteger(body.event_id) || body.event_id <= 0)
-  ) {
-    return c.json({ error: "event_id must be a positive integer" }, 400);
-  }
+  const body = await parseBody(c, z.object({
+    question: z.string("question is required").min(1, "question is required"),
+    answer: z.string("answer is required").trim().min(1, "answer is required"),
+    event_id: z.int("event_id must be a positive integer").positive("event_id must be a positive integer").optional(),
+    question_index: z.int().optional(),
+    question_category: z.string().optional(),
+    group_ids: z.array(z.string()).optional(),
+    model: z.string().optional(),
+    type: z.enum(["journal:reflection", "journal:qa"]).optional(),
+  }));
+  if (body instanceof Response) return body;
 
   const importBatch = `journal_${date}`;
   const sourceId = `journal_${date}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
@@ -1385,7 +1396,7 @@ app.post("/api/journal/:date/answer", async (c) => {
       date,
       question_index: body.question_index ?? 0,
       question_category: body.question_category ?? "open",
-      group_ids: Array.isArray(body.group_ids) ? body.group_ids : undefined,
+      group_ids: body.group_ids,
       model: body.model ?? getDefaultModel(),
     },
     origin: {
@@ -1398,15 +1409,14 @@ app.post("/api/journal/:date/answer", async (c) => {
   try {
     const eventType = body.type === "journal:reflection" ? "journal:reflection" : "journal:qa";
     const timestamp = `${date}T23:59:00.000Z`;
-    const isUpdate = typeof body.event_id === "number";
     let event: TimelineEvent | null;
 
-    if (isUpdate) {
+    if (body.event_id !== undefined) {
       event = updateJournalEvent(db, body.event_id, {
         type: eventType,
         timestamp,
         title: body.question,
-        content: body.answer.trim(),
+        content: body.answer,
         importBatch,
         rawData,
       });
@@ -1426,7 +1436,7 @@ app.post("/api/journal/:date/answer", async (c) => {
         eventType,
         timestamp,
         body.question,
-        body.answer.trim(),
+        body.answer,
         importBatch,
         JSON.stringify(rawData),
       );
@@ -1437,7 +1447,7 @@ app.post("/api/journal/:date/answer", async (c) => {
 
     cache.delete("stats");
     cache.delete("sources");
-    return c.json({ event }, isUpdate ? 200 : 201);
+    return c.json({ event }, body.event_id !== undefined ? 200 : 201);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to save answer";
     return c.json({ error: message }, 500);
@@ -1446,7 +1456,8 @@ app.post("/api/journal/:date/answer", async (c) => {
 
 app.post("/api/journal/:date/reflection", async (c) => {
   const date = c.req.param("date");
-  const body = await c.req.json().catch(() => ({}));
+  const body = await readJournalOptions(c);
+  if (!body) return c.json({ error: "Invalid journal options" }, 400);
   const model = body.model || getDefaultModel();
 
   // Fetch existing Q&A answers
@@ -1761,7 +1772,8 @@ async function conversationPageExtras(c: Context, events: TimelineEvent[]) {
 
 app.get("/api/conversation", async (c) => {
   const query = c.req.query();
-  if (!query.conversationId || !query.source) {
+  const { conversationId, source } = query;
+  if (!conversationId || !source) {
     return c.json({ error: "conversationId and source are required", events: [], count: 0, nextCursor: null, attachments: {} }, 400);
   }
 
@@ -1771,8 +1783,8 @@ app.get("/api/conversation", async (c) => {
   setMetric(c, "dbpool.pending.before", readDbPool.getStats().pending, "pending query count before handler");
   const events = await withServerTiming(c, "conversation.events", "Conversation Event Page", () =>
     getConversation(readDb, {
-      conversationId: query.conversationId,
-      source: query.source,
+      conversationId,
+      source,
       sourceAccount: query.sourceAccount,
       limit,
       cursor: query.cursor,
@@ -1781,8 +1793,8 @@ app.get("/api/conversation", async (c) => {
   );
   const metadata = await withServerTiming(c, "conversation.metadata", "Conversation Metadata", () =>
     getConversationMetadata(readDb, {
-      conversationId: query.conversationId,
-      source: query.source,
+      conversationId,
+      source,
       sourceAccount: query.sourceAccount,
     })
   );
@@ -2043,8 +2055,14 @@ app.get("/api/contacts/:id", async (c) => {
   return c.json({ contact, identities, avatarUrl, memories, memoryNoteCount });
 });
 
+const contactFields = z.object({
+  displayName: z.string().min(1),
+  notes: z.string().nullish(),
+});
+
 app.post("/api/contacts", async (c) => {
-  const body = await c.req.json();
+  const body = await parseBody(c, contactFields);
+  if (body instanceof Response) return body;
   const id = createContact(db, body.displayName, body.notes);
   const contact = await getContact(readDb, id);
   invalidateContactsCaches();
@@ -2053,11 +2071,16 @@ app.post("/api/contacts", async (c) => {
 
 app.patch("/api/contacts/:id", async (c) => {
   const id = parseInt(c.req.param("id"));
-  const body = await c.req.json();
   const existing = await getContact(readDb, id);
   if (!existing) {
     return c.json({ error: "Contact not found" }, 404);
   }
+  const body = await parseBody(c, contactFields.partial().extend({
+    hidden: z.boolean().optional(),
+    dateOfBirth: z.string().nullish(),
+    isSelf: z.boolean("isSelf must be a boolean").optional(),
+  }));
+  if (body instanceof Response) return body;
   if (body.dateOfBirth != null) {
     const fullDate = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
     const dayMonth = /^--(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -2065,16 +2088,7 @@ app.patch("/api/contacts/:id", async (c) => {
       return c.json({ error: "Invalid dateOfBirth format. Use YYYY-MM-DD or --MM-DD" }, 400);
     }
   }
-  if (body.isSelf !== undefined && typeof body.isSelf !== "boolean") {
-    return c.json({ error: "isSelf must be a boolean" }, 400);
-  }
-  updateContact(db, id, {
-    displayName: body.displayName,
-    notes: body.notes,
-    hidden: body.hidden,
-    dateOfBirth: body.dateOfBirth,
-    isSelf: body.isSelf,
-  });
+  updateContact(db, id, body);
   const contact = await getContact(readDb, id);
   invalidateContactMappingCaches();
   if (body.hidden !== undefined) {
@@ -2120,8 +2134,8 @@ app.post("/api/contacts/:id/memories", async (c) => {
   if (!contact) {
     return c.json({ error: "Contact not found" }, 404);
   }
-  const body = await c.req.json();
-  if (!body || typeof body !== "object" || typeof body.content !== "string") {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || !("content" in body) || typeof body.content !== "string") {
     return c.json({ error: "content is required" }, 400);
   }
   const content = body.content.trim();
@@ -2193,48 +2207,34 @@ app.get("/api/contacts/:id/conversations", async (c) => {
 });
 
 // Manual event management
+const peopleSchema = z.array(z.int("people must be an array of integer contact IDs"), "people must be an array of contact IDs");
+const manualEvent = z.object({
+  timestamp: z.string("timestamp is required").min(1, "timestamp is required")
+    .refine(value => !Number.isNaN(Date.parse(value)), "Invalid timestamp format"),
+  title: z.string("title is required").trim().min(1, "title is required"),
+  content: z.string().nullish(),
+  people: peopleSchema.optional(),
+  source_account: z.string().optional(),
+  origin: z.record(z.string(), z.unknown()).optional(),
+});
+
+const manualUpdate = manualEvent.pick({ timestamp: true, content: true }).partial().extend({
+  title: z.string("title cannot be empty").trim().min(1, "title cannot be empty").optional(),
+  people: peopleSchema.nullish(),
+});
+
 app.post("/api/events/manual", async (c) => {
-  const body = await c.req.json();
+  const body = await parseBody(c, manualEvent);
+  if (body instanceof Response) return body;
 
-  // Validate required fields
-  if (!body.timestamp) {
-    return c.json({ error: "timestamp is required" }, 400);
-  }
-  if (!body.title || typeof body.title !== "string" || body.title.trim() === "") {
-    return c.json({ error: "title is required" }, 400);
-  }
-
-  // Validate timestamp format
-  const ts = new Date(body.timestamp);
-  if (isNaN(ts.getTime())) {
-    return c.json({ error: "Invalid timestamp format" }, 400);
-  }
-
-  // Validate people array if provided
-  if (body.people !== undefined) {
-    if (!Array.isArray(body.people)) {
-      return c.json({ error: "people must be an array of contact IDs" }, 400);
-    }
-    for (const id of body.people) {
-      if (typeof id !== "number" || !Number.isInteger(id)) {
-        return c.json({ error: "people must be an array of integer contact IDs" }, 400);
-      }
-      const contact = await getContact(readDb, id);
-      if (!contact) {
-        return c.json({ error: `Contact not found: ${id}` }, 400);
-      }
+  for (const contactId of body.people ?? []) {
+    if (!await getContact(readDb, contactId)) {
+      return c.json({ error: `Contact not found: ${contactId}` }, 400);
     }
   }
 
   try {
-    const event = createManualEvent(db, {
-      timestamp: body.timestamp,
-      title: body.title.trim(),
-      content: body.content,
-      people: body.people,
-      source_account: body.source_account,
-      origin: body.origin,
-    });
+    const event = createManualEvent(db, body);
     cache.delete("stats");
     cache.delete("sources");
     invalidateContactsCaches();
@@ -2246,70 +2246,38 @@ app.post("/api/events/manual", async (c) => {
 });
 
 // Transport event management
+function transportLocation(field: string) {
+  return z.object({
+    name: z.string().optional(),
+    code: z.string().optional(),
+  }, `${field} is required`).refine(loc => loc.name || loc.code, `${field} must have at least a name or code`);
+}
+
+const transportEvent = z.object({
+  mode: z.enum(TRANSPORT_MODES, `mode must be one of: ${TRANSPORT_MODES.join(", ")}`),
+  origin: transportLocation("origin"),
+  destination: transportLocation("destination"),
+  departure: z.string("departure is required").min(1, "departure is required")
+    .refine(value => !Number.isNaN(Date.parse(value)), "Invalid departure timestamp"),
+  arrival: z.string().refine(value => !Number.isNaN(Date.parse(value)), "Invalid arrival timestamp").nullish(),
+  service: z.string().nullish(),
+  operator: z.string().nullish(),
+  notes: z.string().nullish(),
+  people: peopleSchema.nullish(),
+});
+
 app.post("/api/events/transport", async (c) => {
-  const body = await c.req.json();
+  const body = await parseBody(c, transportEvent);
+  if (body instanceof Response) return body;
 
-  // Validate mode
-  if (!body.mode || !TRANSPORT_MODES.includes(body.mode)) {
-    return c.json({ error: `mode must be one of: ${TRANSPORT_MODES.join(", ")}` }, 400);
-  }
-
-  // Validate origin and destination - at least name or code required
-  for (const field of ["origin", "destination"] as const) {
-    const loc = body[field];
-    if (!loc || typeof loc !== "object") {
-      return c.json({ error: `${field} is required` }, 400);
-    }
-    if (!loc.name && !loc.code) {
-      return c.json({ error: `${field} must have at least a name or code` }, 400);
-    }
-  }
-
-  // Validate departure
-  if (!body.departure) {
-    return c.json({ error: "departure is required" }, 400);
-  }
-  const depTs = new Date(body.departure);
-  if (isNaN(depTs.getTime())) {
-    return c.json({ error: "Invalid departure timestamp" }, 400);
-  }
-
-  // Validate arrival if provided
-  if (body.arrival) {
-    const arrTs = new Date(body.arrival);
-    if (isNaN(arrTs.getTime())) {
-      return c.json({ error: "Invalid arrival timestamp" }, 400);
-    }
-  }
-
-  // Validate people
-  if (body.people !== undefined && body.people !== null) {
-    if (!Array.isArray(body.people)) {
-      return c.json({ error: "people must be an array of contact IDs" }, 400);
-    }
-    for (const contactId of body.people) {
-      if (typeof contactId !== "number" || !Number.isInteger(contactId)) {
-        return c.json({ error: "people must be an array of integer contact IDs" }, 400);
-      }
-      const contact = await getContact(readDb, contactId);
-      if (!contact) {
-        return c.json({ error: `Contact not found: ${contactId}` }, 400);
-      }
+  for (const contactId of body.people ?? []) {
+    if (!await getContact(readDb, contactId)) {
+      return c.json({ error: `Contact not found: ${contactId}` }, 400);
     }
   }
 
   try {
-    const event = createTransportEvent(db, {
-      mode: body.mode,
-      origin: { name: body.origin.name, code: body.origin.code },
-      destination: { name: body.destination.name, code: body.destination.code },
-      departure: body.departure,
-      arrival: body.arrival,
-      service: body.service,
-      operator: body.operator,
-      people: body.people,
-      notes: body.notes,
-    });
+    const event = createTransportEvent(db, body);
     cache.delete("stats");
     cache.delete("sources");
     invalidateContactsCaches();
@@ -2326,53 +2294,12 @@ app.patch("/api/events/transport/:id", async (c) => {
     return c.json({ error: "Invalid event ID" }, 400);
   }
 
-  const body = await c.req.json();
+  const body = await parseBody(c, transportEvent.partial());
+  if (body instanceof Response) return body;
 
-  // Validate mode if provided
-  if (body.mode !== undefined && !TRANSPORT_MODES.includes(body.mode)) {
-    return c.json({ error: `mode must be one of: ${TRANSPORT_MODES.join(", ")}` }, 400);
-  }
-
-  // Validate origin/destination if provided
-  for (const field of ["origin", "destination"] as const) {
-    if (body[field] !== undefined) {
-      const loc = body[field];
-      if (!loc || typeof loc !== "object") {
-        return c.json({ error: `${field} must be an object` }, 400);
-      }
-      if (!loc.name && !loc.code) {
-        return c.json({ error: `${field} must have at least a name or code` }, 400);
-      }
-    }
-  }
-
-  // Validate timestamps if provided
-  if (body.departure) {
-    const ts = new Date(body.departure);
-    if (isNaN(ts.getTime())) {
-      return c.json({ error: "Invalid departure timestamp" }, 400);
-    }
-  }
-  if (body.arrival) {
-    const ts = new Date(body.arrival);
-    if (isNaN(ts.getTime())) {
-      return c.json({ error: "Invalid arrival timestamp" }, 400);
-    }
-  }
-
-  // Validate people if provided
-  if (body.people !== undefined && body.people !== null) {
-    if (!Array.isArray(body.people)) {
-      return c.json({ error: "people must be an array of contact IDs" }, 400);
-    }
-    for (const contactId of body.people) {
-      if (typeof contactId !== "number" || !Number.isInteger(contactId)) {
-        return c.json({ error: "people must be an array of integer contact IDs" }, 400);
-      }
-      const contact = await getContact(readDb, contactId);
-      if (!contact) {
-        return c.json({ error: `Contact not found: ${contactId}` }, 400);
-      }
+  for (const contactId of body.people ?? []) {
+    if (!await getContact(readDb, contactId)) {
+      return c.json({ error: `Contact not found: ${contactId}` }, 400);
     }
   }
 
@@ -2400,44 +2327,17 @@ app.patch("/api/events/:id", async (c) => {
     return c.json({ error: "Invalid event ID" }, 400);
   }
 
-  const body = await c.req.json();
+  const body = await parseBody(c, manualUpdate);
+  if (body instanceof Response) return body;
 
-  // Validate timestamp if provided
-  if (body.timestamp !== undefined) {
-    const ts = new Date(body.timestamp);
-    if (isNaN(ts.getTime())) {
-      return c.json({ error: "Invalid timestamp format" }, 400);
-    }
-  }
-
-  // Validate title if provided
-  if (body.title !== undefined && (typeof body.title !== "string" || body.title.trim() === "")) {
-    return c.json({ error: "title cannot be empty" }, 400);
-  }
-
-  // Validate people array if provided
-  if (body.people !== undefined && body.people !== null) {
-    if (!Array.isArray(body.people)) {
-      return c.json({ error: "people must be an array of contact IDs" }, 400);
-    }
-    for (const contactId of body.people) {
-      if (typeof contactId !== "number" || !Number.isInteger(contactId)) {
-        return c.json({ error: "people must be an array of integer contact IDs" }, 400);
-      }
-      const contact = await getContact(readDb, contactId);
-      if (!contact) {
-        return c.json({ error: `Contact not found: ${contactId}` }, 400);
-      }
+  for (const contactId of body.people ?? []) {
+    if (!await getContact(readDb, contactId)) {
+      return c.json({ error: `Contact not found: ${contactId}` }, 400);
     }
   }
 
   try {
-    const event = updateManualEvent(db, id, {
-      timestamp: body.timestamp,
-      title: body.title?.trim(),
-      content: body.content,
-      people: body.people,
-    });
+    const event = updateManualEvent(db, id, body);
     if (!event) {
       return c.json({ error: "Event not found" }, 404);
     }
@@ -2483,8 +2383,11 @@ app.get("/api/identities/skipped/count", async (c) => {
   return c.json({ count });
 });
 
+const identityAlias = z.object({ identifier: z.string(), platform: z.string().optional() });
+
 app.post("/api/identities/skip", async (c) => {
-  const body = await c.req.json();
+  const body = await parseBody(c, identityAlias);
+  if (body instanceof Response) return body;
   try {
     skipIdentityByAlias(db, body.identifier, body.platform);
     invalidateContactMappingCaches();
@@ -2497,7 +2400,8 @@ app.post("/api/identities/skip", async (c) => {
 });
 
 app.post("/api/identities/unskip", async (c) => {
-  const body = await c.req.json();
+  const body = await parseBody(c, identityAlias);
+  if (body instanceof Response) return body;
   try {
     unskipIdentityByAlias(db, body.identifier, body.platform);
     invalidateContactMappingCaches();
@@ -2513,9 +2417,9 @@ app.post("/api/identities/unskip", async (c) => {
 
 app.post("/api/identities/resolve", async (c) => {
   // Batch resolve platform identifiers to display names and contact IDs
-  const body: unknown = await c.req.json();
-  const identifiers: unknown = body && typeof body === "object" ? (body as Record<string, unknown>).identifiers : undefined;
-  if (!Array.isArray(identifiers) || !identifiers.every((id): id is string => typeof id === "string")) {
+  const body = await c.req.json().catch(() => null);
+  const identifiers = z.object({ identifiers: z.array(z.string()) }).safeParse(body).data?.identifiers;
+  if (!identifiers) {
     return c.json({ error: "identifiers must be an array of strings" }, 400);
   }
   const resolved = await resolveIdentities(readDb, identifiers);
@@ -2561,10 +2465,10 @@ app.get("/api/identities/link-suggestions", async (c) => {
 // Batch link multiple identities to contacts in a single transaction
 // IMPORTANT: This must be defined BEFORE /api/identities/:identifier to avoid route conflicts
 app.post("/api/identities/batch-link", async (c) => {
-  const body = await c.req.json();
-  const links = body.links as Array<{ identifier: string; contactId: number }>;
+  const body = await c.req.json().catch(() => null);
+  const links = z.object({ links: z.array(z.unknown()) }).safeParse(body).data?.links;
 
-  if (!Array.isArray(links) || links.length === 0) {
+  if (!links || links.length === 0) {
     return c.json({ error: "links array is required and must not be empty" }, 400);
   }
 
@@ -2572,10 +2476,12 @@ app.post("/api/identities/batch-link", async (c) => {
   const parsedLinks: Array<{ platform: string; platformId: string; contactId: number }> = [];
   const validationErrors: Array<{ identifier: string; error: string }> = [];
 
-  for (const link of links) {
-    if (!link.identifier || !link.contactId) {
+  const linkSchema = z.object({ identifier: z.string().min(1), contactId: z.int().positive() });
+  for (const value of links) {
+    const link = linkSchema.safeParse(value).data;
+    if (!link) {
       validationErrors.push({
-        identifier: link.identifier || "unknown",
+        identifier: z.object({ identifier: z.string() }).safeParse(value).data?.identifier || "unknown",
         error: "identifier and contactId are required",
       });
       continue;
@@ -2627,8 +2533,8 @@ app.get("/api/identities/:identifier", async (c) => {
 
 app.post("/api/identities/:identifier/link", async (c) => {
   const identifier = decodeURIComponent(c.req.param("identifier"));
-  const body = await c.req.json();
-  const contactId = body.contactId as number;
+  const body = await c.req.json().catch(() => null);
+  const contactId = z.object({ contactId: z.int().positive() }).safeParse(body).data?.contactId;
   if (!contactId) {
     return c.json({ error: "contactId is required" }, 400);
   }
