@@ -2101,20 +2101,50 @@ export interface RecordingTranscript {
   /** `quote` is sent back with the request, which is refused if it has changed. */
   estimate: { credits: number; withKeyterms: boolean; quote: string };
   possiblyCharged: boolean;
-  run: {
-    status: "sending" | "done" | "failed" | "interrupted";
-    engine: string;
-    requestedAt: string;
-    finishedAt: string | null;
-    creditsEstimate: number;
-    error: string | null;
-    canRetry: boolean;
-    turns: { speakerId: string | null; speaker: string; start: number; time: string; text: string }[] | null;
-    speakers: TranscriptSpeaker[] | null;
-  } | null;
+  run: TranscriptRun | null;
+  /** A version made beside the current transcript since the owner last chose one. */
+  newVersion: TranscriptRun | null;
+  /** The done version the current one replaced. */
+  previous: TranscriptRun | null;
   /** Whom a speaker can be named as, once there is a transcript to name. */
   /** `allOthers`: every other person Timeline knows on the call is offered, so elimination can rely on `others`. */
   parties: { self: string | null; others: string[]; allOthers: boolean } | null;
+}
+
+/** Mirrors `TranscriptRunView` in src/api/transcription.ts. */
+export interface TranscriptRun {
+  id: number;
+  status: "sending" | "done" | "failed" | "interrupted";
+  engine: string;
+  requestedAt: string;
+  finishedAt: string | null;
+  creditsEstimate: number;
+  error: string | null;
+  canRetry: boolean;
+  words: number | null;
+  /** Null for a version other than the current one. */
+  turns: { speakerId: string | null; speaker: string; start: number; time: string; text: string }[] | null;
+  speakers: TranscriptSpeaker[] | null;
+}
+
+/** Mirrors `TranscriptComparison` in src/api/transcription.ts. */
+export interface TranscriptComparison {
+  current: TranscriptRun & { speakerCount: number };
+  other: TranscriptRun & { speakerCount: number };
+  stretches: {
+    start: number;
+    end: number;
+    from: string;
+    to: string;
+    changed: number;
+    current: ComparedTurn[];
+    other: ComparedTurn[];
+  }[];
+}
+
+export interface ComparedTurn {
+  speaker: string;
+  parts: { text: string; changed: boolean }[];
 }
 
 /** Mirrors `SpeakerView` in src/api/transcription.ts. */
@@ -2137,13 +2167,42 @@ export async function fetchRecordingTranscript(eventId: number, signal: AbortSig
  * them). `previous` is the names shown, so a stale view is refused rather than
  * dropping names saved elsewhere. Sends nothing to ElevenLabs.
  */
-export async function nameTranscriptSpeakers(eventId: number, names: Record<string, string>, previous: Record<string, string>): Promise<RecordingTranscript> {
+export async function nameTranscriptSpeakers(
+  eventId: number,
+  names: Record<string, string>,
+  previous: Record<string, string>,
+  runId: number,
+): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ names, previous }),
+    body: JSON.stringify({ names, previous, runId }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to name the speakers");
+}
+
+/** Where the current transcript and the version `runId` differ. Sends nothing to ElevenLabs. */
+export async function fetchTranscriptComparison(eventId: number, runId: number, signal: AbortSignal): Promise<TranscriptComparison> {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript/compare?with=${runId}`, { signal });
+  return parseApiJson<TranscriptComparison>(res, "Failed to compare the transcripts");
+}
+
+/** A new version as a view showed it. */
+export type SeenVersion = Pick<TranscriptRun, "id" | "status">;
+
+/**
+ * Makes `runId` the recording's transcript, or with the current run's id
+ * keeps it. `currentRunId` and `newVersion` are the current run and new
+ * version the view showed, so a stale view is refused. Sends nothing to
+ * ElevenLabs.
+ */
+export async function chooseTranscript(eventId: number, runId: number, currentRunId: number, newVersion: SeenVersion | null): Promise<RecordingTranscript> {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript/current`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ runId, currentRunId, newVersion }),
+  });
+  return parseApiJson<RecordingTranscript>(res, "Failed to choose the transcript");
 }
 
 /** Asks for a paid transcription on the quote the person confirmed. */

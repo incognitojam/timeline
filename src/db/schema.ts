@@ -974,11 +974,17 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
   // Names the owner gave the run's speakers, by Scribe speaker_id; kept apart from the response.
   const transcriptColumns = db.prepare("SELECT name FROM pragma_table_info('call_transcripts')").all() as { name: string }[];
   if (!transcriptColumns.some((column) => column.name === "speaker_names")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN speaker_names JSON`);
+  // When the owner set the run aside as a new version, keeping the current transcript.
+  if (!transcriptColumns.some((column) => column.name === "dismissed_at")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN dismissed_at TEXT`);
+  // When the owner last chose another run over this one while it was current.
+  if (!transcriptColumns.some((column) => column.name === "replaced_at")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN replaced_at TEXT`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_call_transcripts_event ON call_transcripts(event_id, id)`);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_call_transcripts_one_live
     ON call_transcripts(event_id) WHERE is_current = 1 AND status IN ('sending', 'done')
   `);
+  // A new version is made beside the current transcript, so this, not the index above, keeps a call to one run in flight.
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_call_transcripts_one_sending ON call_transcripts(event_id) WHERE status = 'sending'`);
   ensureDiscordAttachmentRetryIndex(db);
 }
 

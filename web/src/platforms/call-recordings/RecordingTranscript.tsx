@@ -1,8 +1,9 @@
 import { createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
-import type { RecordingTranscript as Transcript, TranscriptSpeaker } from "../../lib/api";
-import { useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
+import type { SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
+import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
 import { formatDuration } from "../../lib/format";
 import Dialog from "../../ui/Dialog";
+import CompareTranscripts from "./CompareTranscripts";
 
 /** Turns shown before "Show all". */
 const PREVIEW_TURNS = 6;
@@ -24,7 +25,20 @@ function runDate(iso: string): string {
   return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
-type Turns = NonNullable<NonNullable<Transcript["run"]>["turns"]>;
+type Turns = NonNullable<TranscriptRun["turns"]>;
+
+/** "Scribe v3 · 4 Dec": what made a version, and when. */
+function versionLabel(run: TranscriptRun): string {
+  return `${engineLabel(run.engine)} · ${runDate(run.finishedAt ?? run.requestedAt)}`;
+}
+
+/** How a new version's length compares with the current one's. */
+function moreWords(current: TranscriptRun, other: TranscriptRun): string {
+  const difference = (other.words ?? 0) - (current.words ?? 0);
+  if (difference === 0) return "the same number of words";
+  const count = Math.abs(difference);
+  return `${count.toLocaleString()} ${difference > 0 ? "more" : "fewer"} ${count === 1 ? "word" : "words"}`;
+}
 
 /** The whole transcript as plain text, one line per turn as the card shows it. */
 export function transcriptText(turns: Turns): string {
@@ -179,6 +193,8 @@ function NameSpeaker(props: {
  */
 function SpeakerNames(props: {
   eventId: number;
+  /** The run the names are for. */
+  runId: number;
   speakers: TranscriptSpeaker[];
   parties: Parties;
   renaming: boolean;
@@ -202,7 +218,7 @@ function SpeakerNames(props: {
     const pressed = active instanceof HTMLElement && active !== document.body ? active : null;
     let saved = false;
     try {
-      await naming.mutateAsync({ eventId: props.eventId, names, previous: currentNames(props.speakers) });
+      await naming.mutateAsync({ eventId: props.eventId, runId: props.runId, names, previous: currentNames(props.speakers) });
       saved = true;
     } catch {
       // Shown from naming.error.
@@ -251,7 +267,21 @@ function SpeakerNames(props: {
   );
 }
 
-function TranscriptTurns(props: { eventId: number; turns: Turns; speakers: TranscriptSpeaker[]; parties: Parties | null; footer: string }) {
+function TranscriptTurns(props: {
+  eventId: number;
+  /** The run the names are for. */
+  runId: number;
+  turns: Turns;
+  speakers: TranscriptSpeaker[];
+  parties: Parties | null;
+  footer: string;
+  /** Offered when a new version can be asked for. */
+  onRegenerate?: () => void;
+  /** A new version is being made. */
+  making: boolean;
+  /** Offered when there is a version the current one replaced. */
+  onComparePrevious?: () => void;
+}) {
   const [expanded, setExpanded] = createSignal(false);
   const [renaming, setRenaming] = createSignal(false);
   const shown = () => (expanded() ? props.turns : props.turns.slice(0, PREVIEW_TURNS));
@@ -272,6 +302,7 @@ function TranscriptTurns(props: { eventId: number; turns: Turns; speakers: Trans
         {(parties) => (
           <SpeakerNames
             eventId={props.eventId}
+            runId={props.runId}
             speakers={props.speakers}
             parties={parties()}
             renaming={renaming()}
@@ -308,21 +339,51 @@ function TranscriptTurns(props: { eventId: number; turns: Turns; speakers: Trans
         <Show when={props.parties && anyNamed() && !renaming()}>
           <button type="button" ref={renameButton} class="hover:text-foreground hover:underline" onClick={startRenaming}>Rename speakers</button>
         </Show>
+        <Show when={props.making} fallback={
+          <Show when={props.onRegenerate}>
+            {(regenerate) => <button type="button" class="hover:text-foreground hover:underline" onClick={() => regenerate()()}>Regenerate…</button>}
+          </Show>
+        }>
+          <span role="status">Making a new version…</span>
+        </Show>
         <span>{props.footer}</span>
+        <Show when={props.onComparePrevious}>
+          {(compare) => <button type="button" class="hover:text-foreground hover:underline" onClick={() => compare()()}>Compare with previous</button>}
+        </Show>
       </div>
     </div>
   );
 }
 
+/** A version as the card shows it, so a choice made from it is refused once it has changed. */
+function seenVersion(run: TranscriptRun | null): SeenVersion | null {
+  return run && { id: run.id, status: run.status };
+}
+
 /** The transcript of a recording, or what can be done to get one. */
-export default function RecordingTranscript(props: { eventId: number; durationMs: number | null }) {
+export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean }) {
   const query = useRecordingTranscript(() => props.eventId);
   const request = useRequestTranscription();
+  const dismissing = useChooseTranscript();
   const [confirming, setConfirming] = createSignal(false);
+  const [comparing, setComparing] = createSignal<{ run: TranscriptRun; other: TranscriptRun; isNew: boolean; newVersion: SeenVersion | null } | null>(null);
   const plan = useTranscriptionStatus(confirming);
 
   const transcript = () => query.data;
   const run = () => transcript()?.run ?? null;
+  const newVersion = () => transcript()?.newVersion ?? null;
+  /** A new version is offered beside a done transcript; the first transcription is asked for below. */
+  const regenerating = () => run()?.status === "done";
+  /** A new version being made, or made and not yet compared; until it is settled, neither another nor a switch back is offered. */
+  const pending = () => newVersion()?.status === "sending" || newVersion()?.status === "done";
+  const canRegenerate = () => regenerating() && transcript()?.unavailable === null && !pending();
+  /** Opens the comparison with the version the current one replaced. */
+  const comparePrevious = () => {
+    const shown = run();
+    const previous = transcript()?.previous;
+    if (shown?.status !== "done" || !previous || pending()) return undefined;
+    return () => setComparing({ run: shown, other: previous, isNew: false, newVersion: seenVersion(newVersion()) });
+  };
   const chargedBefore = () => transcript()?.possiblyCharged === true;
   /** The plan is known not to cover the estimate. The balance is read only once loaded, so this never suspends the card. */
   const short = () => {
@@ -353,13 +414,54 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
           <Switch>
             <Match when={run()?.status === "done" && run()?.turns}>
               {(turns) => (
-                <TranscriptTurns
-                  eventId={props.eventId}
-                  turns={turns()}
-                  speakers={run()?.speakers ?? []}
-                  parties={current().parties}
-                  footer={`${engineLabel(run()?.engine ?? "")} · ${runDate(run()?.finishedAt ?? run()?.requestedAt ?? "")}`}
-                />
+                <>
+                  <TranscriptTurns
+                    eventId={props.eventId}
+                    runId={(run() as TranscriptRun).id}
+                    turns={turns()}
+                    speakers={run()?.speakers ?? []}
+                    parties={current().parties}
+                    footer={versionLabel(run() as TranscriptRun)}
+                    making={newVersion()?.status === "sending"}
+                    onRegenerate={canRegenerate() ? open : undefined}
+                    onComparePrevious={comparePrevious()}
+                  />
+                  <Show when={newVersion()?.status === "done" && newVersion()}>
+                    {(ready) => (
+                      <p class="mt-2 flex flex-wrap items-baseline gap-x-2.5 text-xs text-muted-foreground">
+                        <span>
+                          <span class="mr-1.5 inline-block size-1.5 -translate-y-px rounded-full bg-primary" aria-hidden="true" />
+                          A new version is ready, with {moreWords(run() as TranscriptRun, ready())}.
+                        </span>
+                        <button
+                          type="button"
+                          class="text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+                          onClick={() => setComparing({ run: run() as TranscriptRun, other: ready(), isNew: true, newVersion: seenVersion(ready()) })}
+                        >
+                          Compare
+                        </button>
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={(newVersion()?.status === "failed" || newVersion()?.status === "interrupted") && newVersion()}>
+                    {(failed) => (
+                      <p class="mt-2 text-xs">
+                        <span role="alert" class="text-destructive">The new version failed: {failed().error} The transcript above is unchanged. </span>
+                        <button
+                          type="button"
+                          class="text-muted-foreground hover:text-foreground hover:underline"
+                          disabled={dismissing.isPending}
+                          onClick={() => {
+                            const shown = run();
+                            if (shown) dismissing.mutate({ eventId: props.eventId, runId: shown.id, currentRunId: shown.id, newVersion: seenVersion(failed()) });
+                          }}
+                        >
+                          Dismiss
+                        </button>
+                      </p>
+                    )}
+                  </Show>
+                </>
               )}
             </Match>
             <Match when={run()?.status === "sending"}>
@@ -387,16 +489,35 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
             </Match>
           </Switch>
 
+          <Show when={comparing()}>
+            {(shown) => (
+              <CompareTranscripts
+                eventId={props.eventId}
+                currentRunId={shown().run.id}
+                newVersion={shown().newVersion}
+                otherRunId={shown().other.id}
+                otherIsNew={shown().isNew}
+                currentLabel={`Current · ${runDate(shown().run.finishedAt ?? shown().run.requestedAt)}`}
+                otherLabel={`${shown().isNew ? "New" : "Previous"} · ${runDate(shown().other.finishedAt ?? shown().other.requestedAt)}`}
+                playable={props.playable}
+                onClose={() => setComparing(null)}
+              />
+            )}
+          </Show>
+
           <Dialog
             open={confirming()}
             onClose={() => setConfirming(false)}
-            title={chargedBefore() ? "Pay to transcribe again?" : "Transcribe this recording?"}
+            title={chargedBefore() ? "Pay to transcribe again?" : regenerating() ? "Make a new version of this transcript?" : "Transcribe this recording?"}
           >
             <div class="space-y-3 text-sm">
               <Show when={chargedBefore()}>
                 <p role="alert" class="text-destructive">
                   An earlier attempt stopped while sending, so ElevenLabs may already have charged for it. Sending it again can charge a second time.
                 </p>
+              </Show>
+              <Show when={regenerating()}>
+                <p class="text-muted-foreground">The current transcript stays until you choose the new one.</p>
               </Show>
               <p class="text-muted-foreground">
                 The audio<Show when={props.durationMs}>{(ms) => <> ({formatDuration(ms())})</>}</Show> goes to ElevenLabs Scribe.
@@ -430,7 +551,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                   disabled={request.isPending || short()}
                   onClick={() => void confirm(current()).catch(() => {})}
                 >
-                  {request.isPending ? "Sending…" : chargedBefore() ? "Pay again" : "Transcribe"}
+                  {request.isPending ? "Sending…" : chargedBefore() ? "Pay again" : regenerating() ? "Generate" : "Transcribe"}
                 </button>
               </div>
             </div>

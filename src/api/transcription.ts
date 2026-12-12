@@ -6,20 +6,28 @@ import { getSecretStatus, type SecretStatus } from "../config/secrets";
 import { enqueueJob } from "../jobs/store";
 import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
 import { audioTools } from "../platforms/call-recordings/transcribe/audio";
-import type { Turn } from "../platforms/call-recordings/transcribe/render";
+import { compareTranscripts, type Stretch } from "../platforms/call-recordings/transcribe/compare";
+import { labelledWords, type Turn, wallClock } from "../platforms/call-recordings/transcribe/render";
 import { balance, type Balance, ELEVENLABS_API_KEY, SCRIBE_MODEL, ScribeError, scribeSettings } from "../platforms/call-recordings/transcribe/scribe";
 import {
+  ChoiceRefused,
+  type Confirmed,
+  chooseRun,
   currentRun,
   dedupeKey,
   discardUnsentRun,
   estimateCredits,
   JOB_KIND,
   keytermsFor,
+  getRun,
+  latestRunId,
   MIN_DURATION_MS,
   isStorableName,
   NamingRefused,
+  newVersionRun,
   partiesFor,
   possiblyCharged,
+  previousRun,
   type Recording,
   readRecordingEvent,
   reservedCredits,
@@ -28,7 +36,8 @@ import {
   runTurns,
   speakerNames,
   SILENT_ERROR,
-  settleOrphan,
+  holdsRunText,
+  TEXT_CHANGED,
   settleOrphans,
   setSpeakerNames,
   startRun,
@@ -45,6 +54,8 @@ export const TRANSCRIPTION_SECRET: SyncSourceSecret = {
 const BALANCE_TIMEOUT_MS = 10_000;
 /** A naming request: a few names and the ones they replace. */
 const NAMING_MAX_BYTES = 32 * 1024;
+/** A request to choose a version: two run ids. */
+const CHOICE_MAX_BYTES = 1024;
 
 export interface TranscriptionStatus {
   key: SyncSourceSecret & SecretStatus;
@@ -65,6 +76,7 @@ async function readBalance(signal: AbortSignal): Promise<Balance | string> {
 }
 
 export interface TranscriptRunView {
+  id: number;
   status: RunRow["status"];
   engine: string;
   requestedAt: string;
@@ -73,6 +85,9 @@ export interface TranscriptRunView {
   error: string | null;
   /** Whether asking again could help: false once done, and for a silent recording or an unreadable response. */
   canRetry: boolean;
+  /** How many words the transcript has, once done. */
+  words: number | null;
+  /** Null for a version other than the current one, which the card shows only by comparing. */
   turns: Turn[] | null;
   /** Each of the transcript's speakers, in the order they first speak, once done. */
   speakers: SpeakerView[] | null;
@@ -123,6 +138,13 @@ export interface RecordingTranscript {
   possiblyCharged: boolean;
   run: TranscriptRunView | null;
   /**
+   * A version asked for beside the current transcript since the owner last
+   * chose one: being made, failed, or done and waiting to be compared.
+   */
+  newVersion: TranscriptRunView | null;
+  /** The done version the current one replaced, to compare with and choose again, or null. */
+  previous: TranscriptRunView | null;
+  /**
    * Whom a speaker can be named as, once there is a transcript to name: the
    * owner's name (null when their contact has none, so no pronoun is ever
    * stored as a name) and the other people Timeline knows on the call.
@@ -130,13 +152,27 @@ export interface RecordingTranscript {
   parties: { self: string | null; others: string[]; allOthers: boolean } | null;
 }
 
+export interface TranscriptComparison {
+  current: TranscriptRunView & { speakerCount: number };
+  other: TranscriptRunView & { speakerCount: number };
+  /** Where they differ most, in time order, with the wall-clock times as `HH:MM:SS`. */
+  stretches: (Stretch & { from: string; to: string })[];
+}
+
 function canRetry(run: RunRow): boolean {
   if (run.status === "interrupted") return true;
   return run.status === "failed" && run.response === null && run.error !== SILENT_ERROR;
 }
 
-function runView(run: RunRow, recording: Recording): TranscriptRunView {
+function wordCount(run: RunRow): number | null {
+  if (run.status !== "done" || run.response === null) return null;
+  return labelledWords(JSON.parse(run.response) as unknown).filter((word) => word.isWord).length;
+}
+
+function runView(run: RunRow, recording: Recording, full = true): TranscriptRunView {
+  const done = full && run.status === "done";
   return {
+    id: run.id,
     status: run.status,
     engine: run.engine,
     requestedAt: run.requested_at,
@@ -144,17 +180,22 @@ function runView(run: RunRow, recording: Recording): TranscriptRunView {
     creditsEstimate: run.credits_estimate,
     error: run.error,
     canRetry: canRetry(run),
-    turns: run.status === "done" ? runTurns(run, recording) : null,
-    speakers: run.status === "done" ? speakerViews(run, recording) : null,
+    words: wordCount(run),
+    turns: done ? runTurns(run, recording) : null,
+    speakers: done ? speakerViews(run, recording) : null,
   };
 }
 
-function unavailableReason(recording: Recording, run: RunRow | null): string | null {
+function unavailableReason(db: Database, recording: Recording, run: RunRow | null, newVersion: RunRow | null): string | null {
   if (!audioTools()) return "Transcription needs the macOS service";
   if (!isJobRunnerRunning()) return "Transcription needs the service's job runner, which runs with the scheduler or the inbox watcher";
   if (!recording.audioSha256) return "The original audio is not stored";
   if (recording.durationMs < MIN_DURATION_MS) return "Too short to transcribe";
   if (recording.hasContent && run?.status !== "done") return "This recording already has text";
+  // A version could never be chosen, so it would be paid for and thrown away. Skipped while
+  // one is pending, when none can be asked for anyway, to keep the card's polling cheap.
+  const pending = newVersion?.status === "sending" || newVersion?.status === "done";
+  if (run?.status === "done" && !pending && !holdsRunText(db, run, recording)) return TEXT_CHANGED;
   if (getSecretStatus(ELEVENLABS_API_KEY).source === null) return "Set an ElevenLabs key in Settings to transcribe";
   return null;
 }
@@ -175,25 +216,31 @@ function namingChoices(parties: { self: string | null; others: string[] }): Reco
 /** Signs quotes; a restart only makes an open confirmation ask again. */
 const QUOTE_SECRET = randomBytes(32);
 
-function quote(recording: Recording, credits: number, keyterms: readonly string[], run: RunRow | null, charged: boolean): string {
-  const terms = JSON.stringify([recording.eventId, credits, keyterms, SCRIBE_MODEL, run?.id ?? null, charged]);
+function quote(recording: Recording, credits: number, keyterms: readonly string[], run: RunRow | null, latest: number | null, charged: boolean): string {
+  const terms = JSON.stringify([recording.eventId, credits, keyterms, SCRIBE_MODEL, run?.id ?? null, run?.status ?? null, latest, charged]);
   return createHmac("sha256", QUOTE_SECRET).update(terms).digest("base64url");
 }
 
 function readTranscript(db: Database, recording: Recording) {
-  const found = currentRun(db, recording.eventId);
-  const run = found ? settleOrphan(db, found) : null;
+  // Every run of the recording, so a charge that may have happened is in the quote.
+  settleOrphans(db, recording.eventId);
+  const run = currentRun(db, recording.eventId);
+  const newVersion = run ? newVersionRun(db, run) : null;
+  const previous = run?.status === "done" ? previousRun(db, run) : null;
   const keyterms = keytermsFor(db, recording);
   const credits = estimateCredits(recording.durationMs, keyterms);
   const charged = possiblyCharged(db, recording.eventId);
+  const latest = latestRunId(db, recording.eventId);
   const transcript: RecordingTranscript = {
-    unavailable: unavailableReason(recording, run),
-    estimate: { credits, withKeyterms: keyterms.length > 0, quote: quote(recording, credits, keyterms, run, charged) },
+    unavailable: unavailableReason(db, recording, run, newVersion),
+    estimate: { credits, withKeyterms: keyterms.length > 0, quote: quote(recording, credits, keyterms, run, latest, charged) },
     possiblyCharged: charged,
     run: run ? runView(run, recording) : null,
+    newVersion: newVersion ? runView(newVersion, recording, false) : null,
+    previous: previous ? runView(previous, recording, false) : null,
     parties: run?.status === "done" ? namingChoices(partiesFor(db, recording)) : null,
   };
-  return { transcript, run, keyterms };
+  return { transcript, run, newVersion, latest, keyterms };
 }
 
 /** Why a request to transcribe is refused before asking ElevenLabs anything, or null. */
@@ -201,16 +248,25 @@ function refusal(
   current: ReturnType<typeof readTranscript>,
   body: { quote?: unknown; acceptPossibleCharge?: unknown } | null,
 ): string | null {
-  const { run, transcript } = current;
-  if (run?.status === "done") return "This recording is already transcribed";
-  if (run?.status === "sending") return "This recording is already being transcribed";
-  if (run && !canRetry(run)) return "Trying again would not help this recording";
+  const { run, newVersion, transcript } = current;
+  if (run?.status === "sending" || newVersion?.status === "sending") return "This recording is already being transcribed";
+  if (run && run.status !== "done" && !canRetry(run)) return "Trying again would not help this recording";
   if (transcript.unavailable) return transcript.unavailable;
   if (body?.quote !== transcript.estimate.quote) return "What would be sent or charged has changed; check it and confirm again";
   if (transcript.possiblyCharged && body?.acceptPossibleCharge !== true) {
     return "An earlier attempt may have been charged; confirm that you want to pay again";
   }
   return null;
+}
+
+/** What the person confirmed: the recording as `current` read it, and whether they accepted a possible charge. */
+function confirmation(current: ReturnType<typeof readTranscript>, body: { acceptPossibleCharge?: unknown } | null): Confirmed {
+  return {
+    runId: current.run?.id ?? null,
+    runStatus: current.run?.status ?? null,
+    latestId: current.latest,
+    acceptedCharge: body?.acceptPossibleCharge === true,
+  };
 }
 
 function recordingFor(db: Database, id: string): Recording | null {
@@ -242,11 +298,60 @@ export function createTranscriptionRoutes(db: Database) {
       async (c) => {
         const recording = recordingFor(db, c.req.param("id"));
         if (!recording) return c.json({ error: "Recording not found" }, 404);
-        const body = await c.req.json().catch(() => null) as { names?: unknown; previous?: unknown } | null;
+        const body = await c.req.json().catch(() => null) as { names?: unknown; previous?: unknown; runId?: unknown } | null;
         try {
-          setSpeakerNames(db, recording.eventId, body?.names, body?.previous);
+          setSpeakerNames(db, recording.eventId, body?.names, body?.previous, body?.runId);
         } catch (error) {
           if (error instanceof NamingRefused) return c.json({ error: error.message }, error.status);
+          throw error;
+        }
+        return c.json(readTranscript(db, recording).transcript);
+      },
+    )
+
+    // Where the current transcript and another version differ; sends nothing.
+    .get("/api/call-recordings/:id/transcript/compare", (c) => {
+      const recording = recordingFor(db, c.req.param("id"));
+      if (!recording) return c.json({ error: "Recording not found" }, 404);
+      const otherId = c.req.query("with") ?? "";
+      const current = currentRun(db, recording.eventId);
+      const other = /^\d{1,15}$/.test(otherId) ? getRun(db, Number(otherId)) : null;
+      if (!current || current.status !== "done" || current.response === null) return c.json({ error: "This recording has no finished transcript" }, 409);
+      if (!other || other.event_id !== recording.eventId || other.id === current.id || other.status !== "done" || other.response === null) {
+        return c.json({ error: "That version of the transcript is not available" }, 404);
+      }
+      const words = (run: RunRow) => labelledWords(JSON.parse(run.response as string) as unknown, speakerNames(run));
+      const side = (run: RunRow, labelled: ReturnType<typeof words>) => ({
+        ...runView(run, recording, false),
+        speakerCount: new Set(labelled.filter((word) => word.isWord && word.speakerId !== null).map((word) => word.speakerId)).size,
+      });
+      const currentWords = words(current);
+      const otherWords = words(other);
+      const clock = wallClock(recording.startedAt, recording.timeZone, true);
+      const comparison: TranscriptComparison = {
+        current: side(current, currentWords),
+        other: side(other, otherWords),
+        stretches: compareTranscripts(currentWords, otherWords).map((stretch) => ({ ...stretch, from: clock(stretch.start), to: clock(stretch.end) })),
+      };
+      return c.json(comparison);
+    })
+
+    // Makes a version the recording's transcript, or keeps the current one; sends nothing.
+    .put(
+      "/api/call-recordings/:id/transcript/current",
+      bodyLimit({ maxSize: CHOICE_MAX_BYTES, onError: (c) => c.json({ error: "Request too large" }, 413) }),
+      async (c) => {
+        const recording = recordingFor(db, c.req.param("id"));
+        if (!recording) return c.json({ error: "Recording not found" }, 404);
+        const body = await c.req.json().catch(() => null) as { runId?: unknown; currentRunId?: unknown; newVersion?: unknown } | null;
+        const seen = body?.newVersion as { id?: unknown; status?: unknown } | null | undefined;
+        if (!Number.isSafeInteger(body?.runId) || !Number.isSafeInteger(body?.currentRunId) || (seen !== null && (!Number.isSafeInteger(seen?.id) || typeof seen?.status !== "string"))) {
+          return c.json({ error: "A version, the current one and the new one seen are needed" }, 400);
+        }
+        try {
+          chooseRun(db, recording.eventId, body?.runId as number, body?.currentRunId as number, seen as { id: number; status: string } | null);
+        } catch (error) {
+          if (error instanceof ChoiceRefused) return c.json({ error: error.message }, error.status);
           throw error;
         }
         return c.json(readTranscript(db, recording).transcript);
@@ -273,7 +378,7 @@ export function createTranscriptionRoutes(db: Database) {
       let runId: number;
       try {
         // Refused if another run started while the balance was read.
-        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms), credits, current.run?.id ?? null);
+        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms), credits, confirmation(current, body));
       } catch (error) {
         if (error instanceof RunChanged) return c.json({ error: error.message }, 409);
         throw error;

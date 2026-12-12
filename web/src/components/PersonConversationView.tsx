@@ -15,6 +15,7 @@ import { getSourceColorStyle } from "../lib/source-styles";
 import type { TimelineEvent } from "../lib/types";
 import RecordingPlayer from "../platforms/call-recordings/RecordingPlayer";
 import RecordingTranscript from "../platforms/call-recordings/RecordingTranscript";
+import { readRecording } from "@platforms/call-recordings/shared/recording";
 import { IconChevronLeft, IconPhone } from "../ui/icons";
 import { ConversationMessage } from "./conversation/ConversationMessage";
 import { ConversationTranscript } from "./conversation/ConversationTranscript";
@@ -47,7 +48,7 @@ function CallLine(props: { event: TimelineEvent; recordings: readonly TimelineEv
             <RecordingPlayer recording={recording} />
             {/* Its own boundary, so loading a transcript never suspends the stream. */}
             <Suspense>
-              <RecordingTranscript eventId={recording.id} durationMs={recording.duration_ms} />
+              <RecordingTranscript eventId={recording.id} durationMs={recording.duration_ms} playable={readRecording(recording.raw_data)?.playable === true} />
             </Suspense>
           </div>
         )}

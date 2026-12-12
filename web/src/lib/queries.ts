@@ -71,6 +71,9 @@ import {
   fetchRecordingTranscript,
   requestTranscription,
   nameTranscriptSpeakers,
+  fetchTranscriptComparison,
+  chooseTranscript,
+  type SeenVersion,
   fetchReleaseStatus,
   fetchContact,
   fetchContactConversations,
@@ -259,6 +262,7 @@ export const queryKeys = {
   networkSettings: () => ["networkSettings"] as const,
   transcriptionStatus: () => ["transcriptionStatus"] as const,
   recordingTranscript: (eventId: number) => ["recordingTranscript", eventId] as const,
+  transcriptComparison: (eventId: number, currentRunId: number, runId: number) => ["recordingTranscript", eventId, "compare", currentRunId, runId] as const,
   syncSources: () => ["syncSources"] as const,
   remoteAgentsSsh: () => ["remoteAgentsSsh"] as const,
   syncHistoryRoot: () => ["syncHistory"] as const,
@@ -2530,7 +2534,8 @@ export function useRecordingTranscript(eventId: () => number) {
     queryKey: queryKeys.recordingTranscript(eventId()),
     queryFn: ({ signal }) => fetchRecordingTranscript(eventId(), signal),
     staleTime: 5 * 60_000,
-    refetchInterval: (query) => (query.state.data?.run?.status === "sending" ? TRANSCRIBING_REFETCH_MS : false),
+    refetchInterval: (query) =>
+      query.state.data?.run?.status === "sending" || query.state.data?.newVersion?.status === "sending" ? TRANSCRIBING_REFETCH_MS : false,
   }));
 }
 
@@ -2553,8 +2558,8 @@ export function useRequestTranscription() {
 export function useNameTranscriptSpeakers() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
-    mutationFn: (request: { eventId: number; names: Record<string, string>; previous: Record<string, string> }) =>
-      nameTranscriptSpeakers(request.eventId, request.names, request.previous),
+    mutationFn: (request: { eventId: number; runId: number; names: Record<string, string>; previous: Record<string, string> }) =>
+      nameTranscriptSpeakers(request.eventId, request.names, request.previous, request.runId),
     onSuccess: async (transcript, request) => {
       // A load already in flight would put the names from before back.
       await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
@@ -2565,6 +2570,31 @@ export function useNameTranscriptSpeakers() {
     onError: (_error, request) => {
       // A refusal for a stale view: show the names as they are now.
       queryClient.invalidateQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
+    },
+  }));
+}
+
+/** Where the current transcript, `currentRunId`, and the version `runId` differ. */
+export function useTranscriptComparison(eventId: () => number, currentRunId: () => number, runId: () => number) {
+  return createQuery(() => ({
+    queryKey: queryKeys.transcriptComparison(eventId(), currentRunId(), runId()),
+    queryFn: ({ signal }) => fetchTranscriptComparison(eventId(), runId(), signal),
+  }));
+}
+
+export function useChooseTranscript() {
+  const queryClient = useQueryClient();
+  return createMutation(() => ({
+    mutationFn: (request: { eventId: number; runId: number; currentRunId: number; newVersion: SeenVersion | null }) =>
+      chooseTranscript(request.eventId, request.runId, request.currentRunId, request.newVersion),
+    onSuccess: async (transcript, request) => {
+      await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId), exact: true });
+      queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
+      // Search results hold the event's text, which is now the chosen version's.
+      queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
+    },
+    onError: (_error, request) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.recordingTranscript(request.eventId), exact: true });
     },
   }));
 }

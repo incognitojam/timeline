@@ -2,7 +2,16 @@ import { fireEvent, render as renderRaw, screen, waitFor, within } from "@solidj
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import type { JSX } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchRecordingTranscript, fetchTranscriptionStatus, nameTranscriptSpeakers, type RecordingTranscript, requestTranscription } from "../../lib/api";
+import {
+  chooseTranscript,
+  fetchRecordingTranscript,
+  fetchTranscriptComparison,
+  fetchTranscriptionStatus,
+  nameTranscriptSpeakers,
+  type RecordingTranscript,
+  requestTranscription,
+  type TranscriptComparison,
+} from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { clearCache, populateCache } from "../../lib/identities";
 import CallRecordingCard from "./CallRecordingCard";
@@ -15,6 +24,8 @@ vi.mock("../../lib/api", async (importOriginal) => ({
   fetchTranscriptionStatus: vi.fn(),
   requestTranscription: vi.fn(),
   nameTranscriptSpeakers: vi.fn(),
+  fetchTranscriptComparison: vi.fn(),
+  chooseTranscript: vi.fn(),
 }));
 
 function render(ui: () => JSX.Element) {
@@ -23,10 +34,12 @@ function render(ui: () => JSX.Element) {
 }
 
 function transcript(overrides: Partial<RecordingTranscript> = {}): RecordingTranscript {
-  return { unavailable: null, estimate: { credits: 58, withKeyterms: true, quote: "quote-1" }, possiblyCharged: false, run: null, parties: null, ...overrides };
+  return { unavailable: null, estimate: { credits: 58, withKeyterms: true, quote: "quote-1" }, possiblyCharged: false, run: null, newVersion: null, previous: null, parties: null, ...overrides };
 }
 
 const DONE: NonNullable<RecordingTranscript["run"]> = {
+  id: 1,
+  words: 13,
   status: "done",
   engine: "elevenlabs/scribe_v3",
   requestedAt: "2026-12-07T10:00:00.000Z",
@@ -294,7 +307,7 @@ describe("CallRecordingCard", () => {
 
     fireEvent.click(view.getByRole("button", { name: "Linda Rivera" }));
     await waitFor(() => expect(view.queryByRole("group", { name: "Name Speaker 1" })).toBeNull());
-    expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Linda Rivera", speaker_1: "Alex Rivera" }, {});
+    expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Linda Rivera", speaker_1: "Alex Rivera" }, {}, 1);
     const list = view.getByRole("list", { name: "Transcript" });
     expect(list.textContent).toContain("Linda Rivera");
     expect(list.textContent).toContain("Alex Rivera");
@@ -314,7 +327,7 @@ describe("CallRecordingCard", () => {
     fireEvent.click(view.getByRole("button", { name: "Someone else…" }));
     fireEvent.input(view.getByLabelText("Name of Speaker 1"), { target: { value: "  Sam   Placeholder " } });
     fireEvent.click(view.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Sam Placeholder" }, {}));
+    await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Sam Placeholder" }, {}, 1));
     const next = await view.findByRole("group", { name: "Name Speaker 2" });
     expect(next.textContent).toContain("Who is Speaker 2?");
     await waitFor(() => expect(document.activeElement).toBe(within(next).getByRole("button", { name: "Me" })));
@@ -350,12 +363,12 @@ describe("CallRecordingCard", () => {
     const swap = within(first).getByRole("button", { name: "Linda Rivera" });
     swap.focus();
     fireEvent.click(swap);
-    await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenLastCalledWith(1, { speaker_0: "Linda Rivera", speaker_1: "Alex Rivera" }, { speaker_0: "Alex Rivera", speaker_1: "Linda Rivera" }));
+    await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenLastCalledWith(1, { speaker_0: "Linda Rivera", speaker_1: "Alex Rivera" }, { speaker_0: "Alex Rivera", speaker_1: "Linda Rivera" }, 1));
     // The question stays in place with the same buttons, so focus does too.
     await waitFor(() => expect(view.getByRole("group", { name: "Name Speaker 1" }).textContent).toContain("Speaker 1 is Linda Rivera"));
     expect(document.activeElement).toBe(swap);
     fireEvent.click(view.getByRole("button", { name: "Clear names" }));
-    await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenLastCalledWith(1, {}, { speaker_0: "Linda Rivera", speaker_1: "Alex Rivera" }));
+    await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenLastCalledWith(1, {}, { speaker_0: "Linda Rivera", speaker_1: "Alex Rivera" }, 1));
     fireEvent.click(view.getByRole("button", { name: "Done" }));
   });
 
@@ -399,7 +412,7 @@ describe("CallRecordingCard", () => {
     vi.mocked(nameTranscriptSpeakers).mockImplementation(async (_id, names) => named(names));
     const view = render(() => <CallRecordingCard event={recordingEvent()} />);
     fireEvent.click(await view.findByRole("button", { name: "Me" }));
-    await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Alex Rivera" }, {}));
+    await waitFor(() => expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Alex Rivera" }, {}, 1));
   });
 
   it("leaves focus where it went while a slow typed rename was pending", async () => {
@@ -474,5 +487,105 @@ describe("CallRecordingCard", () => {
     });
     await waitFor(() => expect(dialog.textContent).toContain("does not have enough credits"));
     expect(screen.getByRole("button", { name: "Transcribe" })).toBeDisabled();
+  });
+
+  describe("new versions", () => {
+    const NEW: NonNullable<RecordingTranscript["newVersion"]> = {
+      ...DONE,
+      id: 2,
+      words: 31,
+      requestedAt: "2026-12-11T09:00:00.000Z",
+      finishedAt: "2026-12-11T09:01:00.000Z",
+      turns: null,
+      speakers: null,
+    };
+    const COMPARISON: TranscriptComparison = {
+      current: { ...DONE, speakerCount: 2 },
+      other: { ...NEW, speakerCount: 2 },
+      stretches: [
+        { start: 30, end: 60, from: "12:12:05", to: "12:12:35", changed: 9, current: [], other: [{ speaker: "Speaker 2", parts: [{ text: "Thursday works for me.", changed: true }] }] },
+        { start: 60, end: 90, from: "12:12:35", to: "12:13:05", changed: 2, current: [{ speaker: "Speaker 1", parts: [{ text: "See you then.", changed: false }] }], other: [{ speaker: "Speaker 1", parts: [{ text: "See you then.", changed: false }] }] },
+        { start: 90, end: 120, from: "12:13:05", to: "12:13:35", changed: 4, current: [], other: [{ speaker: "Speaker 2", parts: [{ text: "Bye now.", changed: true }] }] },
+        { start: 120, end: 150, from: "12:13:35", to: "12:14:05", changed: 3, current: [], other: [{ speaker: "Speaker 2", parts: [{ text: "Cheers.", changed: true }] }] },
+      ],
+    };
+
+    afterEach(() => {
+      vi.mocked(chooseTranscript).mockReset();
+      vi.mocked(fetchTranscriptComparison).mockReset();
+    });
+
+    it("offers a new version from the footer, saying the current transcript stays", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
+      vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE, newVersion: { ...NEW, status: "sending", words: null, finishedAt: null } }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Make a new version of this transcript?" });
+      expect(dialog.textContent).toContain("The current transcript stays until you choose the new one.");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", false));
+      expect(await screen.findByText("Making a new version…")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Regenerate…" })).toBeNull();
+      // The current transcript stays on the card meanwhile.
+      expect(screen.getByText("Yes, go ahead.")).toBeTruthy();
+    });
+
+    it("shows where a ready version differs, a few stretches first, and uses it when chosen", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
+      vi.mocked(fetchTranscriptComparison).mockResolvedValue(COMPARISON);
+      vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: { ...DONE, id: 2 }, previous: DONE }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      expect(await screen.findByText(/A new version is ready, with 18 more words\./)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Compare" }));
+      const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
+      await within(dialog).findByText("Thursday works for me.");
+      expect(vi.mocked(fetchTranscriptComparison).mock.calls[0]?.slice(0, 2)).toEqual([1, 2]);
+      expect(dialog.textContent).toContain("13 words now, 31 words in the other; both found 2 speakers.");
+      // The three stretches that differ most, in time order; the fourth waits.
+      expect(within(dialog).getAllByRole("button", { name: /^Play / }).map((button) => button.getAttribute("aria-label"))).toEqual([
+        "Play 12:12:05 to 12:12:35",
+        "Play 12:13:05 to 12:13:35",
+        "Play 12:13:35 to 12:14:05",
+      ]);
+      expect(within(dialog).getByText("Thursday works for me.").tagName).toBe("MARK");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Show them" }));
+      expect(within(dialog).getAllByRole("button", { name: /^Play / })).toHaveLength(4);
+      expect(within(dialog).getAllByText("See you then.")).toHaveLength(2);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Use new version" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 2, 1, { id: 2, status: "done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(await screen.findByRole("button", { name: "Compare with previous" })).toBeTruthy();
+    });
+
+    it("offers neither another version nor a switch back while a ready one waits", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW, previous: { ...NEW, id: 3 } }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      expect(await screen.findByText(/A new version is ready/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Regenerate…" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Compare with previous" })).toBeNull();
+    });
+
+    it("keeping the current one settles the offer", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
+      vi.mocked(fetchTranscriptComparison).mockResolvedValue(COMPARISON);
+      vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: DONE }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
+      const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
+      fireEvent.click(await within(dialog).findByRole("button", { name: "Keep current" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "done" }));
+      await waitFor(() => expect(screen.queryByText(/A new version is ready/)).toBeNull());
+    });
+
+    it("says why a new version failed, and dismisses it", async () => {
+      const error = "ElevenLabs returned an error (HTTP 503); ElevenLabs may have charged for it";
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: { ...NEW, status: "interrupted", words: null, error, canRetry: true } }));
+      vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: DONE }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      expect((await screen.findByRole("alert")).textContent).toBe(`The new version failed: ${error} The transcript above is unchanged. `);
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "interrupted" }));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    });
   });
 });

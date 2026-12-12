@@ -38,6 +38,7 @@ export interface Turn {
 interface ScribeWord {
   text: string;
   start: number | null;
+  end: number | null;
   type: string;
   speaker_id: string | null;
 }
@@ -55,6 +56,7 @@ function readWords(response: unknown): ScribeWord[] {
       text: value.text,
       type: value.type,
       start: typeof value.start === "number" ? value.start : null,
+      end: typeof value.end === "number" ? value.end : null,
       speaker_id: typeof value.speaker_id === "string" ? value.speaker_id : null,
     };
   });
@@ -87,14 +89,25 @@ function foldStrays(words: ScribeWord[], names: SpeakerNames): ScribeWord[] {
   });
 }
 
+/** A word, or the spacing and punctuation after it, with the speaker it is shown under. */
+export interface LabelledWord {
+  /** False for spacing and punctuation, which belong to the word before. */
+  isWord: boolean;
+  text: string;
+  /** Seconds from the start of the recording, or null where Scribe gave none. */
+  start: number | null;
+  end: number | null;
+  speakerId: string | null;
+  speaker: string;
+  label: string;
+}
+
 /**
- * The turns of a stored Scribe response, labelled with `names`. `fold: false`
- * renders as transcripts were written before strays were folded.
+ * The words of a stored Scribe response as the card shows them: sound tags
+ * left out, strays folded unless `fold` is false, and each word labelled with
+ * its speaker's name or number.
  */
-export function renderTurns(response: unknown, startedAt: string, timeZone: string, names: SpeakerNames = {}, fold = true): Turn[] {
-  const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone });
-  const origin = Date.parse(startedAt);
-  if (Number.isNaN(origin)) throw new Error("The recording has no start time");
+export function labelledWords(response: unknown, names: SpeakerNames = {}, fold = true): LabelledWord[] {
   const labels = new Map<string, string>();
   const label = (id: string | null) => {
     if (id === null) return "Unknown speaker";
@@ -105,35 +118,52 @@ export function renderTurns(response: unknown, startedAt: string, timeZone: stri
     }
     return number;
   };
-
   const words = readWords(response);
-  const turns: { speakerId: string | null; speaker: string; label: string; start: number; parts: string[] }[] = [];
+  const labelled: LabelledWord[] = [];
   for (const word of fold ? foldStrays(words, names) : words) {
     if (word.type === "audio_event") continue;
-    const current = turns.at(-1);
+    const previous = labelled.at(-1);
     if (word.type !== "word") {
-      current?.parts.push(word.text);
+      // Before the first word there is no turn to belong to.
+      if (previous) labelled.push({ ...previous, isWord: false, text: word.text, start: word.start, end: word.end });
       continue;
     }
+    const number = label(word.speaker_id);
+    const speaker = word.speaker_id !== null && Object.hasOwn(names, word.speaker_id) ? names[word.speaker_id] as string : number;
+    labelled.push({ isWord: true, text: word.text, start: word.start, end: word.end, speakerId: word.speaker_id, speaker, label: number });
+  }
+  return labelled;
+}
+
+/** The recording's wall clock, as `HH:MM` or with `seconds` as `HH:MM:SS`. */
+export function wallClock(startedAt: string, timeZone: string, seconds = false): (offset: number) => string {
+  const format = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), hourCycle: "h23", timeZone });
+  const origin = Date.parse(startedAt);
+  if (Number.isNaN(origin)) throw new Error("The recording has no start time");
+  return (offset) => format.format(new Date(origin + offset * 1000));
+}
+
+/** Consecutive words grouped into turns, one per run of words from one of Scribe's speakers. */
+export function groupTurns(words: readonly LabelledWord[]): { speakerId: string | null; speaker: string; label: string; start: number; text: string }[] {
+  const turns: { speakerId: string | null; speaker: string; label: string; start: number; parts: string[] }[] = [];
+  for (const word of words) {
+    const current = turns.at(-1);
     // Turns follow Scribe's speakers, so two speakers given one name stay apart.
-    if (current && current.speakerId === word.speaker_id) {
-      current.parts.push(word.text);
-    } else {
-      const number = label(word.speaker_id);
-      const speaker = word.speaker_id !== null && Object.hasOwn(names, word.speaker_id) ? names[word.speaker_id] as string : number;
-      turns.push({ speakerId: word.speaker_id, speaker, label: number, start: word.start ?? current?.start ?? 0, parts: [word.text] });
-    }
+    if (current && (!word.isWord || current.speakerId === word.speakerId)) current.parts.push(word.text);
+    else if (word.isWord) turns.push({ speakerId: word.speakerId, speaker: word.speaker, label: word.label, start: word.start ?? current?.start ?? 0, parts: [word.text] });
   }
   return turns
-    .map((turn) => ({
-      speakerId: turn.speakerId,
-      speaker: turn.speaker,
-      label: turn.label,
-      start: turn.start,
-      time: clock.format(new Date(origin + turn.start * 1000)),
-      text: turn.parts.join("").replace(/\s+/g, " ").trim(),
-    }))
+    .map((turn) => ({ speakerId: turn.speakerId, speaker: turn.speaker, label: turn.label, start: turn.start, text: turn.parts.join("").replace(/\s+/g, " ").trim() }))
     .filter((turn) => turn.text !== "");
+}
+
+/**
+ * The turns of a stored Scribe response, labelled with `names`. `fold: false`
+ * renders as transcripts were written before strays were folded.
+ */
+export function renderTurns(response: unknown, startedAt: string, timeZone: string, names: SpeakerNames = {}, fold = true): Turn[] {
+  const clock = wallClock(startedAt, timeZone);
+  return groupTurns(labelledWords(response, names, fold)).map((turn) => ({ ...turn, time: clock(turn.start) }));
 }
 
 /** The text stored in `events.content`. */

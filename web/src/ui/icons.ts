@@ -81,6 +81,7 @@ export { default as IconPhone } from "~icons/material-symbols/phone-in-talk-outl
 export { default as IconCamera } from "~icons/material-symbols/photo-camera-outline-rounded";
 export { default as IconPictureAsPdf } from "~icons/material-symbols/picture-as-pdf-outline-rounded";
 export { default as IconPlayArrow } from "~icons/material-symbols/play-arrow-rounded";
+export { default as IconPause } from "~icons/material-symbols/pause-rounded";
 export { default as IconProgress } from "~icons/material-symbols/progress-activity";
 export { default as IconPsychology } from "~icons/material-symbols/psychology-outline-rounded";
 export { default as IconRecordVoiceOver } from "~icons/material-symbols/record-voice-over-outline-rounded";
