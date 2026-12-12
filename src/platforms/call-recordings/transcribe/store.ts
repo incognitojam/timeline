@@ -11,7 +11,8 @@
  * `events.content` are written last, together with `done`.
  *
  * Runs left `sending` by a job that is gone (a crash, a cancelled job) are
- * settled when the recording is next looked at, by `settleOrphan`.
+ * settled when the recording is next looked at, by `settleOrphan`, as is an
+ * interrupted run whose response was saved but not yet finished.
  *
  * One run is current (`is_current`): the recording's transcript, or the
  * attempt at one. Once it is done, a further run is a new version made beside
@@ -256,12 +257,15 @@ export function reservedCredits(db: Database, options: { queued: boolean; except
   return row.credits;
 }
 
-/** Settles every run left `sending` by a job that is gone, of one recording or all, so none holds credits back. */
+/** Settles every run `settleOrphan` would, of one recording or all, so none holds credits back or leaves a saved response unused. */
 export function settleOrphans(db: Database, eventId?: number): void {
-  const sending = eventId === undefined
-    ? db.prepare("SELECT * FROM call_transcripts WHERE status = 'sending'").all()
-    : db.prepare("SELECT * FROM call_transcripts WHERE event_id = ? AND status = 'sending'").all(eventId);
-  for (const run of sending as RunRow[]) settleOrphan(db, run);
+  // A retired run's late response is kept but never used, so only the current run and the newest, which may be a version, are looked at.
+  const unsettled = `(status = 'sending' OR (status = 'interrupted' AND response IS NOT NULL
+    AND (is_current = 1 OR id = (SELECT MAX(id) FROM call_transcripts AS later WHERE later.event_id = call_transcripts.event_id))))`;
+  const runs = eventId === undefined
+    ? db.prepare(`SELECT * FROM call_transcripts WHERE ${unsettled}`).all()
+    : db.prepare(`SELECT * FROM call_transcripts WHERE event_id = ? AND ${unsettled}`).all(eventId);
+  for (const run of runs as RunRow[]) settleOrphan(db, run);
 }
 
 export class RunChanged extends Error {
@@ -283,12 +287,23 @@ export interface Confirmed {
   acceptedCharge: boolean;
 }
 
+/**
+ * Whether the run holds an answer not yet finished: the job, on its own
+ * connection, may save one after a request settled runs, and the run stays
+ * interrupted until it is finished.
+ */
+function answerUnfinished(db: Database, id: number | null): boolean {
+  const run = id === null ? null : getRun(db, id);
+  return run?.status === "interrupted" && run.response !== null;
+}
+
 /** Why a run cannot be started as confirmed, under the write lock, or null. */
 function startRefusal(db: Database, current: RunRow | null, recording: Recording, confirmed: Confirmed): string | null {
   if ((current?.id ?? null) !== confirmed.runId || (current?.status ?? null) !== confirmed.runStatus || latestRunId(db, recording.eventId) !== confirmed.latestId) {
     return "Another attempt started since; check the recording and confirm again";
   }
   if (current?.status === "sending") return "This recording is already being transcribed";
+  if (answerUnfinished(db, confirmed.latestId)) return "An answer for this recording arrived since; check the recording and confirm again";
   if (!confirmed.acceptedCharge && possiblyCharged(db, recording.eventId)) return "An earlier attempt may have been charged; check the recording and confirm again";
   if (current?.status !== "done") return null;
   // A further version would hide the one waiting, which was paid for.
@@ -707,9 +722,16 @@ function failWithResponse(db: Database, id: number, error: string): void {
  * Settles a `sending` run whose job is no longer queued or running: one with
  * a saved response is finished, one that was being sent is interrupted, and
  * one never sent failed. The run is read again under the write lock, so the
- * worker cannot mark it sent in between. Returns the run as it stands after.
+ * worker cannot mark it sent in between. An interrupted run whose late
+ * response was saved by a job that stopped before finishing it is finished
+ * too; `finishRun` guards that against a running job doing the same. Returns
+ * the run as it stands after.
  */
 export function settleOrphan(db: Database, run: RunRow, appDb: Database = getAppStateDb()): RunRow {
+  if (run.status === "interrupted" && run.response !== null) {
+    finishRun(db, run.id);
+    return getRun(db, run.id) ?? run;
+  }
   if (run.status !== "sending" || isJobActive(run.event_id, appDb)) return run;
   const settled = db.transaction(() => {
     const current = getRun(db, run.id);
