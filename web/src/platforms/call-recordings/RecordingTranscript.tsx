@@ -1,4 +1,5 @@
 import { createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
+import { fetchLevellingSuggestion } from "../../lib/api";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
 import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
 import { formatShortDuration } from "../../lib/format";
@@ -433,6 +434,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
     return remaining !== undefined && credits !== undefined && remaining < credits;
   };
   const canAsk = () => transcript()?.unavailable === null && (run() === null || run()?.canRetry === true);
+  const hintEventId = () => confirming() && canAsk() && !run() && transcript()?.levellingUnavailable === null && props.eventId;
+  const hintId = () => `levelling-hint-${props.eventId}`;
 
   function open() {
     request.reset();
@@ -586,6 +589,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                     type="radio"
                     name={`transcribe-audio-${props.eventId}`}
                     class="mt-1 accent-primary"
+                    aria-describedby={hintEventId() ? hintId() : undefined}
                     checked={preparation() === "levelled"}
                     disabled={current().levellingUnavailable !== null}
                     onChange={() => setPreparation("levelled")}
@@ -597,6 +601,9 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                     </span>
                   </span>
                 </label>
+                <Show keyed when={hintEventId()}>
+                  {(id) => <LevellingHint eventId={id} id={hintId()} />}
+                </Show>
               </fieldset>
               <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
                 <ModelChoice id={`transcribe-model-${props.eventId}`} engines={current().engines} chosen={engine()} onChoose={setEngine} />
@@ -635,5 +642,17 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
         </>
       )}
     </Show>
+  );
+}
+
+function LevellingHint(props: { eventId: number; id: string }) {
+  const [suggest, setSuggest] = createSignal(false);
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  void fetchLevellingSuggestion(props.eventId, controller.signal).then(setSuggest, () => setSuggest(false));
+  return (
+    <div id={props.id} class="pl-5 text-xs font-medium empty:hidden" role="status">
+      <Show when={suggest()}>Some speech is much quieter. Levelling may help.</Show>
+    </div>
   );
 }

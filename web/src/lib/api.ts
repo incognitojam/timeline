@@ -2171,6 +2171,11 @@ export interface TranscriptSpeaker {
   samples: string[];
 }
 
+export async function fetchLevellingSuggestion(eventId: number, signal: AbortSignal): Promise<boolean> {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/levelling`, { signal });
+  return res.ok && (await res.json()) === true;
+}
+
 export async function fetchRecordingTranscript(eventId: number, signal: AbortSignal): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript`, { signal });
   return parseApiJson<RecordingTranscript>(res, "Failed to load the transcript");
