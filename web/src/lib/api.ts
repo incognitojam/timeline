@@ -2146,6 +2146,10 @@ export interface TranscriptComparison {
     current: ComparedTurn[];
     other: ComparedTurn[];
   }[];
+  /** Names the other version's speakers would take from the current one's, sent back with the choice to keep them. */
+  carriedNames: { speakerId: string; label: string; name: string }[];
+  /** The current version's names the suggestions came from. */
+  currentNames: Record<string, string>;
 }
 
 export interface ComparedTurn {
@@ -2199,14 +2203,21 @@ export type SeenVersion = Pick<TranscriptRun, "id" | "status">;
 /**
  * Makes `runId` the recording's transcript, or with the current run's id
  * keeps it. `currentRunId` and `newVersion` are the current run and new
- * version the view showed, so a stale view is refused. Sends nothing to
- * ElevenLabs.
+ * version the view showed, so a stale view is refused. `names`, by speaker
+ * id, names a version not yet named, with `namesFrom` the current version's
+ * names they were suggested from. Sends nothing to ElevenLabs.
  */
-export async function chooseTranscript(eventId: number, runId: number, currentRunId: number, newVersion: SeenVersion | null): Promise<RecordingTranscript> {
+export async function chooseTranscript(
+  eventId: number,
+  runId: number,
+  currentRunId: number,
+  newVersion: SeenVersion | null,
+  names?: { names: Record<string, string>; namesFrom: Record<string, string> },
+): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript/current`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ runId, currentRunId, newVersion }),
+    body: JSON.stringify({ runId, currentRunId, newVersion, ...names }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to choose the transcript");
 }

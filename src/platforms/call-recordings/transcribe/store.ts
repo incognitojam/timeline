@@ -541,9 +541,28 @@ export class ChoiceRefused extends Error {
   }
 }
 
+/** The event's text once `run` is chosen, named with `names` when given; refuses names for speakers it lacks. */
+function chosenContent(run: RunRow, recording: Recording, names: SpeakerNames | null): string {
+  let turns: Turn[];
+  try {
+    turns = runTurns(run, recording, names ?? undefined);
+  } catch {
+    throw new ChoiceRefused("That version of the transcript could not be read", 409);
+  }
+  if (names) {
+    const speakers = new Set(runTurns(run, recording, {}).map((turn) => turn.speakerId));
+    if (Object.keys(names).some((id) => !speakers.has(id))) throw new NamingRefused("A name was given for a speaker this transcript does not have", 400);
+  }
+  return renderContent(turns);
+}
+
 /**
  * Makes `runId` the recording's transcript and re-renders the event's text
- * from its saved response, with its own speaker names; sends nothing.
+ * from its saved response, with its own speaker names or, for a run not yet
+ * named, `namesInput` (by speaker id, as `setSpeakerNames` takes them), which
+ * were suggested from the current run's names as `namesFromInput`: refused if
+ * those have changed since, so a corrected name is never put back. Sends
+ * nothing.
  * Choosing the current run keeps it, and sets aside the new version offered
  * beside it. `expectedCurrentId` and `expectedNew` are the current run and
  * the new version (or null) the owner saw, with its state, so dismissing a
@@ -557,7 +576,14 @@ export function chooseRun(
   runId: number,
   expectedCurrentId: number,
   expectedNew: { id: number; status: string } | null,
+  namesInput?: unknown,
+  namesFromInput?: unknown,
 ): RunRow {
+  const names = namesInput === undefined ? null : readNames(namesInput, cleanName);
+  const namesFrom = names === null ? null : readNames(namesFromInput, (value) => {
+    if (typeof value !== "string") throw new NamingRefused("A speaker's name must be text", 400);
+    return value;
+  });
   return db.transaction(() => {
     const current = currentRun(db, eventId);
     if (!current || current.status !== "done") throw new ChoiceRefused("This recording has no finished transcript", 409);
@@ -582,17 +608,25 @@ export function chooseRun(
     if (!holdsRunText(db, current, recording)) {
       throw new ChoiceRefused(`${TEXT_CHANGED}, so it was left as it was`, 409);
     }
-    let content: string;
-    try {
-      content = renderContent(runTurns(chosen, recording));
-    } catch {
-      throw new ChoiceRefused("That version of the transcript could not be read", 409);
-    }
+    const naming = namesForChoice(chosen, current, names, namesFrom);
+    const content = chosenContent(chosen, recording, naming);
     db.prepare("UPDATE call_transcripts SET is_current = 0, replaced_at = ? WHERE id = ?").run(now(), current.id);
     db.prepare("UPDATE call_transcripts SET is_current = 1 WHERE id = ?").run(chosen.id);
+    if (naming) db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE id = ?").run(JSON.stringify(naming), chosen.id);
     db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(content, eventId, EVENT_SOURCE);
     return getRun(db, chosen.id) as RunRow;
   }).immediate();
+}
+
+/**
+ * The names to store on the chosen run, or null for none: refused if it was
+ * named meanwhile, or if the current names they came from have changed.
+ */
+function namesForChoice(chosen: RunRow, current: RunRow, names: SpeakerNames | null, namesFrom: SpeakerNames | null): SpeakerNames | null {
+  if (names === null || Object.keys(names).length === 0) return null;
+  if (chosen.speaker_names !== null) throw new ChoiceRefused("That version was named in another window; compare again", 409);
+  if (!sameNames(namesFrom ?? {}, storedNamesStrict(current))) throw new ChoiceRefused("The names were changed in another window; compare again", 409);
+  return names;
 }
 
 class EventHasText extends Error {}

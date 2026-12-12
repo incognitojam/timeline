@@ -2586,8 +2586,8 @@ export function useTranscriptComparison(eventId: () => number, currentRunId: () 
 export function useChooseTranscript() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
-    mutationFn: (request: { eventId: number; runId: number; currentRunId: number; newVersion: SeenVersion | null }) =>
-      chooseTranscript(request.eventId, request.runId, request.currentRunId, request.newVersion),
+    mutationFn: (request: { eventId: number; runId: number; currentRunId: number; newVersion: SeenVersion | null; names?: { names: Record<string, string>; namesFrom: Record<string, string> } }) =>
+      chooseTranscript(request.eventId, request.runId, request.currentRunId, request.newVersion, request.names),
     onSuccess: async (transcript, request) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId), exact: true });
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);

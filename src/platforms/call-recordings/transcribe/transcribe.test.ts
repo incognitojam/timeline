@@ -13,7 +13,7 @@ import type { TimelineEvent } from "../../../db/schema";
 import { importRecordingFile } from "../parser";
 import { type AudioTools, FFMPEG_MISSING, ffmpegLeveller, LEVELLING_FILTER, setAudioToolsOverride } from "./audio";
 import { runTranscribeJob } from "./job";
-import { compareTranscripts } from "./compare";
+import { carriedNames, compareTranscripts } from "./compare";
 import { labelledWords, renderContent, renderTurns } from "./render";
 import { scribeSettings } from "./scribe";
 import { currentRun, discardUnsentRun, finishRun, latestRunId, readRecordingEvent, RunChanged, runTurns, SILENT_ERROR, startRun } from "./store";
@@ -912,6 +912,39 @@ describe("comparing versions", () => {
     expect(compareTranscripts(labelledWords(FIRST_VERSION), labelledWords(shifted))).toEqual([]);
   });
 
+  test("names carry over to the speaker talking at the same time, and only where that is clear", () => {
+    const names = { speaker_0: "Sam Example", speaker_1: "Alex Example" };
+    // The other transcript numbered the speakers the other way round.
+    const swapped = scribeLines([
+      ["speaker_1", 1, "Hi, have you got a minute about the flat?"],
+      ["speaker_0", 4, "Yeah, go on, I am just walking back."],
+      ["speaker_1", 40, "The agent can do Thursday after six."],
+      ["speaker_1", 70, "Right, I will tell them half six."],
+    ]);
+    // The first version's speaker_1 says only three different words, too few to say who the new speaker_0 is.
+    expect(carriedNames(labelledWords(FIRST_VERSION), names, labelledWords(swapped))).toEqual({ speaker_1: "Sam Example" });
+    // Two speakers who both talk over one named speaker: neither takes the name.
+    const split = scribeLines([
+      ["speaker_0", 1, "Hi, have you got a minute"],
+      ["speaker_2", 2.6, "about the flat?"],
+      ["speaker_0", 40, "The agent can do Thursday"],
+      ["speaker_2", 41.3, "after six."],
+      ["speaker_0", 70, "Right, I will tell"],
+      ["speaker_2", 71.3, "them half six."],
+    ]);
+    expect(carriedNames(labelledWords(FIRST_VERSION), names, labelledWords(split))).toEqual({});
+    // Unnamed speakers lend no name.
+    expect(carriedNames(labelledWords(FIRST_VERSION), {}, labelledWords(swapped))).toEqual({});
+    // Five words matched to one word of the named speaker are one match, not five.
+    const one = scribeLines([["speaker_0", 10, "Hello."]]);
+    const crowd = scribeLines([["speaker_1", 10.2, "a b c d e"]]);
+    expect(carriedNames(labelledWords(one), { speaker_0: "Sam Example" }, labelledWords(crowd))).toEqual({});
+    // Two speakers who would both take the same name, from two speakers given it, take none.
+    const both = scribeLines([["speaker_0", 1, "one two three four five six"], ["speaker_1", 10, "seven eight nine ten eleven twelve"]]);
+    expect(carriedNames(labelledWords(both), { speaker_0: "Sam", speaker_1: "Alex" }, labelledWords(both))).toEqual({ speaker_0: "Sam", speaker_1: "Alex" });
+    expect(carriedNames(labelledWords(both), { speaker_0: "Sam", speaker_1: "Sam" }, labelledWords(both))).toEqual({});
+  });
+
   test("lists at most the stretches that differ most, in time order, joining neighbours", () => {
     const none = scribeLines([["speaker_0", 1, "Hello."]]);
     // Twenty differing windows in a row join into stretches of at most three.
@@ -1479,5 +1512,61 @@ describe("levelling the volume", () => {
     const loud = peak(rate * 3, rate * 3.5);
     expect(quiet).toBeGreaterThan(600 * 4);
     expect(loud).toBeGreaterThan(quiet);
+  });
+});
+
+describe("carrying names to a new version", () => {
+  async function versions() {
+    const eventId = await recording(90);
+    const first = await requestRun(eventId);
+    await runTranscribeJob(db, first, new AbortController().signal, { fetch: fakeScribe(() => Response.json(FIRST_VERSION)).fetch });
+    finishJobs(eventId);
+    const named = await app.request(`/api/call-recordings/${eventId}/transcript`, {
+      method: "PATCH",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ names: { speaker_0: OWNER, speaker_1: CALLER }, previous: {}, runId: first }),
+    });
+    expect(named.status).toBe(200);
+    const second = await requestRun(eventId);
+    await runTranscribeJob(db, second, new AbortController().signal, { fetch: fakeScribe(() => Response.json(LEVELLED_VERSION)).fetch });
+    finishJobs(eventId);
+    return { eventId, first, second };
+  }
+
+  async function choose(eventId: number, body: object) {
+    const shown = (await getTranscript(eventId)).newVersion;
+    const newVersion = shown && { id: shown.id, status: shown.status };
+    return app.request(`/api/call-recordings/${eventId}/transcript/current`, { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ newVersion, ...body }) });
+  }
+
+  test("the comparison suggests them, and the choice keeps those sent with it", async () => {
+    const { eventId, first, second } = await versions();
+    const comparison = await (await app.request(`/api/call-recordings/${eventId}/transcript/compare?with=${second}`)).json();
+    // Speaker 2's words in the new version mostly fall where the first heard nobody: three that line up are too few to name them.
+    expect(comparison.carriedNames).toEqual([{ speakerId: "speaker_0", label: "Speaker 1", name: OWNER }]);
+    const namesFrom = { speaker_0: OWNER, speaker_1: CALLER };
+    const res = await choose(eventId, { runId: second, currentRunId: first, names: { speaker_0: OWNER }, namesFrom });
+    expect(res.status).toBe(200);
+    expect(content(eventId)).toContain(`${OWNER}: The agent can do Thursday after six.`);
+    expect(content(eventId)).toContain("Speaker 2: Six is fine, but can we make it half past?");
+    expect(JSON.parse(runs(eventId).find((row) => row.id === second)?.speaker_names ?? "{}")).toEqual({ speaker_0: OWNER });
+    // Once named, the version suggests nothing more.
+    const back = await choose(eventId, { runId: first, currentRunId: second });
+    expect(back.status).toBe(200);
+    expect((await (await app.request(`/api/call-recordings/${eventId}/transcript/compare?with=${second}`)).json()).carriedNames).toEqual([]);
+  });
+
+  test("names for speakers the version lacks, names it cannot store, or a version named meanwhile are refused, changing nothing", async () => {
+    const { eventId, first, second } = await versions();
+    const before = content(eventId);
+    const namesFrom = { speaker_0: OWNER, speaker_1: CALLER };
+    expect((await choose(eventId, { runId: second, currentRunId: first, names: { speaker_9: OWNER }, namesFrom })).status).toBe(400);
+    expect((await choose(eventId, { runId: second, currentRunId: first, names: { speaker_0: "Sam: Example" }, namesFrom })).status).toBe(400);
+    // Suggested from names corrected in another window since: the correction is not undone.
+    expect((await choose(eventId, { runId: second, currentRunId: first, names: { speaker_0: OWNER }, namesFrom: { speaker_0: "Old Name", speaker_1: CALLER } })).status).toBe(409);
+    db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE id = ?").run(JSON.stringify({ speaker_0: "Sam Example" }), second);
+    expect((await choose(eventId, { runId: second, currentRunId: first, names: { speaker_0: OWNER }, namesFrom })).status).toBe(409);
+    expect(content(eventId)).toBe(before);
+    expect(currentRun(db, eventId)?.id).toBe(first);
   });
 });

@@ -509,6 +509,8 @@ describe("CallRecordingCard", () => {
         { start: 90, end: 120, from: "12:13:05", to: "12:13:35", changed: 4, current: [], other: [{ speaker: "Speaker 2", parts: [{ text: "Bye now.", changed: true }] }] },
         { start: 120, end: 150, from: "12:13:35", to: "12:14:05", changed: 3, current: [], other: [{ speaker: "Speaker 2", parts: [{ text: "Cheers.", changed: true }] }] },
       ],
+      carriedNames: [],
+      currentNames: { speaker_0: "Alex Rivera", speaker_1: "Linda Rivera" },
     };
 
     afterEach(() => {
@@ -553,7 +555,7 @@ describe("CallRecordingCard", () => {
       expect(within(dialog).getAllByRole("button", { name: /^Play / })).toHaveLength(4);
       expect(within(dialog).getAllByText("See you then.")).toHaveLength(2);
       fireEvent.click(within(dialog).getByRole("button", { name: "Use new version" }));
-      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 2, 1, { id: 2, status: "done" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 2, 1, { id: 2, status: "done" }, undefined));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(await screen.findByRole("button", { name: "Compare with previous" })).toBeTruthy();
     });
@@ -566,6 +568,39 @@ describe("CallRecordingCard", () => {
       expect(screen.queryByRole("button", { name: "Compare with previous" })).toBeNull();
     });
 
+    it("keeps the names that match by who was talking, unless told not to", async () => {
+      const carried: TranscriptComparison = {
+        ...COMPARISON,
+        carriedNames: [{ speakerId: "speaker_0", label: "Speaker 1", name: "Alex Rivera" }, { speakerId: "speaker_1", label: "Speaker 2", name: "Linda Rivera" }],
+      };
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
+      vi.mocked(fetchTranscriptComparison).mockResolvedValue(carried);
+      vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: { ...DONE, id: 2 }, previous: DONE }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
+      const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
+      const keep = await within(dialog).findByRole("checkbox", { name: /^Keep the names/ });
+      expect(keep.closest("label")?.textContent).toContain("Speaker 1 as Alex Rivera, Speaker 2 as Linda Rivera.");
+      expect(keep).toHaveProperty("checked", true);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Use new version" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 2, 1, { id: 2, status: "done" }, {
+        names: { speaker_0: "Alex Rivera", speaker_1: "Linda Rivera" },
+        namesFrom: { speaker_0: "Alex Rivera", speaker_1: "Linda Rivera" },
+      }));
+    });
+
+    it("chooses without names when the owner unticks them", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
+      vi.mocked(fetchTranscriptComparison).mockResolvedValue({ ...COMPARISON, carriedNames: [{ speakerId: "speaker_0", label: "Speaker 1", name: "Alex Rivera" }] });
+      vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: { ...DONE, id: 2 }, previous: DONE }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
+      const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
+      fireEvent.click(await within(dialog).findByRole("checkbox", { name: /^Keep the names/ }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Use new version" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 2, 1, { id: 2, status: "done" }, undefined));
+    });
+
     it("keeping the current one settles the offer", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
       vi.mocked(fetchTranscriptComparison).mockResolvedValue(COMPARISON);
@@ -574,7 +609,7 @@ describe("CallRecordingCard", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
       const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
       fireEvent.click(await within(dialog).findByRole("button", { name: "Keep current" }));
-      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "done" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "done" }, undefined));
       await waitFor(() => expect(screen.queryByText(/A new version is ready/)).toBeNull());
     });
 
@@ -619,7 +654,7 @@ describe("CallRecordingCard", () => {
       render(() => <CallRecordingCard event={recordingEvent()} />);
       expect((await screen.findByRole("alert")).textContent).toBe(`The new version failed: ${error} The transcript above is unchanged. `);
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "interrupted" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "interrupted" }, undefined));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     });
   });
