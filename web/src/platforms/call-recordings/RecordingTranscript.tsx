@@ -1,7 +1,7 @@
 import { createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
 import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
-import { formatDuration } from "../../lib/format";
+import { formatShortDuration } from "../../lib/format";
 import Dialog from "../../ui/Dialog";
 import CompareTranscripts from "./CompareTranscripts";
 
@@ -389,7 +389,7 @@ function ModelChoice(props: { id: string; engines: string[]; chosen: string | nu
           onChange={(event) => props.onChoose(event.currentTarget.value)}
         >
           <For each={props.engines}>
-            {(each, index) => <option value={each}>{index() === 0 ? engineLabel(each) : `${engineLabel(each)}, older`}</option>}
+            {(each) => <option value={each}>{engineLabel(each)}</option>}
           </For>
         </select>
       </dd>
@@ -398,6 +398,9 @@ function ModelChoice(props: { id: string; engines: string[]; chosen: string | nu
 }
 
 /** The transcript of a recording, or what can be done to get one. */
+/** The audio a confirmation starts with when levelling is available; without ffmpeg it is always the original. */
+const DEFAULT_PREPARATION: AudioPreparation = "original";
+
 export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean }) {
   const query = useRecordingTranscript(() => props.eventId);
   const request = useRequestTranscription();
@@ -435,7 +438,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
 
   function open() {
     request.reset();
-    setPreparation("original");
+    setPreparation(transcript()?.levellingUnavailable === null ? DEFAULT_PREPARATION : "original");
     setEngine(null);
     setConfirming(true);
   }
@@ -565,7 +568,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                 <p class="text-muted-foreground">The current transcript stays until you choose the new one.</p>
               </Show>
               <p class="text-muted-foreground">
-                The audio<Show when={props.durationMs}>{(ms) => <> ({formatDuration(ms())})</>}</Show> goes to ElevenLabs Scribe.
+                The audio<Show when={props.durationMs}>{(ms) => <> ({formatShortDuration(ms())})</>}</Show> goes to ElevenLabs Scribe.
                 <Show when={current().estimate.withKeyterms}> The names of the people on the call go with it, so Scribe spells them right.</Show>
               </p>
               <fieldset class="space-y-2">

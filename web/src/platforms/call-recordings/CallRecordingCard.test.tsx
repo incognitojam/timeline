@@ -263,6 +263,13 @@ describe("CallRecordingCard", () => {
     await waitFor(() => expect(view.getByRole("status").textContent).toBe("Transcribing…"));
   });
 
+  it("gives a recording under a minute in seconds", async () => {
+    render(() => <CallRecordingCard event={recordingEvent({ duration_ms: 40_000 })} />);
+    fireEvent.click((await screen.findByText(/about \d+ credits/)).closest("button") as HTMLButtonElement);
+    const dialog = await screen.findByRole("dialog", { name: "Transcribe this recording?" });
+    expect(dialog.textContent).toContain("The audio (40s) goes to ElevenLabs Scribe.");
+  });
+
   it("shows a finished transcript with its engine and date", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
     const view = render(() => <CallRecordingCard event={recordingEvent()} />);
@@ -636,7 +643,7 @@ describe("CallRecordingCard", () => {
       fireEvent.click(screen.getByRole("button", { name: "Regenerate…" }));
       const dialog = await screen.findByRole("dialog");
       const model = within(dialog).getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
-      expect([...model.options].map((option) => option.textContent)).toEqual(["Scribe v3", "Scribe v2, older"]);
+      expect([...model.options].map((option) => option.textContent)).toEqual(["Scribe v3", "Scribe v2"]);
       expect(model.value).toBe("elevenlabs/scribe_v3");
       fireEvent.change(model, { target: { value: "elevenlabs/scribe_v2" } });
       fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
