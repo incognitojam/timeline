@@ -357,8 +357,8 @@ export const statusRoutes = new Hono()
   // The runner picks it up; clients poll /api/jobs/:id for completion.
   .post("/api/status/trigger-sync", async (c) => {
     try {
-      const body = await c.req.json();
-      const source = body.source;
+      const body = await c.req.json().catch(() => null);
+      const source = body && typeof body === "object" && "source" in body ? body.source : undefined;
 
       if (!source || typeof source !== "string") {
         return c.json(

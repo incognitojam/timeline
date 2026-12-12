@@ -6,7 +6,7 @@ import { upsertIdentity, skipIdentity, unskipIdentity } from "./identities";
 /**
  * Skip an identity by alias - hide it from suggestions permanently
  */
-export function skipIdentityByAlias(db: Database, alias: string, source: string): void {
+export function skipIdentityByAlias(db: Database, alias: string, source?: string): void {
   const normalized = normalizeIdentityInput(alias, source);
   if (!normalized) {
     throw new Error("Invalid identity: must include a platform identifier or valid source");
@@ -23,7 +23,7 @@ export function skipIdentityByAlias(db: Database, alias: string, source: string)
 /**
  * Unskip an identity by alias - show it in suggestions again
  */
-export function unskipIdentityByAlias(db: Database, alias: string, source: string): void {
+export function unskipIdentityByAlias(db: Database, alias: string, source?: string): void {
   const normalized = normalizeIdentityInput(alias, source);
   if (!normalized) {
     throw new Error("Invalid identity: must include a platform identifier or valid source");

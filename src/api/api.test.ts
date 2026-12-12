@@ -92,6 +92,31 @@ describe("API Smoke Tests", () => {
       }
     });
 
+    test("conversation requires both query keys", async () => {
+      for (const query of ["", "?source=phone", "?conversationId=example"]) {
+        const res = await app.request(`/api/conversation${query}`);
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ events: [], count: 0, nextCursor: null });
+      }
+    });
+
+    test("invalid request bodies return JSON errors before processing", async () => {
+      for (const [path, body] of [
+        ["/api/journal/2026-01-01/questions", '{"regenerate":"false"}'],
+        ["/api/journal/2026-01-01/reflection", '{"model":42}'],
+        ["/api/journal/2026-01-01/answer", '{"question":"Q","answer":"A","event_id":"1"}'],
+        ["/api/contacts", "null"],
+        ["/api/contacts", "{"],
+        ["/api/events/transport", '{"mode":"train","origin":{"name":42},"destination":{"code":"ABC"},"departure":"2026-01-01"}'],
+        ["/api/identities/resolve", "{"],
+        ["/api/identities/example/link", '{"contactId":"1"}'],
+      ]) {
+        const res = await app.request(path, { method: "POST", body });
+        expect(res.status).toBe(400);
+        expect(await res.json()).toMatchObject({ error: expect.any(String) });
+      }
+    });
+
     test("GET /api/health returns healthy status", async () => {
       const res = await app.request("/api/health");
       expect(res.status).toBe(200);
@@ -3488,11 +3513,11 @@ describe("API Smoke Tests", () => {
       }
     });
 
-    test("POST /api/status/trigger-sync rejects missing source", async () => {
+    test.each(["{}", "null", "{", '{"source":42}'])("POST /api/status/trigger-sync rejects invalid source in %s", async (body) => {
       const res = await app.request("/api/status/trigger-sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: "{}",
+        body,
       });
       expect(res.status).toBe(400);
       const json = await res.json();

@@ -15,7 +15,7 @@ import { PHONE_IDENTITY_PLATFORM, PHONE_IDENTITY_SOURCES } from "../lib/phone";
 export function createContact(
   db: Database,
   displayName: string,
-  notes?: string
+  notes?: string | null
 ): number {
   const result = db.prepare(`
     INSERT INTO contacts (display_name, notes)
@@ -32,7 +32,7 @@ export function updateContact(
   id: number,
   updates: {
     displayName?: string;
-    notes?: string;
+    notes?: string | null;
     hidden?: boolean;
     dateOfBirth?: string | null;
     isSelf?: boolean;

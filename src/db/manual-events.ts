@@ -216,9 +216,9 @@ export function updateTransportEvent(
 export interface ManualEventInput {
   timestamp: string;
   title: string;
-  content?: string;
+  content?: string | null;
   /** Contact IDs - stored as "contact:N" identifiers */
-  people?: number[];
+  people?: number[] | null;
   /** Origin tracking - defaults to 'user' for UI-created events */
   source_account?: string;
   /** Additional metadata stored in raw_data.origin */
