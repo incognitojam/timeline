@@ -84,6 +84,34 @@ function upload(source: string, filename = "calls.xml", contents = "<calls/>") {
   return request("/api/inbox/upload", { method: "POST", body });
 }
 
+test("Pixel-scoped uploads preserve the Recorder name and import once", async () => {
+  const { sample } = await import("../platforms/pixel-recorder/seed");
+  const { processSource } = await import("../inbox/process");
+  const source = "pixel-recorder";
+  const local = join(dir, source);
+  mkdirSync(local);
+  const pixel: InboxSourceConfig = { type: "local", local, parser: source, patterns: ["*.m4a"] };
+  storeSource(source, pixel);
+  try {
+    const { file, bytes } = sample(new Date(2026, 2, 12, 12, 15, 55));
+    const path = source + "/" + encodeURIComponent(file);
+    expect((await put(path, bytes)).status).toBe(403);
+    const issued = cli("create", "--label", "pixel", "--source", source, "--tailnet-login", login);
+    expect(issued.exitCode).toBe(0);
+    const headers = { Authorization: "Bearer " + issued.stdout.toString().trim() };
+    expect((await put(source + "/other.wav", bytes, headers)).status).toBe(400);
+    expect((await put(path, bytes, headers)).status).toBe(200);
+    expect((await put(path, bytes, headers)).status).toBe(200);
+    expect(readdirSync(local)).toEqual([file]);
+    const inbox = { inbox_path: dir, archive_path: join(dir, "archive"), sources: { [source]: pixel } };
+    expect(await processSource(inbox, source, pixel, {})).toMatchObject({ eventsAdded: 1, errors: [] });
+    expect((await put(path, bytes, headers)).status).toBe(200);
+    expect(await processSource(inbox, source, pixel, {})).toMatchObject({ eventsAdded: 0, errors: [] });
+  } finally {
+    storeSource(source, null);
+  }
+});
+
 test("only the named source accepts the file", async () => {
   const response = await upload("calls");
   expect(response.status).toBe(200);
@@ -145,6 +173,9 @@ test("uploads require an archive and a fixed-account parser", async () => {
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: "source_not_token_eligible" });
   } finally { config.inbox.archive_path = archive; }
+  storeSource("calls", { ...calls, account: "" });
+  try { expect((await upload("calls")).status).toBe(403); }
+  finally { storeSource("calls", calls); }
   storeSource("calls", { ...calls, parser: "google-takeout" });
   try {
     const res = await upload("calls");

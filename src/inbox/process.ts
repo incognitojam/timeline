@@ -192,6 +192,7 @@ const PARSERS: Record<string, ParserDefinition> = {
   },
   "pixel-recorder": {
     label: "Pixel Recorder",
+    uploadExtension: ".m4a",
     account: "unused",
     eventSource: "pixel-recorder",
     defaultPatterns: ["*.m4a"],
@@ -256,12 +257,8 @@ export function listInboxParsers(): InboxParserInfo[] {
   }));
 }
 
-export function inboxParser(name: string): Pick<ParserDefinition, "account" | "validateAccount" | "eventSource" | "defaultPatterns" | "uploadExtension"> | null {
+export function inboxParser(name: string): Pick<ParserDefinition, "tokenEligible" | "account" | "validateAccount" | "eventSource" | "defaultPatterns" | "uploadExtension"> | null {
   return Object.hasOwn(PARSERS, name) ? PARSERS[name] ?? null : null;
-}
-
-export function isTokenEligibleParser(parser: string): boolean {
-  return Object.hasOwn(PARSERS, parser) && PARSERS[parser]?.tokenEligible === true;
 }
 
 /** The largest streamed token upload a source using [parser] takes. */

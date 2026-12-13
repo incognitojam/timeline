@@ -50,7 +50,7 @@ Inbox sources are set up on the web app's **Sync** page, under **Inbox Sources**
 
 ### Upload from a tailnet device
 
-Enable the inbox watcher, configure `[inbox].archive_path`, and give the source an existing dedicated local directory, a fixed account and a token-eligible parser that uses that account. Use a local source outside every other configured source directory and a fresh filename for each export. Create a token on the service host and store its one-time output on the uploading device:
+Enable the inbox watcher, configure `[inbox].archive_path`, and give the source an existing dedicated local directory, a token-eligible parser and a fixed account if the parser uses one. Use a local source outside every other configured source directory and a fresh filename for each export. Create a token on the service host and store its one-time output on the uploading device:
 
 ```sh
 timeline-service upload-token create --label test-phone --source calls --tailnet-login phone@example.com
