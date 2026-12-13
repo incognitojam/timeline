@@ -39,7 +39,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^8.0.0",
     "@types/node": "26.6.12",
-    "jsdom": "^31.0.1",
+    "jsdom": "^31.1.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "unplugin-icons": "^24.0.0",
