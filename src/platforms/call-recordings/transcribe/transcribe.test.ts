@@ -1069,6 +1069,39 @@ describe("new versions", () => {
     });
   }
 
+  test("a wordless Pixel recording stays playable and untranscribed until a quoted first run", async () => {
+    const { bytes, file } = sample(new Date(2026, 2, 13, 12, 15, 55));
+    // Blank the display strings without changing packet lengths or word timings.
+    for (const text of ["Garden", "plans.", "Plant", "rosemary."]) {
+      const offset = bytes.indexOf(text);
+      bytes.fill(32, offset, offset + text.length);
+    }
+    const path = join(dir, file);
+    writeFileSync(path, bytes);
+    expect((await importPixelRecording(db, path)).eventsAdded).toBe(1);
+    expect((await importPixelRecording(db, path)).eventsAdded).toBe(0);
+    const { id } = db.prepare("SELECT id FROM events WHERE source = 'pixel-recorder' ORDER BY id DESC LIMIT 1").get() as { id: number };
+    const audio = await app.request(`/api/call-recordings/${id}/audio`);
+    expect(Buffer.from(await audio.arrayBuffer())).toEqual(bytes);
+    expect(content(id)).toBeNull();
+    expect(await getTranscript(id)).toMatchObject({
+      run: null, newVersion: null, saved: [], unavailable: null, estimate: { credits: 4, withKeyterms: false },
+    });
+    expect((await postTranscribe(id, "wrong")).status).toBe(409);
+    expect(jobsFor(id)).toHaveLength(0);
+
+    const first = await runJob(id, scribeLines([["a", 1, "Plant basil"]]));
+    expect((await getTranscript(id)).run).toMatchObject({ id: first.runId, status: "done" });
+    const indexed = () => !!db.prepare("SELECT 1 FROM events_fts WHERE rowid = ? AND events_fts MATCH 'basil'").get(id);
+    expect(indexed()).toBe(true);
+    const second = await runJob(id, scribeLines([["a", 1, "Plant mint"]]));
+    expect(indexed()).toBe(true);
+    expect((await choose(id, second.runId, first.runId)).status).toBe(200);
+    expect(indexed()).toBe(false);
+    expect(content(id)).toContain("Plant mint");
+    expect((await getTranscript(id)).saved.map((run: { id: number }) => run.id)).toEqual([first.runId]);
+  });
+
   test("Pixel versions preserve Google, omit call hints, and switch search and names locally", async () => {
     const { bytes, file } = sample(new Date(2026, 2, 12, 12, 15, 55));
     const path = join(dir, file);

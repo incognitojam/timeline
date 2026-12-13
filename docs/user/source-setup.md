@@ -585,7 +585,9 @@ Tap **Pick Pixel Recorder folder** and allow read access to **Internal storage â
 
 Turn on **Sync Pixel recordings automatically** to check about every 15 minutes on unmetered networks when the battery is not low, including after reboot. Offline failures retry with backoff. A refused token pauses Pixel sync until you fix it and tap **Upload Pixel recordings**. If access is lost, pick the folder again. Picking a folder resets automatic sync so you can review the new choice first.
 
-Google provides no speaker labels. To separate speakers, set an ElevenLabs key in Settings, choose **Regenerate** on the recording, review the estimated credits and confirm **Generate**. This sends audio to Scribe without contact names. Compare the result with Google and choose which version appears on the card and in search. You can name Scribe speakers locally and switch back to a saved version without paying again.
+If the embedded Google track contains no words, you can still play the original audio. If an earlier import failed with `empty Google transcript` and the file is still in the inbox, run the inbox sync again. No new upload is needed.
+
+For speaker labels or a first transcript, set an ElevenLabs key in Settings. Choose **Transcribe** if there's no transcript or **Regenerate** to make another version. Review the estimated credits and confirm to send audio to Scribe without contact names. The first transcript appears on the card and in search. You can compare later versions, choose which one to use, name Scribe speakers locally and switch back to a saved version without paying again.
 
 ## Call recordings Setup
 

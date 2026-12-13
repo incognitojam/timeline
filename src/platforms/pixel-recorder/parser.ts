@@ -33,7 +33,7 @@ export async function importPixelRecording(db: Database, path: string): Promise<
         new Date(start + duration).toISOString(),
         duration,
         "Pixel Recorder",
-        googleText(words),
+        words.length ? googleText(words) : null,
         JSON.stringify({ file, created, time_zone: timeZone, words }),
         source + "-" + Date.now(),
       ) as { id: number } | null;
