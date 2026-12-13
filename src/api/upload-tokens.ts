@@ -4,15 +4,16 @@ import { parseArgs } from "node:util";
 import { resolveSourcePath } from "../config";
 import type { ServiceConfig } from "../config/types";
 import { getAppStateDb } from "../db/app-state";
-import { isTokenEligibleParser } from "../inbox/process";
+import { inboxParser } from "../inbox/process";
 import { overlappingInboxSources } from "../inbox/sources-store";
 import { tokenSha256 } from "./mcp-tokens";
 
 export async function tokenSourceEligible(config: ServiceConfig, name: string): Promise<boolean> {
   const sources = config.inbox.sources;
   const source = sources[name];
+  const parser = source && inboxParser(source.parser);
   if (!config.inbox.archive_path || !Object.hasOwn(sources, name) || !source || source.enabled === false ||
-      source.type !== "local" || !source.account?.trim() || !isTokenEligibleParser(source.parser)) return false;
+      source.type !== "local" || !parser?.tokenEligible || (parser.account !== "unused" && !source.account?.trim())) return false;
 
   const path = await realpath(resolveSourcePath(config, source)).catch(missingDirectory);
   if (!path || !(await stat(path)).isDirectory()) return false;
