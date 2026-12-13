@@ -2,10 +2,9 @@ import { For, Show, Suspense, createMemo } from "solid-js";
 import { sourceLabel } from "@shared/sources";
 import { readRecording, recordingAppLabel } from "@platforms/call-recordings/shared/recording";
 import type { TimelineEvent } from "../../lib/types";
-import { getSourceColorStyle } from "../../lib/source-styles";
+import RecordingCard from "./RecordingCard";
 import { extractIdentifiers, getResolvedNameOr } from "../../lib/identities";
 import { callSummary } from "../../lib/calls";
-import { formatShortDuration, formatTime } from "../../lib/format";
 import SourceIcon from "../../components/SourceIcon";
 import RecordingPlayer from "./RecordingPlayer";
 import RecordingTranscript from "./RecordingTranscript";
@@ -21,7 +20,6 @@ interface Props {
 
 /** A recorded call: who, when, how long, and its audio. */
 export default function CallRecordingCard(props: Props) {
-  const colorStyle = () => getSourceColorStyle(props.event.source);
   const recording = createMemo(() => readRecording(props.event.raw_data));
   /**
    * A recording with a number holds just that caller. One placed by its call
@@ -38,78 +36,44 @@ export default function CallRecordingCard(props: Props) {
   };
 
   return (
-    <div class={`relative pl-8 pb-4 ${props.isHighlighted ? "ring-2 ring-ring rounded-lg" : ""}`}>
-      <div class="absolute left-3 top-0 bottom-0 w-px bg-border timeline-spine" />
-      <div
-        class="absolute left-1 top-1 w-5 h-5 rounded-full flex items-center justify-center source-icon"
-        style={colorStyle()}
+    <RecordingCard event={props.event} isHighlighted={props.isHighlighted} label={callLabel()}>
+      <Show
+        when={counterparty()}
+        fallback={<p class="text-sm font-medium truncate">{name()}</p>}
       >
-        <SourceIcon source={props.event.source} class="w-3 h-3" />
-      </div>
+        {(identifier) => (
+          <button
+            type="button"
+            class="text-sm font-medium truncate hover:text-primary hover:underline text-left block"
+            onClick={(e) => props.onPersonClick?.(identifier(), props.event.source, e)}
+          >
+            {name()}
+          </button>
+        )}
+      </Show>
 
-      <div class={`rounded-lg bg-card p-3 ${props.isHighlighted ? "bg-accent" : ""}`}>
-        <div class="flex items-start gap-2">
-          <span class="text-xs text-muted-foreground shrink-0 font-mono pt-0.5">
-            {formatTime(props.event.timestamp)}
-            <Show when={props.event.end_timestamp}>
-              {(end) => <>{" – "}{formatTime(end())}</>}
-            </Show>
-          </span>
+      <For each={props.linkedCalls ?? []}>
+        {(call) => (
+          <button
+            type="button"
+            class="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary"
+            title="Open the conversation this call belongs to"
+            onClick={() => props.onOpenConversation?.(call)}
+          >
+            <SourceIcon source={call.source} class="w-3 h-3" />
+            <span>
+              {sourceLabel(call.source)} &bull; {callSummary(call)}
+            </span>
+          </button>
+        )}
+      </For>
 
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2 mb-1 flex-wrap">
-              <span class="text-xs font-medium source-label" style={colorStyle()}>
-                {sourceLabel(props.event.source)}
-              </span>
-              <span class="text-xs text-muted-foreground">
-                {callLabel()}
-                <Show when={props.event.duration_ms}>
-                  {(ms) => <>{" "}&bull; {formatShortDuration(ms())}</>}
-                </Show>
-              </span>
-            </div>
+      <RecordingPlayer recording={props.event} />
 
-            <Show
-              when={counterparty()}
-              fallback={<p class="text-sm font-medium truncate">{name()}</p>}
-            >
-              {(identifier) => (
-                <button
-                  type="button"
-                  class="text-sm font-medium truncate hover:text-primary hover:underline text-left block"
-                  onClick={(e) => props.onPersonClick?.(identifier(), props.event.source, e)}
-                >
-                  {name()}
-                </button>
-              )}
-            </Show>
-
-            <For each={props.linkedCalls ?? []}>
-              {(call) => (
-                <button
-                  type="button"
-                  class="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary"
-                  title="Open the conversation this call belongs to"
-                  onClick={() => props.onOpenConversation?.(call)}
-                >
-                  <SourceIcon source={call.source} class="w-3 h-3" />
-                  <span>
-                    {sourceLabel(call.source)} &bull; {callSummary(call)}
-                  </span>
-                </button>
-              )}
-            </For>
-
-            <RecordingPlayer recording={props.event} />
-
-
-            {/* Its own boundary, so loading a transcript never suspends the timeline around it. */}
-            <Suspense>
-              <RecordingTranscript eventId={props.event.id} durationMs={props.event.duration_ms} playable={recording()?.playable === true} />
-            </Suspense>
-          </div>
-        </div>
-      </div>
-    </div>
+      {/* Its own boundary, so loading a transcript never suspends the timeline around it. */}
+      <Suspense>
+        <RecordingTranscript eventId={props.event.id} durationMs={props.event.duration_ms} playable={recording()?.playable === true} />
+      </Suspense>
+    </RecordingCard>
   );
 }

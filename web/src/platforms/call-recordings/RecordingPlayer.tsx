@@ -12,20 +12,32 @@ function clock(ms: number): string {
   return s >= 3600 ? `${Math.floor(s / 3600)}:${mm.padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
 }
 
-/** A call recording's audio player, or why it can't play. */
-export default function RecordingPlayer(props: { recording: TimelineEvent }) {
-  const recording = createMemo(() => readRecording(props.recording.raw_data));
+/** A recording's audio player, or why it can't play. */
+export default function RecordingPlayer(props: {
+  recording: TimelineEvent;
+  playable?: boolean;
+  onSeekReady?: (seek: (seconds: number) => void) => void;
+}) {
+  const recording = createMemo(() => props.playable ? null : readRecording(props.recording.raw_data));
   /** Set when the audio failed to load, such as while the service was down; trying again mounts a new player. */
   const [loadFailed, setLoadFailed] = createSignal(false);
   /** Set once played: until then a button shows the length, which the native controls can't know without loading the audio. */
   const [started, setStarted] = createSignal(false);
   const length = () => props.recording.duration_ms || 0;
   let audio: HTMLAudioElement | undefined;
-  let retried = false;
+  const play = (seconds?: number) => {
+    if (loadFailed()) setLoadFailed(false);
+    if (!audio) return;
+    setStarted(true);
+    if (seconds !== undefined) audio.currentTime = seconds;
+    else audio.focus();
+    void audio.play().catch(() => {}); // Load failures show through onError.
+  };
+  props.onSeekReady?.(play);
   const retry = () => {
-    retried = true;
     setStarted(true);
     setLoadFailed(false);
+    audio?.focus();
   };
   const audioFailed = () => {
     setLoadFailed(true);
@@ -39,7 +51,7 @@ export default function RecordingPlayer(props: { recording: TimelineEvent }) {
 
   return (
     <Show
-      when={recording()?.playable}
+      when={props.playable || recording()?.playable}
       fallback={
         <Show when={recording()}>
           {(rec) => (
@@ -68,13 +80,7 @@ export default function RecordingPlayer(props: { recording: TimelineEvent }) {
               type="button"
               class="mt-2 flex h-8 w-full max-w-md items-center gap-1 rounded-full bg-muted px-2 text-sm tabular-nums text-muted-foreground hover:text-foreground"
               aria-label={`Play recording, ${clock(ms())} long`}
-              onClick={() => {
-                setStarted(true);
-                // The button is gone, so keyboard focus moves to the controls that replace it.
-                audio?.focus();
-                // Still inside the click, which browsers require before audio may play.
-                audio?.play().catch(() => {}); // A load error shows through onError; the controls cover the rest.
-              }}
+              onClick={() => play()}
             >
               <IconPlayArrow class="size-6 text-foreground" />
               {clock(ms())}
@@ -89,10 +95,10 @@ export default function RecordingPlayer(props: { recording: TimelineEvent }) {
               // window-less document. Chromium refuses a source set there and doesn't retry
               // once the element is on the page, so the source is set only now.
               el.setAttribute("src", `/api/call-recordings/${props.recording.id}/audio`);
-              if (retried) el.focus();
             });
           }}
           class={started() || !length() ? "mt-2 w-full max-w-md h-8" : "hidden"}
+          aria-label="Recording playback"
           controls
           // Loading even the length would read the whole file on the service, for every
           // recording on the page, so the button shows the recording's own length until play.
