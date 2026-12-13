@@ -6,7 +6,7 @@ import java.io.RandomAccessFile
 const val PIXEL_SOURCE = "pixel-recorder"
 
 private val recorderName = Regex(
-    """(?:Copy of )?(?:(?:0?[1-9]|[12][0-9]|3[01]) (?i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) at (?:[01][0-9]|2[0-3])[_-][0-5][0-9]\.m4a"""
+    """(?:(?:0?[1-9]|[12][0-9]|3[01]) (?i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) at (?:[01][0-9]|2[0-3])[_-][0-5][0-9]\.m4a"""
 )
 
 fun pixelName(name: String) = recorderName.matches(name)
@@ -68,7 +68,9 @@ fun pixelPass(
     onUploaded: (Recording) -> Unit,
     send: ((Recording, File) -> Response)?,
 ): PassReport {
-    val files = first.filter { it.name.endsWith(".m4a", true) && it.name !in excluded && it !in uploaded }
+    val files = first.filter {
+        !it.name.startsWith("Copy of ") && it.name.endsWith(".m4a", true) && it.name !in excluded && it !in uploaded
+    }
     if (files.isEmpty()) return PassReport(emptyList(), 0)
     pause()
     val second = list().associateBy { it.id }

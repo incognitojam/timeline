@@ -24,29 +24,41 @@ class PixelTest {
     private val audio = box("mdat", mime) + box("moov", track("mp4a", mime))
     private val bytes = box("mdat", mime) + box("moov", track("mp4a", mime) + track("mett", ByteArray(8) + mime))
     private val old = Recording("1", "Tuesday at 09_42.m4a", bytes.size.toLong(), 1)
-    private val fresh = old.copy(id = "2", name = "Copy of Tuesday at 09_42.m4a")
-    private val files = listOf(old, fresh, old.copy(id = "3", name = "custom.m4a"),
+    private val fresh = old.copy(id = "2", name = "3 Sep at 12-15.m4a")
+    private val copies = listOf(old.copy(id = "6", name = "Copy of ${old.name}"),
+        fresh.copy(id = "7", name = "Copy of ${fresh.name}"), old.copy(id = "8", name = "Copy of custom.m4a"))
+    private val files = copies + listOf(old, fresh, old.copy(id = "3", name = "custom.m4a"),
         old.copy(id = "4", name = "other.amr"), old.copy(id = "5", name = "Wednesday at 12_15.m4a", size = audio.size.toLong()))
     private var sent = UploadedList(emptySet())
     private val accepted = Response(200, """{"success":true}""")
     private fun pass(
         excluded: Set<String> = emptySet(),
-        second: List<Recording> = files,
+        first: List<Recording> = files,
+        second: List<Recording> = first,
         cancelled: () -> Boolean = { false },
         send: ((Recording, File) -> Response)? = null,
-    ) = pixelPass(files, { second }, {}, { SETTLE_MILLIS + 2 }, excluded, sent, temp.newFile(),
-        { file, target -> target.writeBytes(if (file.id == "5") audio else bytes) }, cancelled, { sent += it }, send)
+    ) = pixelPass(first, { second }, {}, { SETTLE_MILLIS + 2 }, excluded, sent, temp.newFile(),
+        { file, target ->
+            assertFalse(file in copies)
+            target.writeBytes(if (file.id == "5") audio else bytes)
+        }, cancelled, { sent += it }, send)
 
     @Test fun recorderNames() {
-        for (name in listOf("12 Mar at 12_15", "Copy of 3 Sep at 12-15", "Sunday at 23-59")) {
+        for (name in listOf("12 Mar at 12_15", "3 Sep at 12-15", "Sunday at 23-59")) {
             assertTrue(name, pixelName("$name.m4a"))
         }
-        for (name in listOf("Tue", "Yesterday", "Copy of Copy of Tuesday", "Meeting Tuesday")) {
+        for (name in listOf("Tue", "Yesterday", "Copy of Tuesday", "Copy of Copy of Tuesday", "Meeting Tuesday")) {
             assertFalse(name, pixelName("$name at 09_42.m4a"))
         }
         assertFalse(pixelName("Tuesday at 24_00.m4a"))
         assertFalse(pixelName("Tuesday at 09:42.m4a"))
         assertFalse(pixelName("Tuesday at 09_42.M4A"))
+    }
+
+    @Test fun copiesAloneNeedNoInspectionOrRetry() {
+        val empty = PassReport(emptyList(), 0)
+        assertEquals(empty, pass(first = copies))
+        assertEquals(empty, pass(first = copies, cancelled = { error("unexpected work") }) { _, _ -> error("upload") })
     }
 
     @Test fun previewAndBothChoices() {
