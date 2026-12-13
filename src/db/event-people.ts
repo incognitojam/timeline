@@ -1,5 +1,5 @@
 import { Database } from "./sqlite";
-import { createEventPeopleTriggers, dropEventPeopleTriggers, eventPeopleRowsSql } from "./schema";
+import { createEventPeoplePageIndex, createEventPeopleTriggers, dropEventPeopleTriggers, eventPeopleRowsSql } from "./schema";
 
 /**
  * Rebuild the event_people index table from events.people, then refresh
@@ -32,7 +32,7 @@ export function populateEventPeople(db: Database): number {
       ${eventPeopleRowsSql("events e")}
     `);
     db.exec(`CREATE INDEX idx_event_people_person_ts ON event_people(person, source, timestamp DESC)`);
-    db.exec(`CREATE INDEX idx_event_people_person_only_ts ON event_people(person, timestamp DESC)`);
+    createEventPeoplePageIndex(db);
     db.exec(`CREATE INDEX idx_event_people_sender_ts ON event_people(person, is_sender, timestamp DESC)`);
     createEventPeopleTriggers(db);
 
