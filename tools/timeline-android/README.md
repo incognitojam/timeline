@@ -1,6 +1,6 @@
 # timeline-android
 
-An Android app that uploads Cube ACR call recordings, the call log and WhatsApp's backup from the phone to Timeline over the tailnet. Setting up the Mac and using the app are covered in [Companion app](../../docs/user/source-setup.md#companion-app); this file covers building and installing it.
+An Android app that uploads Pixel Recorder exports, Cube ACR call recordings, the call log and WhatsApp's backup from the phone to Timeline over the tailnet. Setting up the Mac and using the app are covered in [Companion app](../../docs/user/source-setup.md#companion-app); this file covers building and installing it.
 
 It uses platform APIs only: no AndroidX or other runtime libraries. It needs Android 13 or later.
 
