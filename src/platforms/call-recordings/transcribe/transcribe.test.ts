@@ -13,7 +13,7 @@ import { getDb } from "../../../db/schema";
 import { eventsForDayContext } from "../../../summary/day-summary";
 import type { TimelineEvent } from "../../../db/schema";
 import { importRecordingFile } from "../parser";
-import { type AudioTools, FFMPEG_MISSING, ffmpegLeveller, LEVELLING_FILTER, setAudioToolsOverride } from "./audio";
+import { type AudioTools, FFMPEG_MISSING, ffmpegLeveller, LEVELLING_FILTER, setAudioToolsOverride, wavPeak } from "./audio";
 import { runTranscribeJob } from "./job";
 import { carriedNames, compareTranscripts } from "./compare";
 import { labelledWords, renderContent, renderTurns } from "./render";
@@ -496,6 +496,35 @@ describe("the transcribe job", () => {
     // The names Timeline knows are offered for naming the speakers, and appear nowhere else.
     expect(transcript.parties).toEqual({ self: OWNER, others: [CALLER], allOthers: true });
     expect(JSON.stringify({ ...transcript, parties: null })).not.toContain(OWNER);
+  });
+
+  test("wavPeak reads afconvert extensible PCM and rejects malformed or unsupported formats", async () => {
+    // Mono 48 kHz AAC decoded by afconvert with -f WAVE -d LEI16 -c 1.
+    const fmt = Buffer.from("feff010080bb0000007701000200100016001000040000000100000000001000800000aa00389b71", "hex");
+    const bytes = Buffer.from(wav(1, 0));
+    const decoded = Buffer.concat([bytes.subarray(0, 20), fmt, bytes.subarray(36)]);
+    decoded.writeUInt32LE(decoded.length - 8, 4);
+    decoded.writeUInt32LE(fmt.length, 16);
+    const path = join(dir, "decoded.wav");
+    writeFileSync(path, decoded);
+    expect(await wavPeak(path)).toBe(0);
+    decoded.writeInt16LE(-1200, 68);
+    writeFileSync(path, decoded);
+    expect(await wavPeak(path)).toBe(1200);
+
+    for (const [offset, value] of [
+      [44, 3], // IEEE float
+      [59, 0], // unknown GUID with the same first word as PCM
+      [38, 12], // valid bits
+      [36, 21], // extension too short for the GUID
+      [36, 23], // extension exceeds the fmt chunk
+      [34, 24], // container bits
+    ] as const) {
+      const invalid = Buffer.from(decoded);
+      invalid[offset] = value;
+      writeFileSync(path, invalid);
+      await expect(wavPeak(path)).rejects.toThrow("The decoded audio is not 16-bit PCM");
+    }
   });
 
   test("a silent recording is refused without sending anything", async () => {

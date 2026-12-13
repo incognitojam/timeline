@@ -6,6 +6,7 @@ import PixelRecordingCard from "./PixelRecordingCard";
 
 vi.mock("../../lib/api", async (original) => ({
   ...(await original<typeof import("../../lib/api")>()),
+  fetchAuthStatus: vi.fn(async () => ({ authEnabled: false })),
   fetchRecordingTranscript: vi.fn(),
   fetchLevellingSuggestion: vi.fn().mockResolvedValue(true),
   fetchTranscriptionStatus: vi.fn(),
@@ -13,7 +14,13 @@ vi.mock("../../lib/api", async (original) => ({
 }));
 
 function renderRecording(withGoogle: boolean) {
-  const event = { id: 42, timestamp: "2026-03-12T12:15:55Z", duration_ms: 12000 };
+  const event = {
+    id: 42, source: "pixel-recorder", type: "recording:pixel", title: "Pixel Recorder",
+    timestamp: "2026-03-12T12:15:55Z", end_timestamp: "2026-03-12T12:16:07Z", duration_ms: 12000,
+    source_id: null, source_account: null, content: null, latitude: null, longitude: null,
+    location_name: null, people: null, tags: null, raw_data: "{}", imported_at: "2026-03-13",
+    import_batch: null, conversation_id: null,
+  };
   vi.mocked(fetchRecordingTranscript).mockResolvedValue({
     unavailable: null,
     levellingUnavailable: null,
@@ -46,7 +53,7 @@ function renderRecording(withGoogle: boolean) {
   });
   return render(() => (
     <QueryClientProvider client={new QueryClient()}>
-      <PixelRecordingCard event={event} />
+      <PixelRecordingCard event={event} highlighted />
     </QueryClientProvider>
   ));
 }
@@ -55,11 +62,36 @@ it("seeks Google passages and shows the cost before sending audio", async () => 
   const { container } = renderRecording(true);
   const audio = container.querySelector("audio");
   if (!audio) throw new Error("Missing player");
+  expect(container.querySelector(".ring-ring .timeline-spine")).toBeTruthy();
+  expect(container.querySelector(".source-icon svg")).toBeTruthy();
+  expect(screen.getByText("Pixel Recorder")).toHaveClass("source-label");
+  expect(screen.getByText("12s")).toBeVisible();
+  expect(audio.preload).toBe("none");
+  const play = screen.getByRole("button", { name: "Play recording, 0:12 long" });
   audio.play = vi.fn().mockResolvedValue(undefined);
-  fireEvent.click(await screen.findByText("0:06"));
+  const timestamp = await screen.findByText("0:06");
+  timestamp.focus();
+  fireEvent.click(timestamp);
+  expect(timestamp).toHaveFocus();
+  expect(play).not.toBeInTheDocument();
+  expect(container.querySelectorAll("audio")).toHaveLength(1);
+  expect(audio).not.toHaveClass("hidden");
   expect(audio.getAttribute("src")).toBe("/api/call-recordings/42/audio");
   expect(audio.currentTime).toBe(6);
   expect(audio.play).toHaveBeenCalled();
+  fireEvent.error(audio);
+  expect(screen.getByText("Try again")).toBeVisible();
+  const replay = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  try {
+    fireEvent.click(timestamp);
+    const replacement = container.querySelector("audio");
+    expect(replacement).not.toBe(audio);
+    expect(replacement?.currentTime).toBe(6);
+    expect(replay).toHaveBeenCalledOnce();
+    expect(timestamp).toHaveFocus();
+  } finally {
+    replay.mockRestore();
+  }
   expect(container.textContent).not.toMatch(/speaker|call/i);
   fireEvent.click(screen.getByText("Regenerate…"));
   const dialog = await screen.findByRole("dialog");
@@ -71,8 +103,16 @@ it("seeks Google passages and shows the cost before sending audio", async () => 
 
 it("offers a first transcription only after confirming the quote when Google returned no words", async () => {
   const { container } = renderRecording(false);
-  fireEvent.click(await screen.findByRole("button", { name: /Transcribe.*4 credits/ }));
-  expect(container.querySelector("audio")?.getAttribute("src")).toBe("/api/call-recordings/42/audio");
+  const transcribe = await screen.findByRole("button", { name: /Transcribe.*4 credits/ });
+  expect(container.textContent).not.toMatch(/Google Recorder|Regenerate/);
+  const audio = container.querySelector("audio");
+  if (!audio) throw new Error("Missing player");
+  audio.play = vi.fn().mockResolvedValue(undefined);
+  fireEvent.click(screen.getByRole("button", { name: "Play recording, 0:12 long" }));
+  expect(audio.play).toHaveBeenCalledOnce();
+  expect(audio).not.toHaveClass("hidden");
+  fireEvent.click(transcribe);
+  expect(audio.getAttribute("src")).toBe("/api/call-recordings/42/audio");
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain("Transcribe this recording?");
   expect(await within(dialog).findByText(/Levelling may help/)).toBeTruthy();
