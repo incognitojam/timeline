@@ -134,7 +134,6 @@ export function decode(file: Buffer) {
       if (text.trim()) words.push({ text, start, end });
     }
   }
-  check(words.length, "empty Google transcript");
   return { created, duration, words };
 }
 

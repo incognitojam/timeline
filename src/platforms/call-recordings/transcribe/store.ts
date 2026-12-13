@@ -180,7 +180,7 @@ export function ensureGoogleRun(db: Database, recording: Recording) {
   db.prepare(`INSERT INTO call_transcripts
     (event_id, audio_sha256, engine, settings, status, credits_estimate, requested_at, finished_at, response)
     SELECT id, source_id, ?, '{}', 'done', 0, timestamp, timestamp, json_extract(raw_data, '$.words')
-    FROM events WHERE id = ? AND source = ? AND json_type(raw_data, '$.words') = 'array'
+    FROM events WHERE id = ? AND source = ? AND json_array_length(raw_data, '$.words') > 0
     ON CONFLICT DO NOTHING`).run(GOOGLE_ENGINE, recording.eventId, pixelRecorderMeta.id);
 }
 
