@@ -17,6 +17,7 @@ import { minecraftPlatform } from "./minecraft";
 import { monzoPlatform } from "./monzo";
 import { opencodePlatform } from "./opencode";
 import { phonePlatform } from "./phone";
+import { pixelRecorderPlatform } from "./pixel-recorder";
 import { recallPlatform } from "./recall";
 import { redditPlatform } from "./reddit";
 import { skypePlatform } from "./skype";
@@ -55,6 +56,7 @@ export const PLATFORMS: readonly PlatformModule[] = [
   instagramPlatform,
   skypePlatform,
   phonePlatform,
+  pixelRecorderPlatform,
   linkedinPlatform,
   redditPlatform,
   claudePlatform,

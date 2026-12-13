@@ -190,6 +190,14 @@ const PARSERS: Record<string, ParserDefinition> = {
       };
     },
   },
+  "pixel-recorder": {
+    label: "Pixel Recorder",
+    account: "unused",
+    eventSource: "pixel-recorder",
+    defaultPatterns: ["*.m4a"],
+    tokenEligible: true,
+    load: async () => (await import("../platforms/pixel-recorder/parser")).importPixelRecording,
+  },
   "cube-acr": {
     label: "Cube ACR call recordings",
     account: "required",

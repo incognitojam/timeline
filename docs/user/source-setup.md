@@ -575,6 +575,10 @@ Deleting the events removes them from search, conversations and people counts th
 
 For the inbox source, also delete its import records from `app-state.db`, beside `timeline.db`, with `DELETE FROM processed_files WHERE source = '<source name>'`; otherwise the same backups are skipped by hash if dropped in again. Delete the archived backups from the source's archive folder as well, unless you mean to import them again.
 
+## Pixel Recorder Setup
+
+On Sync, add a Pixel Recorder inbox source and copy the original M4A exports into its folder. Keep the default English filename (for example `12 Mar at 14_05.m4a`). Timeline uses the host time zone and accepts the creation timestamp or that timestamp minus the audio length only when exactly one matches the filename minute. Renamed files, ambiguous times and files without an embedded Google transcript fail import. The original audio stays in the media store. Select a transcript passage on the day card to play from there.
+
 ## Call recordings Setup
 
 Imports calls recorded on Android with Cube ACR. Each recording is one `call-recordings` event, with no transcript until you ask for one; its audio is stored in Timeline's media store, so it is backed up to R2 and evicted like other media.

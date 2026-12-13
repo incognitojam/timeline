@@ -418,6 +418,7 @@ Generated from each platform's `meta.ts` by `bun run docs:sources`; a test fails
 | monzo | `monzo` | `transaction`, `transaction:bills`, `transaction:cash`, `transaction:credit`, `transaction:declined`, `transaction:entertainment`, `transaction:food`, `transaction:groceries`, `transaction:shopping`, `transaction:topup`, `transaction:transport` |
 | opencode | `opencode` | `opencode:message:user`, `opencode:message:assistant` |
 | phone | `phone` | `call:incoming`, `call:outgoing`, `call:missed`, `call:voicemail`, `call:rejected`, `call:blocked`, `call:type*`, `sms:received`, `sms:sent`, `sms:draft`, `sms:outbox`, `sms:failed`, `sms:queued`, `sms:type*`, `mms:received`, `mms:sent`, `mms:draft`, `mms:outbox`, `mms:type*` |
+| pixel-recorder | `pixel-recorder` | `recording:pixel` |
 | recall | `recall` | `screen:capture` |
 | reddit | `reddit` | `post`, `comment`, `message`, `vote:up`, `vote:down`, `save` |
 | skype | `skype` | `message:dm`, `message:dm:attachment`, `message:group`, `message:group:attachment`, `message:call`, `call:log` |

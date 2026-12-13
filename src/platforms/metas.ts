@@ -17,6 +17,7 @@ import { minecraftMeta } from "./minecraft/meta";
 import { monzoMeta } from "./monzo/meta";
 import { opencodeMeta } from "./opencode/meta";
 import { phoneMeta } from "./phone/meta";
+import { pixelRecorderMeta } from "./pixel-recorder/meta";
 import { recallMeta } from "./recall/meta";
 import { redditMeta } from "./reddit/meta";
 import { skypeMeta } from "./skype/meta";
@@ -58,6 +59,7 @@ export const PLATFORM_METAS = [
   instagramMeta,
   skypeMeta,
   phoneMeta,
+  pixelRecorderMeta,
   linkedinMeta,
   redditMeta,
   claudeMeta,
