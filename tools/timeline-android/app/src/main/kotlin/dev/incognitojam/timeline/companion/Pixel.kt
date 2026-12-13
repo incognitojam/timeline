@@ -6,7 +6,7 @@ import java.io.RandomAccessFile
 const val PIXEL_SOURCE = "pixel-recorder"
 
 private val recorderName = Regex(
-    """(?:0?[1-9]|[12][0-9]|3[01]) (?i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) at (?:[01][0-9]|2[0-3])[_-][0-5][0-9]\.m4a"""
+    """(?:Copy of )?(?:(?:0?[1-9]|[12][0-9]|3[01]) (?i:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday) at (?:[01][0-9]|2[0-3])[_-][0-5][0-9]\.m4a"""
 )
 
 fun pixelName(name: String) = recorderName.matches(name)

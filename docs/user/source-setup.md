@@ -577,7 +577,7 @@ For the inbox source, also delete its import records from `app-state.db`, beside
 
 ## Pixel Recorder Setup
 
-On Sync, add a Pixel Recorder inbox source and copy the original M4A exports into its folder. Keep the default English filename (for example `12 Mar at 14_05.m4a`). Timeline uses the host time zone and accepts the creation timestamp or that timestamp minus the audio length only when exactly one matches the filename minute. Renamed files, ambiguous times and files without an embedded Google transcript fail import. The original audio stays in the media store. Select a transcript timestamp on the day card to play from there.
+On Sync, add a Pixel Recorder inbox source and copy the original M4A exports into its folder. Keep the English date or weekday name (for example `12 Mar at 14_05.m4a` or `Tuesday at 09_42.m4a`). Both allow a single `Copy of ` prefix and either `_` or `-` between hours and minutes. Timeline uses the host time zone and accepts the creation timestamp or that timestamp minus the audio length only when exactly one matches the day and minute in the filename. Custom names, ambiguous times and files without an embedded Google transcript fail import. The original audio stays in the media store. Select a transcript timestamp on the day card to play from there.
 
 For the [Android companion](#companion-app), name this local source `pixel-recorder` and follow [Upload from a tailnet device](#upload-from-a-tailnet-device) with `--source pixel-recorder`. Include the other sources you still use on the same token. No account is needed for Pixel Recorder.
 

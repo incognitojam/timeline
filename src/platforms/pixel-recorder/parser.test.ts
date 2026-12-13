@@ -37,6 +37,23 @@ test("imports once, indexes the Google text and serves the original including by
   }
 });
 
+test("matches only one embedded candidate in the host zone across local midnight", () => {
+  const created = Date.parse("2026-03-11T07:00:05Z");
+  const start = (file: string) => recordingStart(file, created, 12000, "America/Los_Angeles");
+  expect(start("Tuesday at 23_59.m4a")).toBe(created - 12000);
+  expect(start("Copy of Tuesday at 23-59.m4a")).toBe(created - 12000);
+  expect(start("Wednesday at 00_00.m4a")).toBe(created);
+  expect(start("Copy of 10 Mar at 23-59.m4a")).toBe(created - 12000);
+  for (const file of ["Wednesday at 23_59", "Tuesday at 23_58", "Tue at 23_59", "Copy of Copy of Tuesday at 23_59"]) {
+    expect(() => start(file + ".m4a")).toThrow();
+  }
+  expect(() => recordingStart("Wednesday at 07_00.m4a", created, 3000, "UTC")).toThrow("unique start");
+  // Both occurrences of 01:30 during the autumn clock change.
+  expect(() =>
+    recordingStart("Sunday at 01_30.m4a", Date.parse("2026-11-01T09:30:00Z"), 3600000, "America/Los_Angeles"),
+  ).toThrow("unique start");
+});
+
 test("rejects ambiguous, missing and corrupt metadata", () => {
   const t = Date.parse("2026-03-12T12:15:30Z");
   expect(() => recordingStart("12 Mar at 12_15.m4a", t, 12000, "UTC")).toThrow("unique start");

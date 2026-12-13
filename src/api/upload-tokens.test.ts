@@ -93,7 +93,8 @@ test("Pixel-scoped uploads preserve the Recorder name and import once", async ()
   const pixel: InboxSourceConfig = { type: "local", local, parser: source, patterns: ["*.m4a"] };
   storeSource(source, pixel);
   try {
-    const { file, bytes } = sample(new Date(2026, 2, 12, 12, 15, 55));
+    const { bytes } = sample(new Date(2026, 2, 10, 9, 42, 55));
+    const file = "Copy of Tuesday at 09_42.m4a";
     const path = source + "/" + encodeURIComponent(file);
     expect((await put(path, bytes)).status).toBe(403);
     const issued = cli("create", "--label", "pixel", "--source", source, "--tailnet-login", login);
@@ -106,6 +107,8 @@ test("Pixel-scoped uploads preserve the Recorder name and import once", async ()
     const inbox = { inbox_path: dir, archive_path: join(dir, "archive"), sources: { [source]: pixel } };
     expect(await processSource(inbox, source, pixel, {})).toMatchObject({ eventsAdded: 1, errors: [] });
     expect((await put(path, bytes, headers)).status).toBe(200);
+    const original = source + "/" + encodeURIComponent("Tuesday at 09_42.m4a");
+    expect((await put(original, bytes, headers)).status).toBe(200);
     expect(await processSource(inbox, source, pixel, {})).toMatchObject({ eventsAdded: 0, errors: [] });
   } finally {
     storeSource(source, null);
