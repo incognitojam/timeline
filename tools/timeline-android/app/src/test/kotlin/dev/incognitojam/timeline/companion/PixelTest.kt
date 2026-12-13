@@ -32,9 +32,10 @@ class PixelTest {
     private fun pass(
         excluded: Set<String> = emptySet(),
         second: List<Recording> = files,
+        cancelled: () -> Boolean = { false },
         send: ((Recording, File) -> Response)? = null,
     ) = pixelPass(files, { second }, {}, { SETTLE_MILLIS + 2 }, excluded, sent, temp.newFile(),
-        { file, target -> target.writeBytes(if (file.id == "5") audio else bytes) }, { false }, { sent += it }, send)
+        { file, target -> target.writeBytes(if (file.id == "5") audio else bytes) }, cancelled, { sent += it }, send)
 
     @Test fun previewAndBothChoices() {
         assertEquals(listOf(Outcome.ELIGIBLE, Outcome.ELIGIBLE, Outcome.ERROR, Outcome.ERROR), pass().results.map { it.outcome })
@@ -64,5 +65,25 @@ class PixelTest {
         assertTrue(sent.entries.isEmpty())
         pass(excluded) { file, _ -> assertEquals(fresh, file); accepted }
         assertEquals(listOf(fresh.name), sent.names())
+    }
+
+    @Test fun stoppedDuringInspectionDoesNotStartTransfer() {
+        var checks = 0
+        val stopped = pass(cancelled = { ++checks > 1 }) { _, _ -> error("cancelled") }
+        assertEquals(Stop.Failed, stopped.stop)
+        assertTrue(sent.entries.isEmpty())
+    }
+
+    @Test fun retryAfterAndRefusalStopThePassWithoutMarkingFilesSent() {
+        val now = 1000L
+        val clear = Hold(false, 0)
+        val limited = pass { _, _ -> Response(429, "", "60") }
+        val paused = clear.after(limited.stop, now)
+        assertFalse(paused.allowsBackground(now))
+        assertTrue(paused.allowsBackground(now + 60000))
+        val refused = pass { _, _ -> Response(403, """{"error":"source_out_of_scope"}""") }
+        assertEquals(Stop.Rejected, refused.stop)
+        assertFalse(clear.after(refused.stop, now).allowsBackground(Long.MAX_VALUE))
+        assertTrue(sent.entries.isEmpty())
     }
 }

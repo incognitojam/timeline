@@ -4,25 +4,25 @@ import android.app.job.JobParameters
 import android.app.job.JobService
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * The periodic background work: the recordings pass, retried with backoff when it could not
- * reach the host, and the hourly WhatsApp check, retried only when another upload held it up.
- */
 class UploadJob : JobService() {
-    /** Each job's stop flag; Android runs both jobs on one instance, sometimes together. */
+    /** Each job's stop flag; Android runs these jobs on one instance, sometimes together. */
     private val stopped = mutableMapOf<Int, AtomicBoolean>()
 
     override fun onStartJob(params: JobParameters): Boolean {
-        val whatsApp = params.jobId == WHATSAPP_JOB_ID
         val prefs = Uploader.prefs(this)
-        if ((if (whatsApp) Uploader.whatsAppProblem(prefs) else Uploader.problem(prefs)) != null) return false
+        val ready = when (params.jobId) {
+            PIXEL_JOB_ID -> Uploader.pixelReady(prefs) && prefs.getBoolean("pixel_auto", false)
+            WHATSAPP_JOB_ID -> Uploader.whatsAppProblem(prefs) == null
+            else -> Uploader.problem(prefs) == null
+        }
+        if (!ready) return false
         val stopped = AtomicBoolean(false).also { synchronized(this.stopped) { this.stopped[params.jobId] = it } }
         Thread {
-            // A check that found another upload running is retried soon, with backoff; a failed one waits for the next run.
-            val retry = if (whatsApp) {
-                !Uploader.uploadWhatsApp(applicationContext, background = true, cancelled = stopped::get)
-            } else {
-                Uploader.run(applicationContext, "Background", background = true, cancelled = stopped::get)
+            // All jobs retry contention. Only Pixel and calls also back off when the host is offline.
+            val retry = when (params.jobId) {
+                PIXEL_JOB_ID -> Uploader.uploadPixel(applicationContext, background = true, cancelled = stopped::get)
+                WHATSAPP_JOB_ID -> !Uploader.uploadWhatsApp(applicationContext, background = true, cancelled = stopped::get)
+                else -> Uploader.run(applicationContext, "Background", background = true, cancelled = stopped::get)
             }
             if (!stopped.get()) jobFinished(params, retry)
         }.start()
