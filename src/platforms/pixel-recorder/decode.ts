@@ -139,10 +139,11 @@ export function decode(file: Buffer) {
 }
 
 export function recordingStart(path: string, created: number, duration: number, timeZone: string) {
-  const name = basename(path).match(/^(\d{1,2}) ([A-Za-z]{3}) at (\d\d)[_-](\d\d)\.m4a$/i);
-  check(name, "expected a name like 12 Mar at 14_05.m4a");
+  const name = basename(path).replace(/^Copy of /, "").match(/^(?:(\d{1,2}) ([A-Za-z]{3})|([A-Za-z]+)) at (\d\d)[_-](\d\d)\.m4a$/i);
+  check(name, "expected a name like 12 Mar at 14_05.m4a or Tuesday at 09_42.m4a");
   const format = new Intl.DateTimeFormat("en-GB", {
     timeZone,
+    weekday: "long",
     day: "numeric",
     month: "short",
     hour: "2-digit",
@@ -151,12 +152,10 @@ export function recordingStart(path: string, created: number, duration: number, 
   });
   const matches = [created - duration, created].filter((t) => {
     const p = Object.fromEntries(format.formatToParts(t).map((part) => [part.type, part.value]));
-    return (
-      Number(p.day) === Number(name[1]) &&
-      p.month?.slice(0, 3).toLowerCase() === name[2]?.toLowerCase() &&
-      p.hour === name[3] &&
-      p.minute === name[4]
-    );
+    const dayMatches = name[3]
+      ? p.weekday === name[3]
+      : Number(p.day) === Number(name[1]) && p.month?.slice(0, 3).toLowerCase() === name[2]?.toLowerCase();
+    return dayMatches && p.hour === name[4] && p.minute === name[5];
   });
   check(
     matches.length === 1 && matches[0],
