@@ -150,15 +150,22 @@ export function recordingStart(path: string, created: number, duration: number, 
     minute: "2-digit",
     hourCycle: "h23",
   });
-  const matches = [created - duration, created].filter((t) => {
+  const matchesMinute = (t: number) => {
     const p = Object.fromEntries(format.formatToParts(t).map((part) => [part.type, part.value]));
     const dayMatches = name[3]
       ? p.weekday === name[3]
       : Number(p.day) === Number(name[1]) && p.month?.slice(0, 3).toLowerCase() === name[2]?.toLowerCase();
     return dayMatches && p.hour === name[4] && p.minute === name[5];
-  });
+  };
+  const derived = created - duration;
+  const matches = [derived, created].filter(matchesMinute);
+  if (!matches.length) {
+    // Include exactly two seconds past the boundary by probing the last millisecond of the named minute.
+    const nearMinute = (t: number) => matchesMinute(t - 2000 - 1);
+    if (nearMinute(derived) && !nearMinute(created)) return derived;
+  }
   check(
-    matches.length === 1 && matches[0],
+    matches.length === 1 && matches[0] !== undefined,
     "creation time and duration do not identify a unique start in the filename minute and host time zone",
   );
   return matches[0];

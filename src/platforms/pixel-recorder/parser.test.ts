@@ -54,6 +54,23 @@ test("matches only one embedded candidate in the host zone across local midnight
   ).toThrow("unique start");
 });
 
+test("allows only a unique derived start up to two seconds after the named minute", () => {
+  const midnight = Date.parse("2031-04-05T07:00:00Z");
+  const file = "Copy of Friday at 23-59.m4a";
+  const start = (offset: number, end = 600000, name = file) =>
+    recordingStart(name, midnight + end, end - offset, "America/Los_Angeles");
+  expect(start(0)).toBe(midnight);
+  expect(start(1867)).toBe(midnight + 1867);
+  expect(start(2000, 600000, "4 Apr at 23_59.m4a")).toBe(midnight + 2000);
+  expect(() => start(2001)).toThrow("unique start");
+  expect(() => start(-60001)).toThrow("unique start");
+  expect(() => start(1867, 600000, "Saturday at 23_59.m4a")).toThrow("unique start");
+  expect(() => start(1000, 2000)).toThrow("unique start");
+  expect(() => start(-120000, 1000)).toThrow("unique start");
+  expect(start(-1000, 1000)).toBe(midnight - 1000);
+  expect(start(1000, 7 * 86400000 - 1000)).toBe(midnight + 7 * 86400000 - 1000);
+});
+
 test("rejects ambiguous, missing and corrupt metadata", () => {
   const t = Date.parse("2026-03-12T12:15:30Z");
   expect(() => recordingStart("12 Mar at 12_15.m4a", t, 12000, "UTC")).toThrow("unique start");
