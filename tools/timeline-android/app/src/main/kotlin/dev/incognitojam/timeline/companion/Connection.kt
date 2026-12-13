@@ -29,7 +29,7 @@ fun connectionStatus(host: String, response: Response?, error: Exception?): Stri
             val label = jsonString(reply.body, "label")
             when {
                 sources == null || label == null -> "Unexpected reply from $host. Is the address right?"
-                "\"$SOURCE\"" !in sources -> "Connected, but token “$label” can't upload to $SOURCE."
+                "\"$SOURCE\"" !in sources && "\"$PIXEL_SOURCE\"" !in sources -> "Connected, but token “$label” can't upload to $SOURCE."
                 else -> "Connected to Timeline with token “$label”."
             }
         }

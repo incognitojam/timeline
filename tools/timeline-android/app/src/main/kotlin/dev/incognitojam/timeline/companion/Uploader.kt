@@ -34,6 +34,88 @@ const val WHATSAPP_PERIOD_MILLIS = 60 * 60 * 1000L
 
 /** Runs passes from the saved settings, for the screen and the background job alike, one at a time. */
 object Uploader {
+    @Volatile var sendingPixel = false
+        private set
+
+    fun previewPixel(context: Context, tree: Uri): PixelPreview {
+        val first = listFolder(context, tree)
+        val prefs = prefs(context)
+        val history = uploaded(prefs, "pixel_uploaded ${prefs.getString("url", "")}")
+        val result = inspectPixel(context, tree, first, emptySet(), history, { false }, {}, null)
+        check(result.stop == null) { describe(result) }
+        val count = result.results.count { it.outcome == Outcome.ELIGIBLE }
+        val summary = if (result.results.isEmpty()) "No new M4A files here." else "$count eligible\n" + describe(result)
+        return PixelPreview(first.map { it.name }.toSet(), summary)
+    }
+
+    @Synchronized
+    private fun inspectPixel(
+        context: Context, tree: Uri, first: List<Recording>, excluded: Set<String>, uploaded: UploadedList,
+        cancelled: () -> Boolean, onUploaded: (Recording) -> Unit, send: ((Recording, java.io.File) -> Response)?,
+    ): PassReport {
+        return pixelPass(
+            first = first, list = { listFolder(context, tree) },
+            pause = { Thread.sleep(SECOND_LOOK_MILLIS) }, now = System::currentTimeMillis,
+            excluded = excluded, uploaded = uploaded, cache = java.io.File(context.cacheDir, "pixel-snapshot"),
+            copy = { file, target ->
+                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, file.id)
+                val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open recording")
+                stream.use { input ->
+                    target.outputStream().use { out ->
+                        val buffer = ByteArray(65536)
+                        var remaining = file.size + 1
+                        while (remaining > 0 && !cancelled()) {
+                            val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                            if (count < 0) break
+                            out.write(buffer, 0, count)
+                            remaining -= count
+                        }
+                    }
+                }
+            },
+            cancelled = cancelled, onUploaded = onUploaded, send = send,
+        )
+    }
+
+    fun uploadPixel(context: Context) {
+        if (!busy.compareAndSet(false, true)) return
+        sendingPixel = true
+        val prefs = prefs(context)
+        var accepted = false
+        try {
+            val text = try {
+                connectionProblem(prefs)?.let { error(it) }
+                val settings = prefs.all
+                val tree = Uri.parse(settings["pixel_folder"] as String)
+                val excluded = checkNotNull(settings["pixel_excluded"] as? Set<*>) { "Choose which recordings to include." }
+                val server = settings["url"] as String
+                val secret = settings["token"] as String
+                val key = "pixel_uploaded $server"
+                var sent = uploaded(prefs, key)
+                val result = inspectPixel(context, tree, listFolder(context, tree), excluded.map { it as String }.toSet(), sent,
+                    { false }, { file ->
+                        sent += file
+                        prefs.edit().putStringSet(key, sent.entries).commit()
+                        accepted = true
+                    }) { file, snapshot ->
+                    upload(server + streamedPath(PIXEL_SOURCE, file.name), secret, "PUT", "application/octet-stream", file.size) { out ->
+                        snapshot.inputStream().use { it.copyTo(out) }
+                    }
+                }
+                describe(result)
+            } catch (e: SecurityException) {
+                "Folder access lost. Pick Recordings again."
+            } catch (e: Exception) {
+                "Pixel upload failed: ${e.message}"
+            }
+            prefs.edit().putString("pixel_report", text).commit()
+        } finally {
+            sendingPixel = false
+            busy.set(false)
+            Handler(Looper.getMainLooper()).post { onFinished?.invoke(accepted) }
+        }
+    }
+
     private val busy = AtomicBoolean(false)
 
     /** Called on the main thread after every pass, with whether it uploaded anything. */

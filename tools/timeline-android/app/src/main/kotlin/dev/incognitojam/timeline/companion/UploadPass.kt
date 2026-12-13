@@ -42,6 +42,7 @@ class UploadedList(val entries: Set<String>) {
 class Response(val code: Int, val body: String, val retryAfter: String? = null, val streamed: Boolean = false)
 
 enum class Outcome(val label: String) {
+    ELIGIBLE("eligible"),
     UPLOADED("uploaded"),
     WAITING("still being written"),
     TOO_LARGE("too large"),

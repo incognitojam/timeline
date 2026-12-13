@@ -24,6 +24,7 @@ import java.util.Date
 
 private const val PICK_FOLDER = 1
 private const val ASK_CALL_LOG = 2
+private const val PICK_PIXEL = 4
 private const val PICK_WHATSAPP = 3
 
 /** WhatsApp's backup folder on shared storage, where the picker opens. */
@@ -35,6 +36,10 @@ class MainActivity : Activity() {
     private lateinit var connection: TextView
     private lateinit var url: EditText
     private lateinit var token: TextView
+    private lateinit var pixel: TextView
+    private lateinit var pickPixel: Button
+    private lateinit var sendPixel: Button
+    private var scanning = false
     private lateinit var folder: TextView
     private lateinit var pick: Button
     private lateinit var upload: Button
@@ -85,6 +90,25 @@ class MainActivity : Activity() {
         })
         uploadWhatsApp = add(Button(this).apply { text = "Upload WhatsApp backup"; setOnClickListener { uploadBackup() } })
         whatsAppStatus = add(TextView(this).apply { setTextIsSelectable(true) })
+        pixel = add(TextView(this).apply { setPadding(0, pad, 0, 0) })
+        pickPixel = add(Button(this).apply {
+            text = "Pick Pixel Recorder folder"
+            setOnClickListener {
+                val root = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Recordings")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    .putExtra(DocumentsContract.EXTRA_INITIAL_URI, root), PICK_PIXEL)
+            }
+        })
+        sendPixel = add(Button(this).apply {
+            text = "Upload Pixel recordings"
+            setOnClickListener {
+                saveSettings()
+                val app = applicationContext
+                Thread { Uploader.uploadPixel(app) }.start()
+                pixel.text = "Uploading Pixel recordings…"
+                disableTransfers()
+            }
+        })
         history = add(TextView(this).apply { setPadding(0, pad, 0, 0) })
 
         val scroll = ScrollView(this).apply { addView(column) }
@@ -264,23 +288,54 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         val tree = data?.data
         val key = when (requestCode) {
+            PICK_PIXEL -> "pixel_folder"
             PICK_FOLDER -> "folder"
             PICK_WHATSAPP -> "whatsapp_folder"
             else -> return
         }
         if (resultCode != RESULT_OK || tree == null) return
         if (Uploader.running) return
+        if (key == "pixel_folder") {
+            scanning = true
+            showState()
+            Thread {
+                val result = runCatching { Uploader.previewPixel(applicationContext, tree) }
+                runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
+                    scanning = false
+                    showState()
+                    val preview = result.getOrElse {
+                        pixel.text = "Could not read Recordings: ${it.message}"
+                        return@runOnUiThread
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Pixel Recorder · ${tree.lastPathSegment}")
+                        .setMessage(preview.summary + "\n\nInclude existing files or skip every name currently here, even unfinished files? Upload starts only when you tap Upload Pixel recordings.")
+                        .setPositiveButton("Include existing") { _, _ -> saveFolder(key, tree, emptySet()) }
+                        .setNegativeButton("New only") { _, _ -> saveFolder(key, tree, preview.existing, newOnly = true) }
+                        .setNeutralButton("Cancel", null).show()
+                }
+            }.start()
+            return
+        }
+        saveFolder(key, tree)
+    }
+
+    private fun saveFolder(key: String, tree: Uri, excluded: Set<String>? = null, newOnly: Boolean = false) {
         try {
             contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (e: SecurityException) {
-            (if (key == "folder") report else whatsAppStatus).text = "Could not keep access to that folder: $e"
+            (when (key) { "folder" -> report; "pixel_folder" -> pixel; else -> whatsAppStatus }).text = "Could not keep access to that folder: $e"
             return
         }
         val old = prefs.getString(key, null)
-        prefs.edit().putString(key, tree.toString()).apply()
-        // The other folder setting may hold the same grant.
-        val other = prefs.getString(if (key == "folder") "whatsapp_folder" else "folder", null)
-        if (old != null && old != tree.toString() && old != other) {
+        val edit = prefs.edit().putString(key, tree.toString())
+        if (excluded != null) {
+            edit.putStringSet("pixel_excluded", excluded).putBoolean("pixel_new_only", newOnly)
+                .remove("pixel_report")
+        }
+        edit.apply()
+        if (old != null && listOf("folder", "whatsapp_folder", "pixel_folder").none { prefs.getString(it, null) == old }) {
             val held = contentResolver.persistedUriPermissions.any { it.uri.toString() == old }
             if (held) contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -303,7 +358,18 @@ class MainActivity : Activity() {
         pick.isEnabled = !running
         pickWhatsApp.isEnabled = !running
         uploadWhatsApp.isEnabled = !running
-        report.text = if (running && !Uploader.sendingBackup) "Uploading…" else prefs.getString("report", "")
+        val selected = prefs.getString("pixel_folder", null)
+        pickPixel.isEnabled = !running && !scanning
+        sendPixel.isEnabled = pickPixel.isEnabled && selected != null && prefs.contains("pixel_excluded")
+        pixel.text = when {
+            scanning -> "Checking Pixel recordings locally…"
+            Uploader.sendingPixel -> "Uploading Pixel recordings…"
+            selected == null -> "Pixel Recorder · No folder chosen"
+            else -> "Pixel Recorder · ${Uri.parse(selected).lastPathSegment}\n" +
+                (if (prefs.getBoolean("pixel_new_only", false)) "New only · " else "Include existing · ") +
+                prefs.getString("pixel_report", "Ready to upload.")
+        }
+        report.text = if (running && !Uploader.sendingBackup && !Uploader.sendingPixel) "Uploading…" else prefs.getString("report", "")
         whatsAppFolder.text = "WhatsApp folder: " +
             (prefs.getString("whatsapp_folder", null)?.let { Uri.parse(it).lastPathSegment } ?: "none picked")
         whatsAppStatus.text = if (Uploader.sendingBackup) "Uploading WhatsApp backup…" else whatsAppState()
@@ -368,8 +434,7 @@ class MainActivity : Activity() {
         Thread { Uploader.run(app, "Manual") }.start()
         // Uploader.run marks itself running at once; show that rather than racing it.
         report.text = "Uploading…"
-        upload.isEnabled = false
-        pick.isEnabled = false
+        disableTransfers()
     }
 
     private fun uploadBackup() {
@@ -382,7 +447,11 @@ class MainActivity : Activity() {
         val app = applicationContext
         Thread { Uploader.uploadWhatsApp(app) }.start()
         whatsAppStatus.text = "Uploading WhatsApp backup…"
-        for (button in listOf(upload, pick, pickWhatsApp, uploadWhatsApp)) button.isEnabled = false
+        disableTransfers()
+    }
+
+    private fun disableTransfers() {
+        for (button in listOf(upload, pick, pickWhatsApp, uploadWhatsApp, pickPixel, sendPixel)) button.isEnabled = false
     }
 
     private class Check(val settings: Pair<String, Int>, val at: Long, var status: String) {
