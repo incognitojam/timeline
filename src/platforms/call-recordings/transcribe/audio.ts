@@ -1,5 +1,5 @@
 /**
- * Prepares a recording for Scribe: decodes the AMR original to 16-bit PCM,
+ * Prepares a recording for Scribe: decodes the original audio to 16-bit PCM,
  * refuses digital silence, levels the volume when asked, and encodes FLAC to
  * upload. Decoding and encoding use macOS's built-in afconvert; there is no
  * converter on other systems. Levelling uses Homebrew's ffmpeg, where it is

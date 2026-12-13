@@ -1,19 +1,12 @@
-import { passages } from "@platforms/pixel-recorder/shared/transcript";
-import { For, ErrorBoundary, onMount } from "solid-js";
+import { ErrorBoundary, onMount, Suspense } from "solid-js";
+import RecordingTranscript from "../call-recordings/RecordingTranscript";
 import { formatShortDuration, formatTime } from "../../lib/format";
 import type { TimelineEvent } from "../../lib/types";
 
 export default function PixelRecordingCard(props: {
-  event: Pick<TimelineEvent, "id" | "timestamp" | "duration_ms" | "raw_data">;
+  event: Pick<TimelineEvent, "id" | "timestamp" | "duration_ms">;
   highlighted?: boolean;
 }) {
-  const cues = () => {
-    const value = JSON.parse(props.event.raw_data)?.words;
-    if (!Array.isArray(value) || !value.length || !value.every((cue) => Number.isFinite(cue?.start) && typeof cue.text === "string")) {
-      throw new Error("Invalid transcript");
-    }
-    return passages(value);
-  };
   let audio: HTMLAudioElement | undefined;
   onMount(() => {
     if (audio) audio.src = `/api/call-recordings/${props.event.id}/audio`;
@@ -27,31 +20,21 @@ export default function PixelRecordingCard(props: {
         </span>
       </header>
       <audio ref={audio} controls preload="none" class="w-full max-w-md h-8" />
-      <details>
-        <summary class="cursor-pointer text-sm font-medium">Google transcript</summary>
-        <div class="max-h-72 overflow-auto mt-2">
-          <ErrorBoundary fallback={<p>Transcript unavailable</p>}>
-            <For each={cues()}>
-              {(cue) => (
-                <button
-                  type="button"
-                  class="flex gap-3 w-full p-1 text-left text-sm hover:bg-muted rounded-md"
-                  onClick={() => {
-                    if (!audio) return;
-                    audio.currentTime = cue.start / 1000;
-                    void audio.play().catch(() => audio?.focus());
-                  }}
-                >
-                  <span class="text-muted-foreground tabular-nums">
-                    {Math.floor(cue.start / 60000)}:{String(Math.floor(cue.start / 1000) % 60).padStart(2, "0")}
-                  </span>
-                  {cue.text}
-                </button>
-              )}
-            </For>
-          </ErrorBoundary>
-        </div>
-      </details>
+      <ErrorBoundary fallback={<p>Transcript unavailable</p>}>
+        <Suspense fallback={<p>Loading transcript…</p>}>
+          <RecordingTranscript
+            eventId={props.event.id}
+            durationMs={props.event.duration_ms}
+            playable
+            pixel
+            seek={(seconds) => {
+              if (!audio) return;
+              audio.currentTime = seconds;
+              void audio.play().catch(() => audio?.focus());
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     </article>
   );
 }

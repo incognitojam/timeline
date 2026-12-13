@@ -21,6 +21,11 @@ function words(count: number | null): string {
 function speakers(comparison: TranscriptComparison): string {
   const a = comparison.current.speakerCount;
   const b = comparison.other.speakerCount;
+  if (!a && !b) return "neither version labels speakers";
+  if (!a || !b) {
+    const count = a || b;
+    return `only the ${a ? "current" : "other"} version labels speakers (${count})`;
+  }
   if (a === b) return a === 1 ? "both found 1 speaker" : `both found ${a} speakers`;
   return `${a} and ${b} speakers`;
 }

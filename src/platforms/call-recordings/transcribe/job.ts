@@ -7,7 +7,7 @@ import type { Database } from "bun:sqlite";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { getMediaStore, type MediaStore } from "../../../media/storage";
 import { AudioError, type AudioTools, audioTools, FFMPEG_MISSING, LEVELLING_FILTER, SILENCE_PEAK, wavPeak } from "./audio";
 import { balance, type Fetch, ScribeError, type ScribeSettings, transcribe } from "./scribe";
@@ -37,7 +37,7 @@ function refusedBeforeWork(error: unknown): error is ScribeError {
   return error instanceof ScribeError && error.status !== null && error.status >= 400 && error.status < 500 && error.status !== 408;
 }
 
-/** The AMR original as a local path: the media store's file, or a copy restored into `dir`. */
+/** The original audio as a local path: the media store's file, or a copy restored into `dir`. */
 async function originalPath(db: Database, store: MediaStore, eventId: number, sha256: string, dir: string): Promise<string> {
   const storagePath = originalStoragePath(db, eventId, sha256);
   if (!storagePath) throw new AudioError("The recording's original audio is not stored");
@@ -45,7 +45,7 @@ async function originalPath(db: Database, store: MediaStore, eventId: number, sh
   if (existsSync(local)) return local;
   const bytes = await store.readUncached(storagePath, sha256);
   if (!bytes) throw new AudioError("The recording's original audio could not be read");
-  const restored = join(dir, "original.amr");
+  const restored = join(dir, "original" + extname(storagePath));
   await writeFile(restored, bytes);
   return restored;
 }
@@ -65,7 +65,7 @@ async function prepareAudio(
   deps: TranscribeJobDeps,
 ): Promise<{ flac: string } | { refused: string }> {
   try {
-    const amr = await originalPath(db, deps.mediaStore ?? (await getMediaStore()), run.event_id, run.audio_sha256, dir);
+    const original = await originalPath(db, deps.mediaStore ?? (await getMediaStore()), run.event_id, run.audio_sha256, dir);
     const preparation = runPreparation(run);
     if (preparation.audio === "levelled") {
       if (!tools.level) return { refused: `${FFMPEG_MISSING}; nothing was sent` };
@@ -73,7 +73,7 @@ async function prepareAudio(
       if (preparation.filter !== LEVELLING_FILTER) return { refused: "The levelling settings have changed since this was asked for; nothing was sent" };
     }
     const decoded = join(dir, "audio.wav");
-    await tools.toWav(amr, decoded, signal);
+    await tools.toWav(original, decoded, signal);
     if ((await wavPeak(decoded)) <= SILENCE_PEAK) return { refused: SILENT_ERROR };
     let wav = decoded;
     if (preparation.audio === "levelled" && tools.level) {

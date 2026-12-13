@@ -136,8 +136,8 @@ export function isScribeModel(value: unknown): value is ScribeModel {
 /** What a run sends besides the audio, stored with the run. */
 export interface ScribeSettings {
   model_id: string;
-  language_code: string;
-  num_speakers: number;
+  language_code?: string;
+  num_speakers?: number;
   diarize: boolean;
   tag_audio_events: boolean;
   timestamps_granularity: "word";
@@ -145,11 +145,10 @@ export interface ScribeSettings {
   keyterms: string[];
 }
 
-export function scribeSettings(keyterms: string[], model: ScribeModel = SCRIBE_MODEL): ScribeSettings {
+export function scribeSettings(keyterms: string[], model: ScribeModel = SCRIBE_MODEL, call = true): ScribeSettings {
   return {
     model_id: model,
-    language_code: "en",
-    num_speakers: 2,
+    ...(call ? { language_code: "en", num_speakers: 2 } : {}),
     diarize: true,
     tag_audio_events: false,
     timestamps_granularity: "word",

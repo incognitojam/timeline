@@ -1,3 +1,4 @@
+import { googleText } from "./shared/transcript";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { onImportComplete } from "../../db/import-hooks";
@@ -32,7 +33,7 @@ export async function importPixelRecording(db: Database, path: string): Promise<
         new Date(start + duration).toISOString(),
         duration,
         "Pixel Recorder",
-        words.map((w) => w.text).join(" "),
+        googleText(words),
         JSON.stringify({ file, created, time_zone: timeZone, words }),
         source + "-" + Date.now(),
       ) as { id: number } | null;

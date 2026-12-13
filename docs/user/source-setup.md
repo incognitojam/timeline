@@ -577,7 +577,9 @@ For the inbox source, also delete its import records from `app-state.db`, beside
 
 ## Pixel Recorder Setup
 
-On Sync, add a Pixel Recorder inbox source and copy the original M4A exports into its folder. Keep the default English filename (for example `12 Mar at 14_05.m4a`). Timeline uses the host time zone and accepts the creation timestamp or that timestamp minus the audio length only when exactly one matches the filename minute. Renamed files, ambiguous times and files without an embedded Google transcript fail import. The original audio stays in the media store. Select a transcript passage on the day card to play from there.
+On Sync, add a Pixel Recorder inbox source and copy the original M4A exports into its folder. Keep the default English filename (for example `12 Mar at 14_05.m4a`). Timeline uses the host time zone and accepts the creation timestamp or that timestamp minus the audio length only when exactly one matches the filename minute. Renamed files, ambiguous times and files without an embedded Google transcript fail import. The original audio stays in the media store. Select a transcript timestamp on the day card to play from there.
+
+Google provides no speaker labels. To separate speakers, set an ElevenLabs key in Settings, choose **Regenerate** on the recording, review the estimated credits and confirm **Generate**. This sends audio to Scribe without contact names. Compare the result with Google and choose which version appears on the card and in search. You can name Scribe speakers locally and switch back to a saved version without paying again.
 
 ## Call recordings Setup
 

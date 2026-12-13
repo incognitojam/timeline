@@ -9,7 +9,7 @@ import { enqueueJob } from "../jobs/store";
 import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
 import { audioTools, FFMPEG_MISSING, LEVELLING_FILTER, preparationFor } from "../platforms/call-recordings/transcribe/audio";
 import { carriedNames, compareTranscripts, type Stretch } from "../platforms/call-recordings/transcribe/compare";
-import { labelledWords, type Turn, wallClock } from "../platforms/call-recordings/transcribe/render";
+import { type Turn, wallClock } from "../platforms/call-recordings/transcribe/render";
 import {
   balance,
   type Balance,
@@ -23,6 +23,9 @@ import {
 } from "../platforms/call-recordings/transcribe/scribe";
 import {
   ChoiceRefused,
+  comparisonWords,
+  ensureGoogleRun,
+  GOOGLE_ENGINE,
   type Confirmed,
   chooseRun,
   currentRun,
@@ -42,6 +45,7 @@ import {
   partiesFor,
   possiblyCharged,
   previousRun,
+  savedRuns,
   type Recording,
   readRecordingEvent,
   reservedCredits,
@@ -167,6 +171,7 @@ export interface RecordingTranscript {
   newVersion: TranscriptRunView | null;
   /** The done version the current one replaced, to compare with and choose again, or null. */
   previous: TranscriptRunView | null;
+  saved?: TranscriptRunView[];
   /**
    * Whom a speaker can be named as, once there is a transcript to name: the
    * owner's name (null when their contact has none, so no pronoun is ever
@@ -196,9 +201,9 @@ function canRetry(run: RunRow): boolean {
   return run.status === "failed" && run.response === null && run.error !== SILENT_ERROR;
 }
 
-function wordCount(run: RunRow): number | null {
+function wordCount(run: RunRow, recording: Recording): number | null {
   if (run.status !== "done" || run.response === null) return null;
-  return labelledWords(JSON.parse(run.response) as unknown).filter((word) => word.isWord).length;
+  return comparisonWords(run, recording).filter((word) => word.isWord).length;
 }
 
 function runView(run: RunRow, recording: Recording, full = true): TranscriptRunView {
@@ -213,7 +218,7 @@ function runView(run: RunRow, recording: Recording, full = true): TranscriptRunV
     creditsEstimate: run.credits_estimate,
     error: run.error,
     canRetry: canRetry(run),
-    words: wordCount(run),
+    words: wordCount(run, recording),
     olderInputs: olderInputs(run),
     turns: done ? runTurns(run, recording) : null,
     speakers: done ? speakerViews(run, recording) : null,
@@ -257,10 +262,13 @@ function quote(recording: Recording, credits: number, keyterms: readonly string[
 
 function readTranscript(db: Database, recording: Recording) {
   // Every run of the recording, so a charge that may have happened is in the quote.
+  ensureGoogleRun(db, recording);
   settleOrphans(db, recording.eventId);
   const run = currentRun(db, recording.eventId);
   const newVersion = run ? newVersionRun(db, run) : null;
-  const previous = run?.status === "done" ? previousRun(db, run) : null;
+  const pixel = recording.source !== EVENT_SOURCE;
+  const previous = !pixel && run?.status === "done" ? previousRun(db, run) : null;
+  const saved = pixel ? savedRuns(db, recording.eventId) : undefined;
   const keyterms = keytermsFor(db, recording);
   const credits = estimateCredits(recording.durationMs, keyterms);
   const charged = possiblyCharged(db, recording.eventId);
@@ -274,7 +282,9 @@ function readTranscript(db: Database, recording: Recording) {
     run: run ? runView(run, recording) : null,
     newVersion: newVersion ? runView(newVersion, recording, false) : null,
     previous: previous ? runView(previous, recording, false) : null,
-    parties: run?.status === "done" ? namingChoices(partiesFor(db, recording)) : null,
+    saved: saved?.map(other => runView(other, recording, false)),
+    parties: run?.status !== "done" || run.engine === GOOGLE_ENGINE ? null
+      : pixel ? { self: null, others: [], allOthers: false } : namingChoices(partiesFor(db, recording)),
   };
   return { transcript, run, newVersion, latest, keyterms };
 }
@@ -388,7 +398,7 @@ export function createTranscriptionRoutes(db: Database) {
       if (!other || other.event_id !== recording.eventId || other.id === current.id || other.status !== "done" || other.response === null) {
         return c.json({ error: "That version of the transcript is not available" }, 404);
       }
-      const words = (run: RunRow) => labelledWords(JSON.parse(run.response as string) as unknown, speakerNames(run));
+      const words = (run: RunRow) => comparisonWords(run, recording);
       const side = (run: RunRow, labelled: ReturnType<typeof words>) => ({
         ...runView(run, recording, false),
         speakerCount: new Set(labelled.filter((word) => word.isWord && word.speakerId !== null).map((word) => word.speakerId)).size,
@@ -456,14 +466,14 @@ export function createTranscriptionRoutes(db: Database) {
       let runId: number;
       try {
         // Refused if another run started while the balance was read.
-        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms, model), preparationFor(audio), credits, confirmation(current, body));
+        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms, model, recording.source === EVENT_SOURCE), preparationFor(audio), credits, confirmation(current, body));
       } catch (error) {
         if (error instanceof RunChanged) return c.json({ error: error.message }, 409);
         throw error;
       }
       let queued: { deduped: boolean };
       try {
-        queued = enqueueJob({ kind: JOB_KIND, source: EVENT_SOURCE, payload: { runId }, dedupeKey: dedupeKey(recording.eventId), maxAttempts: 1, trigger: "manual" });
+        queued = enqueueJob({ kind: JOB_KIND, source: recording.source, payload: { runId }, dedupeKey: dedupeKey(recording.eventId), maxAttempts: 1, trigger: "manual" });
       } catch (error) {
         discardUnsentRun(db, runId);
         throw error;

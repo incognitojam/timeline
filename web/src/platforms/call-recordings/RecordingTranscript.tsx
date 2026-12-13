@@ -56,7 +56,7 @@ function moreWords(current: TranscriptRun, other: TranscriptRun): string {
 
 /** The whole transcript as plain text, one line per turn as the card shows it. */
 export function transcriptText(turns: Turns): string {
-  return turns.map((turn) => `${turn.time} ${turn.speaker}: ${turn.text}`).join("\n");
+  return turns.map((turn) => `${turn.time} ${turn.speaker ? turn.speaker + ": " : ""}${turn.text}`).join("\n");
 }
 
 /** Copies the whole transcript, shown or not; "Copied" fades back so copying again is announced again. */
@@ -161,7 +161,7 @@ function NameSpeaker(props: {
                 </button>
               )}
             </For>
-            <button type="button" ref={someoneElse} class={SMALL_BUTTON} disabled={props.pending} onClick={() => { setTyped(""); setTyping(true); }}>Someone else…</button>
+            <button type="button" ref={someoneElse} class={SMALL_BUTTON} disabled={props.pending} onClick={() => { setTyped(""); setTyping(true); }}>{choices().length ? "Someone else…" : "Enter a name…"}</button>
           </div>
         }
       >
@@ -206,6 +206,7 @@ function NameSpeaker(props: {
  * to ElevenLabs.
  */
 function SpeakerNames(props: {
+  call: boolean;
   eventId: number;
   /** The run the names are for. */
   runId: number;
@@ -261,7 +262,7 @@ function SpeakerNames(props: {
                 <NameSpeaker
                   speaker={current()}
                   parties={props.parties}
-                  onlyOne={props.speakers.length === 1}
+                  onlyOne={props.call && props.speakers.length === 1}
                   pending={naming.isPending}
                   onName={(name) => save(namesAfter(props.speakers, props.parties, current(), name))}
                 />
@@ -282,9 +283,11 @@ function SpeakerNames(props: {
 }
 
 function TranscriptTurns(props: {
+  call: boolean;
   eventId: number;
   /** The run the names are for. */
   runId: number;
+  seek?: (seconds: number) => void;
   turns: Turns;
   speakers: TranscriptSpeaker[];
   parties: Parties | null;
@@ -317,6 +320,7 @@ function TranscriptTurns(props: {
       <Show when={props.parties}>
         {(parties) => (
           <SpeakerNames
+            call={props.call}
             eventId={props.eventId}
             runId={props.runId}
             speakers={props.speakers}
@@ -327,7 +331,7 @@ function TranscriptTurns(props: {
           />
         )}
       </Show>
-      {/* A long call scrolls inside the card rather than stretching the day. */}
+      {/* A long transcript scrolls inside the card rather than stretching the day. */}
       <ol
         class={`space-y-1.5 ${expanded() ? "mt-2 max-h-[32rem] overflow-y-auto pr-1" : "mt-2"}`}
         aria-label="Transcript"
@@ -336,7 +340,13 @@ function TranscriptTurns(props: {
         <For each={shown()}>
           {(turn) => (
             <li class="grid grid-cols-[auto_1fr] gap-x-2 text-sm">
-              <span class="pt-0.5 font-mono text-xs text-muted-foreground">{turn.time}</span>
+              <Show when={props.seek} fallback={<span class="pt-0.5 font-mono text-xs text-muted-foreground">{turn.time}</span>}>
+                {(seek) => (
+                  <button type="button" class="self-start pt-0.5 font-mono text-xs text-primary hover:underline" onClick={() => seek()(turn.start)}>
+                    {Math.floor(turn.start / 60)}:{String(Math.floor(turn.start) % 60).padStart(2, "0")}
+                  </button>
+                )}
+              </Show>
               <p class="min-w-0">
                 <span class="text-xs font-medium text-muted-foreground">{turn.speaker}</span>
                 <span class="block whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.text}</span>
@@ -399,7 +409,7 @@ function ModelChoice(props: { id: string; engines: string[]; chosen: string | nu
 }
 
 /** The transcript of a recording, or what can be done to get one. */
-export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean }) {
+export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean; pixel?: boolean; seek?: (seconds: number) => void }) {
   const query = useRecordingTranscript(() => props.eventId);
   const request = useRequestTranscription();
   const dismissing = useChooseTranscript();
@@ -419,6 +429,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   /** A new version being made, or made and not yet compared; until it is settled, neither another nor a switch back is offered. */
   const pending = () => newVersion()?.status === "sending" || newVersion()?.status === "done";
   const canRegenerate = () => regenerating() && transcript()?.unavailable === null && !pending();
+  const automaticSpeakers = () => props.pixel && !transcript()?.estimate.withKeyterms;
   /** Opens the comparison with the version the current one replaced. */
   const comparePrevious = () => {
     const shown = run();
@@ -464,6 +475,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
               {(turns) => (
                 <>
                   <TranscriptTurns
+                    call={!props.pixel}
+                    seek={props.seek}
                     eventId={props.eventId}
                     runId={(run() as TranscriptRun).id}
                     turns={turns()}
@@ -475,6 +488,17 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                     onRegenerate={canRegenerate() ? open : undefined}
                     onComparePrevious={comparePrevious()}
                   />
+                  <Show when={!pending()}>
+                    <For each={current().saved}>{other => (
+                      <button type="button" class="mr-3 text-xs text-primary hover:underline"
+                        onClick={() => setComparing({ run: run() as TranscriptRun, other, isNew: false, newVersion: seenVersion(newVersion()) })}>
+                        Compare with {versionLabel(other)}
+                      </button>
+                    )}</For>
+                  </Show>
+                  <Show when={props.pixel && current().unavailable}>
+                    {(reason) => <p class="mt-1 text-xs text-muted-foreground">{reason()}</p>}
+                  </Show>
                   <Show when={newVersion()?.status === "done" && newVersion()}>
                     {(ready) => (
                       <p class="mt-2 flex flex-wrap items-baseline gap-x-2.5 text-xs text-muted-foreground">
@@ -572,6 +596,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                 The audio<Show when={props.durationMs}>{(ms) => <> ({formatShortDuration(ms())})</>}</Show> goes to ElevenLabs Scribe.
                 <Show when={current().estimate.withKeyterms}> The names of the people on the call go with it, so Scribe spells them right.</Show>
               </p>
+              <Show when={automaticSpeakers()}><p>Scribe will separate speakers automatically. No contact names are sent.</p></Show>
               <fieldset class="space-y-2">
                 <legend class="sr-only">Audio</legend>
                 <label class="flex items-start gap-2">
@@ -597,7 +622,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                   <span>
                     Level the volume
                     <span class="block text-xs text-muted-foreground">
-                      {current().levellingUnavailable ?? "Lifts the quieter side of the call. Can also lift background noise."}
+                      {current().levellingUnavailable ?? "Lifts quieter speech. Can also lift background noise."}
                     </span>
                   </span>
                 </label>

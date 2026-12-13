@@ -25,9 +25,11 @@
 import type { Database } from "bun:sqlite";
 import { getAppStateDb } from "../../../db/app-state";
 import { parseIdentifier } from "../../../db/identities";
+import { pixelRecorderMeta } from "../../pixel-recorder/meta";
+import { type GoogleWord, googleText, passages } from "../../pixel-recorder/shared/transcript";
 import { readRecording } from "../shared/recording";
 import { EVENT_SOURCE } from "../parser";
-import { renderContent, renderTurns, type SpeakerNames, type Turn } from "./render";
+import { labelledWords, wallClock, renderContent, renderTurns, type SpeakerNames, type Turn } from "./render";
 import { LEVELLING_FILTER, type Preparation } from "./audio";
 import { SCRIBE_MODEL, type ScribeSettings } from "./scribe";
 /**
@@ -66,12 +68,15 @@ export interface RunRow {
   preparation: string;
 }
 
+export const GOOGLE_ENGINE = "Google Recorder";
+
 export interface Recording {
+  source: string;
   eventId: number;
   durationMs: number;
   startedAt: string;
   timeZone: string;
-  /** The sha256 of the AMR original as received. */
+  /** The sha256 of the original audio as received. */
   audioSha256: string | null;
   hasContent: boolean;
   people: string[];
@@ -89,13 +94,14 @@ export function estimateCredits(durationMs: number, keyterms: readonly string[])
 export function readRecordingEvent(db: Database, eventId: number): Recording | null {
   const row = db
     .prepare(
-      `SELECT e.id, e.duration_ms, e.timestamp, e.content, e.people, e.raw_data,
+      `SELECT e.id, e.source, e.duration_ms, e.timestamp, e.content, e.people, e.raw_data,
               (SELECT a.content_hash FROM attachments a
-               WHERE a.event_id = e.id AND a.status = 'stored' AND a.mime_type LIKE 'audio/amr%'
+               WHERE a.event_id = e.id AND a.status = 'stored' AND CASE WHEN e.source = ? THEN a.mime_type = 'audio/mp4' ELSE a.mime_type LIKE 'audio/amr%' END
                ORDER BY a.id LIMIT 1) AS audio_sha256
-       FROM events e WHERE e.id = ? AND e.source = ?`,
+       FROM events e WHERE e.id = ? AND e.source IN (?, ?)`,
     )
-    .get(eventId, EVENT_SOURCE) as {
+    .get(pixelRecorderMeta.id, eventId, EVENT_SOURCE, pixelRecorderMeta.id) as {
+    source: string;
     id: number;
     duration_ms: number | null;
     timestamp: string | null;
@@ -105,8 +111,13 @@ export function readRecordingEvent(db: Database, eventId: number): Recording | n
     audio_sha256: string | null;
   } | null;
   if (!row) return null;
-  const recording = readRecording(row.raw_data);
-  if (!recording || row.timestamp === null || row.duration_ms === null) return null;
+  let recording: { time_zone?: unknown } | null;
+  try {
+    recording = row.source === pixelRecorderMeta.id ? JSON.parse(row.raw_data ?? "null") : readRecording(row.raw_data);
+  } catch {
+    return null;
+  }
+  if (typeof recording?.time_zone !== "string" || row.timestamp === null || row.duration_ms === null) return null;
   let people: string[] = [];
   try {
     const parsed = JSON.parse(row.people ?? "[]") as unknown;
@@ -115,6 +126,7 @@ export function readRecordingEvent(db: Database, eventId: number): Recording | n
     people = [];
   }
   return {
+    source: row.source,
     eventId: row.id,
     durationMs: row.duration_ms,
     startedAt: row.timestamp,
@@ -132,6 +144,7 @@ function isKeyterm(name: string): boolean {
 
 /** The people on the call as Timeline knows them: the owner's name, and the other parties' names. */
 export function partiesFor(db: Database, recording: Recording): { self: string | null; others: string[] } {
+  if (recording.source === pixelRecorderMeta.id) return { self: null, others: [] };
   const owner = db.prepare("SELECT display_name FROM contacts WHERE is_self = 1").get() as { display_name: string | null } | null;
   const others: string[] = [];
   for (const person of recording.people) {
@@ -161,6 +174,16 @@ export function keytermsFor(db: Database, recording: Recording): string[] {
   return terms;
 }
 
+/** Register the embedded version on first use, including recordings imported before version support. */
+export function ensureGoogleRun(db: Database, recording: Recording) {
+  if (recording.source !== pixelRecorderMeta.id || currentRun(db, recording.eventId)) return;
+  db.prepare(`INSERT INTO call_transcripts
+    (event_id, audio_sha256, engine, settings, status, credits_estimate, requested_at, finished_at, response)
+    SELECT id, source_id, ?, '{}', 'done', 0, timestamp, timestamp, json_extract(raw_data, '$.words')
+    FROM events WHERE id = ? AND source = ? AND json_type(raw_data, '$.words') = 'array'
+    ON CONFLICT DO NOTHING`).run(GOOGLE_ENGINE, recording.eventId, pixelRecorderMeta.id);
+}
+
 export function currentRun(db: Database, eventId: number): RunRow | null {
   return db
     .prepare("SELECT * FROM call_transcripts WHERE event_id = ? AND is_current = 1 ORDER BY id DESC LIMIT 1")
@@ -188,6 +211,14 @@ export function previousRun(db: Database, current: RunRow): RunRow | null {
     .get(current.event_id) as RunRow | null;
 }
 
+/** Finished alternatives, including versions the owner set aside without activating. */
+export function savedRuns(db: Database, eventId: number): RunRow[] {
+  return db.prepare(
+    `SELECT * FROM call_transcripts WHERE event_id = ? AND is_current = 0 AND status = 'done'
+     AND (replaced_at IS NOT NULL OR dismissed_at IS NOT NULL) ORDER BY id DESC`,
+  ).all(eventId) as RunRow[];
+}
+
 /** The id of the recording's newest run, whatever its state, or null. */
 export function latestRunId(db: Database, eventId: number): number | null {
   return (db.prepare("SELECT MAX(id) AS id FROM call_transcripts WHERE event_id = ?").get(eventId) as { id: number | null }).id;
@@ -207,6 +238,7 @@ export function runPreparation(run: RunRow): Preparation {
  * when a new run with the same choices would be made the same way.
  */
 export function olderInputs(run: RunRow): "model" | "levelling" | null {
+  if (run.engine === GOOGLE_ENGINE) return null;
   if (run.engine !== `elevenlabs/${SCRIBE_MODEL}`) return "model";
   const preparation = runPreparation(run);
   if (preparation.audio === "levelled" && preparation.filter !== LEVELLING_FILTER) return "levelling";
@@ -427,10 +459,32 @@ export function speakerNames(run: RunRow): SpeakerNames {
   }
 }
 
+function googleWords(run: RunRow): GoogleWord[] {
+  if (!run.response) throw new Error("Missing Google transcript");
+  return JSON.parse(run.response);
+}
+
+export function comparisonWords(run: RunRow, recording: Recording) {
+  if (run.engine === GOOGLE_ENGINE) {
+    return googleWords(run).map(({ text, start, end }, i) => ({
+      isWord: true, text: (i ? " " : "") + text, start: start / 1000, end: end / 1000,
+      speakerId: null, label: "", speaker: "",
+    }));
+  }
+  if (!run.response) throw new Error("Missing transcription response");
+  return labelledWords(JSON.parse(run.response), speakerNames(run), recording.source === EVENT_SOURCE);
+}
+
 /** The run's turns, from its saved response, with `names` (by default the run's own). */
 export function runTurns(run: RunRow, recording: Recording, names: SpeakerNames = speakerNames(run), fold = true): Turn[] {
   if (run.response === null) throw new Error(`Transcript run ${run.id} has no response`);
-  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names, fold);
+  if (run.engine === GOOGLE_ENGINE) {
+    const clock = wallClock(recording.startedAt, recording.timeZone, true);
+    return passages(googleWords(run)).map(({ start, text }) => ({
+      speakerId: null, label: "", speaker: "", start: start / 1000, time: clock(start / 1000), text,
+    }));
+  }
+  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names, fold && recording.source === EVENT_SOURCE);
 }
 
 /** Why naming speakers was refused. The message is fixed text, never a name. */
@@ -517,6 +571,7 @@ export function setSpeakerNames(db: Database, eventId: number, input: unknown, p
     const run = currentRun(db, eventId);
     if (!run || run.status !== "done" || run.response === null) throw new NamingRefused("This recording has no finished transcript", 409);
     if (!Number.isSafeInteger(runId)) throw new NamingRefused("Reload the page to name the speakers", 400);
+    if (run.engine === GOOGLE_ENGINE) throw new NamingRefused("Google Recorder has no speaker labels", 400);
     if (run.id !== runId) throw new NamingRefused("Another version of the transcript was chosen in another window; check the names and try again", 409);
     if (!sameNames(previous, storedNamesStrict(run))) throw new NamingRefused("The names were changed in another window; check them and try again", 409);
     const recording = readRecordingEvent(db, eventId);
@@ -536,7 +591,7 @@ export function setSpeakerNames(db: Database, eventId: number, input: unknown, p
       throw new NamingRefused("The recording's text has changed since it was transcribed, so it was left as it was", 409);
     }
     db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE id = ?").run(Object.keys(names).length > 0 ? JSON.stringify(names) : null, run.id);
-    db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(after, eventId, EVENT_SOURCE);
+    db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(after, eventId, recording.source);
     return getRun(db, run.id) as RunRow;
   }).immediate();
 }
@@ -547,9 +602,10 @@ export function setSpeakerNames(db: Database, eventId: number, input: unknown, p
  * were folded is still the run's own.
  */
 export function holdsRunText(db: Database, run: RunRow, recording: Recording): boolean {
-  const event = db.prepare("SELECT content FROM events WHERE id = ? AND source = ?").get(run.event_id, EVENT_SOURCE) as { content: string | null } | null;
+  const event = db.prepare("SELECT content FROM events WHERE id = ? AND source = ?").get(run.event_id, recording.source) as { content: string | null } | null;
   if (typeof event?.content !== "string") return false;
   try {
+    if (run.engine === GOOGLE_ENGINE) return event.content === googleText(googleWords(run));
     return event.content === renderContent(runTurns(run, recording)) || event.content === renderContent(runTurns(run, recording, undefined, false));
   } catch {
     return false;
@@ -578,6 +634,7 @@ function chosenContent(run: RunRow, recording: Recording, names: SpeakerNames | 
     const speakers = new Set(runTurns(run, recording, {}).map((turn) => turn.speakerId));
     if (Object.keys(names).some((id) => !speakers.has(id))) throw new NamingRefused("A name was given for a speaker this transcript does not have", 400);
   }
+  if (run.engine === GOOGLE_ENGINE) return googleText(googleWords(run));
   return renderContent(turns);
 }
 
@@ -638,7 +695,7 @@ export function chooseRun(
     db.prepare("UPDATE call_transcripts SET is_current = 0, replaced_at = ? WHERE id = ?").run(now(), current.id);
     db.prepare("UPDATE call_transcripts SET is_current = 1 WHERE id = ?").run(chosen.id);
     if (naming) db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE id = ?").run(JSON.stringify(naming), chosen.id);
-    db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(content, eventId, EVENT_SOURCE);
+    db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(content, eventId, recording.source);
     return getRun(db, chosen.id) as RunRow;
   }).immediate();
 }
@@ -699,7 +756,7 @@ export function finishRun(db: Database, id: number): void {
       if (done.changes !== 1) return;
       const written = db
         .prepare("UPDATE events SET content = ? WHERE id = ? AND source = ? AND (content IS NULL OR content = '')")
-        .run(content, run.event_id, EVENT_SOURCE);
+        .run(content, run.event_id, recording.source);
       if (written.changes !== 1) throw new EventHasText();
     }).immediate();
   } catch (error) {
@@ -749,9 +806,9 @@ export function originalStoragePath(db: Database, eventId: number, sha256: strin
   const row = db
     .prepare(
       `SELECT storage_path FROM attachments
-       WHERE event_id = ? AND status = 'stored' AND mime_type LIKE 'audio/amr%' AND content_hash = ?
+       WHERE event_id = ? AND status = 'stored' AND (mime_type LIKE 'audio/amr%' OR (source = ? AND mime_type = 'audio/mp4')) AND content_hash = ?
        ORDER BY id LIMIT 1`,
     )
-    .get(eventId, sha256) as { storage_path: string } | null;
+    .get(eventId, pixelRecorderMeta.id, sha256) as { storage_path: string } | null;
   return row?.storage_path ?? null;
 }
