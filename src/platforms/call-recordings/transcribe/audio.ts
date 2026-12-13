@@ -95,6 +95,20 @@ export function audioTools(): AudioTools | null {
   return process.platform === "darwin" ? afconvertTools() : null;
 }
 
+// KSDATAFORMAT_SUBTYPE_PCM in WAV byte order.
+const PCM_SUBTYPE = Buffer.from("0100000000001000800000aa00389b71", "hex");
+
+function isPcm16(fmt: DataView): boolean {
+  if (fmt.byteLength < 16 || fmt.getUint16(14, true) !== 16) return false;
+  const format = fmt.getUint16(0, true);
+  if (format === 1) return true;
+  // WAVE_FORMAT_EXTENSIBLE carries the actual encoding in a subtype GUID.
+  if (format !== 0xfffe || fmt.byteLength < 40) return false;
+  const extra = fmt.getUint16(16, true);
+  return extra >= 22 && 18 + extra <= fmt.byteLength && fmt.getUint16(18, true) === 16
+    && PCM_SUBTYPE.equals(new Uint8Array(fmt.buffer, fmt.byteOffset + 24, 16));
+}
+
 function findDataChunk(header: Uint8Array): { offset: number; size: number } {
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
   const tag = (at: number) => String.fromCharCode(...header.subarray(at, at + 4));
@@ -105,7 +119,7 @@ function findDataChunk(header: Uint8Array): { offset: number; size: number } {
     const id = tag(at);
     const size = view.getUint32(at + 4, true);
     if (id === "fmt ") {
-      pcm16 = view.getUint16(at + 8, true) === 1 && view.getUint16(at + 22, true) === 16;
+      pcm16 = at + 8 + size <= header.length && isPcm16(new DataView(header.buffer, header.byteOffset + at + 8, size));
     } else if (id === "data") {
       if (!pcm16) throw new AudioError("The decoded audio is not 16-bit PCM");
       return { offset: at + 8, size };
