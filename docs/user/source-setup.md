@@ -583,6 +583,8 @@ For the [Android companion](#companion-app), name this local source `pixel-recor
 
 Tap **Pick Pixel Recorder folder** and allow read access to **Internal storage → Recordings**. Review the local preview, then choose **Include existing** or **New only**. New only skips every filename in the preview snapshot, even an unfinished file or a later replacement with the same name. Pick the folder again to change that choice. Tap **Upload Pixel recordings** to send eligible files. The app checks only direct children, waits for files to settle for two minutes and looks for the embedded Google transcript track. Keep the default lowercase `.m4a` extension and English name. Files over 100 MiB stay on the phone. Timeline validates the transcript and time on import. Upload never removes the originals or requests transcription.
 
+Turn on **Sync Pixel recordings automatically** to check about every 15 minutes on unmetered networks when the battery is not low, including after reboot. Offline failures retry with backoff. A refused token pauses Pixel sync until you fix it and tap **Upload Pixel recordings**. If access is lost, pick the folder again. Picking a folder resets automatic sync so you can review the new choice first.
+
 Google provides no speaker labels. To separate speakers, set an ElevenLabs key in Settings, choose **Regenerate** on the recording, review the estimated credits and confirm **Generate**. This sends audio to Scribe without contact names. Compare the result with Google and choose which version appears on the card and in search. You can name Scribe speakers locally and switch back to a saved version without paying again.
 
 ## Call recordings Setup

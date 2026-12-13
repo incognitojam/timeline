@@ -28,6 +28,7 @@ private const val SECOND_LOOK_MILLIS = 3000L
 private const val JOB_ID = 1
 private const val PERIOD_MILLIS = 15 * 60 * 1000L
 private const val BACKOFF_MILLIS = 5 * 60 * 1000L
+const val PIXEL_JOB_ID = 3
 const val WHATSAPP_JOB_ID = 2
 /** Finding no new backup costs one look at the folder, so hourly is cheap. */
 const val WHATSAPP_PERIOD_MILLIS = 60 * 60 * 1000L
@@ -77,15 +78,26 @@ object Uploader {
         )
     }
 
-    fun uploadPixel(context: Context) {
-        if (!busy.compareAndSet(false, true)) return
+    fun pixelReady(prefs: SharedPreferences) = connectionProblem(prefs) == null &&
+        prefs.contains("pixel_folder") && prefs.contains("pixel_excluded")
+
+    fun pixelHold(prefs: SharedPreferences) =
+        Hold(prefs.getBoolean("pixel_rejected", false), prefs.getLong("pixel_paused_until", 0))
+
+    fun uploadPixel(context: Context, background: Boolean = false, cancelled: () -> Boolean = { false }): Boolean {
+        if (!busy.compareAndSet(false, true)) return true
+        activeJob = if (background) PIXEL_JOB_ID else 0
         sendingPixel = true
         val prefs = prefs(context)
         var accepted = false
+        var retry = false
+        val update = prefs.edit()
         try {
             val text = try {
                 connectionProblem(prefs)?.let { error(it) }
                 val settings = prefs.all
+                if (background && (settings["pixel_auto"] != true || cancelled() ||
+                    !pixelHold(prefs).allowsBackground(System.currentTimeMillis()))) return false
                 val tree = Uri.parse(settings["pixel_folder"] as String)
                 val excluded = checkNotNull(settings["pixel_excluded"] as? Set<*>) { "Choose which recordings to include." }
                 val server = settings["url"] as String
@@ -93,7 +105,7 @@ object Uploader {
                 val key = "pixel_uploaded $server"
                 var sent = uploaded(prefs, key)
                 val result = inspectPixel(context, tree, listFolder(context, tree), excluded.map { it as String }.toSet(), sent,
-                    { false }, { file ->
+                    cancelled, { file ->
                         sent += file
                         prefs.edit().putStringSet(key, sent.entries).commit()
                         accepted = true
@@ -102,14 +114,25 @@ object Uploader {
                         snapshot.inputStream().use { it.copyTo(out) }
                     }
                 }
+                retry = result.stop == Stop.Failed
+                val hold = pixelHold(prefs).after(result.stop, System.currentTimeMillis())
+                update.putBoolean("pixel_rejected", hold.rejected).putLong("pixel_paused_until", hold.pausedUntil)
                 describe(result)
             } catch (e: SecurityException) {
                 "Folder access lost. Pick Recordings again."
             } catch (e: Exception) {
                 "Pixel upload failed: ${e.message}"
             }
-            prefs.edit().putString("pixel_report", text).commit()
+            val label = if (background) "Background" else "Manual"
+            val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+            // A folder choice made during a background pass clears the old report and disables sync.
+            synchronized(prefs) {
+                if (cancelled() || (background && !prefs.getBoolean("pixel_auto", false))) return false
+                update.putString("pixel_report", "$label at $time\n$text").apply()
+            }
+            return retry
         } finally {
+            activeJob = 0
             sendingPixel = false
             busy.set(false)
             Handler(Looper.getMainLooper()).post { onFinished?.invoke(accepted) }
@@ -193,15 +216,19 @@ object Uploader {
         val prefs = prefs(context)
         if (problem(prefs) == null && prefs.contains("report")) schedule(context)
         if (whatsAppProblem(prefs) == null) scheduleWhatsApp(context)
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        if (prefs.getBoolean("pixel_auto", false) && pixelReady(prefs)) schedule(context, PIXEL_JOB_ID)
+        else scheduler.cancel(PIXEL_JOB_ID)
     }
 
     /** Schedules the periodic pass, unless it already is; it survives reboots. A refusal shows as not scheduled. */
-    fun schedule(context: Context) {
+    fun schedule(context: Context, id: Int = JOB_ID) {
         val scheduler = context.getSystemService(JobScheduler::class.java)
-        if (scheduler.getPendingJob(JOB_ID) != null) return
-        val job = JobInfo.Builder(JOB_ID, ComponentName(context, UploadJob::class.java))
+        if (scheduler.getPendingJob(id) != null) return
+        val job = JobInfo.Builder(id, ComponentName(context, UploadJob::class.java))
             .setPeriodic(PERIOD_MILLIS)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setRequiredNetworkType(if (id == PIXEL_JOB_ID) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+            .setRequiresBatteryNotLow(id == PIXEL_JOB_ID)
             .setPersisted(true)
             .setBackoffCriteria(BACKOFF_MILLIS, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .build()

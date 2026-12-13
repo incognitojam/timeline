@@ -1,5 +1,6 @@
 package dev.incognitojam.timeline.companion
 
+import android.app.job.JobScheduler
 import android.app.Activity
 import android.Manifest
 import android.app.AlertDialog
@@ -15,6 +16,7 @@ import android.text.InputType
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowInsets
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -38,6 +40,7 @@ class MainActivity : Activity() {
     private lateinit var token: TextView
     private lateinit var pixel: TextView
     private lateinit var pickPixel: Button
+    private lateinit var autoPixel: CheckBox
     private lateinit var sendPixel: Button
     private var scanning = false
     private lateinit var folder: TextView
@@ -107,6 +110,15 @@ class MainActivity : Activity() {
                 Thread { Uploader.uploadPixel(app) }.start()
                 pixel.text = "Uploading Pixel recordings…"
                 disableTransfers()
+            }
+        })
+        autoPixel = add(CheckBox(this).apply {
+            text = "Sync Pixel recordings automatically"
+            setOnClickListener {
+                saveSettings()
+                prefs.edit().putBoolean("pixel_auto", isChecked).apply()
+                Uploader.scheduleAll(this@MainActivity)
+                showState()
             }
         })
         history = add(TextView(this).apply { setPadding(0, pad, 0, 0) })
@@ -332,13 +344,14 @@ class MainActivity : Activity() {
         val edit = prefs.edit().putString(key, tree.toString())
         if (excluded != null) {
             edit.putStringSet("pixel_excluded", excluded).putBoolean("pixel_new_only", newOnly)
-                .remove("pixel_report")
+                .remove("pixel_report").remove("pixel_auto").remove("pixel_rejected")
         }
-        edit.apply()
+        synchronized(prefs) { edit.apply() }
         if (old != null && listOf("folder", "whatsapp_folder", "pixel_folder").none { prefs.getString(it, null) == old }) {
             val held = contentResolver.persistedUriPermissions.any { it.uri.toString() == old }
             if (held) contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        if (key == "pixel_folder") Uploader.scheduleAll(this)
         if (key == "whatsapp_folder" && Uploader.whatsAppProblem(prefs) == null) Uploader.scheduleWhatsApp(this)
         showState()
     }
@@ -361,13 +374,15 @@ class MainActivity : Activity() {
         val selected = prefs.getString("pixel_folder", null)
         pickPixel.isEnabled = !running && !scanning
         sendPixel.isEnabled = pickPixel.isEnabled && selected != null && prefs.contains("pixel_excluded")
+        autoPixel.isChecked = prefs.getBoolean("pixel_auto", false)
+        autoPixel.isEnabled = sendPixel.isEnabled
         pixel.text = when {
             scanning -> "Checking Pixel recordings locally…"
             Uploader.sendingPixel -> "Uploading Pixel recordings…"
             selected == null -> "Pixel Recorder · No folder chosen"
             else -> "Pixel Recorder · ${Uri.parse(selected).lastPathSegment}\n" +
                 (if (prefs.getBoolean("pixel_new_only", false)) "New only · " else "Include existing · ") +
-                prefs.getString("pixel_report", "Ready to upload.")
+                prefs.getString("pixel_report", "Ready to upload.") + pixelSchedule()
         }
         report.text = if (running && !Uploader.sendingBackup && !Uploader.sendingPixel) "Uploading…" else prefs.getString("report", "")
         whatsAppFolder.text = "WhatsApp folder: " +
@@ -378,8 +393,22 @@ class MainActivity : Activity() {
         val tree = prefs.getString("folder", null)
         folder.text = "Folder: " + (tree?.let { Uri.parse(it).lastPathSegment } ?: "none picked")
         val names = Uploader.uploaded(prefs).names()
-        history.text = if (names.isEmpty()) "Nothing uploaded yet." else
-            "Uploaded (${names.size}):\n" + names.joinToString("\n")
+        history.text = if (names.isEmpty()) "No Cube recordings uploaded yet." else
+            "Cube recordings uploaded (${names.size}):\n" + names.joinToString("\n")
+    }
+
+    private fun pixelSchedule(): String {
+        if (!autoPixel.isChecked) return ""
+        val hold = Uploader.pixelHold(prefs)
+        return "\n" + when {
+            !Uploader.pixelReady(prefs) -> "Set the Timeline address and token to start syncing."
+            hold.rejected -> "Pixel sync paused. Fix the token and tap Upload Pixel recordings."
+            hold.pausedUntil > System.currentTimeMillis() ->
+                "Rate limited until " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(hold.pausedUntil))
+            getSystemService(JobScheduler::class.java).getPendingJob(PIXEL_JOB_ID) == null ->
+                "Android did not schedule Pixel sync. Reopen the app to retry."
+            else -> "Pixel sync about every 15 minutes on unmetered networks."
+        }
     }
 
     /**
@@ -408,7 +437,7 @@ class MainActivity : Activity() {
     private fun backgroundStatus(): String {
         val hold = Uploader.hold(prefs)
         return when {
-            !Uploader.scheduled(this) -> "Background uploads are not scheduled; tap Upload now to start them."
+            !Uploader.scheduled(this) -> "Cube uploads are not scheduled; tap Upload now to start them."
             hold.rejected -> "Background uploads stopped: the service refused the upload (see the last pass). Fix it and tap Upload now."
             hold.pausedUntil > System.currentTimeMillis() ->
                 "Background uploads paused until " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(hold.pausedUntil)) + " (rate limited)."
@@ -451,7 +480,7 @@ class MainActivity : Activity() {
     }
 
     private fun disableTransfers() {
-        for (button in listOf(upload, pick, pickWhatsApp, uploadWhatsApp, pickPixel, sendPixel)) button.isEnabled = false
+        for (button in listOf(upload, pick, pickWhatsApp, uploadWhatsApp, pickPixel, sendPixel, autoPixel)) button.isEnabled = false
     }
 
     private class Check(val settings: Pair<String, Int>, val at: Long, var status: String) {
