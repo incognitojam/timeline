@@ -208,18 +208,18 @@
     },
     {
       "database": "timeline",
-      "sql": "SELECT DISTINCT event_id FROM ( SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 1 AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) UNION ALL SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 0 AND ( e . type LIKE 'message:dm%' OR e . source = 'phone' ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) UNION ALL SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 0 AND e . source = 'manual' AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) ) ORDER BY timestamp DESC , event_id DESC LIMIT ?",
+      "sql": "SELECT DISTINCT hit . event_id , hit . timestamp FROM json_each ( ? ) person CROSS JOIN event_people hit WHERE hit . rowid IN ( SELECT ep . rowid FROM event_people ep CROSS JOIN events e INDEXED BY idx_events_contact ON e . id = ep . event_id WHERE ep . person = person . value AND ( ep . is_sender = 1 OR e . type LIKE 'message:dm%' OR e . source IN ( 'phone' , 'manual' ) ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) ORDER BY hit . timestamp DESC , hit . event_id DESC LIMIT ?",
       "reason": "MCP named tools leave hidden contacts out with the web app's hiddenEventIdsSubquery. Its join from event_people.person to identities is on an expression, so SQLite scans identities or builds an automatic index on contacts.hidden, the same cost the web surfaces pay (see underReview).",
       "findings": [
-        "identities:table-scan"
+        "contacts:automatic-index"
       ]
     },
     {
       "database": "timeline",
-      "sql": "SELECT count ( * ) AS n FROM ( SELECT event_id FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 1 AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) LIMIT ? ) UNION SELECT event_id FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 0 AND ( e . type LIKE 'message:dm%' OR e . source = 'phone' ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) LIMIT ? ) UNION SELECT event_id FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 0 AND e . source = 'manual' AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) LIMIT ? ) LIMIT ? )",
+      "sql": "SELECT count ( * ) AS n FROM ( SELECT DISTINCT ep . event_id FROM event_people ep CROSS JOIN events e INDEXED BY idx_events_contact ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ( ep . is_sender = 1 OR e . type LIKE 'message:dm%' OR e . source IN ( 'phone' , 'manual' ) ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) LIMIT ? )",
       "reason": "MCP named tools leave hidden contacts out with the web app's hiddenEventIdsSubquery. Its join from event_people.person to identities is on an expression, so SQLite scans identities or builds an automatic index on contacts.hidden, the same cost the web surfaces pay (see underReview).",
       "findings": [
-        "identities:table-scan"
+        "contacts:automatic-index"
       ]
     },
     {
@@ -312,10 +312,10 @@
     },
     {
       "database": "timeline",
-      "sql": "SELECT DISTINCT event_id FROM ( SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 1 AND ( ep . timestamp < ? OR ( ep . timestamp = ? AND ep . event_id < ? ) OR ep . timestamp IS NULL ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) UNION ALL SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 0 AND ( e . type LIKE 'message:dm%' OR e . source = 'phone' ) AND ( ep . timestamp < ? OR ( ep . timestamp = ? AND ep . event_id < ? ) OR ep . timestamp IS NULL ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) UNION ALL SELECT * FROM ( SELECT DISTINCT ep . event_id , ep . timestamp FROM event_people ep JOIN events e ON e . id = ep . event_id WHERE ep . person IN ( ? , ? ) AND ep . is_sender = 0 AND e . source = 'manual' AND ( ep . timestamp < ? OR ( ep . timestamp = ? AND ep . event_id < ? ) OR ep . timestamp IS NULL ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) ) ORDER BY timestamp DESC , event_id DESC LIMIT ?",
+      "sql": "SELECT DISTINCT hit . event_id , hit . timestamp FROM json_each ( ? ) person CROSS JOIN event_people hit WHERE hit . rowid IN ( SELECT ep . rowid FROM event_people ep CROSS JOIN events e INDEXED BY idx_events_contact ON e . id = ep . event_id WHERE ep . person = person . value AND ( ep . is_sender = 1 OR e . type LIKE 'message:dm%' OR e . source IN ( 'phone' , 'manual' ) ) AND ( ep . timestamp < ? OR ( ep . timestamp = ? AND ep . event_id < ? ) OR ep . timestamp IS NULL ) AND e . id NOT IN ( SELECT DISTINCT ep . event_id FROM event_people ep JOIN identities i ON ep . person = ( i . platform || ':' || i . platform_id ) JOIN contacts c ON i . contact_id = c . id WHERE c . hidden = 1 ) ORDER BY ep . timestamp DESC , ep . event_id DESC LIMIT ? ) ORDER BY hit . timestamp DESC , hit . event_id DESC LIMIT ?",
       "reason": "query_events for a contact, the next page by cursor, with the hidden-contact exclusion; the same contact search as its first page.",
       "findings": [
-        "identities:table-scan"
+        "contacts:automatic-index"
       ]
     },
     {
@@ -541,7 +541,7 @@
       "sql": "SELECT COUNT ( * ) AS count FROM events WHERE conversation_id = ?",
       "reason": "found by the first run; under review",
       "findings": [
-        "events:table-scan"
+        "events:index-scan"
       ]
     },
     {

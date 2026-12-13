@@ -8,7 +8,8 @@ import { Database } from "./sqlite";
 import { randomUUID } from "crypto";
 import { initDb } from "./schema";
 import { wrapDatabase } from "./pool";
-import { createContact, getContactAliasEventCounts, getContactConversations, listContacts, updateContact } from "./contacts";
+import { createCursor } from "./events";
+import { countContactEvents, createContact, getContactAliasEventCounts, getContactConversations, listContacts, searchByContact, updateContact } from "./contacts";
 import { upsertIdentity } from "./identities";
 
 let db: Database;
@@ -152,5 +153,37 @@ describe("getContactConversations", () => {
     expect(conversations).toHaveLength(2);
     expect(conversations.map((conv) => conv.conversationId).sort()).toEqual(["channel-1", "channel-2"]);
     expect(conversations.map((conv) => conv.title)).toEqual(["General", "General"]);
+  });
+});
+
+describe("searchByContact", () => {
+  beforeEach(setup);
+  afterEach(teardown);
+
+  test("merges tied pages across aliases after filtering non-DM recipients", async () => {
+    const contactId = createContact(db, "Alice");
+    linkDiscordIdentity(contactId, "alice");
+    linkDiscordIdentity(contactId, "other");
+    const insert = db.prepare(`
+      INSERT INTO events (source, source_id, type, timestamp, people, raw_data)
+      VALUES ('discord', ?, ?, '2026-01-01T00:00:00Z', ?, '{}')
+    `);
+    insert.run("older", "message:dm", '["discord:alice"]');
+    insert.run("recipient", "message:dm", '["discord:bob","discord:other"]');
+    insert.run("both", "message:dm", '["discord:other","discord:alice"]');
+    for (let i = 0; i < 100; i++) {
+      insert.run(`group-${i}`, "message:group", '["discord:bob","discord:other"]');
+    }
+
+    const page = await searchByContact(wrapDatabase(db), contactId, { limit: 2 });
+    expect(page.map(event => event.source_id)).toEqual(["both", "recipient"]);
+    const cursor = createCursor(page[1]!, { allowNullTimestamp: true });
+    const next = await searchByContact(wrapDatabase(db), contactId, { limit: 2, cursor });
+    expect(next.map(event => event.source_id)).toEqual(["older"]);
+    expect(await countContactEvents(wrapDatabase(db), contactId, {}, 10)).toBe(3);
+    expect(await countContactEvents(wrapDatabase(db), contactId, {}, 2)).toBe(2);
+
+    const oldest = await searchByContact(wrapDatabase(db), contactId, { limit: 2, sort: "asc" });
+    expect(oldest.map(event => event.source_id)).toEqual(["older", "recipient"]);
   });
 });

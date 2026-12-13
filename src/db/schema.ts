@@ -178,6 +178,11 @@ export function rebuildFullTextIndexes(db: Database): void {
   db.exec(`INSERT INTO events_fts_stemmed(events_fts_stemmed) VALUES('rebuild')`);
 }
 
+export function createEventPeoplePageIndex(db: Database) {
+  ensureIndex(db, "idx_event_people_page",
+    `CREATE INDEX idx_event_people_page ON event_people(person, timestamp DESC, event_id DESC, is_sender)`);
+}
+
 export function initDb(db: Database) {
   // Callers that opened their own connection (tests, scripts) get the same
   // connection setup as getDb() gives.
@@ -305,6 +310,9 @@ function createSchema(db: Database) {
   ensureIndex(db, PENDING_POLL_VOTERS_INDEX, `CREATE INDEX ${PENDING_POLL_VOTERS_INDEX}
     ON events(source_account, ${POLL_VOTER_ORDER})
     WHERE ${PENDING_POLL_VOTERS_WHERE}`);
+  // Keep contact lookups off the much larger event payload pages.
+  ensureIndex(db, "idx_events_contact",
+    `CREATE INDEX idx_events_contact ON events(id, type, source, source_account, conversation_id)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_events_source_id ON events(source, id)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_events_location ON events(latitude, longitude) WHERE latitude IS NOT NULL`);
   ensureIndex(
@@ -710,8 +718,8 @@ function createSchema(db: Database) {
   }
   // Index for fast person lookup with timestamp sorting
   db.exec(`CREATE INDEX IF NOT EXISTS idx_event_people_person_ts ON event_people(person, source, timestamp DESC)`);
-  // Index for source-agnostic person lookup (when alias.source is null)
-  db.exec(`CREATE INDEX IF NOT EXISTS idx_event_people_person_only_ts ON event_people(person, timestamp DESC)`);
+  createEventPeoplePageIndex(db);
+  db.exec(`DROP INDEX IF EXISTS idx_event_people_person_only_ts`);
   // Index for sender-filtered queries (contact's direct events vs just mentioned)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_event_people_sender_ts ON event_people(person, is_sender, timestamp DESC)`);
 

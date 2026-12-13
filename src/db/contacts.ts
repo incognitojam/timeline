@@ -275,18 +275,15 @@ type ContactEventOptions = Omit<SearchOptions, "includeHiddenContacts"> & {
   excludeHidden?: boolean;
 };
 
-/**
- * The three ways an event involves a contact, as SELECTs of (event_id, timestamp)
- * over event_people, each taking `params`:
- * 1. Events where contact is sender (people[0]) - covers all event types
- * 2. DM events where contact is recipient - direct participant even if not sender
- * 3. Manual events where contact is any participant (notes associate people, no sender concept)
- */
-async function contactEventBranches(
+// Keep the person lookup outermost and read the event metadata without its payload.
+const contactEventJoin = `FROM event_people ep
+      CROSS JOIN events e INDEXED BY idx_events_contact ON e.id = ep.event_id`;
+
+async function contactEventFilter(
   db: QueryExecutor,
   contactId: number,
   options: ContactEventOptions,
-): Promise<{ branches: string[]; params: (string | number)[]; sortOrder: "ASC" | "DESC" }> {
+) {
   const identities = await getIdentitiesForContact(db, contactId);
 
   // Build list of all identifiers for this contact: platform identities + "contact:N"
@@ -298,7 +295,7 @@ async function contactEventBranches(
   const sortOrder = sort === 'asc' ? "ASC" : sort === 'desc' ? "DESC" : (startDate || endDate) ? "ASC" : "DESC";
 
   const conditions: string[] = [];
-  const params: (string | number)[] = [...allIdentifiers];
+  const params: (string | number)[] = [];
 
   if (startDate) {
     conditions.push(`ep.timestamp >= ?`);
@@ -316,51 +313,31 @@ async function contactEventBranches(
   const hiddenClause = options.excludeHidden ? await buildHiddenEventClause(db, "e") : "";
   const filterClause = (conditions.length > 0 ? ` AND ${conditions.join(" AND ")}` : "") + hiddenClause;
 
-  // Use IN (...) instead of per-identifier UNION ALL to avoid SQLite compound SELECT limit
-  const placeholders = allIdentifiers.map(() => "?").join(", ");
-  // DISTINCT: an event filed under two of the contact's identities counts once
-  // before each branch's LIMIT.
-  const branch = (match: string) => `
-        SELECT DISTINCT ep.event_id, ep.timestamp FROM event_people ep
-        JOIN events e ON e.id = ep.event_id
-        WHERE ep.person IN (${placeholders}) AND ${match}${filterClause}`;
-
-  return {
-    branches: [
-      branch("ep.is_sender = 1"),
-      branch("ep.is_sender = 0 AND (e.type LIKE 'message:dm%' OR e.source = 'phone')"),
-      branch("ep.is_sender = 0 AND e.source = 'manual'"),
-    ],
-    params,
-    sortOrder,
-  };
+  const match = `(ep.is_sender = 1 OR e.type LIKE 'message:dm%' OR e.source IN ('phone', 'manual'))`;
+  return { allIdentifiers, filter: match + filterClause, params, sortOrder };
 }
 
-/**
- * Search events by contact - returns all events involving any of the contact's aliases
- * Uses the event_people index table with timestamp for fast sorted lookups
- * Merges sender, DM recipient, and manual participant matches after filtering
- */
+/** Fetch a page per identity, then merge. Each event occurs at most once per
+ * identity, so even overlapping pages contain enough distinct candidates. */
 export async function searchByContact(
   db: QueryExecutor,
   contactId: number,
   options: ContactEventOptions = {},
 ): Promise<TimelineEvent[]> {
   const limit = options.limit ?? 50;
-  const { branches, params, sortOrder } = await contactEventBranches(db, contactId, options);
-  const unionQuery = `
-    SELECT DISTINCT event_id FROM (
-      ${branches.map((b) => `SELECT * FROM (${b}
-        ORDER BY ep.timestamp ${sortOrder}, ep.event_id ${sortOrder}
-        LIMIT ?
-      )`).join(" UNION ALL ")}
+  const { allIdentifiers, filter, params, sortOrder } = await contactEventFilter(db, contactId, options);
+  const eventRows = await db.query<{ event_id: number }>(`
+    SELECT DISTINCT hit.event_id, hit.timestamp
+    FROM json_each(?) person CROSS JOIN event_people hit
+    WHERE hit.rowid IN (
+      SELECT ep.rowid ${contactEventJoin}
+      WHERE ep.person = person.value AND ${filter}
+      ORDER BY ep.timestamp ${sortOrder}, ep.event_id ${sortOrder}
+      LIMIT ?
     )
-    ORDER BY timestamp ${sortOrder}, event_id ${sortOrder}
+    ORDER BY hit.timestamp ${sortOrder}, hit.event_id ${sortOrder}
     LIMIT ?
-  `;
-  const allParams = [...branches.flatMap(() => [...params, limit]), limit];
-
-  const eventRows = await db.query<{ event_id: number }>(unionQuery, ...allParams);
+  `, JSON.stringify(allIdentifiers), ...params, limit, limit);
   if (eventRows.length === 0) return [];
 
   // Fetch full events by IDs
@@ -374,26 +351,28 @@ export async function searchByContact(
   return transformEvents(events);
 }
 
-/**
- * Count the events searchByContact would return without a limit or cursor,
- * stopping at `cap` so a contact with years of messages costs at most `cap`
- * index rows per branch.
- */
+async function matchingContactEvents(
+  db: QueryExecutor,
+  contactId: number,
+  options: ContactEventOptions,
+) {
+  const { allIdentifiers, filter, params } = await contactEventFilter(db, contactId, options);
+  return {
+    sql: `SELECT DISTINCT ep.event_id ${contactEventJoin}
+          WHERE ep.person IN (${allIdentifiers.map(() => "?").join(", ")}) AND ${filter}`,
+    params: [...allIdentifiers, ...params],
+  };
+}
+
+/** Count distinct matching events up to cap. */
 export async function countContactEvents(
   db: QueryExecutor,
   contactId: number,
   options: Omit<ContactEventOptions, "limit" | "cursor" | "sort">,
   cap: number,
 ): Promise<number> {
-  const { branches, params } = await contactEventBranches(db, contactId, options);
-  const row = await db.get<{ n: number }>(
-    `SELECT count(*) AS n FROM (
-      ${branches.map((b) => `SELECT event_id FROM (${b} LIMIT ?)`).join(" UNION ")}
-      LIMIT ?
-    )`,
-    ...branches.flatMap(() => [...params, cap]),
-    cap,
-  );
+  const { sql, params } = await matchingContactEvents(db, contactId, options);
+  const row = await db.get<{ n: number }>(`SELECT count(*) AS n FROM (${sql} LIMIT ?)`, ...params, cap);
   return row?.n ?? 0;
 }
 
@@ -404,13 +383,8 @@ export async function contactEventGroups(
   options: Omit<ContactEventOptions, "limit" | "cursor" | "sort">,
   limit: number,
 ): Promise<EventGroup[]> {
-  const { branches, params } = await contactEventBranches(db, contactId, options);
-  return groupEvents(
-    db,
-    `e.id IN (${branches.map((b) => `SELECT event_id FROM (${b})`).join(" UNION ")})`,
-    branches.flatMap(() => params),
-    limit,
-  );
+  const { sql, params } = await matchingContactEvents(db, contactId, options);
+  return groupEvents(db, `e.id IN (${sql})`, params, limit);
 }
 
 export interface ContactConversation {
@@ -445,15 +419,14 @@ export async function getContactConversations(
         e.source_account,
         e.conversation_id,
         COUNT(*) as messageCount,
-        MIN(e.timestamp) as firstMessage,
-        MAX(e.timestamp) as lastMessage
-      FROM event_people ep
-      JOIN events e ON e.id = ep.event_id
+        MIN(ep.timestamp) as firstMessage,
+        MAX(ep.timestamp) as lastMessage
+      ${contactEventJoin}
       WHERE ep.person IN (${placeholders})
         AND ${conversationTypeClause("e.")}
         AND e.conversation_id IS NOT NULL
-        AND ${notSupersededClause("e")}
       GROUP BY e.source, e.source_account, e.conversation_id
+      HAVING ${notSupersededClause("e")}
       ORDER BY lastMessage DESC
       LIMIT 200
     )
@@ -770,14 +743,20 @@ export async function getContactSpotifySummary(
 
   const persons = spotifyIdentities.map(i => formatIdentifier(i.platform, i.platform_id));
 
-  const personPlaceholders = persons.map(() => "?").join(",");
-  const sourceFilter = `ep.person IN (${personPlaceholders}) AND e.source IN ('spotify', 'spotify-friends') AND e.type LIKE 'listen:track%'`;
+  // Drive each aggregate from this contact's Spotify identities in event row order.
+  // LIMIT -1 keeps SQLite from flattening the subquery into a source-wide scan.
+  const listens = `
+    FROM (
+      SELECT event_id FROM event_people
+      WHERE person IN (${persons.map(() => "?").join(",")})
+      ORDER BY event_id LIMIT -1
+    ) ep CROSS JOIN events e ON e.id = ep.event_id`;
+  const sourceFilter = `e.source IN ('spotify', 'spotify-friends') AND e.type LIKE 'listen:track%'`;
 
   // Stats: total listens, date range
   const stats = await db.get<{ totalListens: number; firstListen: string | null; lastListen: string | null }>(`
     SELECT COUNT(*) as totalListens, MIN(e.timestamp) as firstListen, MAX(e.timestamp) as lastListen
-    FROM event_people ep
-    JOIN events e ON e.id = ep.event_id
+    ${listens}
     WHERE ${sourceFilter}
   `, ...persons);
 
@@ -788,8 +767,7 @@ export async function getContactSpotifySummary(
   // Top artists from tags
   const topArtists = await db.query<{ name: string; listenCount: number }>(`
     SELECT SUBSTR(t.value, 8) as name, COUNT(*) as listenCount
-    FROM event_people ep
-    JOIN events e ON e.id = ep.event_id, json_each(e.tags) t
+    ${listens}, json_each(e.tags) t
     WHERE ${sourceFilter} AND t.value LIKE 'artist:%'
     GROUP BY name
     ORDER BY listenCount DESC
@@ -802,8 +780,7 @@ export async function getContactSpotifySummary(
       SELECT e.title as name,
         (SELECT SUBSTR(t2.value, 8) FROM json_each(e.tags) t2 WHERE t2.value LIKE 'artist:%' LIMIT 1) as artist,
         COUNT(*) as listenCount
-      FROM event_people ep
-      JOIN events e ON e.id = ep.event_id
+      ${listens}
       WHERE ${sourceFilter} AND e.title IS NOT NULL
       GROUP BY e.title, artist
     )
