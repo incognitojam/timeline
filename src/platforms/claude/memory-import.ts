@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { ImportedMemoryNote } from "../../db/memory-notes";
 import { projectScope } from "../../db/memory-notes";
 import { z } from "zod";
-import { memorySchema } from "./memories";
+import { memorySchema, summaryOnlySchema } from "./memories";
 
 interface MemoryFile {
   path: string;
@@ -69,6 +69,9 @@ const unzipEntry = (zip: string, entry: string, limit: number) =>
 function dataExportFiles(value: unknown): MemoryFile[] {
   const parsed = exportSchema.safeParse(value);
   if (!parsed.success) {
+    if (summaryOnlySchema.safeParse(value).success) {
+      throw new Error("This Claude export contains summaries but no individual notes. Import the ZIP in Sync → Claude.");
+    }
     const at = parsed.error.issues[0]?.path.join(".") || "the top level";
     throw new Error(`This is not claude.ai's memories export: unexpected content at ${at}.`);
   }

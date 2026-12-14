@@ -11,6 +11,12 @@ export const memorySchema = z.object({
   memory_files: z.array(z.object({ path: z.string().startsWith("/"), content: z.string(), updated_at: timestamp }).passthrough()),
 }).passthrough();
 
+// Refuse unknown layouts so the inbox cannot archive a renamed file list as summaries alone.
+export const summaryOnlySchema = memorySchema.extend({
+  conversations_memory: z.string().refine((summary) => summary.trim().length > 0),
+  memory_files: z.undefined().optional(),
+}).strict();
+
 export async function importMemories(db: Database, root: string, files: string[], account: string, dryRun: boolean): Promise<{ added: number; otherAccountMemories: number; changed: number; present: number; skipped: number }> {
   const writer = createBoundedWriter(db);
   let added = 0;
@@ -20,12 +26,13 @@ export async function importMemories(db: Database, root: string, files: string[]
   let present = 0;
   let skipped = 0;
   for (const path of files.filter((file) => /^memories\/[^/]+\.json$/.test(relative(root, file)))) {
-    const memory = memorySchema.parse(await Bun.file(path).json());
+    const value = await Bun.file(path).json();
+    const memory = value?.memory_files === undefined ? summaryOnlySchema.parse(value) : memorySchema.parse(value);
     const paths = new Set<string>();
     const records = [
       { id: "memory:0", content: memory.conversations_memory, timestamp: null as string | null, raw: { account_uuid: memory.account_uuid, conversations_memory: memory.conversations_memory } },
       ...Object.entries(memory.project_memories).map(([project, content]) => ({ id: `memory:project:${project}`, content, timestamp: null as string | null, raw: { account_uuid: memory.account_uuid, project_uuid: project, content } })),
-      ...memory.memory_files.map((file) => {
+      ...(memory.memory_files ?? []).map((file) => {
         if (paths.has(file.path)) throw new Error("Duplicate Claude memory file path");
         paths.add(file.path);
         return { id: `memory:file:${file.path}`, content: file.content, timestamp: file.updated_at, raw: { ...file, account_uuid: memory.account_uuid } };

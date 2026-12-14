@@ -164,3 +164,35 @@ test("an account without history requires confirmation even without overlapping 
   await expect(importClaudeExport(db, path, "new-account")).rejects.toThrow("--allow-new-account");
   expect(db.query("SELECT count(*) AS n FROM events").get()).toEqual({ n: 1 });
 }));
+
+test("summary-only memory ZIPs version summaries and leave individual notes intact", () => fixture(async (db, _root, zip) => {
+  const project = "00000000-0000-4000-8000-000000000001";
+  const summary = { account_uuid: "account", conversations_memory: "Original", project_memories: { [project]: "Plan" } };
+  const archive = (value: unknown) => zip("memories-000.zip", { "memories/account.json": value });
+  const full = await archive({ ...summary, memory_files: [{ path: "/note.md", content: "Note", updated_at: date }] });
+  expect(await importClaudeExport(db, full, "operator")).toBe(3);
+  const edit = await archive({ ...summary, conversations_memory: "Edited", project_memories: { [project]: "New plan" } });
+  await processAutoDetectZip(db, edit, "operator");
+  await processAutoDetectZip(db, edit, "operator");
+  expect(db.query("SELECT source_id, content FROM events ORDER BY source_id").all()).toEqual([
+    { source_id: "memory:0", content: "Edited" },
+    { source_id: "memory:file:/note.md", content: "Note" },
+    { source_id: `memory:project:${project}`, content: "New plan" },
+  ]);
+  expect(db.query("SELECT json_extract(raw_data, '$.conversations_memory') AS summary, json_extract(raw_data, '$.content') AS project FROM event_versions ORDER BY event_id").all()).toEqual([
+    { summary: "Original", project: null },
+    { summary: null, project: "Plan" },
+  ]);
+}));
+
+test("incomplete summaries and malformed memory files fail before writing", () => fixture(async (db, _root, zip) => {
+  const summary = { account_uuid: "account", conversations_memory: "Summary", project_memories: {} };
+  for (const invalid of [
+    { conversations_memory: undefined }, { conversations_memory: " " }, { project_memories: undefined },
+    { files: [] }, { memory_files: null }, { memory_files: {} }, { memory_files: [{ path: "/note.md", content: "Note", updated_at: "invalid" }] },
+  ]) {
+    const path = await zip("memories-000.zip", { "memories/account.json": { ...summary, ...invalid } });
+    await expect(importClaudeExport(db, path, "operator")).rejects.toThrow();
+  }
+  expect(db.query("SELECT count(*) AS n FROM events").get()).toEqual({ n: 0 });
+}));

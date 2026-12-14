@@ -351,6 +351,9 @@ describe("import from claude.ai's memory export", () => {
     expect((await upload(JSON.stringify(EXPORT), undefined, { "Content-Type": "text/plain" })).status).toBe(403);
     const unsupported = "Upload claude-memory-<date>.zip (in claude.ai: Settings → Your Claude → Memory → Export memory) or memories-000.zip (Settings → Privacy → Export data).";
     expect(await upload("hello")).toEqual({ status: 400, body: { error: unsupported } as never });
+    const summaries = await upload(await zipOf({ account_uuid: ACCOUNT, conversations_memory: "Summary", project_memories: {} }));
+    expect(summaries.status).toBe(400);
+    expect(summaries.body.error).toContain("no individual notes");
     const notExport = await upload(JSON.stringify({ memory_files: "nope" }), "any");
     expect(notExport.body.error).toStartWith("This is not claude.ai's memories export");
 
