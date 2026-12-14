@@ -45,3 +45,29 @@ test("manual caller is local to one recording, reversible, and respects hidden c
   expect(row()).toEqual(original);
   db.prepare("DELETE FROM events WHERE id IN (?,?)").run(id, other);
 });
+
+test("Pixel participants share one recording, with independent removal and hidden visibility", async () => {
+  const db = getDb();
+  const id = Number(db.prepare(`INSERT INTO events (source,source_id,source_account,type,timestamp,title,raw_data)
+    VALUES ('pixel-recorder',?,'','recording:pixel','2026-02-01T12:00:00.000Z','Pixel Recorder','{}')`)
+    .run(crypto.randomUUID()).lastInsertRowid);
+  const [a] = (await (await edit(id, [], [], "Alice")).json()).contacts;
+  const { contacts } = await (await edit(id, [a], [a], "Bob")).json();
+  const b = contacts[1];
+  const path = (contact: number) => `/api/contacts/${contact}`;
+  const linked = (contact: number) => events(path(contact) + "/events");
+  expect(await linked(a)).toEqual([id]);
+  expect(await linked(b)).toEqual([id]);
+  expect((await edit(id, contacts, [a, a])).status).toBe(400);
+  await app.request(path(a), { method: "PATCH", body: JSON.stringify({ hidden: true }) });
+  expect(await linked(b)).toEqual([]);
+  expect(await events("/api/search?source=pixel-recorder")).not.toContain(id);
+  expect((await edit(id, contacts, [b])).status).toBe(200);
+  expect(await linked(b)).toEqual([id]);
+  expect(await linked(a)).toEqual([]);
+  expect((await edit(id, [b], [b, a])).status).toBe(400);
+  await app.request(path(a), { method: "DELETE" });
+  await app.request(path(b), { method: "DELETE" });
+  expect(db.prepare("SELECT people FROM events WHERE id=?").get(id)).toEqual({ people: null });
+  db.prepare("DELETE FROM events WHERE id=?").run(id);
+});

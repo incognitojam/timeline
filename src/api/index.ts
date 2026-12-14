@@ -2073,27 +2073,29 @@ app.put("/api/recordings/:id/contacts", async (c) => {
   if (!Number.isSafeInteger(id)) return c.json({ error: "Invalid recording" }, 400);
 
   const result = db.transaction(() => {
-    const event = db.prepare("SELECT people FROM events WHERE id = ? AND source = 'call-recordings'")
-      .get(id) as { people: string | null } | null;
+    const event = db.prepare("SELECT source, people FROM events WHERE id = ? AND source IN ('call-recordings', 'pixel-recorder')")
+      .get(id) as { source: string; people: string | null } | null;
     if (!event) return c.json({ error: "Recording not found" }, 404);
     const previous = recordingContacts(event.people);
     if (JSON.stringify(previous) !== JSON.stringify(body.previous)) {
       return c.json({ error: "Recording contacts changed. Reload and try again." }, 409);
     }
     const contacts = body.contacts;
-    if (contacts.length + Number(!!body.newName) > 1) {
+    if (new Set(contacts).size !== contacts.length) return c.json({ error: "Duplicate participant" }, 400);
+    if (event.source === "call-recordings" && contacts.length + Number(!!body.newName) > 1) {
       return c.json({ error: "Choose one caller" }, 400);
     }
     for (const contact of contacts) {
-      if (!db.prepare("SELECT id FROM contacts WHERE id = ? AND hidden = 0").get(contact)) {
+      if (!previous.includes(contact) && !db.prepare("SELECT id FROM contacts WHERE id = ? AND hidden = 0").get(contact)) {
         return c.json({ error: "Contact unavailable" }, 400);
       }
     }
     if (body.newName) contacts.push(createContact(db, body.newName));
     const people: string[] = JSON.parse(event.people ?? "[]");
     const original = people.filter(person => recordingContactId(person) === undefined);
-    db.prepare("UPDATE events SET people = ? WHERE id = ?")
-      .run(JSON.stringify([...original, ...contacts.map(recordingPerson)]), id);
+    const updated = [...original, ...contacts.map(recordingPerson)];
+    const emptyPixel = event.source === "pixel-recorder" && updated.length === 0;
+    db.prepare("UPDATE events SET people = ? WHERE id = ?").run(emptyPixel ? null : JSON.stringify(updated), id);
     return c.json({ contacts });
   })();
   if (result.ok) {

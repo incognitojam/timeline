@@ -1,24 +1,26 @@
 import { fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { expect, it, vi } from "vitest";
-import { fetchRecordingTranscript, fetchTranscriptionStatus, requestTranscription } from "../../lib/api";
+import { recordingPerson } from "@shared/recording-contacts";
+import { editRecordingContacts, fetchRecordingTranscript, fetchTranscriptionStatus, requestTranscription } from "../../lib/api";
 import PixelRecordingCard from "./PixelRecordingCard";
 
 vi.mock("../../lib/api", async (original) => ({
   ...(await original<typeof import("../../lib/api")>()),
   fetchAuthStatus: vi.fn(async () => ({ authEnabled: false })),
+  editRecordingContacts: vi.fn(),
   fetchRecordingTranscript: vi.fn(),
   fetchLevellingSuggestion: vi.fn().mockResolvedValue(true),
   fetchTranscriptionStatus: vi.fn(),
   requestTranscription: vi.fn(),
 }));
 
-function renderRecording(withGoogle: boolean) {
+function renderRecording(withGoogle: boolean, people: string | null = null) {
   const event = {
     id: 42, source: "pixel-recorder", type: "recording:pixel", title: "Pixel Recorder",
     timestamp: "2026-03-12T12:15:55Z", end_timestamp: "2026-03-12T12:16:07Z", duration_ms: 12000,
     source_id: null, source_account: null, content: null, latitude: null, longitude: null,
-    location_name: null, people: null, tags: null, raw_data: "{}", imported_at: "2026-03-13",
+    location_name: null, people, tags: null, raw_data: "{}", imported_at: "2026-03-13",
     import_batch: null, conversation_id: null,
   };
   vi.mocked(fetchRecordingTranscript).mockResolvedValue({
@@ -120,4 +122,16 @@ it("offers a first transcription only after confirming the quote when Google ret
   expect(requestTranscription).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "Transcribe" }));
   await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(42, "quote", false, "original", "elevenlabs/scribe_v3"));
+});
+
+it("removes only the chosen participant and keeps both links on a failed save", async () => {
+  vi.mocked(editRecordingContacts).mockRejectedValueOnce(new Error("Please retry"));
+  renderRecording(true, JSON.stringify([recordingPerson(7), recordingPerson(9)]));
+  expect(screen.getByRole("button", { name: "Add participant" })).toBeVisible();
+  const [first] = screen.getAllByRole("button", { name: /Unlink/ });
+  if (!first) throw new Error("Missing participant");
+  fireEvent.click(first);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Please retry");
+  expect(editRecordingContacts).toHaveBeenCalledWith(42, { previous: [7, 9], contacts: [9] });
+  expect(screen.getAllByRole("button", { name: /Unlink/ })).toHaveLength(2);
 });

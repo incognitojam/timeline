@@ -5,6 +5,7 @@ import { IconClose } from "../ui/icons";
 
 interface Props {
   selectedContactIds: number[];
+  excludeIds?: number[];
   onChange: (contactIds: number[]) => void;
   placeholder?: string;
   /** Offer hidden contacts too, marked as such. */
@@ -39,7 +40,7 @@ export default function ContactSelector(props: Props) {
   };
 
   const filteredContacts = () => {
-    const selected = new Set(props.selectedContactIds);
+    const selected = new Set([...props.selectedContactIds, ...props.excludeIds ?? []]);
     const s = search().toLowerCase();
     return allContacts().filter(c =>
       !selected.has(c.id) && (!s || c.display_name.toLowerCase().includes(s))
