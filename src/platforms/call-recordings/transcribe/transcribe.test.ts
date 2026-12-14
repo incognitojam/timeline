@@ -68,12 +68,12 @@ function amrNb(seconds: number): Uint8Array {
   return bytes;
 }
 
-/** Imports a synthetic recording with a call from NUMBER and returns its event id. */
-async function recording(seconds = 90): Promise<number> {
+/** Imports a synthetic recording with a Cube contact suffix and returns its event id. */
+async function recording(seconds = 90, contact = "07700900461"): Promise<number> {
   file++;
   const minutes = 10 * 60 + file;
   const at = `${String(Math.floor(minutes / 60)).padStart(2, "0")}${String(minutes % 60).padStart(2, "0")}00`;
-  const path = join(dir, `phone_20261201-${at}_07700900461.amr`);
+  const path = join(dir, `phone_20261201-${at}_${contact}.amr`);
   writeFileSync(path, amrNb(seconds));
   const outcome = await importRecordingFile(db, path, {
     sourceAccount: "owner",
@@ -470,6 +470,20 @@ describe("asking for a transcription", () => {
 });
 
 describe("the transcribe job", () => {
+  test("plays and transcribes a name-only phone recording without identifying the caller", async () => {
+    const eventId = await recording(90, "Alice");
+    const audio = await app.request(`/api/call-recordings/${eventId}/audio`, { headers: { Range: "bytes=0-7" } });
+    expect(audio.status).toBe(206);
+    expect(await audio.text()).toBe("playable");
+    const runId = await requestRun(eventId);
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
+    finishJobs(eventId);
+    expect(content(eventId)).toContain("quokka-marker");
+    expect((await getTranscript(eventId)).parties.others).toEqual([]);
+    expect(scribe.sent[0]?.fields.keyterms ?? []).not.toContain("Alice");
+  });
+
   test("sends the audio with the names as key terms, then writes the transcript where search and MCP read it", async () => {
     const eventId = await recording(90);
     const runId = await requestRun(eventId);

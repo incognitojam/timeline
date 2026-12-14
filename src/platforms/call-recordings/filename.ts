@@ -34,7 +34,6 @@ export interface RecordingName {
   local: { year: number; month: number; day: number; hour: number; minute: number; second: number };
   /** The contact text as written, or null when there is none. */
   contact: string | null;
-  hasContactSuffix: boolean;
   /** The number the contact text holds, normalised as the call log's are; null otherwise. */
   number: string | null;
 }
@@ -60,7 +59,6 @@ export function parseRecordingName(fileName: string): RecordingName | null {
     recordedAt,
     local: { year, month, day, hour, minute, second },
     contact,
-    hasContactSuffix: rest[6] !== undefined,
     number: contact && NUMBERED_APPS.has(lowerApp) ? numberIn(contact) : null,
   };
 }

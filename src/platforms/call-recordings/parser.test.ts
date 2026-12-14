@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Database } from "../../db/sqlite";
 import { initDb } from "../../db/schema";
 import { createContact } from "../../db/contacts";
-import { invalidateHiddenClauseCaches } from "../../db/events";
+import { getDayContext, getEventContext, getEvents, hiddenContactsOfEvent, searchTimeline, invalidateHiddenClauseCaches } from "../../db/events";
 import { batchLinkIdentitiesToContact } from "../../db/identities";
 import { wrapDatabase } from "../../db/pool";
 import { findCallLinks } from "./links";
@@ -94,7 +94,6 @@ describe("Cube file names", () => {
       recordedAt: "20260315-181753",
       local: { year: 2026, month: 3, day: 15, hour: 18, minute: 17, second: 53 },
       contact: "07700900123",
-      hasContactSuffix: true,
       number: "+447700900123",
     });
     // Cube writes an international number's + as _.
@@ -213,22 +212,47 @@ describe("call recordings importer", () => {
       expect(row).toMatchObject({ title: "Unknown caller", people: "[]" });
       expect((await findCallLinks(wrapDatabase(db), [row])).size).toBe(0);
       expect((await findCallLinks(wrapDatabase(db), [row], true)).get(row.id)).toMatchObject([{ id }]);
+      const read = wrapDatabase(db);
+      db.run("UPDATE events SET content = 'quartz' WHERE id = ?", [row.id]);
+      const visible = async () => [
+        (await getDayContext(read, { date: "2026-11-09" }))?.events.some(event => event.id === row.id),
+        (await getEvents(read, { source: EVENT_SOURCE })).length > 0,
+        (await searchTimeline(read, { query: "quartz" })).length > 0,
+      ];
+      expect(await visible()).toEqual([false, false, false]);
+      expect(await searchTimeline(read, { query: "quartz", includeHiddenContacts: true })).toHaveLength(1);
+      call("2026-11-09T06:51:00.000Z", 60_000, ["phone:owner"], "Alice");
+      await importRecordingFile(db, recordingFile("phone_20261109-065020_Alice.amr", 151), options());
+      expect(await visible()).toEqual([false, false, false]);
+      const context = await getEventContext(read, { eventId: row.id, excludeHidden: true });
+      expect(context.map(event => event.id)).toContain(row.id);
+      expect(context.map(event => event.id)).not.toContain(id);
+      expect(await hiddenContactsOfEvent(read, row.id)).toEqual([]);
+      expect(await hiddenContactsOfEvent(read, id)).toEqual([contactId]);
+      expect((await findCallLinks(read, rows(), true)).size).toBe(0);
+      db.run("UPDATE contacts SET hidden = 0");
+      invalidateHiddenClauseCaches();
+      expect(await visible()).toEqual([true, true, true]);
+      db.run("UPDATE contacts SET hidden = 1");
+      invalidateHiddenClauseCaches();
+      expect(await visible()).toEqual([false, false, false]);
     } finally {
       invalidateHiddenClauseCaches();
     }
   });
 
-  it("still waits for other numberless names and ambiguous bare phone calls", async () => {
-    for (const stem of ["phone_20261109-065019_Alice", "phone_20261109-065019_", "phone_20261109-065019_ ", "whatsapp_20261109-065019", "gmeet_20261109-065019", "facebook_20261109-065019"]) {
-      expect((await importRecordingFile(db, recordingFile(stem + ".amr"), options())).status).toBe("waiting");
+  it("imports named and ambiguous phone files without guessing a person", async () => {
+    for (const app of ["whatsapp", "gmeet", "facebook"]) {
+      expect((await importRecordingFile(db, recordingFile(app + "_20261109-065019.amr"), options())).status).toBe("waiting");
     }
+    await importRecordingFile(db, recordingFile("phone_20261109-065019_Alice.amr"), options());
     call("2026-11-09T06:50:00.000Z", 180_000, ["phone:owner"], "Alice");
-    const second = call("2026-11-09T06:51:00.000Z", 60_000, ["phone:owner"], "Bob");
-    const path = recordingFile("phone_20261109-065019.amr");
-    expect((await importRecordingFile(db, path, options())).status).toBe("waiting");
-    db.prepare("DELETE FROM events WHERE id = ?").run(second);
-    expect((await importRecordingFile(db, path, options())).status).toBe("imported");
-    expect(rows()[0]).toMatchObject({ title: "Alice", people: '["phone:owner"]' });
+    await importRecordingFile(db, recordingFile("phone_20261109-065020.amr", 151), options());
+    expect(rows()).toContainEqual(expect.objectContaining({ title: "Alice", people: '["phone:owner"]' }));
+    call("2026-11-09T06:51:00.000Z", 60_000, ["phone:owner"], "Bob");
+    await importRecordingFile(db, recordingFile("phone_20261109-065021_Bob.amr", 152), options());
+    expect(rows().filter(row => row.people === "[]").map(row => row.title)).toEqual(["Unknown caller", "Unknown caller"]);
+    expect((await findCallLinks(wrapDatabase(db), rows())).size).toBe(0);
   });
 
   it("waits with a recording without a number until exactly one Timeline call overlaps it", async () => {
@@ -272,6 +296,7 @@ describe("the cube-acr inbox source", () => {
     mkdirSync(root);
     writeFileSync(join(root, "whatsapp_20261109-065019_John Doe.amr"), amrNb(150));
     writeFileSync(join(root, "phone_20250101-100000.amr"), amrNb(2));
+    writeFileSync(join(root, "phone_20250101-110000_Alice.amr"), amrNb(3));
     const resultPath = join(dir, "result.json");
     const script = `
       import { processSource } from ${JSON.stringify(join(import.meta.dir, "../../inbox/process.ts"))};
@@ -295,11 +320,11 @@ describe("the cube-acr inbox source", () => {
     const code = await child.exited;
     expect({ code, stderr: await new Response(child.stderr).text() }).toMatchObject({ code: 0 });
     const result = await Bun.file(resultPath).json();
-    expect(result.first).toMatchObject({ filesProcessed: 1, filesWaiting: 1, eventsAdded: 1, errors: [] });
-    expect(result.afterFirst).toEqual({ processed: 1, logs: 1 });
+    expect(result.first).toMatchObject({ filesProcessed: 2, filesWaiting: 1, eventsAdded: 2, errors: [] });
+    expect(result.afterFirst).toEqual({ processed: 2, logs: 2 });
     expect(result.second).toMatchObject({ filesProcessed: 1, filesWaiting: 0, eventsAdded: 1, errors: [] });
-    expect(result.afterSecond).toEqual({ processed: 2, logs: 2 });
-    expect(result.events).toEqual([{ title: "John Doe" }, { title: "Unknown caller" }]);
+    expect(result.afterSecond).toEqual({ processed: 3, logs: 3 });
+    expect(result.events).toEqual([{ title: "John Doe" }, { title: "Unknown caller" }, { title: "Unknown caller" }]);
     expect(await Bun.file(join(dir, "archive/calls/phone_20250101-100000.amr")).exists()).toBe(true);
     expect(await Bun.file(join(dir, "archive/calls/whatsapp_20261109-065019_John Doe.amr")).exists()).toBe(true);
   });

@@ -17,7 +17,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { conversationTypeClause } from "../db/conversation-types";
-import { hasHiddenContacts, hiddenEventIdsSubquery } from "../db/events";
+import { hasHiddenContacts, hiddenEventExclusionClause } from "../db/events";
 import { formatIdentifier, resolveIdentities } from "../db/identities";
 import type { QueryExecutor } from "../db/pool";
 import type { Database } from "../db/sqlite";
@@ -383,7 +383,7 @@ async function requireConversation(db: QueryExecutor, conversationId: string): P
 
 /** Hidden contacts' events stay out, as on the web app's day view. */
 async function hiddenFilter(db: QueryExecutor): Promise<string | null> {
-  return await hasHiddenContacts(db) ? `id NOT IN (${hiddenEventIdsSubquery()})` : null;
+  return await hasHiddenContacts(db) ? hiddenEventExclusionClause("events") : null;
 }
 
 /** A group is shown in full transcript form when it is a social conversation or its source was asked for. */

@@ -94,11 +94,8 @@ function callerFor(db: Database, name: RecordingName, start: Date, end: Date): C
   const span = recordingSpan(start.toISOString(), end.toISOString(), START_PRECISION_S);
   const matches = span ? callsDuring(db, span) : [];
   const [match] = matches;
-  if (!match) {
-    // An empty Android number leaves no call-log row to wait for.
-    if (name.app === "phone" && !name.hasContactSuffix) return { title: "Unknown caller", people: [], number: null };
-    return "no Timeline call overlaps it yet";
-  }
+  if (name.app === "phone" && matches.length !== 1) return { title: "Unknown caller", people: [], number: null };
+  if (!match) return "no Timeline call overlaps it yet";
   if (matches.length > 1) return `${matches.length} Timeline calls overlap it`;
   return { title: match.call.title ?? "Unknown caller", people: match.call.people ? (JSON.parse(match.call.people) as string[]) : [], number: null };
 }
