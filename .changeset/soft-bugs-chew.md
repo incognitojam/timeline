@@ -2,4 +2,4 @@
 "timeline": patch
 ---
 
-Sync now imports Claude account and project summaries from memories ZIPs that omit individual notes. Existing notes stay intact.
+Sync imports Claude summaries and notes when exported in separate files, and preserves existing notes on summary-only imports. The Memory page previews individual notes from split ZIPs.

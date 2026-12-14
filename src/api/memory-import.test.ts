@@ -159,6 +159,23 @@ afterEach(() => {
 });
 
 describe("import from claude.ai's memory export", () => {
+  test("split data exports preview and import just the file notes", async () => {
+    const { memory_files, ...summary } = exportJson([note("/preferences.md", "preferences", "Use metric")]);
+    const main: [string, string] = [`memories/${ACCOUNT}.json`, JSON.stringify(summary)];
+    const nested: [string, string] = [`memories/${ACCOUNT}/memory_files.json`, JSON.stringify({ account_uuid: ACCOUNT, memory_files })];
+    const zip = storedZip([nested, main]);
+    const preview = await upload(zip);
+    expect(preview.status).toBe(200);
+    expect(keys(preview.body.add)).toEqual(["/preferences"]);
+    expect((await upload(zip, preview.body.planId, {}, shownLinks(preview.body))).body.imported).toBe(true);
+    expect((await upload(zip)).body.add).toEqual([]);
+    for (const invalid of [storedZip([main, nested, nested]), storedZip([main, [nested[0], nested[1].replace(ACCOUNT, GARDEN)]])]) {
+      const response = await upload(invalid);
+      expect(response.status).toBe(400);
+      expect(response.body.error).not.toContain("no individual notes");
+    }
+  });
+
   test("previews without writing, then imports the notes the preview listed", async () => {
     const zip = await zipOf(EXPORT);
     const preview = await upload(zip);

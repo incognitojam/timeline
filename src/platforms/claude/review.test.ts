@@ -196,3 +196,96 @@ test("incomplete summaries and malformed memory files fail before writing", () =
   }
   expect(db.query("SELECT count(*) AS n FROM events").get()).toEqual({ n: 0 });
 }));
+
+const account = "11111111-1111-4111-8111-111111111111";
+const main = `memories/${account}.json`;
+const nested = `memories/${account}/memory_files.json`;
+const project = "22222222-2222-4222-8222-222222222222";
+const summary = { account_uuid: account, conversations_memory: "Summary", project_memories: { [project]: "Plan" } };
+const note = { path: "/preferences.md", content: "Original", updated_at: date };
+const payload = { account_uuid: account, memory_files: [note] };
+
+test("split exports version edits by content or time and preserve missing notes", () => fixture(async (db, _root, zip) => {
+  const inline = await zip("memories-000.zip", { [main]: { ...summary, memory_files: [note, { ...note, path: "/profile.md" }] } });
+  expect(await importClaudeExport(db, inline, "operator")).toBe(4);
+  const edited = { ...note, content: "Edited" };
+  const update = async (file: typeof note) => {
+    const path = await zip("memories-001.zip", {
+      [main]: { ...summary, conversations_memory: "Updated", project_memories: { [project]: "New plan" } },
+      [nested]: { ...payload, memory_files: [file] },
+    });
+    expect(await importClaudeExport(db, path, "operator")).toBe(0);
+  };
+  await update(edited);
+  const later = "2026-02-01T00:00:00Z";
+  await update({ ...edited, updated_at: later });
+  await update({ ...edited, updated_at: later });
+  expect(db.query("SELECT content, timestamp FROM events ORDER BY id").all()).toEqual([
+    { content: "Updated", timestamp: null }, { content: "New plan", timestamp: null },
+    { content: "Edited", timestamp: later }, { content: "Original", timestamp: date },
+  ]);
+  expect(db.query("SELECT raw_data FROM event_versions ORDER BY id").all().map((row) => JSON.parse((row as { raw_data: string }).raw_data))).toEqual([
+    { account_uuid: account, conversations_memory: "Summary" }, { account_uuid: account, project_uuid: project, content: "Plan" },
+    { ...note, account_uuid: account }, { ...edited, account_uuid: account },
+  ]);
+}));
+
+test("refuses incomplete, conflicting and unknown memory payloads before importing summaries", () => fixture(async (db, _root, zip) => {
+  const cases = [
+    { [nested]: payload },
+    { [main]: summary, [nested]: { ...payload, account_uuid: project } },
+    { [main]: { ...summary, account_uuid: project }, [nested]: payload },
+    { [main]: summary, [nested.replace(account, project)]: payload },
+    { [main]: { ...summary, ...payload }, [nested]: payload },
+    { [main]: summary, [nested]: { ...payload, memory_files: [note, note] } },
+    { [main]: summary, [nested]: { ...payload, memory_files: [note, { ...note, path: "/bad", updated_at: "bad" }] } },
+    { [main]: summary, [nested]: { ...payload, extra: [] } },
+    { [main]: summary, [nested]: payload, "memories/other.json": summary },
+    { [main]: summary, [nested.replace("memory_files", "notes")]: payload },
+  ];
+  for (const [index, files] of cases.entries()) {
+    const path = await zip(`memories-${String(index).padStart(3, "0")}.zip`, files);
+    await expect(importClaudeExport(db, path, "operator")).rejects.toThrow();
+  }
+  expect(db.query("SELECT * FROM events").all()).toEqual([]);
+}));
+
+test("Claude inbox retains a failed ZIP, retries a correction and skips identical bytes", () => fixture(async (_db, root, zip) => {
+  const path = await zip("memories-000.zip", { [main]: summary, [nested]: { ...payload, account_uuid: project } });
+  const corrected = await zip("corrected.zip", { [main]: summary, [nested]: payload });
+  const script = `
+    import { processSource } from "./src/inbox/process";
+    import { getAppStateDb } from "./src/db/app-state";
+    import { getDb } from "./src/db/schema";
+    import { copyFile } from "node:fs/promises";
+    const root = ${JSON.stringify(root)};
+    const path = ${JSON.stringify(path)};
+    const source = { type: "local", local: root, parser: "claude", account: "operator", patterns: ["memories-*.zip"] };
+    const run = () => processSource({ sources: { test: source }, inbox_path: root, archive_path: root + "/archive" }, "test", source, {});
+    const failed = await run();
+    const db = getDb();
+    const retained = await Bun.file(path).exists();
+    const before = db.query("SELECT count(*) AS n FROM events").get();
+    const retry = await run();
+    await copyFile(${JSON.stringify(corrected)}, path);
+    const imported = await run();
+    const archived = !await Bun.file(path).exists() && await Bun.file(root + "/archive/test/memories-000.zip").exists();
+    await copyFile(${JSON.stringify(corrected)}, path);
+    const duplicate = await run();
+    const logs = getAppStateDb().query("SELECT success FROM sync_log ORDER BY id").all();
+    const events = db.query("SELECT content FROM events ORDER BY id").all();
+    await Bun.write(root + "/results.json", JSON.stringify({ failed, retained, before, retry, imported, archived, duplicate, logs, events }));
+  `;
+  const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, TIMELINE_DB_PATH: join(root, "inbox.db") }, stdout: "inherit" });
+  expect(await child.exited).toBe(0);
+  const result = await Bun.file(join(root, "results.json")).json();
+  expect(result.failed.errors).toEqual(["memories-000.zip: Claude memory accounts do not match"]);
+  expect(result.retry.errors).toEqual(result.failed.errors);
+  expect(result).toMatchObject({
+    retained: true, before: { n: 0 }, archived: true,
+    imported: { filesProcessed: 1, eventsAdded: 3, errors: [] },
+    duplicate: { filesProcessed: 0, eventsAdded: 0, errors: [] },
+    logs: [{ success: 0 }, { success: 0 }, { success: 1 }],
+    events: [{ content: "Summary" }, { content: "Plan" }, { content: "Original" }],
+  });
+}));
