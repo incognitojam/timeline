@@ -1,3 +1,4 @@
+import { recordingContactId } from "../shared/recording-contacts";
 import { Database } from "./sqlite";
 import type { QueryExecutor } from "./pool";
 import type { Platform, Identity } from "./schema";
@@ -111,7 +112,7 @@ export async function resolveIdentities(
     const p = parseIdentifier(id);
     if (p) {
       if (p.platform === "contact") {
-        const cid = Number(p.platformId);
+        const cid = recordingContactId(id) ?? Number(p.platformId);
         if (Number.isSafeInteger(cid) && cid > 0) contactRefs.push({ identifier: id, contactId: cid });
       } else {
         parsed.push({ identifier: id, ...p });

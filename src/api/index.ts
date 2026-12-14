@@ -1,3 +1,4 @@
+import { recordingContacts, recordingContactId, recordingPerson } from "../shared/recording-contacts";
 import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
 import { z } from "zod";
 import { Hono, type Context } from "hono";
@@ -2058,6 +2059,48 @@ app.get("/api/contacts/:id", async (c) => {
   const memories = await getContactMemories(readDb, contact.id);
   const memoryNoteCount = listContactMemoryNotes(getAppStateDb(), contact.id).length;
   return c.json({ contact, identities, avatarUrl, memories, memoryNoteCount });
+});
+
+app.put("/api/recordings/:id/contacts", async (c) => {
+  const ids = z.array(z.number().int().positive());
+  const body = await parseBody(c, z.object({
+    previous: ids,
+    contacts: ids,
+    newName: z.string().trim().min(1).optional(),
+  }));
+  if (body instanceof Response) return body;
+  const id = Number(c.req.param("id"));
+  if (!Number.isSafeInteger(id)) return c.json({ error: "Invalid recording" }, 400);
+
+  const result = db.transaction(() => {
+    const event = db.prepare("SELECT people FROM events WHERE id = ? AND source = 'call-recordings'")
+      .get(id) as { people: string | null } | null;
+    if (!event) return c.json({ error: "Recording not found" }, 404);
+    const previous = recordingContacts(event.people);
+    if (JSON.stringify(previous) !== JSON.stringify(body.previous)) {
+      return c.json({ error: "Recording contacts changed. Reload and try again." }, 409);
+    }
+    const contacts = body.contacts;
+    if (contacts.length + Number(!!body.newName) > 1) {
+      return c.json({ error: "Choose one caller" }, 400);
+    }
+    for (const contact of contacts) {
+      if (!db.prepare("SELECT id FROM contacts WHERE id = ? AND hidden = 0").get(contact)) {
+        return c.json({ error: "Contact unavailable" }, 400);
+      }
+    }
+    if (body.newName) contacts.push(createContact(db, body.newName));
+    const people: string[] = JSON.parse(event.people ?? "[]");
+    const original = people.filter(person => recordingContactId(person) === undefined);
+    db.prepare("UPDATE events SET people = ? WHERE id = ?")
+      .run(JSON.stringify([...original, ...contacts.map(recordingPerson)]), id);
+    return c.json({ contacts });
+  })();
+  if (result.ok) {
+    invalidateContactsCaches();
+    invalidateHiddenVisibilityCaches();
+  }
+  return result;
 });
 
 const contactFields = z.object({

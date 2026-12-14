@@ -119,6 +119,7 @@ describe("DayTimeline", () => {
       const play = await findByRole("button", { name: "Play recording, 15:00 long" });
       const call = container.querySelector("#event-2");
       expect(call).toContainElement(play);
+      expect(call).toContainElement(await findByRole("button", { name: "Link to contact" }));
       expect(call?.querySelector(".ring-ring")).not.toBeNull();
       expect(call).toHaveTextContent(summary);
       expect(call).toHaveTextContent("Alice");

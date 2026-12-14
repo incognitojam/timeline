@@ -163,7 +163,8 @@ import {
   type WakaTimePreset,
   type AudioPreparation,
 } from "./api";
-import { resolveEventsIdentities } from "./identities";
+import { recordingPerson } from "@shared/recording-contacts";
+import { invalidateCache, resolveEventsIdentities } from "./identities";
 import { getToday } from "./timelineDate";
 import type { Contact, ContactIdentity, ContactMemory, ContactWithStats, LinkSuggestion, SkippedIdentity, TimelineEvent, UnlinkedIdentity } from "./types";
 
@@ -836,7 +837,7 @@ export const queryOptions = {
     }),
 };
 
-function invalidateTimelineEventQueries(queryClient: ReturnType<typeof useQueryClient>) {
+export function invalidateTimelineEventQueries(queryClient: ReturnType<typeof useQueryClient>) {
   queryClient.invalidateQueries({ queryKey: queryKeys.dayEventsRoot() });
   queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
   queryClient.invalidateQueries({ queryKey: queryKeys.mapEventsRoot() });
@@ -1773,6 +1774,8 @@ export function useUpdateContact() {
         queryClient.invalidateQueries({ queryKey: queryKeys.contactRoot() });
       }
       if (updates.displayName !== undefined) {
+        invalidateCache([recordingPerson(id)]);
+        invalidateTimelineEventQueries(queryClient);
         queryClient.invalidateQueries({ queryKey: queryKeys.musicFriendListens() });
       }
       if (updates.hidden !== undefined) {
@@ -1792,10 +1795,9 @@ export function useDeleteContact() {
     onSuccess: async (refused, { id }) => {
       if (refused) return;
       await removeContactDetailQueries(queryClient, id);
+      invalidateTimelineEventQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: queryKeys.memoryRoot() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.contactsRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.unlinkedIdentitiesRoot() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.contactEventsRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.contactSuggestionsRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.musicFriendListens() });
     },

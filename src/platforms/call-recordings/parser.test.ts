@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Database } from "../../db/sqlite";
 import { initDb } from "../../db/schema";
-import { createContact } from "../../db/contacts";
+import { recordingPerson } from "../../shared/recording-contacts";
+import { createContact, searchByContact } from "../../db/contacts";
 import { getDayContext, getEventContext, getEvents, hiddenContactsOfEvent, searchTimeline, invalidateHiddenClauseCaches } from "../../db/events";
 import { batchLinkIdentitiesToContact } from "../../db/identities";
 import { wrapDatabase } from "../../db/pool";
@@ -191,12 +192,14 @@ describe("call recordings importer", () => {
     expect(readRecordingEvent(db, row.id)).toMatchObject({ people: [], audioSha256: expect.any(String) });
     const links = async () => (await findCallLinks(wrapDatabase(db), rows())).get(row.id)?.map((c) => c.id);
     expect(await links()).toBeUndefined();
+    const people = JSON.stringify([recordingPerson(createContact(db, "Casey"))]);
+    db.run("UPDATE events SET people = ? WHERE id = ?", [people, row.id]);
     const first = call("2026-11-09T06:50:00.000Z", 180_000, ["phone:owner"], "Alice");
     expect(await links()).toEqual([first]);
     expect(await importRecordingFile(db, path, options())).toEqual({ status: "duplicate", eventId: row.id });
     call("2026-11-09T06:51:00.000Z", 60_000, ["phone:owner"], "Bob");
     expect(await links()).toBeUndefined();
-    expect(rows()).toEqual([row]);
+    expect(rows()).toEqual([{ ...row, people }]);
   });
 
   it("keeps a late hidden caller out of the standalone recording and day links", async () => {
@@ -215,17 +218,19 @@ describe("call recordings importer", () => {
       expect((await findCallLinks(wrapDatabase(db), [row])).size).toBe(0);
       expect((await findCallLinks(wrapDatabase(db), [row], true)).get(row.id)).toMatchObject([{ id }]);
       const read = wrapDatabase(db);
-      db.run("UPDATE events SET content = 'quartz' WHERE id = ?", [row.id]);
+      const linked = createContact(db, "Casey");
+      db.run("UPDATE events SET content = 'quartz', people = ? WHERE id = ?", [JSON.stringify([recordingPerson(linked)]), row.id]);
       const visible = async () => [
         (await getDayContext(read, { date: "2026-11-09" }))?.events.some(event => event.id === row.id),
         (await getEvents(read, { source: EVENT_SOURCE })).length > 0,
         (await searchTimeline(read, { query: "quartz" })).length > 0,
+        (await searchByContact(read, linked)).length > 0,
       ];
-      expect(await visible()).toEqual([false, false, false]);
+      expect(await visible()).toEqual([false, false, false, false]);
       expect(await searchTimeline(read, { query: "quartz", includeHiddenContacts: true })).toHaveLength(1);
       call("2026-11-09T06:51:00.000Z", 60_000, ["phone:owner"], "Alice");
       await importRecordingFile(db, recordingFile("phone_20261109-065020_Alice.amr", 151), options());
-      expect(await visible()).toEqual([false, false, false]);
+      expect(await visible()).toEqual([false, false, false, false]);
       const context = await getEventContext(read, { eventId: row.id, excludeHidden: true });
       expect(context.map(event => event.id)).toContain(row.id);
       expect(context.map(event => event.id)).not.toContain(id);
@@ -234,10 +239,10 @@ describe("call recordings importer", () => {
       expect((await findCallLinks(read, rows(), true)).size).toBe(0);
       db.run("UPDATE contacts SET hidden = 0");
       invalidateHiddenClauseCaches();
-      expect(await visible()).toEqual([true, true, true]);
+      expect(await visible()).toEqual([true, true, true, true]);
       db.run("UPDATE contacts SET hidden = 1");
       invalidateHiddenClauseCaches();
-      expect(await visible()).toEqual([false, false, false]);
+      expect(await visible()).toEqual([false, false, false, false]);
     } finally {
       invalidateHiddenClauseCaches();
     }

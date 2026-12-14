@@ -1,4 +1,5 @@
 import { For, Show, createMemo } from "solid-js";
+import { recordingContactId, recordingContacts } from "@shared/recording-contacts";
 import { sourceLabel } from "@shared/sources";
 import { readRecording, recordingAppLabel } from "@platforms/call-recordings/shared/recording";
 import type { TimelineEvent } from "../../lib/types";
@@ -7,6 +8,7 @@ import { extractIdentifiers, getResolvedNameOr } from "../../lib/identities";
 import { callSummary } from "../../lib/calls";
 import SourceIcon from "../../components/SourceIcon";
 import CallAudio from "./CallAudio";
+import RecordingContacts from "./RecordingContacts";
 
 interface Props {
   event: TimelineEvent;
@@ -25,7 +27,7 @@ export default function CallRecordingCard(props: Props) {
    * holds that call's people, the owner included, so its title names it instead.
    */
   const counterparty = () => {
-    const people = extractIdentifiers([props.event]);
+    const people = extractIdentifiers([props.event]).filter(id => recordingContactId(id) === undefined);
     return people.length === 1 ? (people[0] ?? null) : null;
   };
   const name = () => getResolvedNameOr(counterparty(), props.event.title ?? "Unknown caller");
@@ -36,20 +38,24 @@ export default function CallRecordingCard(props: Props) {
 
   return (
     <RecordingCard event={props.event} isHighlighted={props.isHighlighted} label={callLabel()}>
-      <Show
-        when={counterparty()}
-        fallback={<p class="text-sm font-medium truncate">{name()}</p>}
-      >
-        {(identifier) => (
-          <button
-            type="button"
-            class="text-sm font-medium truncate hover:text-primary hover:underline text-left block"
-            onClick={(e) => props.onPersonClick?.(identifier(), props.event.source, e)}
+      <RecordingContacts event={props.event}>
+        <Show when={counterparty() || props.event.title !== "Unknown caller" || !recordingContacts(props.event.people).length}>
+          <Show
+            when={counterparty()}
+            fallback={<p class="text-sm font-medium truncate">{name()}</p>}
           >
-            {name()}
-          </button>
-        )}
-      </Show>
+            {(identifier) => (
+              <button
+                type="button"
+                class="text-sm font-medium truncate hover:text-primary hover:underline text-left block"
+                onClick={(e) => props.onPersonClick?.(identifier(), props.event.source, e)}
+              >
+                {name()}
+              </button>
+            )}
+          </Show>
+        </Show>
+      </RecordingContacts>
 
       <For each={props.linkedCalls ?? []}>
         {(call) => (
