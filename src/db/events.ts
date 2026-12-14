@@ -88,25 +88,24 @@ export async function hasHiddenContacts(db: QueryExecutor): Promise<boolean> {
   return anyHidden;
 }
 
-/**
- * The events filed under a hidden contact. With `exceptBound`, other than the
- * contacts in a JSON array of ids the caller binds in its place.
- */
-export function hiddenEventIdsSubquery(exceptBound = false): string {
-  return `
-      SELECT DISTINCT ep.event_id
-      FROM event_people ep
-      JOIN identities i ON ep.person = (i.platform || ':' || i.platform_id)
-      JOIN contacts c ON i.contact_id = c.id
-      WHERE c.hidden = 1${exceptBound ? " AND c.id NOT IN (SELECT value FROM json_each(?))" : ""}
-  `;
+const filedContacts = `
+  SELECT ep.event_id, c.id AS contact_id
+  FROM contacts c CROSS JOIN identities i CROSS JOIN event_people ep
+  WHERE c.hidden = 1 AND i.contact_id = c.id AND ep.person = i.platform || ':' || i.platform_id`;
+
+/** All hidden ids for aggregate queries, counting each event only once. */
+export function hiddenEventIdsSubquery(): string {
+  return `SELECT event_id FROM (${filedContacts}) UNION SELECT event_id FROM hidden_recording_contacts`;
 }
 
-export function hiddenEventExclusionClause(tableAlias: string = "e", exceptBound = false): string {
+// Probe the overlap index only for recordings in the result, never for other sources.
+export function hiddenEventExclusionClause(tableAlias: string, exceptBound = false): string {
+  const except = exceptBound ? "AND contact_id NOT IN (SELECT value FROM json_each(?))" : "";
   return `
-    AND ${tableAlias}.id NOT IN (
-      ${hiddenEventIdsSubquery(exceptBound)}
-    )
+    ${tableAlias}.id NOT IN (SELECT event_id FROM (${filedContacts}) WHERE 1=1 ${except})
+    AND (${tableAlias}.source != 'call-recordings' OR NOT EXISTS (
+      SELECT 1 FROM hidden_recording_contacts WHERE event_id = ${tableAlias}.id ${except}
+    ))
   `;
 }
 
@@ -115,25 +114,22 @@ export async function hiddenEventIdsAmong(db: QueryExecutor, ids: readonly numbe
   if (ids.length === 0 || !(await hasHiddenContacts(db))) return new Set();
   const rows = await db.query<{ event_id: number }>(
     // One JSON array, not a placeholder per id: a page can check hundreds.
-    `SELECT event_id FROM (${hiddenEventIdsSubquery()}) WHERE event_id IN (SELECT value FROM json_each(?))`,
+    `SELECT e.id AS event_id FROM events e WHERE e.id IN (SELECT value FROM json_each(?))
+       AND NOT (${hiddenEventExclusionClause("e")})`,
     JSON.stringify(ids),
   );
   return new Set(rows.map((row) => row.event_id));
 }
 
 export async function buildHiddenEventClause(db: QueryExecutor, tableAlias: string = "e"): Promise<string> {
-  return await hasHiddenContacts(db) ? hiddenEventExclusionClause(tableAlias) : "";
+  return await hasHiddenContacts(db) ? ` AND ${hiddenEventExclusionClause(tableAlias)}` : "";
 }
 
 /** The hidden contacts an event is filed under. */
 export async function hiddenContactsOfEvent(db: QueryExecutor, eventId: number): Promise<number[]> {
   if (!(await hasHiddenContacts(db))) return [];
   const rows = await db.query<{ id: number }>(`
-    SELECT DISTINCT c.id
-    FROM event_people ep
-    JOIN identities i ON ep.person = (i.platform || ':' || i.platform_id)
-    JOIN contacts c ON i.contact_id = c.id
-    WHERE ep.event_id = ? AND c.hidden = 1
+    SELECT DISTINCT contact_id AS id FROM (${filedContacts}) WHERE event_id = ?
   `, eventId);
   return rows.map((row) => row.id);
 }
@@ -637,13 +633,16 @@ export async function getEventContext(
   }
 
   const shown = options.shownContactIds ?? [];
-  const hiddenClause = !options.excludeHidden || !(await hasHiddenContacts(db))
-    ? ""
-    : hiddenEventExclusionClause("events", shown.length > 0);
-  if (hiddenClause && shown.length > 0) params.push(JSON.stringify(shown));
+  if (options.excludeHidden && await hasHiddenContacts(db)) {
+    // Asking for a recording by id does not opt in to a possible caller's other events.
+    const anchor = eventId && !timestamp;
+    conditions.push(`(${anchor ? "events.id = ? OR " : ""}${hiddenEventExclusionClause("events", shown.length > 0)})`);
+    if (anchor) params.push(eventId);
+    if (shown.length > 0) params.push(JSON.stringify(shown), JSON.stringify(shown));
+  }
   const sql = `
     SELECT * FROM events
-    WHERE ${conditions.join(" AND ")} ${hiddenClause}
+    WHERE ${conditions.join(" AND ")}
     ORDER BY timestamp, id
     LIMIT ?
   `;

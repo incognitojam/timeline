@@ -1,3 +1,4 @@
+import { MAX_LEAD_MS, MAX_OFFSET_MS, RING_SLACK_MS, callTypeClause } from "../platforms/call-recordings/shared/calls";
 import { Database } from "./sqlite";
 import { ensureDiscordAttachmentRetryIndex } from "../platforms/discord/attachment-retry-index";
 import { PENDING_POLL_VOTERS_INDEX, PENDING_POLL_VOTERS_WHERE, POLL_VOTER_ORDER } from "../platforms/discord/poll-voter-queries";
@@ -726,6 +727,42 @@ function createSchema(db: Database) {
   // event_people triggers - drop and recreate to ensure latest definitions
   // (IF NOT EXISTS would skip updates to existing triggers)
   ensureEventPeopleTriggers(db);
+
+  db.exec("CREATE INDEX IF NOT EXISTS idx_contacts_hidden ON contacts(hidden)");
+  // Probe just call events in each recording's time window, even on a busy message day.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_call_times ON events(timestamp) WHERE ${callTypeClause()}`);
+  const numberless = `source = 'call-recordings' AND json_valid(raw_data)
+    AND json_extract(raw_data, '$.app') = 'phone' AND json_extract(raw_data, '$.number') IS NULL`;
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_numberless_phone ON events(source, timestamp) WHERE ${numberless}`);
+  const pad = `(${RING_SLACK_MS} + 1000 * json_extract(r.raw_data, '$.start_precision_s'))`;
+  // Privacy follows every possible caller, even when ambiguity prevents a link.
+  // Keep these associations out of event_people and contact activity counts.
+  const visibility = `CREATE VIEW hidden_recording_contacts AS
+    SELECT r.id AS event_id, c.id AS contact_id
+    FROM (SELECT * FROM events WHERE ${numberless}) r CROSS JOIN events candidate CROSS JOIN event_people ep
+    CROSS JOIN identities i CROSS JOIN contacts c
+    WHERE ${callTypeClause("candidate.")}
+      AND candidate.timestamp BETWEEN
+        strftime('%Y-%m-%dT%H:%M:%fZ', r.timestamp, '-' || ((${MAX_LEAD_MS + MAX_OFFSET_MS} + ${pad}) / 1000.0) || ' seconds')
+        AND strftime('%Y-%m-%dT%H:%M:%fZ', r.end_timestamp, '+' || ((${MAX_OFFSET_MS} + ${pad}) / 1000.0) || ' seconds')
+      AND candidate.duration_ms IS NOT 0
+      AND NOT (candidate.source = 'discord' AND candidate.source_account IS NOT NULL
+        AND json_type(candidate.raw_data, '$.call.participants') IS 'array'
+        AND candidate.source_account NOT IN (SELECT value FROM json_each(candidate.raw_data, '$.call.participants') WHERE type = 'text'))
+      AND round(unixepoch(candidate.timestamp, 'subsec') * 1000) <= round(unixepoch(r.end_timestamp, 'subsec') * 1000) + ${pad}
+      AND round(coalesce(unixepoch(candidate.end_timestamp, 'subsec') * 1000,
+        unixepoch(candidate.timestamp, 'subsec') * 1000 + candidate.duration_ms,
+        CASE WHEN candidate.source = 'discord' THEN unixepoch(json_extract(candidate.raw_data, '$.call.ended_timestamp'), 'subsec') * 1000 END,
+        unixepoch(candidate.timestamp, 'subsec') * 1000)) >= round(unixepoch(r.timestamp, 'subsec') * 1000) - ${pad}
+      AND ep.event_id = candidate.id
+      AND i.platform = substr(ep.person, 1, instr(ep.person, ':') - 1)
+      AND i.platform_id = substr(ep.person, instr(ep.person, ':') + 1)
+      AND c.id = i.contact_id AND c.hidden = 1`;
+  const previous = db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type='view' AND name='hidden_recording_contacts'").get();
+  if (!previous || normalizeSql(previous.sql) !== normalizeSql(visibility)) {
+    db.exec("DROP VIEW IF EXISTS hidden_recording_contacts");
+    db.exec(visibility);
+  }
 
   const messagesView = `CREATE VIEW messages AS
 WITH m AS (

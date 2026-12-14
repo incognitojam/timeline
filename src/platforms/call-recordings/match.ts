@@ -13,32 +13,17 @@ import { DECLARED_SOURCES } from "../../shared/sources";
 import { getDiscordCallDetails } from "../discord/shared/call";
 import { phoneMeta } from "../phone/meta";
 import { callRecordingsMeta } from "./meta";
-import { isCallEventType } from "./shared/calls";
+export { callTypeClause } from "./shared/calls";
+import { MAX_LEAD_MS, MAX_OFFSET_MS, RING_SLACK_MS, callTypeClause, isCallEventType } from "./shared/calls";
 
 const RECORDING_SOURCE = callRecordingsMeta.sources[0].id;
 /** The phone's call log, kept by the same clock as the recorder on that phone. */
 const CALL_LOG_SOURCE = phoneMeta.sources[0].id;
-/** How long a call may ring before it connects and the recorder starts. */
-export const RING_SLACK_MS = 60_000;
 /**
  * How long after an outgoing call is dialled the recorder may start. A guess
  * of a few seconds: no recording of an unanswered call has been timed yet.
  */
 export const DIAL_LEAD_MS = 10_000;
-/** The furthest a call's start may sit before its recording's (a recorder started late into a call). */
-export const MAX_LEAD_MS = 6 * 60 * 60 * 1000;
-/**
- * Stored timestamps are ISO strings that may carry any UTC offset, so the
- * indexed text range is widened by the largest one; overlap is then checked
- * on parsed instants.
- */
-export const MAX_OFFSET_MS = 14 * 60 * 60 * 1000;
-
-/** `isCallEventType` as SQL on `events.type`, so ordinary messages are never loaded. */
-export function callTypeClause(alias = ""): string {
-  return `(${alias}type LIKE 'call:%' OR ${alias}type LIKE '%:call')`;
-}
-
 /** Sources that declare call event types; only their events can be calls. */
 export const CALL_SOURCES: readonly string[] = DECLARED_SOURCES.filter((source) =>
   (source.eventTypes ?? []).some(isCallEventType),

@@ -6,13 +6,6 @@
  * the file name (`filename.ts`), the length from the AMR frames (`amr.ts`).
  * The original audio and, where it can be made, a copy browsers play are
  * stored as the event's attachments in Timeline's media store.
- *
- * Who a call was with comes from Timeline, never from the recorder: a
- * recording whose name holds a number is that number's `phone` identity; one
- * without is imported only when it overlaps exactly one call event from
- * another source, and takes that call's people and title. Until then it waits
- * in the inbox, and is tried again on later runs. The contact text stays in
- * raw_data as a hint.
  */
 import type { Database } from "../../db/sqlite";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -25,7 +18,7 @@ import { PHONE_IDENTITY_PLATFORM } from "../../lib/phone";
 import { insertStoredAttachment } from "../../media/attachments";
 import { computeHash, storeFile } from "../../media/storage";
 import { readAmr } from "./amr";
-import { parseRecordingName, START_PRECISION_S, zonedInstant } from "./filename";
+import { parseRecordingName, type RecordingName, START_PRECISION_S, zonedInstant } from "./filename";
 import { callsDuring, recordingSpan } from "./match";
 import { callRecordingsMeta } from "./meta";
 import type { StoredRecording } from "./shared/recording";
@@ -86,7 +79,8 @@ interface Caller {
   number: string | null;
 }
 
-function callerFor(db: Database, number: string | null, start: Date, end: Date): Caller | string {
+function callerFor(db: Database, name: RecordingName, start: Date, end: Date): Caller | string {
+  const { number } = name;
   if (number) {
     const known = db
       .prepare(
@@ -100,6 +94,7 @@ function callerFor(db: Database, number: string | null, start: Date, end: Date):
   const span = recordingSpan(start.toISOString(), end.toISOString(), START_PRECISION_S);
   const matches = span ? callsDuring(db, span) : [];
   const [match] = matches;
+  if (name.app === "phone" && matches.length !== 1) return { title: "Unknown caller", people: [], number: null };
   if (!match) return "no Timeline call overlaps it yet";
   if (matches.length > 1) return `${matches.length} Timeline calls overlap it`;
   return { title: match.call.title ?? "Unknown caller", people: match.call.people ? (JSON.parse(match.call.people) as string[]) : [], number: null };
@@ -138,7 +133,7 @@ export async function importRecordingFile(db: Database, path: string, options: I
 
   const start = zonedInstant(name.local, options.timeZone);
   const end = new Date(start.getTime() + amr.durationMs);
-  const caller = callerFor(db, name.number, start, end);
+  const caller = callerFor(db, name, start, end);
   if (typeof caller === "string") return { status: "waiting", reason: caller };
 
   let playable: PlayableCopy | null = null;

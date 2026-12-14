@@ -9,23 +9,23 @@
  * A recording with a number links to overlapping calls involving the same
  * person (the same identifier, or any identity of the same contact), or
  * when there are none, to the unanswered call it recorded. One
- * without a number was imported from the one call it overlapped, and links to
- * that call while it is still the only one; see `match.ts` for the overlap rule.
+ * without a number links only while exactly one call overlaps it, even if
+ * that call arrived later; see `match.ts` for the overlap rule.
  */
 import { buildHiddenEventClause } from "../../db/events";
 import type { QueryExecutor } from "../../db/pool";
 import type { TimelineEvent } from "../../db/schema";
-import { callsDuringQuery, callTypeClause, candidateRange, MAX_LEAD_MS, MAX_OFFSET_MS, type OverlappingCall, overlappingCalls, RING_SLACK_MS, type RecordingSpan, recordedCalls, recordingSpan, unansweredCallFor } from "./match";
+import { callsDuringQuery, callTypeClause, candidateRange, type OverlappingCall, overlappingCalls, type RecordingSpan, recordedCalls, recordingSpan, unansweredCallFor } from "./match";
 import { nearClockChange } from "./filename";
 import { EVENT_SOURCE } from "./parser";
-import { isCallEventType } from "./shared/calls";
+import { MAX_LEAD_MS, MAX_OFFSET_MS, RING_SLACK_MS, isCallEventType } from "./shared/calls";
 import { readRecording } from "./shared/recording";
 
 type RecordingEvent = Pick<TimelineEvent, "id" | "timestamp" | "end_timestamp" | "people" | "raw_data">;
 
 interface Candidate extends OverlappingCall {
   recordingId: number;
-  /** A no-number recording's one call: it was placed by it, so keeps it whatever else is nearer. */
+  /** A no-number recording's one call: kept whatever else is nearer. */
   sole: boolean;
 }
 
@@ -145,7 +145,7 @@ async function keptCalls(db: QueryExecutor, recordingId: number, calls: Candidat
 /**
  * The call events each recording recorded, keyed by recording event id.
  * Recordings with no matching call are left out. A recording without a number
- * keeps the one call that placed it. Otherwise a call goes to the numbered
+ * keeps its sole overlapping call. Otherwise a call goes to the numbered
  * recording that started nearest to it, so back-to-back calls with one person
  * pair up; two recordings of one call can therefore both show it. Of the
  * calls a numbered recording is given, `keptCalls` drops the next or
