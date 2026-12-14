@@ -155,11 +155,10 @@ bun run lint                          # Run Biome linter (also runs in test.sh)
 # Record release impact for a pull request; use --empty when none
 bun changeset
 
-# Run tests
-./test.sh                             # Runs all tests + lint + build. Prefer for most changes; required before commit/PR.
-bun test                              # Backend tests only (uses temp database via bunfig.toml)
-bun test src/api/api.test.ts          # Run specific backend test file
-(cd web && bun run test:run)          # Frontend tests only (Vitest)
+# Focused examples (see Test Guidelines for when to run the full suite)
+bun test --timeout 30000 src/shared/health-periods.test.ts src/shared/health-series.test.ts
+(cd web && bun run test:run src/lib/conversation.test.ts src/lib/conversation-range-selection.test.ts)
+./test.sh browser app.spec.ts --grep 'renders the app' --workers=1
 
 # Query the database directly
 sqlite3 ./timeline.db "SELECT * FROM events WHERE source='spotify' LIMIT 5;"
@@ -307,7 +306,7 @@ Treat the changeset as release metadata, not as a feature. Pull-request summarie
 - **Commit why-rule**: Describe *what* changed. Add a reason only when you can cite a specific checkable artifact — a failing test, error/stack trace, API limit, measured behavior, or the GitHub issue for this slice. The artifact must explain why *this* change in *this* form, not just name the broader task. Put the reason in the body/trailer. Reference the GitHub issue there with `Closes #N` only when the commit resolves it, otherwise `Refs #N` / `Part of #N`. No artifact → no invented rationale; describe plainly or let a self-evident diff speak for itself.
 - **Single source of truth**: Define each constant, config value, or type once — others import or derive it. Don't restate in comments/docs what the code, types, or schema already express; state each fact once, closest to where it's enforced.
 - **Branch naming**: Name branches after the logical change, not the layer. Prefer `add-rate-limit-to-login` over `backend-changes`.
-- **Clean up before opening a PR**: Rebase/squash the branch. Run tests before pushing — `./test.sh` must pass.
+- **Clean up before opening a PR**: Rebase/squash the branch. Follow the [test guidelines](#test-guidelines) before pushing.
 - **Link the issue in the PR body**: `Closes #N` if the PR resolves it, `Refs #N` / `Part of #N` if partial. No closing keyword unless it genuinely closes the issue.
 
 ### Pull request content
@@ -337,6 +336,10 @@ Also apply the project-specific checks in `.agents/checks/` (parser/importer saf
 
 ## Test Guidelines
 
+On an unshared machine, `./test.sh` must pass before committing, pushing or opening a PR. **When agents share a machine**, run focused checks for the change instead (see [Commands](#commands)) and leave broad regression coverage to CI. For runtime changes, exercise the changed behavior and adjacent flows and check for runtime errors. Required CI checks must still pass.
+
+One `./test.sh` runs five jobs in parallel. Across all worktrees on the machine, designate one agent at a time to run heavy checks and wait for any existing heavy run to finish before starting another. If output goes quiet, keep waiting on the same execution handle.
+
 The required `macOS app bundle` PR job runs automatically for native app, packaging, workflow and toolchain changes; its exact path policy lives in [scripts/ci/native_check.py](scripts/ci/native_check.py). Add the `native-check` label to force it for any other PR when Darwin-specific behavior needs validation. Source/web-only changes normally use Linux coverage, and every main push still builds the native app.
 
 - **No real personal data in tests** - Use generic names ("Alice", "Bob"), `example.com` emails, and placeholder locations
@@ -346,7 +349,7 @@ The required `macOS app bundle` PR job runs automatically for native app, packag
 - **Seed file-backed databases with `seed()`** (`src/testing/seed.ts`) - row-by-row autocommits each wait for an fsync
 - **Wait on events, not wall-clock deadlines** - await the promise, exit, or state change; the test timeout bounds a hang
 - **Pass `--timeout 30000` to direct `bun test` runs** - `./test.sh` does; Bun (1.3 and 1.4) ignores a bunfig.toml timeout and applies a preload's `setDefaultTimeout` only to the first file, so a bare run uses the 5 s default and fails subprocess-heavy tests on a loaded machine
-- **A timeout under load is not a test failure** - when `./test.sh` times out while other agents are using the machine, rerun the failing file alone; if it passes, say so in your report and let the pull request's CI be the full run. Don't raise a timeout to get past it. When several agents share the machine, run the files you changed and leave the full suite to CI
+- **A timeout under load is not a test failure** - when `./test.sh` times out while other agents are using the machine, rerun the failing file alone; if it passes, say so in your report and let the pull request's CI be the full run. Don't raise a timeout to get past it.
 - **Leave paths to the preload** - `test/setup.ts` points HOME, TMPDIR, config, databases, media, and inbox at one per-run directory it removes afterwards; restore any override instead of deleting it; runs need no `TMPDIR=` prefix
 
 **Backend tests** use Bun's native test runner (`bun test`). Test files live alongside source in `src/**/*.test.ts`.
