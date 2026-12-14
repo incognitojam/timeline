@@ -23,6 +23,7 @@ const splitSummary = memorySchema.pick({ account_uuid: true, project_memories: t
 const splitFiles = z.object({ account_uuid: memorySchema.shape.account_uuid, memory_files: z.array(z.unknown()) }).strict();
 
 export function memoryEntries(entries: string[]) {
+  if (new Set(entries).size !== entries.length) throw new Error("Duplicate Claude memory ZIP entry");
   const files = entries.filter((name) => !name.endsWith("/") && !name.startsWith("__MACOSX/") && !/(^|\/)\.DS_Store$/.test(name));
   const summary = files.find((name) => /^memories\/[^/]+\.json$/.test(name));
   if (!summary) throw new Error("Missing Claude memory account file");
@@ -35,15 +36,18 @@ export function memoryEntries(entries: string[]) {
 }
 
 export async function readMemoryExport(entries: ReturnType<typeof memoryEntries>, read: (name: string) => Promise<unknown>) {
-  const value = memorySchema.pick({ account_uuid: true }).parse(await read(entries.summary));
-  if (value.account_uuid !== entries.account) {
+  const value = await read(entries.summary);
+  const account = memorySchema.pick({ account_uuid: true }).safeParse(value);
+  if (!account.success || account.data.account_uuid !== entries.account) {
     throw new Error("Claude memory filename does not match account");
   }
-  if (!entries.nested) return value;
-  const summary = splitSummary.parse(value);
-  const files = splitFiles.parse(await read(entries.nested));
-  if (files.account_uuid !== summary.account_uuid) throw new Error("Claude memory accounts do not match");
-  return { ...summary, ...files };
+  if (!entries.nested) return account.data;
+  const summary = splitSummary.safeParse(value);
+  if (!summary.success) throw new Error("Invalid Claude account summary or conflicting inline memory files.");
+  const files = splitFiles.safeParse(await read(entries.nested));
+  if (!files.success) throw new Error("Invalid Claude memory_files.json. Expected an account ID and a list of files.");
+  if (files.data.account_uuid !== summary.data.account_uuid) throw new Error("Claude memory accounts do not match");
+  return { ...summary.data, ...files.data };
 }
 
 export async function importMemories(db: Database, root: string, files: string[], account: string, dryRun: boolean): Promise<{ added: number; otherAccountMemories: number; changed: number; present: number; skipped: number }> {

@@ -163,6 +163,9 @@ describe("import from claude.ai's memory export", () => {
     const { memory_files, ...summary } = exportJson([note("/preferences.md", "preferences", "Use metric")]);
     const main: [string, string] = [`memories/${ACCOUNT}.json`, JSON.stringify(summary)];
     const nested: [string, string] = [`memories/${ACCOUNT}/memory_files.json`, JSON.stringify({ account_uuid: ACCOUNT, memory_files })];
+    const malformed = await upload(storedZip([main, [nested[0], "{}"]]));
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.error).toStartWith("Invalid Claude memory_files.json");
     const zip = storedZip([nested, main]);
     const preview = await upload(zip);
     expect(preview.status).toBe(200);

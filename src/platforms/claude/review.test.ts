@@ -250,6 +250,15 @@ test("refuses incomplete, conflicting and unknown memory payloads before importi
   expect(db.query("SELECT * FROM events").all()).toEqual([]);
 }));
 
+test("rejects duplicate ZIP entries before unzip can prompt for overwrite", () => fixture(async (db, _root, zip) => {
+  const path = await zip("memories-000.zip", { [main]: summary, [nested]: payload, ".DS_Store": {}, ".DS_Storz": {} });
+  // zip(1) won't create duplicate names. Rename the second entry in both ZIP headers.
+  const bytes = await Bun.file(path).bytes();
+  await writeFile(path, Buffer.from(Buffer.from(bytes).toString("latin1").replaceAll(".DS_Storz", ".DS_Store"), "latin1"));
+  await expect(importClaudeExport(db, path, "operator")).rejects.toThrow("Duplicate Claude memory ZIP entry");
+  expect(db.query("SELECT * FROM events").all()).toEqual([]);
+}));
+
 test("Claude inbox retains a failed ZIP, retries a correction and skips identical bytes", () => fixture(async (_db, root, zip) => {
   const path = await zip("memories-000.zip", { [main]: summary, [nested]: { ...payload, account_uuid: project } });
   const corrected = await zip("corrected.zip", { [main]: summary, [nested]: payload });
