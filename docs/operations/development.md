@@ -86,7 +86,8 @@ progress; `--help` lists every option. Tests call the same path through
 
 ## Testing
 
-Run `./test.sh` before pushing. Screenshot comparisons run in the same Ubuntu
+Before pushing, follow the [test guidelines](../../AGENTS.md#test-guidelines).
+Screenshot comparisons run in the same Ubuntu
 Playwright container locally and in CI. CI runs each chart resize sweep directly
 on the hosted Ubuntu runner with the locked Chromium version and its system dependencies.
 Install the [toolchain](#toolchain) and Docker (Docker Desktop on macOS), and start Docker before running
