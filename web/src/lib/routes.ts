@@ -1,36 +1,9 @@
 import { CHAT_ASSISTANT_SOURCES, CODING_AGENT_SOURCES } from "@shared/grouping";
 import type { HealthWindowSelection } from "@shared/health-periods";
 
-export const ROUTES = {
-  TIMELINE: "/",
-  CONTACTS: "/contacts",
-  HEALTH: "/health",
-  CODING: "/coding",
-  CODING_PROJECT: "/coding/project/:name",
-  CODING_CONVERSATIONS: "/coding/conversations",
-  MUSIC: "/music",
-  MUSIC_PLAYLIST: "/music/playlist/:id",
-  MUSIC_EXCLUDED: "/music/excluded",
-  SEARCH: "/search",
-  SYNC: "/sync",
-  SETTINGS: "/settings",
-  ATTACHMENTS: "/attachments",
-  AGENT_ACCESS: "/agent-access",
-  MCP: "/mcp-sessions",
-  EVAL: "/eval",
-  EVAL_JUDGE: "/eval/judge",
-  MCP_SESSION: "/mcp-sessions/:id",
-  MEMORY: "/memory",
-  MEMORY_PROJECT: "/memory/project/:key",
-  MEMORY_NOTE: "/memory/note/:name",
-  CONVERSATIONS: "/conversations",
-  AI_CHATS: "/ai-chats",
-  CONVERSATION: "/conversation/:source/:conversationId",
-  PERSON: "/person/:key",
-  SERVERS: "/servers",
-  SERVER: "/server/:source/:id",
-  EVENT: "/event/:id",
-} as const;
+import { ROUTES } from "@shared/page-routes";
+
+export { ROUTES };
 
 /**
  * Routes whose page scrolls the window rather than a box of its own, so the

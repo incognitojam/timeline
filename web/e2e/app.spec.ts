@@ -978,6 +978,11 @@ async function mockApi(page: Page): Promise<string[]> {
   await page.route((url) => url.pathname.startsWith("/api/"), async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (request.method() === "POST" && pathname === "/api/page-timing") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
+
     const media = attachmentMedia[pathname];
     if (request.method() === "GET" && media !== undefined) {
       await route.fulfill({
@@ -1329,7 +1334,11 @@ test("keeps the selected activity ring inside its scroll viewport", async ({ pag
 });
 
 test("renders search results", async ({ page }) => {
+  const timing = page.waitForRequest("**/api/page-timing");
   const unexpectedRequests = await openApp(page, "/search?q=library");
+  const sample = await timing;
+  expect(sample.postDataJSON()).toEqual({ route: "/search", durationMs: expect.any(Number) });
+  expect(sample.headers()).not.toHaveProperty("referer");
 
   await expect(page).toHaveTitle("Search · Timeline");
   await expect(page.getByRole("combobox", { name: "Search timeline" })).toHaveValue("library");

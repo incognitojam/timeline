@@ -978,6 +978,10 @@ async function mockApi(page: Page): Promise<string[]> {
   await page.route((url) => url.pathname.startsWith("/api/"), async (route: Route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (request.method() === "POST" && pathname === "/api/page-timing") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
 
     if (request.method() === "POST" && pathname === "/api/identities/resolve") {
       const body = request.postDataJSON() as { identifiers: string[] };

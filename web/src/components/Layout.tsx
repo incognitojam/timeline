@@ -3,6 +3,7 @@ import { createEffect, createMemo, createResource, createSignal, onCleanup, onMo
 import { type AuthStatus, fetchAuthStatus, fetchStats, login, logout } from "../lib/api";
 import { queryKeys } from "../lib/queries";
 import { createFetchingCount } from "../lib/query-client";
+import { usePageTiming } from "../lib/page-timing";
 import { useDocumentScroll } from "../lib/document-scroll";
 import { APP_NAME, navigationItemForPath, ROUTES, safeDecode } from "../lib/routes";
 import { resolveTimelineDate } from "../lib/timelineDate";
@@ -180,6 +181,7 @@ export default function Layout(props: ParentProps) {
     return !authLoading() && status !== null && (!status.authEnabled || status.authenticated);
   };
   useDocumentScroll(showApp);
+  usePageTiming(showApp, authLoading);
 
   return (
     <>

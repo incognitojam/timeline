@@ -98,6 +98,10 @@ async function installApiMock(page: Page, handler: ApiHandler): Promise<string[]
   await page.context().route((url) => url.pathname.startsWith("/api/"), async (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    if (request.method() === "POST" && url.pathname === "/api/page-timing") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
 
     if (request.method() === "GET" && url.pathname === "/api/auth/status") {
       await route.fulfill({ json: authStatus });
