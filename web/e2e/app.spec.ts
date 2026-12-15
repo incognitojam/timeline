@@ -2647,7 +2647,8 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   }
   await source.selectOption("claude");
   for (const invalid of ["https://claude.ai.example.com/export/a", "https://claude.ai/export/a/../b",
-    "https://claude.ai/export/a//b", "https://claude.ai/export/a/%2e%2e/b", "https://claude.ai/export/a/b?query"]) {
+    "https://claude.ai/export/a//b", "https://claude.ai/export/a/%2e%2e/b", "https://claude.ai/export/a/b?query",
+    "https://claude.ai/export/", "https://claude.ai/export/a/", "https://claude.ai/export/a/b#fragment"]) {
     await selectManifest(json.replace(data_files[0].export_url, invalid));
     await expect(page.getByText("Invalid Claude download link for projects-000.zip.")).toBeVisible();
   }
@@ -2684,6 +2685,9 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   await expect(page.getByText(/Processed 1 file.*4 events/)).toBeVisible();
   expect(uploads).toHaveLength(2);
   expect(uploads.join("")).not.toMatch(/export\.json|claude\.ai|synthetic-|feedback|claude_code_cloud/);
+  for (const segment of new URL(data_files[2].export_url).pathname.split("/").slice(2)) {
+    expect(uploads.join("")).not.toContain(segment);
+  }
   for (const part of parts) expect(uploads[0]).toContain(`filename="${part.name}"`);
   await selectManifest(json);
   await expect(button).toBeVisible();
