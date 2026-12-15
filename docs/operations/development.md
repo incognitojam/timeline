@@ -97,8 +97,15 @@ The full suite runs backend tests, frontend tests, and type checks alongside the
 browser checks; Playwright supplies the production build check. `./test.sh unit`
 runs the unit checks without browsers or a production build. `./test.sh backend` and
 `./test.sh frontend` run those checks separately for hosted CI. Each check reports
-its duration and prints its log on failure. PR and trusted CI run browser projects
-on separate Linux runners, while trusted CI keeps backend and app checks on macOS.
+its duration and prints its log on failure. CI runs browser projects on separate
+Linux runners. See [native CI checks](#native-ci-checks) for Mac coverage.
+
+Trusted CI can reuse the static, backend, frontend, source boot and browser workflow
+checks from the merged PR. It checks GitHub's record of the PR's test merge against
+the Git tree that landed on `main`. Only a successful first attempt from this
+repository with every matching job green qualifies. Changes under `.github/`,
+different trees and missing evidence run the checks again. Full chart sweeps,
+the Linux service artifact and upgrade tests always run on `main`.
 
 Local chart sweeps default to `smoke`, checking representative widths and layout
 boundaries; PR CI selects this mode explicitly. Set `PLAYWRIGHT_CHART_SWEEP=full`
