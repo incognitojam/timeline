@@ -8,6 +8,7 @@ export const healthSources = [
     eventTypes: [
       "sleep",
       "sleep:nap",
+      "exercise",
       "daily:activity",
       "daily:azm",
       "daily:breathing",

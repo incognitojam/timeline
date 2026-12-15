@@ -5,6 +5,7 @@ import {
   azmEvent,
   DAILY_METRIC_IMPORTS,
   dailyMetricEvent,
+  exerciseEvent,
   fetchDailyRollups,
   mainSleepIds,
   parseHeightSamples,
@@ -31,6 +32,33 @@ describe("toLocalIso", () => {
     expect(toLocalIso("2026-05-30T05:00:00Z", "3600.0s")).toBe("2026-05-30T06:00:00.000+01:00");
     expect(() => toLocalIso("2026-05-30T05:00:00Z", "3600seconds")).toThrow("utcOffset is invalid");
     expect(() => toLocalIso("2026-05-30T05:00:00Z", "3600.5s")).toThrow("utcOffset is invalid");
+  });
+});
+
+describe("exercise sessions", () => {
+  const name = "users/me/dataTypes/exercise/dataPoints/1";
+  const interval = { startTime: "2026-01-05T19:00:00Z", endTime: "2026-01-05T19:30:00Z" };
+
+  test("requires an id and a real, increasing interval", () => {
+    expect(() => exerciseEvent({ exercise: { interval } })).toThrow("no name");
+    for (const endTime of [undefined, "2026-01-05", "2026-01-05T18:50:00Z"]) {
+      expect(() => exerciseEvent({ name, exercise: { interval: { ...interval, endTime } } })).toThrow("interval");
+    }
+  });
+
+  test("keeps an embedded zone and rejects invalid calendar dates and offsets", () => {
+    const at = (startTime: string, startUtcOffset?: string) =>
+      exerciseEvent({ name, exercise: { interval: { ...interval, startTime, startUtcOffset } } });
+    const zoned = "2026-01-05T22:00:00+03:00";
+    expect(at(zoned)).toMatchObject({ timestamp: zoned, durationMs: 1_800_000 });
+    expect(() => at("2025-02-30T10:00:00Z")).toThrow("date bound");
+    expect(() => at(interval.startTime, "90000s")).toThrow("offset");
+    expect(() => at(interval.startTime, "3599s")).toThrow("offset");
+  });
+
+  test("keeps a named workout without usable measurements", () => {
+    const exercise = { interval, displayName: "Yoga", metricsSummary: { steps: "NaN", distanceMillimeters: null } };
+    expect(exerciseEvent({ name, exercise })).toMatchObject({ title: "Yoga", content: "30m" });
   });
 });
 

@@ -4,6 +4,7 @@ import {
   DAILY_METRIC_IMPORTS,
   dailyEventRow,
   dailyMetricEvent,
+  exerciseEvent,
   type HealthEventRow,
   mainSleepIds,
   parseHeightSamples,
@@ -121,6 +122,7 @@ export const googleHealthSeed: SeedSource = {
     "google-health": [
       "sleep",
       "sleep:nap",
+      "exercise",
       "daily:hrv",
       "daily:spo2",
       "daily:breathing",
@@ -206,6 +208,33 @@ export const googleHealthSeed: SeedSource = {
       });
     for (const [type, mapped] of [["daily:activity", activity], ["daily:azm", azm], ["daily:weight", weight]] as const) {
       for (const event of mapped) events.push(dailyEventRow(type, event, event.rawData));
+    }
+    for (const day of days) {
+      if (day.steps < 5000) continue;
+      const start = ctx.localDate(day.date, 12, 14);
+      const minutes = day.hiked ? 90 : 35;
+      const end = new Date(start.getTime() + minutes * 60_000);
+      const steps = day.hiked ? Math.min(9500, day.steps) : 3746;
+      events.push(exerciseEvent({
+        name: `users/me/dataTypes/exercise/dataPoints/${rng.digits(19)}`,
+        dataSource: { recordingMethod: day.hiked ? "ACTIVELY_MEASURED" : "PASSIVELY_MEASURED" },
+        exercise: {
+          interval: {
+            startTime: start.toISOString(),
+            endTime: end.toISOString(),
+            startUtcOffset: offsetSeconds(ctx, start),
+            endUtcOffset: offsetSeconds(ctx, end),
+          },
+          exerciseType: day.hiked ? "HIKING" : "WALKING",
+          displayName: day.hiked ? "Hike" : "Walk",
+          activeDuration: `${minutes * 60}s`,
+          metricsSummary: {
+            distanceMillimeters: steps * 758,
+            steps: String(steps),
+            averageHeartRateBeatsPerMinute: day.hiked ? "129" : "106",
+          },
+        },
+      }));
     }
     writeHealthEvents(db, ACCOUNT, events, importBatch);
   },

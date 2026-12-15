@@ -32,7 +32,7 @@ function hasCredentials(): boolean {
 
 export const googleHealthSyncSource: SyncSource = {
   name: "google-health",
-  description: "Sync Google Health sleep, daily metrics, activity and weight",
+  description: "Sync Google Health sleep, workouts, daily metrics, activity and weight",
   enabled: true,
 
   authStatus() {

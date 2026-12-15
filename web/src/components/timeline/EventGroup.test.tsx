@@ -130,3 +130,33 @@ describe("EventGroup conversation cards", () => {
     expect(container.textContent).toContain(`${fmt("2026-07-10T10:20:00.000Z")} - ${fmt("2026-07-10T10:25:00.000Z")}`);
   });
 });
+
+describe("Google Health exercise cards", () => {
+  const workout = makeMessage({
+    source: "google-health", type: "exercise", source_id: "exercise:1", conversation_id: null,
+    timestamp: "2026-01-30T12:14:00-08:00", end_timestamp: "2026-01-30T12:49:00-08:00",
+    duration_ms: 2_100_000, people: null, content: null,
+  });
+
+  it("shows a detected walk with local times and active minutes excluding pauses", () => {
+    const [group] = groupEvents([{ ...workout, title: "Walk", raw_data: JSON.stringify({
+      dataSource: { recordingMethod: "PASSIVELY_MEASURED" },
+      exercise: {
+        exerciseType: "WALKING", activeDuration: "1800s",
+        metricsSummary: { distanceMillimeters: 2840000, steps: "3746", averageHeartRateBeatsPerMinute: "106" },
+      },
+    }) }]);
+    const { container } = render(() => <EventGroup group={group} />);
+    for (const text of ["12:14 – 12:49", "Google Health", "Walk", "2.84 km", "30 min walking", "3,746 steps", "106 bpm avg", "Auto-detected"]) {
+      expect(container).toHaveTextContent(text);
+    }
+  });
+
+  it("shows elapsed time alone when a workout has no summary", () => {
+    const [group] = groupEvents([{ ...workout, title: "Yoga", raw_data: '{"exercise":{"exerciseType":"YOGA"}}' }]);
+    const { container } = render(() => <EventGroup group={group} />);
+    expect(container).toHaveTextContent("Yoga");
+    expect(container).toHaveTextContent("35 min");
+    expect(container).not.toHaveTextContent(/walking|Auto-detected|steps|bpm|km/);
+  });
+});

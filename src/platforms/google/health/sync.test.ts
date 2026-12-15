@@ -35,6 +35,7 @@ function nextDay(date: string): string {
 /** What the fake API currently returns, editable between syncs. */
 interface FakeHealthData {
   sleep: unknown[];
+  exercise: unknown[];
   daily: Record<string, unknown[]>;
   rollups: Record<string, { date: string; payload: Record<string, unknown> }[]>;
   weight: unknown[];
@@ -43,6 +44,7 @@ interface FakeHealthData {
 
 function fakeData(dates: string[]): FakeHealthData {
   return {
+    exercise: [],
     sleep: dates.map((date, i) => ({
       name: `users/me/dataTypes/sleep/dataPoints/${1000 + i}`,
       sleep: {
@@ -120,6 +122,14 @@ function serve(data: FakeHealthData) {
     const list = /^\/v4\/users\/me\/dataTypes\/([a-z-]+)\/dataPoints$/.exec(url.pathname);
     if (list) {
       const type = list[1];
+      if (type === "exercise") {
+        const bound = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+        expect(url.searchParams.get("filter")).toBe(
+          `exercise.interval.civil_start_time >= "${bound(-30)}" AND exercise.interval.civil_start_time < "${bound(1)}"`,
+        );
+        if (url.searchParams.get("pageToken") === "next") return Response.json({ dataPoints: data.exercise.slice(1) });
+        return Response.json({ dataPoints: data.exercise.slice(0, 1), nextPageToken: data.exercise.length > 1 ? "next" : undefined });
+      }
       const dataPoints = type === "sleep" ? data.sleep
         : type === "weight" ? data.weight
         : type === "height" ? data.height
@@ -210,6 +220,43 @@ describe("google-health sync writes", () => {
     const second = await sync();
     expect(second).toMatchObject({ eventsAdded: 0, eventsUpdated: 0, metadata: { unchanged: 16 } });
     expect(snapshot()).toEqual(before);
+    assertFtsConsistent();
+  });
+
+  test("pages through sessions, preserving local times, raw metrics and ids across revisions", async () => {
+    const interval = {
+      startTime: `${dates[0]}T00:50:00Z`, startUtcOffset: "0s",
+      endTime: `${dates[0]}T01:30:00Z`, endUtcOffset: "3600s",
+    };
+    const walk = {
+      name: "users/me/dataTypes/exercise/dataPoints/1000",
+      dataSource: { recordingMethod: "PASSIVELY_MEASURED" },
+      exercise: {
+        interval, exerciseType: "WALKING", activeDuration: "2100.5s",
+        metricsSummary: { distanceMillimeters: 2840000, steps: "3746", averageHeartRateBeatsPerMinute: "106" },
+      },
+    };
+    data.exercise = [
+      walk,
+      { name: "users/me/dataTypes/exercise/dataPoints/unfinished", exercise: { interval: { startTime: interval.startTime } } },
+      { name: "users/me/dataTypes/exercise/dataPoints/1001", exercise: { interval, exerciseType: "STRENGTH_TRAINING" } },
+    ];
+
+    expect(await sync()).toMatchObject({ eventsAdded: 18, metadata: { exercise: 2, skipped: 1, sleep: 3, activity: 3 } });
+    const before = snapshot();
+    expect(before.rows).toContainEqual(expect.objectContaining({
+      type: "exercise", source_id: "exercise:1000", title: "Walk", raw_data: JSON.stringify(walk),
+      timestamp: `${dates[0]}T00:50:00.000+00:00`, end_timestamp: `${dates[0]}T02:30:00.000+01:00`,
+      duration_ms: 2_400_000, content: "35m, 2.84 km, 3,746 steps, 106 bpm avg",
+    }));
+    expect(eventBySourceId("exercise:1001")?.title).toBe("Strength training");
+    const id = eventBySourceId("exercise:1000")?.id;
+    expect(await sync()).toMatchObject({ eventsAdded: 0, eventsUpdated: 0, metadata: { unchanged: 18 } });
+    expect(snapshot()).toEqual(before);
+
+    walk.exercise.metricsSummary.steps = "3800";
+    expect(await sync()).toMatchObject({ eventsAdded: 0, eventsUpdated: 1, metadata: { unchanged: 17 } });
+    expect(eventBySourceId("exercise:1000")).toMatchObject({ id, raw_data: JSON.stringify(walk) });
     assertFtsConsistent();
   });
 

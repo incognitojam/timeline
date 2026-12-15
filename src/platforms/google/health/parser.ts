@@ -1,5 +1,5 @@
 /**
- * Google Health API parser — sleep, daily metrics, activity and weight import.
+ * Google Health API parser — sleep, exercise, daily metrics, activity and weight import.
  *
  * Google is turning down the legacy Fitbit Web API (api.fitbit.com) in late
  * October 2026 and replacing it with the Google Health API
@@ -12,9 +12,7 @@
  * pipelines. The new `/users/me/identity` endpoint returns `legacyUserId` (the old
  * Fitbit user id), so the two sources are joinable when we validate.
  *
- * Sync imports sleep, daily HRV, SpO2, breathing rate, resting heart rate,
- * skin temperature, activity, active zone minutes, and weight under the same
- * event types the `fitbit` source uses. Auth is standard Google OAuth 2.0 via the shared
+ * Auth is standard Google OAuth 2.0 via the shared
  * createOAuth2Client + loopback callback (creds in
  * ~/.config/timeline/google-health.json).
  *
@@ -39,6 +37,7 @@ import {
   type OAuth2TokenResponse,
 } from "../../../lib/oauth2-client";
 import { createTokenManager, type OAuthTokens } from "../../../lib/oauth-tokens";
+import { exerciseDetails } from "./shared/exercise";
 
 const SOURCE = "google-health";
 const CONFIG_PATH = join(homedir(), ".config", "timeline", "google-health.json");
@@ -334,6 +333,7 @@ export interface GoogleHealthSyncStats {
   /** Events in the fetched window per kind, whether or not they were written. */
   sleep: number;
   naps: number;
+  exercise: number;
   dailyMetrics: number;
   activity: number;
   azm: number;
@@ -532,6 +532,65 @@ function sleepEvents(points: SleepDataPoint[], stats: GoogleHealthSyncStats): He
     else stats.naps++;
   }
   return events;
+}
+
+async function fetchExercise(tokens: GoogleHealthTokens, since: string, until: string) {
+  return fetchPages<unknown>("exercise", "dataPoints", pageToken => {
+    const field = "exercise.interval.civil_start_time";
+    return ghGet(tokens, "/users/me/dataTypes/exercise/dataPoints", {
+      filter: `${field} >= "${since}" AND ${field} < "${until}"`,
+      pageSize: "100",
+      ...(pageToken && { pageToken }),
+    });
+  });
+}
+
+function exerciseTime(time: unknown, offset: unknown): string {
+  if (typeof time !== "string" || !/T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(time) ||
+      !Number.isFinite(Date.parse(time))) {
+    throw new Error("Google Health exercise interval is invalid");
+  }
+  toDailyDateBound(time);
+  if (offset === undefined) return time;
+  if (typeof offset !== "string") throw new Error("Google Health exercise offset is invalid");
+  const seconds = parseOffsetSeconds(offset);
+  if (seconds % 60 !== 0 || Math.abs(seconds) >= 86_400) {
+    throw new Error("Google Health exercise offset is invalid");
+  }
+  return toLocalIso(time, offset);
+}
+
+export function exerciseEvent(value: unknown): HealthEventRow {
+  const point = asObject(value, "exercise point");
+  if (typeof point.name !== "string" || !point.name.trim() || point.name.endsWith("/")) {
+    throw new Error("Google Health exercise point has no name");
+  }
+  const { interval, exerciseType, displayName } = asObject(point.exercise, "exercise");
+  const { startTime, endTime, startUtcOffset, endUtcOffset } = asObject(interval, "exercise interval");
+  const timestamp = exerciseTime(startTime, startUtcOffset);
+  const endTimestamp = exerciseTime(endTime, endUtcOffset);
+  const elapsed = Date.parse(endTimestamp) - Date.parse(timestamp);
+  if (elapsed <= 0) throw new Error("Google Health exercise interval is invalid");
+
+  const { walking, activeMs, distance, steps, bpm } = exerciseDetails(point);
+  const type = typeof exerciseType === "string" && exerciseType.trim().toLowerCase().replaceAll("_", " ");
+  const label = typeof displayName === "string" && displayName.trim();
+  const title = walking ? "Walk" : label || (type ? type[0].toUpperCase() + type.slice(1) : "Workout");
+  const parts = [formatDuration(activeMs ?? elapsed)];
+  if (distance) parts.push(distance);
+  if (steps) parts.push(`${steps.toLocaleString()} steps`);
+  if (bpm) parts.push(`${Math.round(bpm)} bpm avg`);
+  return {
+    sourceId: `exercise:${dataPointId(point.name)}`,
+    type: "exercise",
+    timestamp,
+    endTimestamp,
+    durationMs: elapsed,
+    title,
+    content: parts.join(", "),
+    tags: JSON.stringify([SOURCE, "api", "exercise"]),
+    rawData: JSON.stringify(point),
+  };
 }
 
 // ============================================================================
@@ -1136,6 +1195,7 @@ export async function syncGoogleHealth(
     skipped: 0,
     sleep: 0,
     naps: 0,
+    exercise: 0,
     dailyMetrics: 0,
     activity: 0,
     azm: 0,
@@ -1196,13 +1256,26 @@ export async function syncGoogleHealth(
     writeAndCount(db, account, weight.map(e => dailyEventRow("daily:weight", e, e.rawData)), importBatch, stats);
     stats.weight += weight.length;
     if (options.verbose) console.log(`[google-health] weight ${since}..${until}: ${weightPoints.length} samples`);
+
+    const exercises = await fetchExercise(tokens, since, until);
+    stats.apiRecords += exercises.length;
+    const workouts: HealthEventRow[] = [];
+    for (const point of exercises) {
+      try {
+        workouts.push(exerciseEvent(point));
+      } catch {
+        stats.skipped++;
+      }
+    }
+    writeAndCount(db, account, workouts, importBatch, stats);
+    stats.exercise += workouts.length;
   } finally {
     db.close();
   }
 
   if (options.verbose) {
     console.log(
-      `[google-health] ${stats.added} added, ${stats.updated} updated, ${stats.unchanged} unchanged (${stats.sleep} sleep, ${stats.naps} naps, ${stats.dailyMetrics} daily metrics, ${stats.activity} activity, ${stats.azm} AZM, ${stats.weight} weight), skipped ${stats.skipped}`,
+      `[google-health] ${stats.added} added, ${stats.updated} updated, ${stats.unchanged} unchanged (${stats.sleep} sleep, ${stats.naps} naps, ${stats.exercise} workouts, ${stats.dailyMetrics} daily metrics, ${stats.activity} activity, ${stats.azm} AZM, ${stats.weight} weight), skipped ${stats.skipped}`,
     );
   }
   return stats;

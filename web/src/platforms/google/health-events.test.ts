@@ -6,6 +6,11 @@ const event = (source: string, type: string) => ({ source, type });
 describe("withoutDuplicateHealthEvents", () => {
   test.each([
     {
+      name: "exercise sessions stay in the stream while daily activity goes to the panel",
+      day: [event("google-health", "daily:activity"), event("google-health", "exercise")],
+      kept: [event("google-health", "exercise")],
+    },
+    {
       name: "fitbit sleep and naps give way to google-health sleep",
       day: [event("google-health", "sleep"), event("fitbit", "sleep"), event("fitbit", "sleep:nap")],
       kept: [event("google-health", "sleep")],
