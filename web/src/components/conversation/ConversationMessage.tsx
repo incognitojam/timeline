@@ -1,12 +1,10 @@
 import { getDiscordComponentText, getDiscordMessageComponents } from "@platforms/discord/shared/components";
 import { parseDiscordPoll } from "@platforms/discord/shared/forward";
-import { createMemo, For, type JSX, Match, Show, Suspense, Switch } from "solid-js";
+import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import { sourceLabel } from "@shared/sources";
 import type { Attachment } from "../../lib/api";
-import RecordingPlayer from "../../platforms/call-recordings/RecordingPlayer";
-import RecordingTranscript from "../../platforms/call-recordings/RecordingTranscript";
-import { readRecording } from "@platforms/call-recordings/shared/recording";
+import CallAudio from "../../platforms/call-recordings/CallAudio";
 import {
   getConversationContent,
   getDiscordAttachments,
@@ -353,11 +351,7 @@ export function ConversationMessage(props: ConversationMessageProps): JSX.Elemen
               {(recording) => (
                 // A control here acts on the recording; only a click elsewhere selects the message.
                 <div onClick={(event) => { if ((event.target as Element).closest(RECORDING_CONTROLS)) event.stopPropagation(); }}>
-                  <RecordingPlayer recording={recording} />
-                  {/* Its own boundary, so loading a transcript never suspends the conversation. */}
-                  <Suspense>
-                    <RecordingTranscript eventId={recording.id} durationMs={recording.duration_ms} playable={readRecording(recording.raw_data)?.playable === true} />
-                  </Suspense>
+                  <CallAudio call={props.event} recording={recording} />
                 </div>
               )}
             </For>

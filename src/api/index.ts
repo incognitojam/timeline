@@ -110,9 +110,8 @@ import { getMediaStore, readOrRestore } from "../media/storage";
 import { eventsForDayContext, streamDaySummary } from "../summary/day-summary";
 import { waitForModels, initProviders, getDefaultModel, getVisionAvailability, resolveLanguageModel } from "../llm";
 import { recordingAudioResponse } from "../platforms/call-recordings/audio";
-import { findCallLinks, findCallRecordings } from "../platforms/call-recordings/links";
+import { findDayCallLinks, findCallRecordings } from "../platforms/call-recordings/links";
 import { getPersonConversation, parsePersonKey } from "../db/person-conversation";
-import { EVENT_SOURCE as CALL_RECORDINGS_SOURCE } from "../platforms/call-recordings/parser";
 import type { EventParticipant } from "../shared/types";
 import { type ConversationRangeExportFormat, parseConversationRangeExportFormat } from "../shared/conversation-export";
 import {
@@ -1233,16 +1232,8 @@ app.get("/api/day", async (c) => {
     timingEnd(c, "db-att");
   }
 
-  // Recordings carry the call events they recorded; the web shows each pair as one card.
-  const recordings = result.events.filter((e) => e.source === CALL_RECORDINGS_SOURCE);
-  const callLinks: Record<number, TimelineEvent[]> = {};
-  if (recordings.length > 0) {
-    timingStart(c, "db-calls", "Call Links");
-    for (const [recordingId, calls] of await findCallLinks(readDb, recordings)) callLinks[recordingId] = calls;
-    timingEnd(c, "db-calls");
-  }
-
-  return c.json({ ...result, attachments, callLinks });
+  const links = await withServerTiming(c, "db-calls", "Call Links", () => findDayCallLinks(readDb, result.events));
+  return c.json({ ...result, attachments, ...links });
 });
 
 app.get("/api/summary/models", async (c) => {

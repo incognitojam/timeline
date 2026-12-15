@@ -15,6 +15,7 @@ import {
 } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { clearCache, populateCache } from "../../lib/identities";
+import CallAudio from "./CallAudio";
 import CallRecordingCard from "./CallRecordingCard";
 
 const authStatus = vi.hoisted(() => ({ authenticated: true, authEnabled: true }));
@@ -314,6 +315,20 @@ describe("CallRecordingCard", () => {
     fireEvent.click((await screen.findByText(/about \d+ credits/)).closest("button") as HTMLButtonElement);
     const dialog = await screen.findByRole("dialog", { name: "Transcribe this recording?" });
     expect(dialog.textContent).toContain("The audio (40s) goes to ElevenLabs Scribe.");
+  });
+
+  it("keeps transcript actions inside the day card disclosure without hiding playback", async () => {
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, previous: { ...DONE, id: 2 } }));
+    const view = render(() => <CallAudio recording={recordingEvent()} compact />);
+    const toggle = await view.findByRole("button", { name: /^Transcript/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(view.queryByRole("list", { name: "Transcript" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(view.getByRole("list", { name: "Transcript" })).toHaveTextContent("Yes, go ahead.");
+    expect(view.getByRole("button", { name: "Compare with previous" })).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(view.queryByRole("button", { name: "Copy transcript" })).toBeNull();
+    expect(view.getByRole("button", { name: /^Play recording/ })).toBeInTheDocument();
   });
 
   it("shows a finished transcript with its engine and date", async () => {

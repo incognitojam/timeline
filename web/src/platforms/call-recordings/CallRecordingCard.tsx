@@ -1,4 +1,4 @@
-import { For, Show, Suspense, createMemo } from "solid-js";
+import { For, Show, createMemo } from "solid-js";
 import { sourceLabel } from "@shared/sources";
 import { readRecording, recordingAppLabel } from "@platforms/call-recordings/shared/recording";
 import type { TimelineEvent } from "../../lib/types";
@@ -6,12 +6,11 @@ import RecordingCard from "./RecordingCard";
 import { extractIdentifiers, getResolvedNameOr } from "../../lib/identities";
 import { callSummary } from "../../lib/calls";
 import SourceIcon from "../../components/SourceIcon";
-import RecordingPlayer from "./RecordingPlayer";
-import RecordingTranscript from "./RecordingTranscript";
+import CallAudio from "./CallAudio";
 
 interface Props {
   event: TimelineEvent;
-  /** Call events this recording recorded, shown here instead of on their own. */
+  /** Possible calls for an ambiguous or cross-day recording. */
   linkedCalls?: readonly TimelineEvent[];
   isHighlighted?: boolean;
   onPersonClick?: (identifier: string, source: string, e: MouseEvent) => void;
@@ -68,12 +67,7 @@ export default function CallRecordingCard(props: Props) {
         )}
       </For>
 
-      <RecordingPlayer recording={props.event} />
-
-      {/* Its own boundary, so loading a transcript never suspends the timeline around it. */}
-      <Suspense>
-        <RecordingTranscript eventId={props.event.id} durationMs={props.event.duration_ms} playable={recording()?.playable === true} />
-      </Suspense>
+      <CallAudio recording={props.event} />
     </RecordingCard>
   );
 }
