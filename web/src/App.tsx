@@ -204,36 +204,36 @@ const preloadMcpSession: RoutePreloadFunc = ({ params }) => {
 export default function App() {
   return (
     <Router root={Layout} scrollRestoration>
-      <Route path="/" component={TimelineView} preload={preloadTimeline} />
-      <Route path="/contacts" component={ContactsView} preload={preloadContacts} />
-      <Route path="/conversations" component={suspenseRoute(ConversationsListView, "conversations")} preload={preloadConversations} />
-      <Route path="/servers" component={suspenseRoute(DiscordServersView, "servers")} />
-      <Route path="/server/:source/:id" component={suspenseRoute(DiscordServerView, "server")} />
-      <Route path="/health" component={suspenseRoute(HealthDashboard, "health")} />
-      <Route path="/coding" component={suspenseRoute(WakaTimeOverview, "coding")} />
-      <Route path="/coding/project/:name" component={suspenseRoute(WakaTimeProjectView, "project")} />
+      <Route path={ROUTES.TIMELINE} component={TimelineView} preload={preloadTimeline} />
+      <Route path={ROUTES.CONTACTS} component={ContactsView} preload={preloadContacts} />
+      <Route path={ROUTES.CONVERSATIONS} component={suspenseRoute(ConversationsListView, "conversations")} preload={preloadConversations} />
+      <Route path={ROUTES.SERVERS} component={suspenseRoute(DiscordServersView, "servers")} />
+      <Route path={ROUTES.SERVER} component={suspenseRoute(DiscordServerView, "server")} />
+      <Route path={ROUTES.HEALTH} component={suspenseRoute(HealthDashboard, "health")} />
+      <Route path={ROUTES.CODING} component={suspenseRoute(WakaTimeOverview, "coding")} />
+      <Route path={ROUTES.CODING_PROJECT} component={suspenseRoute(WakaTimeProjectView, "project")} />
       <Route path={ROUTES.CODING_CONVERSATIONS} component={suspenseRoute(CodingConversationsListView, "coding agent sessions")} preload={preloadCodingConversations} />
       <Route path={ROUTES.AI_CHATS} component={suspenseRoute(AiChatsListView, "AI chats")} preload={preloadAiChats} />
-      <Route path="/music" component={suspenseRoute(MusicOverview, "music")} />
-      <Route path="/music/playlist/:id" component={suspenseRoute(MusicPlaylistView, "playlist")} preload={preloadMusicPlaylist} />
+      <Route path={ROUTES.MUSIC} component={suspenseRoute(MusicOverview, "music")} />
+      <Route path={ROUTES.MUSIC_PLAYLIST} component={suspenseRoute(MusicPlaylistView, "playlist")} preload={preloadMusicPlaylist} />
       <Route path={ROUTES.MUSIC_EXCLUDED} component={suspenseRoute(MusicExclusionsView, "music exclusions")} />
-      <Route path="/search" component={suspenseRoute(SearchView, "search")} preload={preloadSearch} />
-      <Route path="/sync" component={suspenseRoute(SyncView, "sync")} preload={preloadSync} />
+      <Route path={ROUTES.SEARCH} component={suspenseRoute(SearchView, "search")} preload={preloadSearch} />
+      <Route path={ROUTES.SYNC} component={suspenseRoute(SyncView, "sync")} preload={preloadSync} />
       <Route path={ROUTES.SETTINGS} component={suspenseRoute(SettingsView, "settings")} preload={preloadSettings} />
-      <Route path="/sync/:source" component={suspenseRoute(SyncSourceDetailView, "sync source")} preload={preloadSyncSource} />
-      <Route path="/sync/inbox/:name" component={suspenseRoute(InboxSourceView, "inbox source")} preload={preloadInboxSource} />
-      <Route path="/attachments" component={suspenseRoute(AttachmentsView, "attachments")} preload={preloadAttachments} />
-      <Route path="/eval" component={suspenseRoute(EvalView, "eval")} preload={preloadEval} />
+      <Route path={ROUTES.SYNC_SOURCE} component={suspenseRoute(SyncSourceDetailView, "sync source")} preload={preloadSyncSource} />
+      <Route path={ROUTES.INBOX_SOURCE} component={suspenseRoute(InboxSourceView, "inbox source")} preload={preloadInboxSource} />
+      <Route path={ROUTES.ATTACHMENTS} component={suspenseRoute(AttachmentsView, "attachments")} preload={preloadAttachments} />
+      <Route path={ROUTES.EVAL} component={suspenseRoute(EvalView, "eval")} preload={preloadEval} />
       <Route path={ROUTES.EVAL_JUDGE} component={suspenseRoute(JudgeView, "judge")} />
       <Route path={ROUTES.AGENT_ACCESS} component={suspenseRoute(AgentAccessView, "agent access")} />
-      <Route path="/mcp-sessions" component={suspenseRoute(McpSessionsView, "agent activity")} preload={preloadMcpSessions} />
+      <Route path={ROUTES.MCP} component={suspenseRoute(McpSessionsView, "agent activity")} preload={preloadMcpSessions} />
       <Route path={ROUTES.MEMORY} component={suspenseRoute(MemoryView, "memory")} preload={preloadMemoryIndex} />
       <Route path={ROUTES.MEMORY_PROJECT} component={suspenseRoute(MemoryProjectView, "project")} preload={preloadMemoryIndex} />
       <Route path={ROUTES.MEMORY_NOTE} component={suspenseRoute(MemoryNoteView, "note")} preload={preloadMemoryNote} />
-      <Route path="/mcp-sessions/:id" component={suspenseRoute(McpSessionDetailView, "MCP session")} preload={preloadMcpSession} />
-      <Route path="/conversation/:source/:conversationId" component={suspenseRoute(ConversationView, "conversation")} preload={preloadConversation} />
+      <Route path={ROUTES.MCP_SESSION} component={suspenseRoute(McpSessionDetailView, "MCP session")} preload={preloadMcpSession} />
+      <Route path={ROUTES.CONVERSATION} component={suspenseRoute(ConversationView, "conversation")} preload={preloadConversation} />
       <Route path={ROUTES.PERSON} component={suspenseRoute(PersonConversationView, "conversation")} />
-      <Route path="/event/:id" component={suspenseRoute(EventRedirect, "event")} />
+      <Route path={ROUTES.EVENT} component={suspenseRoute(EventRedirect, "event")} />
     </Router>
   );
 }

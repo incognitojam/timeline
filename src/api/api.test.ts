@@ -92,6 +92,27 @@ describe("API Smoke Tests", () => {
       }
     });
 
+    test("page timings log only known templates and API timings identify dynamic routes", async () => {
+      const log = spyOn(console, "log").mockImplementation(() => {});
+      const post = (data: unknown) => app.request("/api/page-timing", { method: "POST", body: JSON.stringify(data) });
+      try {
+        const sample = { route: "/coding/project/:name", durationMs: 1410 };
+        expect((await post(sample)).status).toBe(204);
+        expect((await post({ ...sample, route: "/coding/project/example" })).status).toBe(400);
+        expect((await post({ ...sample, durationMs: -1 })).status).toBe(400);
+        expect((await post({ ...sample, query: "example" })).status).toBe(400);
+        expect((await post({ ...sample, query: "x".repeat(512) })).status).toBe(413);
+        await app.request("/api/coding/projects/example/conversations");
+        const records = log.mock.calls.flatMap(([s]) => typeof s === "string" && s.startsWith("{") ? [JSON.parse(s)] : []);
+        expect(records.filter((r) => r.event === "page.ready")).toEqual([
+          { ...sample, timestamp: expect.any(String), event: "page.ready" },
+        ]);
+        expect(records.find((r) => r.method === "GET")?.route).toBe("/api/coding/projects/:name/conversations");
+      } finally {
+        log.mockRestore();
+      }
+    });
+
     test("conversation requires both query keys", async () => {
       for (const query of ["", "?source=phone", "?conversationId=example"]) {
         const res = await app.request(`/api/conversation${query}`);

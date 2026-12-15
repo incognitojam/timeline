@@ -163,6 +163,19 @@ To remove the app-owned service agent, quit Timeline and disable or remove
 Timeline in System Settings -> General -> Login Items. `launchctl bootout` stops
 the currently loaded job but does not change the Login Items registration.
 
+### Find slow pages
+
+From a checkout on the host, run `python3 scripts/slow-pages.py ~/Library/Logs/timeline/service.log`.
+The report groups the last 24 hours by route template, omitting request paths
+and query values. It flags server errors, timeouts, repeated waits of a second
+or more, and increases in the 95th percentile compared with the preceding week.
+Only entries with route templates count, so older logs won't populate the baseline.
+
+Page timings estimate when the browser can paint after the initial active
+queries settle. Cached data can display during a refresh. Background tabs,
+abandoned navigations and requests outside the query cache can leave gaps.
+API timings measure GET requests separately, including background requests.
+
 ## Remote access (tailnet only)
 
 Timeline can serve the local service to your own tailnet at a stable

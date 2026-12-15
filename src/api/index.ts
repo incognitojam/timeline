@@ -1,6 +1,8 @@
 import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
 import { z } from "zod";
 import { Hono, type Context } from "hono";
+import { matchedRoutes } from "hono/route";
+import { ROUTES } from "../shared/page-routes";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { timing, setMetric, startTime as timingStart, endTime as timingEnd } from "hono/timing";
@@ -431,6 +433,7 @@ app.use("*", async (c, next) => {
           event: "request.complete",
           method: c.req.method,
           path: logPath(url.pathname, isApiRequest),
+          route: isApiRequest ? matchedRoutes(c).find((r) => r.method === c.req.method)?.path : undefined,
           queryKeys: querySummary.queryKeys,
           query: querySummary.query,
           status: c.res.status,
@@ -495,6 +498,17 @@ app.route("/", createReleaseRoutes({
 }));
 
 app.route("/", mcpHttp);
+
+const pageTiming = z.strictObject({
+  route: z.enum(ROUTES),
+  durationMs: z.number().int().min(0).max(600_000),
+});
+app.post("/api/page-timing", bodyLimit({ maxSize: 512, onError: (c) => c.body(null, 413) }), async (c) => {
+  const result = pageTiming.safeParse(await c.req.json().catch(() => null));
+  if (!result.success) return c.body(null, 400);
+  console.log(JSON.stringify({ timestamp: new Date().toISOString(), event: "page.ready", ...result.data }));
+  return c.body(null, 204);
+});
 
 // Health check endpoint
 app.get("/api/health", async (c) => {
