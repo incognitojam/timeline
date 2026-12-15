@@ -11,18 +11,22 @@
 import { constants } from "node:fs";
 import { link, open, mkdir, rm, statfs, type FileHandle } from "fs/promises";
 import { Hono, type Context } from "hono";
+import { stream } from "hono/streaming";
+import { bodyLimit } from "hono/body-limit";
+import { collectExport, collectionRequest } from "../platforms/claude/collect";
 import { basename, join } from "path";
 import { loadConfig, parseInterval, resolveSourcePath } from "../config";
 import { getAppStateDb } from "../db/app-state";
 import type { ServiceConfig } from "../config/types";
+import { getInboxReloadError } from "./service-control";
 import { isAuthEnabled } from "./auth";
 import { checkBrowserDownload } from "../platforms/claude/download-check";
 import { tokenSourceEligible } from "./upload-tokens";
 import { batchName, batchPattern, InvalidClaudePart, packBatch } from "../platforms/claude/batch";
-import { canImportClaudeBatch, completeParts } from "../platforms/claude/shared/parts";
+import { canImportClaudeBatch, completeParts, linkLifetimeMs } from "../platforms/claude/shared/parts";
 import { isHiddenInboxFile } from "../inbox/filename";
 import { inboxParser, MAX_REQUEST_BODY_BYTES, streamedUploadLimit } from "../inbox/process";
-import { withInboxSources } from "../inbox/sources-store";
+import { overlappingInboxSources, withInboxSources } from "../inbox/sources-store";
 import { enqueueJob, listJobs } from "../jobs/store";
 import type { TimelineServiceStatus } from "../shared/version";
 import { SYNC_SOURCES } from "../sync/sources";
@@ -313,14 +317,100 @@ export function formatInterval(ms: number): string {
   return `${ms / 1000}s`;
 }
 
+export function canCollectClaudeExports() {
+  return process.platform === "darwin" && isAuthEnabled() && watcherEnabled && !!startupConfig && !getInboxReloadError();
+}
+
+let collectingSource: string | undefined;
+
+export function collectingClaudeExport(source: string) {
+  return collectingSource === source;
+}
+
+// Retain only hashes of opened links. After an interruption a save dialog
+// might still deliver the same filename during a different export.
+const unfinished = new Map<string, number>();
+const attempted = new Map<string, number>();
+
+async function collectionTarget(c: Context, source: string, account: string, filename: string) {
+  const target = await uploadTarget(c, source, filename, true, startupConfig);
+  if (target instanceof Response) return target;
+  const overlaps = await overlappingInboxSources(target.config, "", { local: "~/Downloads" });
+  if (overlaps.some(name => target.config.inbox.sources[name].enabled !== false)) {
+    return c.json({ message: "An inbox overlaps Downloads. Choose a separate folder before downloading." }, 409);
+  }
+  if (target.config.inbox.sources[source]?.account !== account || !canCollectClaudeExports()) {
+    return c.json({ message: "The Claude inbox changed. Refresh Sync." }, 409);
+  }
+  return target;
+}
+
+async function startCollection(c: Context) {
+  if (c.req.header("X-Timeline-Collect") !== "1" || c.get("uploadSources")) {
+    return c.json({ message: "Use Download and import in Sync." }, 403);
+  }
+  const parsed = collectionRequest.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ message: "Invalid Claude export. Choose the original manifest." }, 400);
+  if (!canCollectClaudeExports()) return c.json({ message: "Automatic downloads require an authenticated Mac with the inbox enabled." }, 400);
+  const { source, account, parts, expires } = parsed.data;
+  if (expires <= Date.now() || expires > Date.now() + linkLifetimeMs) return c.json({ message: "Check the export date. Links expire within 24 hours." }, 400);
+  const target = await collectionTarget(c, source, account, `claude-batch-${"0".repeat(64)}.zip`);
+  if (target instanceof Response) return target;
+  if (collectingSource) return c.json({ message: "Another Claude download is in progress on this Mac." }, 409);
+  for (const map of [attempted, unfinished]) {
+    for (const [key, until] of map) if (until <= Date.now()) map.delete(key);
+  }
+  const keys = parts.map(part => new Bun.CryptoHasher("sha256").update(part.url).digest("hex"));
+  if (keys.some(key => attempted.has(key))) return c.json({ message: "Already started this export. Use the ZIPs in Downloads." }, 409);
+  if (parts.some(part => unfinished.has(part.filename))) {
+    return c.json({ message: "An earlier download may still finish. Select the ZIPs manually for this export." }, 409);
+  }
+  collectingSource = source;
+  c.header("Content-Type", "application/x-ndjson");
+  c.header("Cache-Control", "no-store");
+  return stream(c, async out => {
+    const stop = new AbortController();
+    const signal = AbortSignal.any([stop.signal, c.req.raw.signal, AbortSignal.timeout(10 * 60_000)]);
+    out.onAbort(() => stop.abort());
+    // Keep the response alive across the service’s 30-second idle timeout.
+    const heartbeat = setInterval(() => void out.writeln(""), 10000);
+    try {
+      const result = await collectExport(parsed.data, signal, async index => {
+        if (index) unfinished.delete(parts[index - 1].filename);
+        if (index < keys.length) {
+          attempted.set(keys[index], expires);
+          unfinished.set(parts[index].filename, expires);
+        }
+        await out.writeln(JSON.stringify({ index }));
+      }, async (filename, write) => {
+        const current = await collectionTarget(c, source, account, filename);
+        if (current instanceof Response || current.targetDir !== target.targetDir) {
+          throw new InvalidClaudePart("The Claude inbox changed. Refresh Sync and select the downloaded ZIPs.");
+        }
+        signal.throwIfAborted();
+        return storeUpload(c, current, write, signal);
+      });
+      await out.writeln(JSON.stringify(await result.json()));
+    } catch (error) {
+      const message = error instanceof InvalidClaudePart ? error.message
+        : "Automatic download stopped. Check Downloads on the Mac and select the ZIPs manually.";
+      await out.writeln(JSON.stringify({ success: false, message }));
+    } finally {
+      clearInterval(heartbeat);
+      collectingSource = undefined;
+    }
+  });
+}
+
 let nextDownloadCheck = 0;
 const downloadMessages = {
-  verified: "Timeline verified the test ZIP in Downloads. You can delete it. Claude exports still use manual ZIP selection.",
+  verified: "Timeline verified the test ZIP in Downloads. You can delete it. You can now try Download and import.",
   missing: "No matching ZIP appeared in Downloads. Check for a save prompt, automatic extraction or a different download folder.",
   unrequested: "The Mac’s browser never requested the test ZIP. Check whether the browser opened or needs a profile selection.",
 };
 
 export const statusRoutes = new Hono()
+  .post("/api/inbox/claude/collect", bodyLimit({ maxSize: 96 * 1024, onError: c => c.json({ message: "Export list too large. Select ZIPs manually." }, 413) }), startCollection)
   .post("/api/inbox/claude/download-check", async c => {
     if (c.req.header("X-Timeline-Download-Check") !== "1" || c.get("uploadSources")) {
       return c.json({ message: "Use the download check in Sync." }, 400);
@@ -549,16 +639,19 @@ function watcherDisabled(c: Context) {
 
 interface UploadTarget { scope?: string[]; config: ServiceConfig; sourceName: string; filename: string; targetDir: string }
 
+function validUploadName(filename: string) {
+  return !!filename && basename(filename) === filename && !filename.includes("..") && !isHiddenInboxFile(filename);
+}
+
 /** Checks an upload's source and name, and makes the source's directory; a refusal comes back as a response. */
-async function uploadTarget(c: Context, sourceName: string, filename: string, claudeBatch = false): Promise<UploadTarget | Response> {
-  if (!filename || basename(filename) !== filename || filename.includes("..") || isHiddenInboxFile(filename)) {
+async function uploadTarget(c: Context, sourceName: string, filename: string, claudeBatch = false, runningConfig?: ServiceConfig): Promise<UploadTarget | Response> {
+  if (!validUploadName(filename)) {
     return c.json({ success: false, message: "Invalid filename" }, 400);
   }
 
   const scope = c.get("uploadSources");
-  // A token upload goes where the running watcher looks: [inbox] as the service
-  // started with it, and the sources in force now.
-  const baseConfig = scope ? startupConfig : await loadConfig();
+  // The watcher uses the startup TOML together with the currently stored sources.
+  const baseConfig = scope ? startupConfig : runningConfig ?? await loadConfig();
   if (!baseConfig) throw new Error("Watcher startup configuration is missing");
   const config = withInboxSources(getAppStateDb(), baseConfig);
   if (scope) {
@@ -615,7 +708,7 @@ async function uploadTarget(c: Context, sourceName: string, filename: string, cl
  * An upload never replaces a different file of the same name in the source's folder, which may hold
  * the owner's other files; a token upload doesn't in the archive either.
  */
-async function storeUpload(c: Context, target: UploadTarget, write: (path: string) => Promise<void>) {
+async function storeUpload(c: Context, target: UploadTarget, write: (path: string) => Promise<void>, signal?: AbortSignal) {
   const { scope, config, sourceName, filename, targetDir } = target;
   const targetPath = join(targetDir, filename);
   const tempPath = join(targetDir, `.upload-${crypto.randomUUID()}.tmp`);
@@ -628,6 +721,7 @@ async function storeUpload(c: Context, target: UploadTarget, write: (path: strin
       if (result === "conflict") return false;
       if (result === "equal") identical = true;
     }
+    signal?.throwIfAborted();
     if (identical) return true;
     // A link never replaces a file another writer, such as Taildrop, put there since the check.
     try {

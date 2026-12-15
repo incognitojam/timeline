@@ -13,6 +13,7 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type InboxSourcesResponse,
   type InboxUpload,
+  type UploadInboxResponse,
   type Job,
   type SyncHistoryEntry,
   waitForJob,
@@ -233,6 +234,8 @@ export default function SyncView() {
   const [selectedSource, setSelectedSource] = createSignal("");
   const [selectedFile, setSelectedFile] = createSignal<File | null>(null);
   const [uploadMessage, setUploadMessage] = createSignal<{ message: string; success: boolean } | null>(null);
+  const [collecting, setCollecting] = createSignal(false);
+  const uploadBusy = () => collecting() || uploadInboxFileMutation.isPending;
   const uploadSources = () => inboxSources()?.sources.filter((source) => source.enabled) ?? [];
   const selectedSourceInfo = () => uploadSources().find((s) => s.name === selectedSource());
 
@@ -405,6 +408,10 @@ export default function SyncView() {
       return;
     }
 
+    finishUpload(result);
+  }
+
+  function finishUpload(result: UploadInboxResponse) {
     if (!result.success) {
       setUploadMessage({ message: result.message, success: false });
       return;
@@ -824,7 +831,7 @@ export default function SyncView() {
                   aria-label="Source to upload to"
                   class="px-3 py-2 rounded-md border border-border bg-background text-foreground text-sm"
                   value={selectedSource()}
-                  disabled={uploadInboxFileMutation.isPending}
+                  disabled={uploadBusy()}
                   onChange={(e) => {
                     resetUpload();
                     setSelectedSource(e.currentTarget.value);
@@ -846,7 +853,7 @@ export default function SyncView() {
                   id="file-upload"
                   aria-label={canImportManifest() ? "Claude export JSON or ZIP" : "File to upload"}
                   accept={canImportManifest() ? ".json,.zip" : claudeSource() ? ".zip" : undefined}
-                  disabled={uploadInboxFileMutation.isPending}
+                  disabled={uploadBusy()}
                   type="file"
                   class="min-w-0 flex-1 px-3 py-2 rounded-md border border-border bg-background text-sm file:mr-3 file:px-3 file:py-1 file:rounded-md file:border-0 file:bg-accent file:text-foreground file:text-sm"
                   onChange={(e) => {
@@ -907,12 +914,18 @@ export default function SyncView() {
               <Show when={manifest()} keyed>
                 {file => (
                   <Show when={canImportManifest()} fallback={<p role="alert" class="mt-2 text-sm text-red-400">Choose a local Claude inbox with an account to use an export JSON.</p>}>
-                    <ClaudeManifest file={file} busy={uploadInboxFileMutation.isPending} upload={handleUpload} clearMessage={() => setUploadMessage(null)} />
+                    <ClaudeManifest file={file} busy={uploadBusy()} upload={handleUpload} clearMessage={() => setUploadMessage(null)}
+                      destination={inboxSources()?.claudeDownloads ? selectedSourceInfo() : undefined}
+                      collecting={busy => {
+                        if (busy) uploadJobAbort?.abort();
+                        setCollecting(busy);
+                      }}
+                      finish={finishUpload} />
                   </Show>
                 )}
               </Show>
 
-              <Show when={canImportManifest()}>
+              <Show when={inboxSources()?.claudeDownloads && canImportManifest() && !collecting()}>
                 <ClaudeDownloadCheck />
               </Show>
 

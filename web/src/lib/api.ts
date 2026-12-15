@@ -1,4 +1,4 @@
-import { canonicalPart } from "@platforms/claude/shared/parts";
+import { canonicalPart, type ClaudePart } from "@platforms/claude/shared/parts";
 import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
 import type { JudgementInput, JudgementSummary } from "@shared/judging";
 import type { LiveStatus } from "@shared/live-status";
@@ -1960,6 +1960,7 @@ export interface InboxSourceInfo {
 }
 
 export interface InboxSourcesResponse {
+  claudeDownloads?: boolean;
   /** Whether the sources live in app-state.db yet; until then they can't be edited. */
   imported: boolean;
   /** config.toml still has [inbox.sources.*] sections, which are ignored. */
@@ -2482,6 +2483,40 @@ export async function checkClaudeDownload(signal: AbortSignal): Promise<string> 
   const result = await response.json();
   if (typeof result.message !== "string") throw new Error("Missing download check result");
   return result.message;
+}
+
+export async function collectClaudeExport(
+  request: { source: string; account: string; parts: ClaudePart[]; expires: number },
+  signal: AbortSignal,
+  progress: (index: number) => void,
+): Promise<UploadInboxResponse> {
+  const response = await apiFetch(`${API_BASE}/api/inbox/claude/collect`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Timeline-Collect": "1" },
+    body: JSON.stringify(request), signal, referrerPolicy: "no-referrer", redirect: "error", cache: "no-store",
+  });
+  if (!response.ok || !response.body) {
+    const data = await response.json().catch(() => null);
+    return { success: false, message: data?.message || "Could not start automatic downloads. Select ZIPs manually." };
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("Missing import result");
+      const lines = (pending + value).split("\n");
+      pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (Number.isInteger(event.index)) progress(event.index);
+        else if (typeof event.success === "boolean" && typeof event.message === "string") return event;
+        else throw new Error("Unexpected download progress");
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export type InboxUpload = File | { files: File[]; expected: string[] };

@@ -24,7 +24,8 @@ import {
 } from "../inbox/sources-store";
 import { isPlainJsonObject } from "../shared/guards";
 import { getInboxReloadError, notifyInboxConfigChanged } from "./service-control";
-import { getStartupConfig } from "./status";
+import { listJobs } from "../jobs/store";
+import { canCollectClaudeExports, collectingClaudeExport, getStartupConfig } from "./status";
 
 /**
  * [inbox] as the running watcher sees it: the service's startup config, or
@@ -161,6 +162,7 @@ export function createInboxSourceRoutes(timelineDb: QueryExecutor) {
         basePath: config.inbox.base_path,
         archivePath: config.inbox.archive_path ?? null,
         watchEnabled: config.inbox.watch_enabled,
+        claudeDownloads: canCollectClaudeExports(),
         parsers: listInboxParsers(),
         sources: Object.entries(sources)
           .sort(([a], [b]) => a.localeCompare(b))
@@ -260,6 +262,11 @@ export function createInboxSourceRoutes(timelineDb: QueryExecutor) {
       if (inboxSourceNeedsSweep(row.config, next)) {
         const unconfirmed = await confirmExistingFiles(c, config, next, body.confirmFiles);
         if (unconfirmed) return unconfirmed;
+      }
+      // A first import has no processed_files row yet to lock its account.
+      if (row.config.parser === "claude" && (collectingClaudeExport(name)
+        || listJobs({ source: name, kind: "inbox-process", status: ["queued", "running"], limit: 1 }, db).length)) {
+        return c.json({ error: "Wait for the Claude import to finish before editing this inbox." }, 409);
       }
       const updated = updateInboxSource(db, name, next, body.expectedUpdatedAt);
       if (!updated) return stale();

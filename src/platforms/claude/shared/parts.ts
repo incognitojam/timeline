@@ -20,3 +20,16 @@ export function completeParts(names: string[]): boolean {
 export function canImportClaudeBatch(source: { parser: string; type: string; account?: string | null } | undefined) {
   return source?.parser === "claude" && source.type === "local" && !!source.account?.trim();
 }
+
+export const linkLifetimeMs = 24 * 60 * 60 * 1000;
+
+export interface ClaudePart {
+  filename: string;
+  url: string;
+}
+
+export function isDownloadLink(value: unknown): value is string {
+  const prefix = "https://claude.ai/export/";
+  return typeof value === "string" && value.startsWith(prefix)
+    && value.slice(prefix.length).split("/").every(segment => /^[a-zA-Z0-9_-][a-zA-Z0-9_.~-]*$/.test(segment));
+}

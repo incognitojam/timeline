@@ -634,18 +634,27 @@ Periodic Apple Vision OCR'd screen captures imported as `screen:capture` events.
 ## Claude category exports
 
 In **Sync → File Upload**, select your local Claude inbox and choose the JSON
-from the export email. Open each listed download once in a browser signed in to
-Claude. If you already have the ZIPs, skip the downloads. Select or drop the
-listed ZIPs from the same export and choose **Import ZIPs**. The JSON and links
-stay in your browser. Timeline keeps the ZIPs together in one archive and checks
-the whole batch before importing conversations, projects and memories. The web
-request limit is 128 MiB. For larger batches, use the folder command below.
+from the export email. Check the destination account before starting. Links
+expire within 24 hours and may work only once.
 
-**Test automatic downloads** is optional. It checks whether the service on the
-Mac can recognise one sample ZIP saved by its default browser. A save prompt,
-automatic extraction or a different download folder can prevent detection.
-Delete the test file afterwards. Even if the check succeeds, select your Claude
-ZIPs manually.
+- **Download and import** sends the listed conversation, project and memory
+  links to the Mac hosting Timeline. Sign in to Claude in its default browser
+  first. Keep Sync open while the Mac opens each link in turn. Timeline looks
+  for new matching ZIPs in Downloads and leaves them there. Avoid downloading
+  another export at the same time. **Stop** cancels collection, though a
+  download already open in the browser may finish.
+- **Import ZIPs** works with files you already have, including after a stopped
+  download. Open any missing parts in this browser, then select or drop all
+  listed ZIPs from the same export. With manual selection the links stay in
+  this browser.
+
+Timeline keeps the ZIPs together in one archive and checks the whole batch
+before importing. For exports over 128 MiB, use the folder command below.
+
+**Test automatic downloads** checks whether the Mac service can recognise one
+sample ZIP saved by its default browser. Allow Downloads access if prompted.
+A save prompt, automatic extraction or a different download folder can prevent
+detection. You can delete the test file afterwards.
 
 Supply the same account name used for previous imports; the export's account UUID
 is retained as metadata, not used as the database account key. Inbox sources pass
