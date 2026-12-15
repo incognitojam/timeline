@@ -7,13 +7,23 @@ export const batchPattern = /^claude-batch-[a-f0-9]{64}\.zip$/;
 
 export class InvalidClaudePart extends Error {}
 
-export async function batchName(parts: File[]) {
+export async function batchName(parts: Pick<File, "name" | "size" | "stream">[]) {
   const hash = new Bun.CryptoHasher("sha256");
   for (const file of [...parts].sort((a, b) => a.name < b.name ? -1 : 1)) {
     hash.update(`${file.name}:${file.size}:`);
     for await (const chunk of file.stream()) hash.update(chunk);
   }
   return `claude-batch-${hash.digest("hex")}.zip`;
+}
+
+export async function verifyPart(path: string, name: string, signal?: AbortSignal) {
+  const check = Bun.spawn(["unzip", "-tqq", path], { stdin: "ignore", stdout: "ignore", stderr: "ignore", signal });
+  if (await check.exited !== 0) throw new InvalidClaudePart(`Could not verify ${name}. Choose a complete ZIP download.`);
+  await utimes(path, 946684800, 946684800);
+}
+
+export async function packStaged(dir: string, names: string[], destination: string) {
+  await Bun.$`TZ=UTC zip -0 -X -q - ${names} > ${resolve(destination)}`.cwd(dir).quiet();
 }
 
 // Write the inbox's hidden staging file only after every download passes CRC
@@ -26,11 +36,9 @@ export async function packBatch(parts: File[], destination: string) {
     for (const file of parts) {
       const path = join(dir, file.name);
       await Bun.write(path, file);
-      const check = Bun.spawn(["unzip", "-tqq", path], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-      if (await check.exited !== 0) throw new InvalidClaudePart(`Could not verify ${file.name}. Choose a complete ZIP download.`);
-      await utimes(path, 946684800, 946684800);
+      await verifyPart(path, file.name);
     }
-    await Bun.$`TZ=UTC zip -0 -X -q - ${names} > ${resolve(destination)}`.cwd(dir).quiet();
+    await packStaged(dir, names, destination);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

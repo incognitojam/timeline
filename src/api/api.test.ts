@@ -3466,6 +3466,27 @@ describe("API Smoke Tests", () => {
       expect(json.message).toContain("Invalid filename");
     });
 
+    test("Claude collection rejects invalid batches and requires an explicit authenticated Mac request", async () => {
+      const path = "/api/inbox/claude/collect";
+      const headers = { "X-Timeline-Collect": "1", "Content-Type": "application/json" };
+      const part = { filename: "projects-000.zip", url: "https://claude.ai/export/example/1/projects" };
+      const body = (parts: typeof part[]) => JSON.stringify({ source: "claude", account: "test", expires: Date.now() + 60000, parts });
+      expect((await app.request(path, { method: "POST", body: body([part]) })).status).toBe(403);
+      expect((await app.request(path, { method: "POST", headers: { ...headers, "Sec-Fetch-Site": "cross-site" }, body: body([part]) })).status).toBe(403);
+      for (const parts of [
+        [{ ...part, url: "https://example.com/export/wrong" }], [{ ...part, filename: "../projects-000.zip" }],
+        [{ ...part, filename: "feedback-000.zip" }], [{ ...part, filename: "projects-001.zip" }],
+        [part, { ...part, filename: "projects-001.zip" }],
+      ]) {
+        const res = await app.request(path, { method: "POST", headers, body: body(parts) });
+        expect(res.status).toBe(400);
+        expect((await res.json()).message).toContain("Invalid Claude export");
+      }
+      const res = await app.request(path, { method: "POST", headers, body: body([part]) });
+      expect(res.status).toBe(400);
+      expect((await res.json()).message).toContain("authenticated Mac");
+    });
+
     test("the Mac download check refuses cross-origin and unauthenticated test requests without launching a browser", async () => {
       const path = "/api/inbox/claude/download-check";
       const headers = { "X-Timeline-Download-Check": "1" };

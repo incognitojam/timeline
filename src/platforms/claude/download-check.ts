@@ -26,7 +26,7 @@ async function matches(path: string, bytes: Buffer) {
   }
 }
 
-async function launch(url: string, signal: AbortSignal) {
+export async function launchBrowser(url: string, signal: AbortSignal) {
   const child = Bun.spawn(["/usr/bin/open", url], { stdout: "ignore", stderr: "ignore", timeout: 4000, signal });
   if (await child.exited !== 0) throw new Error("Browser launch failed");
 }
@@ -36,7 +36,7 @@ async function launch(url: string, signal: AbortSignal) {
 export async function checkBrowserDownload(
   signal: AbortSignal,
   downloads = join(homedir(), "Downloads"),
-  openBrowser = launch,
+  openBrowser = launchBrowser,
   waitMs = 15000,
 ) {
   signal.throwIfAborted();

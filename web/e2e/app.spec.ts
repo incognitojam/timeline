@@ -2689,7 +2689,7 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   await page.getByRole("button", { name: "Remove projects-000.zip" }).click();
   await expect(page.getByText("Incomplete ZIP")).toHaveCount(0);
   await expect(button).toBeDisabled();
-  await input.setInputFiles(copy);
+  await input.setInputFiles({ ...copy, name: "projects-000-2.zip" });
   await button.click();
   await expect(page.getByText(/Processed 1 file.*4 events/)).toBeVisible();
   expect(uploads).toHaveLength(2);
@@ -2710,7 +2710,7 @@ test("Claude download check is explicit and leaves the manual importer available
   await mockApi(page);
   const inbox = apiResponses["/api/inbox/sources"];
   await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
-    ...inbox, sources: [{ ...inbox.sources[0], parser: "claude", name: "claude", patterns: ["*.zip"] }],
+    ...inbox, claudeDownloads: true, sources: [{ ...inbox.sources[0], parser: "claude", name: "claude", patterns: ["*.zip"] }],
   } }));
   let requests = 0;
   await page.route("**/api/inbox/claude/download-check", route => {
@@ -2728,4 +2728,95 @@ test("Claude download check is explicit and leaves the manual importer available
   await expect(page.getByText("Test download unavailable")).toBeVisible();
   await expect(page.getByLabel("Claude export JSON or ZIP")).toBeEnabled();
   expect(requests).toBe(1);
+});
+
+test("Claude automatic import sends only listed parts on click and tracks the inbox job", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  const inbox = apiResponses["/api/inbox/sources"];
+  await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
+    ...inbox, claudeDownloads: true,
+    sources: [{ ...inbox.sources[0], parser: "claude", name: "claude", account: "example", patterns: ["*.zip"] }],
+  } }));
+  const data_files = ["projects", "memories", "feedback"].map(category => ({
+    category, part: 0, filename: category + "-000.zip", export_url: "https://claude.ai/export/synthetic/part/" + category,
+  }));
+  const created = new Date();
+  const select = () => page.locator("#file-upload").setInputFiles({
+    name: "export.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ version: "1.0", created_at: created.toISOString(), total_files: 3, data_files })),
+  });
+  let attempts = 0;
+  await page.route("**/api/inbox/claude/collect", route => {
+    attempts++;
+    expect(route.request().headers()["x-timeline-collect"]).toBe("1");
+    expect(route.request().postDataJSON()).toEqual({
+      source: "claude", account: "example", expires: created.getTime() + 86400000,
+      parts: data_files.slice(0, 2).map(row => ({ filename: row.filename, url: row.export_url })),
+    });
+    const body = attempts === 1 ? '{"index":0}\n\n{"success":false,"message":"Check Downloads"}\n'
+      : '{"index":0}\n{"index":1}\n{"index":2}\n{"success":true,"message":"Queued","jobId":123}\n';
+    return route.fulfill({ contentType: "application/x-ndjson", body });
+  });
+  await page.route("**/api/jobs/123", route => route.fulfill({ json: {
+    job: { id: 123, status: "succeeded", result: { filesProcessed: 1, eventsAdded: 4 } },
+  } }));
+  await page.goto("/sync");
+  await page.getByLabel("Source to upload to").selectOption("claude");
+  await select();
+  const run = page.getByRole("button", { name: "Download and import" });
+  await expect(run).toBeVisible();
+  expect(attempts).toBe(0);
+  await run.click();
+  await expect(page.getByText("Check Downloads", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry download projects-000.zip" })).toBeEnabled();
+  await expect(page.getByLabel(/Select or drop ZIPs/)).toBeEnabled();
+  await expect(run).toHaveCount(0);
+  await select();
+  await run.click();
+  await expect(page.getByText(/Processed 1 file.*4 events/)).toBeVisible();
+  await expect(page.locator("#file-upload")).toHaveValue("");
+  expect(attempts).toBe(2);
+  expect(unexpected).toEqual([]);
+});
+
+test("Claude progress locks the destination and Stop restores manual selection", async ({ page }) => {
+  await mockApi(page);
+  const inbox = apiResponses["/api/inbox/sources"];
+  await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
+    ...inbox, claudeDownloads: true,
+    sources: [{ ...inbox.sources[0], parser: "claude", name: "claude", patterns: ["*.zip"] }],
+  } }));
+  await page.addInitScript(() => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (!String(url).endsWith("/api/inbox/claude/collect")) return original(url, options);
+      return new Response(new ReadableStream({
+        start(controller) {
+          const encoder = new TextEncoder();
+          controller.enqueue(encoder.encode('{"index":0}\n{"ind'));
+          controller.enqueue(encoder.encode('ex":1}\n'));
+          options?.signal?.addEventListener("abort", () => controller.error(new DOMException("Stopped", "AbortError")));
+        },
+      }));
+    };
+  });
+  await page.goto("/sync");
+  const source = page.getByLabel("Source to upload to");
+  await source.selectOption("claude");
+  const data_files = ["projects", "memories", "conversations"].map(category => ({
+    category, part: 0, filename: category + "-000.zip", export_url: "https://claude.ai/export/test/" + category,
+  }));
+  await page.locator("#file-upload").setInputFiles({
+    name: "export.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ version: "1.0", created_at: new Date().toISOString(), total_files: 3, data_files })),
+  });
+  await page.getByRole("button", { name: "Download and import" }).click();
+  await expect(page.getByText(/Downloading 2 of 3/)).toBeVisible();
+  await expect(source).toBeDisabled();
+  await expect(page.getByText("Verified", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByText(/Stopped. A download/)).toBeVisible();
+  await expect(source).toBeEnabled();
+  await expect(page.getByLabel(/Select or drop ZIPs/)).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Download conversations-000.zip" })).toBeEnabled();
 });

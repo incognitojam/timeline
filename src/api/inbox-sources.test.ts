@@ -6,6 +6,7 @@ import { loadConfig, type ServiceConfig } from "../config";
 import { getAppStateDb } from "../db/app-state";
 import { getDb } from "../db/schema";
 import { inboxSourcesImported } from "../inbox/sources-store";
+import { enqueueJob } from "../jobs/store";
 import { app } from "./index";
 import { setInboxConfigChangedNotifier } from "./service-control";
 import { setServiceComponents } from "./status";
@@ -176,6 +177,19 @@ describe("editing a source", () => {
     expect(await refusal(patch("ui-sms", { ...sms, name: "ui-renamed", expectedUpdatedAt: updatedAt })))
       .toMatchObject({ status: 400, field: "name" });
     expect((await patch("ui-missing", { ...sms, name: undefined, expectedUpdatedAt: updatedAt })).status).toBe(404);
+  });
+
+  test("a queued first Claude import keeps its destination until processing completes", async () => {
+    const source = { ...sms, name: "ui-claude", local: "ui-claude", parser: "claude" };
+    const { updatedAt } = await (await create(source)).json();
+    const { jobId } = enqueueJob({ kind: "inbox-process", source: source.name, dedupeKey: "inbox-process:ui-claude" });
+    try {
+      const result = await refusal(patch(source.name, { ...source, account: "other", expectedUpdatedAt: updatedAt }));
+      expect(result.status).toBe(409);
+      expect(result.error).toContain("Wait for the Claude import");
+    } finally {
+      getAppStateDb().run("DELETE FROM jobs WHERE id = ?", [jobId]);
+    }
   });
 
   test("the account is locked once a file has been imported, but other fields still change", async () => {
