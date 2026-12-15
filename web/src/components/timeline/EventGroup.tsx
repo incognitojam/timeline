@@ -9,6 +9,7 @@ import TransportCard from "./TransportCard";
 import JournalCard from "./JournalCard";
 import RecallCard from "../../platforms/recall/RecallCard";
 import RecallSessionCard from "../../platforms/recall/RecallSessionCard";
+import CallAudio from "../../platforms/call-recordings/CallAudio";
 import CallRecordingCard from "../../platforms/call-recordings/CallRecordingCard";
 import PixelRecordingCard from "../../platforms/pixel-recorder/PixelRecordingCard";
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
@@ -19,7 +20,7 @@ import { isJellyfin, totalQualifier } from "@platforms/jellyfin/shared/plays";
 import { isSleepEvent } from "../../platforms/google/health/sleep";
 import { getSourceColorStyle } from "../../lib/source-styles";
 import SourceIcon from "../SourceIcon";
-import { getSenderLabel, getDisplayName, getResolvedIdentity } from "../../lib/identities";
+import { getSenderLabel, getDisplayName, getResolvedIdentity, getResolvedNameOr, extractIdentifiers } from "../../lib/identities";
 import { getSessionAlbumArts, getEventAlbumArt, isSpotifyEvent } from "../../platforms/spotify/art";
 import { formatDuration, formatTime } from "../../lib/format";
 import { callSummary } from "../../lib/calls";
@@ -36,8 +37,9 @@ interface Props {
   defaultExpanded?: boolean;
   trackImageMap?: Map<string, string>;
   attachmentsByEvent?: Record<number, Attachment[]>;
-  /** Call events each recording recorded, keyed by recording event id. */
-  callLinksByEvent?: Record<number, TimelineEvent[]>;
+  recordings?: readonly TimelineEvent[];
+  /** Possible calls for an ambiguous or cross-day recording. */
+  linkedCalls?: readonly TimelineEvent[];
   onOpenConversation?: (event: TimelineEvent) => void;
   onOpenInWorkspace?: (event: TimelineEvent) => void;
   onPersonClick?: (name: string, source: string, e: MouseEvent) => void;
@@ -49,7 +51,7 @@ interface Props {
 }
 
 // Format time range
-function formatTimeRange(start: string | null, end: string | null): string {
+function formatTimeRange(start: string | null, end: TimelineEvent["end_timestamp"]): string {
   if (!start) return "";
   const startTime = formatTime(start);
   if (!end || start === end) return startTime;
@@ -95,17 +97,9 @@ function AlbumArtGrid(props: { urls: string[] }) {
 
 /** Picks the card a lone event renders as; most sources use the generic one. */
 function SingleEventCard(props: Props & { event: TimelineEvent }) {
-  // A recording stands in for the call events it recorded, which the day view hides.
-  const linkedCalls = () => props.callLinksByEvent?.[props.event.id] ?? [];
-  const isHighlighted = () =>
-    props.event.id === props.highlightEventId || linkedCalls().some((call) => call.id === props.highlightEventId);
-  const setRefs = (el: HTMLDivElement) => {
-    props.setEventRef?.(props.event.id, el);
-    for (const call of linkedCalls()) props.setEventRef?.(call.id, el);
-  };
-
+  const isHighlighted = () => props.event.id === props.highlightEventId;
   return (
-    <div id={`event-${props.event.id}`} ref={setRefs}>
+    <div id={`event-${props.event.id}`} ref={(el) => props.setEventRef?.(props.event.id, el)}>
       <Switch
         fallback={
           <TimelineEventCard
@@ -136,7 +130,7 @@ function SingleEventCard(props: Props & { event: TimelineEvent }) {
         <Match when={props.event.source === callRecordingsMeta.id}>
           <CallRecordingCard
             event={props.event}
-            linkedCalls={linkedCalls()}
+            linkedCalls={props.linkedCalls}
             isHighlighted={isHighlighted()}
             onPersonClick={props.onPersonClick}
             onOpenConversation={props.onOpenConversation}
@@ -164,10 +158,18 @@ export default function EventGroup(props: Props) {
   // A lone call reads as the call it was, not as a conversation.
   const loneCall = () => (isSingleMessage() ? callSummary(props.group.events[0]) : null);
 
+  const callPeer = () => {
+    if (!loneCall()) return null;
+    const [call] = props.group.events;
+    const peer = `phone:${call.conversation_id}`;
+    return extractIdentifiers([call]).includes(peer) ? peer : null;
+  };
+
   // Check if group contains highlighted event
   const containsHighlighted = () =>
     props.highlightEventId !== undefined &&
-    props.group.events.some((e) => e.id === props.highlightEventId);
+    (props.group.events.some((e) => e.id === props.highlightEventId) ||
+      props.recordings?.some((r) => r.id === props.highlightEventId));
 
   // Auto-expand if highlighted event is in group (sessions only — conversations
   // open the dedicated pane on click, so inline expansion is not used).
@@ -244,7 +246,15 @@ export default function EventGroup(props: Props) {
   }
 
   return (
-    <div class="relative pl-8 pb-4">
+    <div
+      class="relative pl-8 pb-4"
+      id={loneCall() ? `event-${props.group.events[0].id}` : undefined}
+      ref={(el) => {
+        if (!loneCall()) return;
+        props.setEventRef?.(props.group.events[0].id, el);
+        for (const recording of props.recordings ?? []) props.setEventRef?.(recording.id, el);
+      }}
+    >
       {/* Timeline spine */}
       <div class="absolute left-3 top-0 bottom-0 w-px bg-border timeline-spine" />
 
@@ -268,8 +278,10 @@ export default function EventGroup(props: Props) {
           onClick={handleHeaderClick}
         >
           {/* Time */}
-          <span class="text-xs text-muted-foreground shrink-0 w-12 font-mono pt-0.5">
-            {formatTime(props.group.timeRange.start)}
+          <span class={`text-xs text-muted-foreground shrink-0 font-mono pt-0.5 ${loneCall() ? "min-w-12" : "w-12"}`}>
+            {loneCall()
+              ? formatTimeRange(props.group.timeRange.start, props.group.events[0].end_timestamp)
+              : formatTime(props.group.timeRange.start)}
           </span>
 
           {/* Album art grid for spotify sessions */}
@@ -277,7 +289,7 @@ export default function EventGroup(props: Props) {
 
           {/* Content */}
           <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2 mb-1">
+            <div class="flex items-center gap-2 mb-1" classList={{ "flex-wrap gap-y-0.5": !!loneCall() }}>
               <span class="text-xs font-medium source-label" style={getSourceColorStyle(props.group.source)}>
                 {sourceLabel(props.group.source)}
               </span>
@@ -299,7 +311,7 @@ export default function EventGroup(props: Props) {
               </span>
             </div>
 
-            <p class="text-sm font-medium truncate">{props.group.label}</p>
+            <p class="text-sm font-medium truncate">{getResolvedNameOr(callPeer(), props.group.label)}</p>
 
             <Show when={!isSingleMessage()}>
               <div class="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
@@ -319,7 +331,7 @@ export default function EventGroup(props: Props) {
             </Show>
 
             {/* Hide participants for friends sources since it's in the header */}
-            <Show when={participantNames().length > 0 && !participantsRepeatLabel() && props.group.source !== "spotify-friends"}>
+            <Show when={!callPeer() && participantNames().length > 0 && !participantsRepeatLabel() && props.group.source !== "spotify-friends"}>
               <p class="text-xs text-muted-foreground mt-1">
                 {participantNames().slice(0, 3).join(", ")}
                 <Show when={participantNames().length > 3}>
@@ -341,6 +353,14 @@ export default function EventGroup(props: Props) {
             </Show>
           </div>
         </button>
+
+        <For each={props.recordings}>
+          {(recording) => (
+            <div class="px-3 pb-3">
+              <CallAudio call={props.group.events[0]} recording={recording} compact />
+            </div>
+          )}
+        </For>
 
         {/* Expanded content */}
         <Show when={expanded()}>

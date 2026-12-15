@@ -5,6 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import DayTimeline from "./DayTimeline";
 import { fetchDayEvents, fetchDayHealth } from "../../lib/api";
 import { clearHiddenSources, toggleHiddenSource } from "../../lib/hiddenSourcesStore";
+import { clearCache, populateCacheFromParticipants } from "../../lib/identities";
+import { queryKeys } from "../../lib/queries";
+import { formatTime } from "../../lib/format";
 import type { TimelineEvent } from "../../lib/types";
 
 const navigate = vi.fn();
@@ -68,53 +71,86 @@ describe("DayTimeline", () => {
     expect(await findByText("Loading events...")).toBeInTheDocument();
   });
 
-  it("shows a recorded call inside its recording's card, unless either source is hidden", async () => {
+  it.each([
+    ["phone", "call:outgoing", "Outgoing call • 45m"],
+    ["whatsapp", "message:dm:call", "Call • 45m"],
+    ["facebook", "message:call", "Call • 45m"],
+  ])("shows late audio on the %s call unless either source is hidden", async (source, type, summary) => {
     const base = {
       source_id: null, source_account: "owner", end_timestamp: null, latitude: null, longitude: null, location_name: null,
       tags: null, imported_at: "2026-07-07T12:00:00.000Z", import_batch: null, conversation_id: null, content: null,
     };
     const recordingEvent: TimelineEvent = {
-      ...base, id: 1, source: "call-recordings", type: "recording:unknown", timestamp: "2026-07-07T12:00:05.000Z",
-      end_timestamp: "2026-07-07T12:10:00.000Z", duration_ms: 595_000, title: "Alice", people: JSON.stringify(["phone:+447700900123"]),
-      raw_data: JSON.stringify({ file: "phone_20260707-130005.amr", app: "phone", start_precision_s: 1, number: null, playable: false, unplayable_reason: null }),
+      ...base, id: 1, source: "call-recordings", type: "recording:unknown", timestamp: "2026-07-07T12:00:00.000Z",
+      end_timestamp: "2026-07-07T12:15:00.000Z", duration_ms: 900_000, title: "Alice", people: JSON.stringify(["phone:+447700900123"]),
+      raw_data: JSON.stringify({ file: "phone_20260707-130005.amr", app: source, start_precision_s: 1, number: null, playable: true, unplayable_reason: null }),
     };
     const callEvent: TimelineEvent = {
-      ...base, id: 2, source: "phone", type: "call:outgoing", timestamp: "2026-07-07T12:00:00.000Z", duration_ms: 600_000,
-      title: "Alice", content: "10m 0s", people: JSON.stringify(["phone:owner", "phone:+447700900123"]), raw_data: "{}", conversation_id: "+447700900123",
+      ...base, id: 2, source, type, timestamp: "2026-07-07T11:30:00.000Z",
+      end_timestamp: recordingEvent.end_timestamp, duration_ms: 2_700_000,
+      title: "+447700900123", content: "45m 0s", people: JSON.stringify(["phone:owner", "phone:+447700900123"]), raw_data: "{}", conversation_id: "+447700900123",
     };
-    vi.mocked(fetchDayEvents).mockResolvedValue({
+    const day = {
       date: "2026-07-07",
       centerTimestamp: "2026-07-07T12:00:00.000Z",
-      events: [callEvent, recordingEvent],
+      events: [callEvent, { ...callEvent, id: 3, type: "message:dm", timestamp: "2026-07-07T11:31:00.000Z" }, recordingEvent],
       callLinks: { 1: [callEvent] },
-      summary: { totalEvents: 2, bySource: [], byType: [], timeRange: { earliest: null, latest: null } },
-    });
+      callRecordings: { 2: [recordingEvent] },
+      summary: { totalEvents: 3, bySource: [], byType: [], timeRange: { earliest: null, latest: null } },
+    };
+    vi.mocked(fetchDayEvents).mockResolvedValue(day);
     vi.mocked(fetchDayHealth).mockResolvedValue({
       date: "2026-07-07", hasData: false, healthMetrics: {}, outOfRangeCount: 0, totalMetricCount: 0,
     });
-    // Identity names are not what this checks.
+    populateCacheFromParticipants({
+      "phone:+447700900123": { name: "Alice", contactId: null, avatarUrl: null, isSelf: false },
+    });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ resolved: {} }), { status: 200 })));
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { findByTitle, container, queryByTitle } = render(() => (
+    const open = vi.fn();
+    const { findByRole, findAllByTitle, container, queryByText } = render(() => (
       <QueryClientProvider client={queryClient}>
         <Suspense fallback={<div>Loading route...</div>}>
-          <DayTimeline date="2026-07-07" onOpenDatePicker={() => {}} />
+          <DayTimeline date="2026-07-07" onOpenDatePicker={() => {}} onOpenInWorkspace={open} highlightEventId={1} />
         </Suspense>
       </QueryClientProvider>
     ));
     try {
-      expect(await findByTitle("Open the conversation this call belongs to")).toBeInTheDocument();
-      expect(container.querySelector("#event-2")).toBeNull();
-
-      toggleHiddenSource("phone");
-      expect(queryByTitle("Open the conversation this call belongs to")).toBeNull();
-      expect(container.querySelector("#event-1")).not.toBeNull();
-
-      toggleHiddenSource("phone");
-      toggleHiddenSource("call-recordings");
+      const play = await findByRole("button", { name: "Play recording, 15:00 long" });
+      const call = container.querySelector("#event-2");
+      expect(call).toContainElement(play);
+      expect(call?.querySelector(".ring-ring")).not.toBeNull();
+      expect(call).toHaveTextContent(summary);
+      expect(call).toHaveTextContent("Alice");
+      expect(call).not.toHaveTextContent("owner");
+      expect(call).toHaveTextContent(formatTime(callEvent.timestamp));
+      expect(call).toHaveTextContent(`Recording starts at ${formatTime(recordingEvent.timestamp)}`);
+      expect(call?.querySelector("audio")).toHaveAttribute("src", "/api/call-recordings/1/audio");
       expect(container.querySelector("#event-1")).toBeNull();
-      expect(container.textContent).toContain("Alice");
+      fireEvent.click(await findByRole("button", { name: /45m/ }));
+      expect(open).toHaveBeenCalledWith(callEvent);
+
+      toggleHiddenSource(source);
+      expect(container.querySelector("#event-2")).toBeNull();
+      expect(container.querySelector("#event-1 audio")).not.toBeNull();
+
+      toggleHiddenSource(source);
+      toggleHiddenSource("call-recordings");
+      expect(container.querySelector("audio")).toBeNull();
+      expect(queryByText(summary)).toBeInTheDocument();
+
+      toggleHiddenSource("call-recordings");
+      const second = { ...callEvent, id: 4, timestamp: "2026-07-07T11:35:00.000Z" };
+      queryClient.setQueryData(queryKeys.dayEvents({ date: day.date }), {
+        ...day, events: [callEvent, second, recordingEvent], callRecordings: {}, callLinks: { 1: [callEvent, second] },
+      });
+      expect(await findAllByTitle("Open the conversation this call belongs to")).toHaveLength(2);
+      const standalone = await findByRole("button", { name: "Play recording, 15:00 long" });
+      expect(container.querySelector("#event-1")).toContainElement(standalone);
+      expect(container.querySelectorAll("audio")).toHaveLength(1);
+      expect(container.querySelector("#event-2 .ring-ring")).toBeNull();
     } finally {
+      clearCache();
       clearHiddenSources();
       vi.unstubAllGlobals();
     }

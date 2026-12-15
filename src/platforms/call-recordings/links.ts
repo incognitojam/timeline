@@ -154,6 +154,7 @@ async function keptCalls(db: QueryExecutor, recordingId: number, calls: Candidat
  * a hidden contact stay out unless `showHidden`, for a conversation opened directly.
  */
 export async function findCallLinks(db: QueryExecutor, recordings: readonly RecordingEvent[], showHidden = false): Promise<Map<number, TimelineEvent[]>> {
+  if (!recordings.length) return new Map();
   const dayHidden = await buildHiddenEventClause(db, "e");
   const lookup: Lookup = { people: new Map(), hidden: showHidden ? "" : dayHidden, dayHidden };
   const candidates: Candidate[] = [];
@@ -179,6 +180,58 @@ export async function findCallLinks(db: QueryExecutor, recordings: readonly Reco
   return links;
 }
 
+async function recordingsForCalls(db: QueryExecutor, calls: TimelineEvent[], hidden: string): Promise<TimelineEvent[]> {
+  const starts = calls.map((call) => Date.parse(String(call.timestamp))).filter((ms) => !Number.isNaN(ms));
+  if (starts.length === 0) return [];
+  // Only recordings `findCallLinks` could link to one of these calls: started at
+  // most MAX_LEAD_MS after it and not ended before it, give or take the ringing
+  // slack, start precision and stored UTC offsets.
+  const slack = RING_SLACK_MS + MAX_OFFSET_MS + 60_000;
+  // Merge overlapping windows so a busy day doesn't build one SQL clause per call.
+  const windows: [number, number][] = [];
+  for (const start of starts.sort((a, b) => a - b)) {
+    const end = start + MAX_LEAD_MS + slack;
+    const previous = windows.at(-1);
+    if (previous && previous[0] >= start - slack) previous[0] = end;
+    else windows.push([end, start - slack]);
+  }
+  return db.query<TimelineEvent>(
+    `SELECT * FROM events e WHERE source = ? ${hidden}
+       AND (${windows.map(() => "(timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?)").join(" OR ")})`,
+    EVENT_SOURCE,
+    ...windows.flat().map(ms => new Date(ms).toISOString()),
+  );
+}
+
+/** Include late audio on the call's day without changing the day's event list or counts. */
+export async function findDayCallLinks(db: QueryExecutor, events: readonly TimelineEvent[]) {
+  const calls = events.filter(event => isCallEventType(event.type));
+  const today = events.filter(event => event.source === EVENT_SOURCE);
+  const nearby = calls.length ? await recordingsForCalls(db, calls, await buildHiddenEventClause(db, "e")) : [];
+  const candidates = new Map([...nearby, ...today].map(event => [event.id, event]));
+  const links = await findCallLinks(db, [...candidates.values()]);
+  const callLinks: Record<number, TimelineEvent[]> = {};
+  const callRecordings: Record<number, TimelineEvent[]> = {};
+  const callIds = new Set(calls.map(call => call.id));
+  for (const recording of today) {
+    const linked = links.get(recording.id);
+    if (linked) callLinks[recording.id] = linked;
+  }
+  for (const recording of candidates.values()) {
+    const linked = links.get(recording.id);
+    if (linked?.length !== 1 || !callIds.has(linked[0].id)) continue;
+    const [call] = linked;
+    // Ringing slack can link a later callback for navigation. Don't present
+    // audio that had already ended as a recording of that callback.
+    const metadata = readRecording(recording.raw_data);
+    if (!metadata || !recording.end_timestamp || !call.timestamp) continue;
+    const latest = Date.parse(String(recording.end_timestamp)) + metadata.start_precision_s * 1000;
+    if (Date.parse(String(call.timestamp)) > latest) continue;
+    (callRecordings[call.id] ??= []).push(recording);
+  }
+  return { callLinks, callRecordings };
+}
+
 /**
  * The recordings of each of `events` that is a call, keyed by call event id:
  * the same links as `findCallLinks`, read from the call's side. A
@@ -187,19 +240,7 @@ export async function findCallLinks(db: QueryExecutor, recordings: readonly Reco
  */
 export async function findCallRecordings(db: QueryExecutor, events: readonly TimelineEvent[]): Promise<Map<number, TimelineEvent[]>> {
   const calls = events.filter((event) => isCallEventType(event.type));
-  const starts = calls.map((call) => Date.parse(String(call.timestamp))).filter((ms) => !Number.isNaN(ms));
-  if (starts.length === 0) return new Map();
-  // Only recordings `findCallLinks` could link to one of these calls: started at
-  // most MAX_LEAD_MS after it and not ended before it, give or take the ringing
-  // slack, start precision and stored UTC offsets.
-  const slack = RING_SLACK_MS + MAX_OFFSET_MS + 60_000;
-  const windows = starts.flatMap((start) => [new Date(start + MAX_LEAD_MS + slack).toISOString(), new Date(start - slack).toISOString()]);
-  const recordings = await db.query<TimelineEvent>(
-    `SELECT * FROM events WHERE source = ?
-       AND (${starts.map(() => "(timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?)").join(" OR ")})`,
-    EVENT_SOURCE,
-    ...windows,
-  );
+  const recordings = await recordingsForCalls(db, calls, "");
   const callIds = new Set(calls.map((call) => call.id));
   const recordingsById = new Map(recordings.map((recording) => [recording.id, recording]));
   const byCall = new Map<number, TimelineEvent[]>();

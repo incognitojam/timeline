@@ -242,39 +242,19 @@ export default function DayTimeline(props: Props) {
   // boundary), so a memo would suspend the whole page. A plain thunk instead runs
   // under whatever computation calls it — here the <Show>/<Suspense> in the
   // content area below — so the pending fetch only suspends the event list.
-  const filteredEvents = () => {
-    const d = data();
-    if (!d) return [];
-    const hidden = hiddenSources();
-    // A call event a shown recording recorded is shown inside that recording's card.
-    const recordedCalls = new Set(
-      hidden.has(callRecordingsMeta.id) ? [] : Object.values(d.callLinks ?? {}).flat().map((call) => call.id),
-    );
-    return withoutDuplicateHealthEvents(d.events).filter(e => {
-      if (recordedCalls.has(e.id)) return false;
-      if (hidden.has(e.source)) return false;
-      // An event opened by link stays visible however brief.
-      if (isBriefPlay(e) && e.id !== props.highlightEventId) return false;
-      return true;
-    });
-  };
-
-  // Linked calls from a hidden source stay hidden inside their recording's card too.
-  const visibleCallLinks = () => {
-    const links = data()?.callLinks;
-    if (!links) return undefined;
-    const hidden = hiddenSources();
-    return Object.fromEntries(
-      Object.entries(links).map(([recordingId, calls]) => [recordingId, calls.filter((call) => !hidden.has(call.source))]),
-    );
-  };
-
   const periods = () => {
-    const events = filteredEvents();
-    if (events.length === 0 && !data()) return null;
-    // First group events, then split by time period
-    const grouped = groupEvents(events);
-    return groupByPeriod(grouped);
+    const d = data();
+    if (!d) return null;
+    const hidden = hiddenSources();
+    const visible = withoutDuplicateHealthEvents(d.events).filter(e =>
+      !hidden.has(e.source) && (!isBriefPlay(e) || e.id === props.highlightEventId),
+    );
+    // Filter sources after matching. Hiding a candidate cannot resolve an ambiguous link.
+    const recordings = hidden.has(callRecordingsMeta.id) ? undefined : d.callRecordings;
+    const attached = new Set(visible.flatMap(e => recordings?.[e.id]?.map(r => r.id) ?? []));
+    const events = visible.filter(e => !attached.has(e.id));
+    const standaloneLinks = (id: number) => d.callLinks?.[id]?.filter(call => !hidden.has(call.source));
+    return { ...groupByPeriod(groupEvents(events, { separateCalls: true })), recordings, standaloneLinks };
   };
 
   // Navigate to previous/next day
@@ -490,7 +470,8 @@ export default function DayTimeline(props: Props) {
                         defaultExpanded={expandedGroups().has(group.id)}
                         trackImageMap={trackImageMap()}
                         attachmentsByEvent={data()?.attachments}
-                        callLinksByEvent={visibleCallLinks()}
+                        recordings={p().recordings?.[group.events[0].id]}
+                        linkedCalls={p().standaloneLinks(group.events[0].id)}
                         onOpenConversation={props.onOpenConversation}
                         onOpenInWorkspace={props.onOpenInWorkspace}
                         onPersonClick={handlePersonClick}
@@ -516,7 +497,8 @@ export default function DayTimeline(props: Props) {
                         defaultExpanded={expandedGroups().has(group.id)}
                         trackImageMap={trackImageMap()}
                         attachmentsByEvent={data()?.attachments}
-                        callLinksByEvent={visibleCallLinks()}
+                        recordings={p().recordings?.[group.events[0].id]}
+                        linkedCalls={p().standaloneLinks(group.events[0].id)}
                         onOpenConversation={props.onOpenConversation}
                         onOpenInWorkspace={props.onOpenInWorkspace}
                         onPersonClick={handlePersonClick}
@@ -542,7 +524,8 @@ export default function DayTimeline(props: Props) {
                         defaultExpanded={expandedGroups().has(group.id)}
                         trackImageMap={trackImageMap()}
                         attachmentsByEvent={data()?.attachments}
-                        callLinksByEvent={visibleCallLinks()}
+                        recordings={p().recordings?.[group.events[0].id]}
+                        linkedCalls={p().standaloneLinks(group.events[0].id)}
                         onOpenConversation={props.onOpenConversation}
                         onOpenInWorkspace={props.onOpenInWorkspace}
                         onPersonClick={handlePersonClick}
@@ -568,7 +551,8 @@ export default function DayTimeline(props: Props) {
                         defaultExpanded={expandedGroups().has(group.id)}
                         trackImageMap={trackImageMap()}
                         attachmentsByEvent={data()?.attachments}
-                        callLinksByEvent={visibleCallLinks()}
+                        recordings={p().recordings?.[group.events[0].id]}
+                        linkedCalls={p().standaloneLinks(group.events[0].id)}
                         onOpenConversation={props.onOpenConversation}
                         onOpenInWorkspace={props.onOpenInWorkspace}
                         onPersonClick={handlePersonClick}

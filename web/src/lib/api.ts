@@ -155,6 +155,8 @@ export interface DayContextData {
   attachments?: Record<number, Attachment[]>;
   /** Call events each call recording recorded, keyed by recording event id. */
   callLinks?: Record<number, TimelineEvent[]>;
+  /** Audio belonging to calls on this day, even if it started after midnight. */
+  callRecordings?: Record<number, TimelineEvent[]>;
   summary: {
     totalEvents: number;
     bySource: { source: string; count: number }[];

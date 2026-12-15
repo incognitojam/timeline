@@ -2,7 +2,7 @@ import { useNavigate, useParams } from "@solidjs/router";
 import { isCallEventType } from "@platforms/call-recordings/shared/calls";
 import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
-import { createEffect, createMemo, createSignal, For, type JSX, Show, Suspense } from "solid-js";
+import { createEffect, createMemo, createSignal, For, type JSX, Show } from "solid-js";
 import type { Attachment, ConversationResponse } from "../lib/api";
 import { callSummary } from "../lib/calls";
 import { computeSenderHeaderIds, reverseEventsChronologically } from "../lib/conversation";
@@ -13,9 +13,7 @@ import { queryOptions } from "../lib/queries";
 import { APP_NAME, buildContactsUrl, safeDecode } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import type { TimelineEvent } from "../lib/types";
-import RecordingPlayer from "../platforms/call-recordings/RecordingPlayer";
-import RecordingTranscript from "../platforms/call-recordings/RecordingTranscript";
-import { readRecording } from "@platforms/call-recordings/shared/recording";
+import CallAudio from "../platforms/call-recordings/CallAudio";
 import { IconChevronLeft, IconPhone } from "../ui/icons";
 import { ConversationMessage } from "./conversation/ConversationMessage";
 import { ConversationTranscript } from "./conversation/ConversationTranscript";
@@ -45,11 +43,7 @@ function CallLine(props: { event: TimelineEvent; recordings: readonly TimelineEv
       <For each={props.recordings}>
         {(recording) => (
           <div class="w-full max-w-xl rounded-lg bg-card px-3 pb-3 pt-1">
-            <RecordingPlayer recording={recording} />
-            {/* Its own boundary, so loading a transcript never suspends the stream. */}
-            <Suspense>
-              <RecordingTranscript eventId={recording.id} durationMs={recording.duration_ms} playable={readRecording(recording.raw_data)?.playable === true} />
-            </Suspense>
+            <CallAudio call={props.event} recording={recording} />
           </div>
         )}
       </For>

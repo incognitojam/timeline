@@ -5,7 +5,7 @@ import { initDb, type TimelineEvent } from "../../db/schema";
 import { batchLinkIdentitiesToContact } from "../../db/identities";
 import { createContact } from "../../db/contacts";
 import { invalidateHiddenClauseCaches } from "../../db/events";
-import { findCallLinks, findCallRecordings } from "./links";
+import { findCallLinks, findCallRecordings, findDayCallLinks } from "./links";
 import { zonedInstant } from "./filename";
 import { isCallEventType } from "./shared/calls";
 import { EVENT_SOURCE } from "./parser";
@@ -79,6 +79,18 @@ describe("call recording links", () => {
     for (const type of ["message", "message:dm", "sms:sent", "recording:unknown", "message:dm:attachment"]) {
       expect(isCallEventType(type)).toBe(false);
     }
+  });
+
+  it("brings a recording that started after midnight onto the call's day without unrelated audio", async () => {
+    const id = call("phone", "call:outgoing", "2026-06-02T23:50:00Z", 1_800_000, ["phone:owner", `phone:${ALICE}`]);
+    importRecordings(
+      recording({ start: "2026-06-03T00:05:00Z", end: "2026-06-03T00:20:00Z" }),
+      recording({ id: "Unrelated", start: "2026-06-03T01:05:00Z", end: "2026-06-03T01:20:00Z" }),
+    );
+    const events = db.prepare("SELECT * FROM events WHERE id = ?").all(id) as TimelineEvent[];
+    const day = await findDayCallLinks(wrapDatabase(db), events);
+    expect(day.callRecordings[id].map(r => r.source_id)).toEqual(["Call_1"]);
+    expect(day.callLinks).toEqual({});
   });
 
   it("links the call-log entry for the same number, dialled before the recorder started", async () => {
@@ -337,6 +349,10 @@ describe("call recording links", () => {
       expect(await links()).toEqual({ Call_1: [back] });
       const events = db.prepare("SELECT * FROM events WHERE id = ?").all(back) as TimelineEvent[];
       expect((await findCallRecordings(wrapDatabase(db), events)).get(back)?.map((r) => r.source_id)).toEqual(["Call_1"]);
+      const audio = db.prepare("SELECT * FROM events WHERE source = ?").all(EVENT_SOURCE) as TimelineEvent[];
+      const day = await findDayCallLinks(wrapDatabase(db), [...events, ...audio]);
+      expect(day.callLinks[audio[0].id].map(c => c.id)).toEqual([back]);
+      expect(day.callRecordings).toEqual({});
     } finally {
       invalidateHiddenClauseCaches();
     }
@@ -474,6 +490,7 @@ describe("call recording links", () => {
       expect(await links()).toEqual({ Call_1: [] });
       const events = db.prepare("SELECT * FROM events WHERE id = ?").all(logged) as TimelineEvent[];
       expect((await findCallRecordings(wrapDatabase(db), events)).get(logged)?.length).toBe(1);
+      expect(await findDayCallLinks(wrapDatabase(db), events)).toEqual({ callLinks: {}, callRecordings: {} });
     } finally {
       invalidateHiddenClauseCaches();
     }

@@ -1,3 +1,4 @@
+import { isCallEventType } from "../platforms/call-recordings/shared/calls";
 import { type ConversationSourceId, DECLARED_SOURCES, sourceIdsWithTraits } from "./sources";
 import type { GroupableEvent } from "./types";
 import { isJellyfin, playEnd } from "../platforms/jellyfin/shared/plays";
@@ -87,6 +88,8 @@ export const IDLE_MINUTES_ENDING_CONVERSATION_CARD = 60;
 export interface GroupEventsOptions {
   // Transcript exports pass false to render a thread as one continuous section.
   splitConversations?: boolean;
+  /** Give each call its own card between nearby messages in the day view. */
+  separateCalls?: boolean;
 }
 
 export interface EventGroupData<T extends GroupableEvent = GroupableEvent> {
@@ -194,7 +197,8 @@ function formatArtistLabel(artists: Set<string>): string {
 // events imported before their source populated the column)
 function groupMessagesByConversation<T extends GroupableEvent>(
   events: T[],
-  gapMinutes: number | null
+  gapMinutes: number | null,
+  separateCalls: boolean,
 ): EventGroupData<T>[] {
   const conversations = new Map<string, T[]>();
 
@@ -217,7 +221,8 @@ function groupMessagesByConversation<T extends GroupableEvent>(
     }
     // Windows share the conversation key; makeGroupId folds in the start time,
     // which is what keeps their ids distinct.
-    for (const window of splitByGap(conversationEvents, gapMinutes)) {
+    const canChain = separateCalls ? (a: T, b: T) => !isCallEventType(a.type) && !isCallEventType(b.type) : undefined;
+    for (const window of splitByGap(conversationEvents, gapMinutes, canChain)) {
       windows.push([key, window]);
     }
   }
@@ -574,7 +579,7 @@ export function groupEvents<T extends GroupableEvent>(
 
   // Group messages by conversation
   for (const [, sourceEvents] of messageEvents) {
-    const groups = groupMessagesByConversation(sourceEvents, conversationGap);
+    const groups = groupMessagesByConversation(sourceEvents, conversationGap, options.separateCalls === true);
     results.push(...groups);
   }
 

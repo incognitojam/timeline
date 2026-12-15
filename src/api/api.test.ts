@@ -2100,8 +2100,9 @@ describe("API Smoke Tests", () => {
 
         const res = await app.request("/api/day?date=2099-03-01");
         expect(res.status).toBe(200);
-        const body = await res.json() as { callLinks: Record<string, Array<{ id: number }>> };
+        const body = await res.json() as Record<"callLinks" | "callRecordings", Record<string, Array<{ id: number }>>>;
         expect(body.callLinks[String(id)]?.map((linked) => linked.id)).toEqual([call.id]);
+        expect(body.callRecordings[call.id]?.map(recording => recording.id)).toEqual([id]);
       } finally {
         db.prepare("DELETE FROM attachments WHERE source = 'call-recordings'").run();
         db.prepare("DELETE FROM events WHERE source = 'call-recordings' OR source_id = 'api-day-call'").run();
