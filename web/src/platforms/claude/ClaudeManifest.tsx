@@ -137,7 +137,7 @@ export default function ClaudeManifest(props: {
           <Show when={data().skipped.length}>
             <p class="text-xs text-muted-foreground break-words">Skipped — {data().skipped.join(", ")}</p>
           </Show>
-          <label class="block cursor-pointer rounded-md border border-dashed border-border p-3 focus-within:ring-2 focus-within:ring-primary"
+          <label class="relative block cursor-pointer rounded-md border border-dashed border-border p-3 focus-within:ring-2 focus-within:ring-primary"
             onDragOver={event => event.preventDefault()} onDrop={event => {
               event.preventDefault();
               if (!props.busy && event.dataTransfer) select(event.dataTransfer.files);

@@ -2604,6 +2604,10 @@ for (const width of [390, 1096, 1536]) {
 
 test("Claude export manifest keeps links local and uploads only the completed parts", async ({ page, context }) => {
   const unexpected = await mockApi(page);
+  // Keep the picker well below the fold in Sync's own scrolling pane.
+  const { scheduler, ...status } = apiResponses["/api/status"];
+  const sources = Array.from({ length: 19 }, (_, i) => ({ ...scheduler.sources[0], source: `source-${i}` }));
+  await page.route("**/api/status", route => route.fulfill({ json: { ...status, scheduler: { ...scheduler, sources } } }));
   const inbox = apiResponses["/api/inbox/sources"];
   await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
     ...inbox, sources: [
@@ -2666,8 +2670,13 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   await expect.poll(() => downloads).toHaveLength(2);
   const input = page.getByLabel(/Select or drop ZIPs/);
   const parts = data_files.slice(0, 4).map(row => ({ name: row.filename, buffer: Buffer.from("sample"), mimeType: "application/zip" }));
-  await input.setInputFiles(parts.slice(0, 3));
-  await expect(page.getByText("3 of 4 selected")).toBeVisible();
+  const picker = page.getByText("Select or drop ZIPs together or one at a time");
+  await picker.evaluate(el => el.scrollIntoView({ block: "center" }));
+  const choosing = page.waitForEvent("filechooser");
+  await picker.click();
+  await (await choosing).setFiles(parts.slice(0, 3));
+  await expect(page.getByText("3 of 4 selected")).toBeInViewport();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await expect(button).toBeDisabled();
   const copy = { ...parts[0], name: "projects-000 (1).zip" };
   await input.setInputFiles([...parts, copy]);
