@@ -100,7 +100,7 @@ describe("MCP HTTP Transport", () => {
     const callData = parseSSE(await call.text()) as any;
     expect(callData.result.content).toBeArray();
     expect(callData.result.content[0].type).toBe("text");
-    expect(callData.result.content[0].text).toContain("Sources (event count, latest date):");
+    expect(callData.result.content[0].text).toContain("Sources (event count, latest date, feed where known):");
   });
 
   test("initialize points to semantic_search only when embeddings are configured", async () => {
@@ -320,7 +320,7 @@ describe("MCP HTTP Transport", () => {
       // The session itself is untouched: the valid token still reaches it.
       const accepted = await call(BEARER_HEADERS);
       expect(accepted.status).toBe(200);
-      expect(await accepted.text()).toContain("Sources (event count, latest date):");
+      expect(await accepted.text()).toContain("Sources (event count, latest date, feed where known):");
     } finally {
       getAppStateDb().prepare("DELETE FROM mcp_sessions WHERE id = ?").run(sessionId);
     }

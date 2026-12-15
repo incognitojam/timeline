@@ -2,7 +2,7 @@
 
 Timeline exposes its data to AI assistants over the [Model Context Protocol](https://modelcontextprotocol.io). Tools include `get_updates` (what was added since the agent last checked: new messages by conversation, daily health lines and counts of everything else), `query_events`, `get_context`, `get_schema`, `export_conversation`, `list_contacts`, `get_contact_info`, `run_sql`, and `semantic_search` (which needs [embeddings](embeddings.md)), plus the shared [memory](#memory) tools and [`send_feedback`](#feedback).
 
-Source-specific `get_schema` and `get_updates` show when each relevant sync job last succeeded without skipping, and any subsequent failure. Discord jobs have different coverage. Export-only sources show unknown.
+Use `get_schema(source="steam", status_only=true)` to check a source without loading samples or schema details. It and source-specific `get_updates` distinguish retired sources and imports from scheduled jobs, and show the last successful run and any later failure or skip. Discord jobs have different coverage. The newest event date alone cannot tell you whether a sync failed.
 
 For chat activity, reaction counts and Discord reply targets, query the `messages` view with `run_sql`. The `get_schema` overview gives its columns and worked queries.
 

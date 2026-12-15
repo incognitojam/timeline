@@ -456,7 +456,7 @@ describe("checkpoints", () => {
     const reply = await at(NOW, { since: "id:0", sources: ["discord", "instagram"] });
     expect(reply).toContain("discord (full sync, including configured servers): 2026-03-10 08:00:00; failed at 2026-03-10 09:00:00");
     expect(reply).toContain("discord-dms: unknown (no recorded success); skipped at 2026-03-10 11:00:00 (No new DM messages)");
-    expect(reply).toContain("instagram: unknown");
+    expect(reply).toContain("instagram: imports, no scheduled sync");
   });
 
   test("a new name starts a week back, and the last page moves it", async () => {

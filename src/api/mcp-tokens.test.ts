@@ -86,7 +86,7 @@ describe("managed MCP tokens", () => {
     const token = create("laptop");
     const header = await open(token);
     const summary = await header.call("tools/call", { name: "get_schema", arguments: {} });
-    expect(data(await summary.text()).result.content[0].text).toContain("Sources (event count, latest date):");
+    expect(data(await summary.text()).result.content[0].text).toContain("Sources (event count, latest date, feed where known):");
 
     const path = await open(token, `/mcp/${token}`);
     expect((await path.call("tools/list")).status).toBe(200);
