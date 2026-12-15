@@ -6,6 +6,16 @@ This file provides guidance to AI coding assistants when working with code in th
 
 Timeline is a personal data aggregator that indexes exports from various services (Spotify, Google, Reddit, LinkedIn, etc.) into a unified searchable SQLite database. The goal is to create a queryable timeline of personal history, similar to Ploze but self-hosted with full control over the schema.
 
+## Shipping requested changes
+
+For this repository, a request to implement a routine, reversible change is my explicit request to open and merge its pull request and verify delivery. Respect narrower requests such as investigation, a mockup, local work only, or a PR for my review. This permission covers only the requested change.
+
+- For an open-ended design change, show me a preview using synthetic data and wait for my approval before opening the PR. A clear “I like it” is enough to ship that design. If the design changes materially, show me again for approval.
+- Use judgment about extra review. Pause for my decision if the change involves a material risk I haven't accepted, such as losing data, exposing private information, interrupting recordings, or changing signing or release policy. Explain the specific risk and your recommendation.
+- Follow the [Git Guidelines](#git-guidelines) and [Test Guidelines](#test-guidelines). Get the required independent review, address feedback, and use auto-merge when the only remaining blockers are required checks. Watch the PR through merge, fixing failures within scope. Never bypass branch protections.
+- Confirm the merge commit on `main` and monitor Trusted CI. For Mac runtime changes, follow the automatic [service payload](docs/operations/releases.md#service-payloads) or [app update](docs/operations/releases.md#edge-builds) through installation. Verify that [the live service](#service-deployment) is healthy and its `version.commitFull` is the merge commit or a descendant. For native changes also verify the running app build.
+- Report the PR and what you verified. If delivery stalls, distinguish merged, published and live. Ask before a manual deployment, revert or follow-up fix on `main`.
+
 ## Vendored Repositories
 
 This project vendors external repositories under `repos/`.
@@ -20,6 +30,8 @@ When writing Effect code, inspect `repos/effect/` (pinned to the installed Effec
 When reasoning about SolidJS reactivity (signals, resources, Suspense/transitions) or Solid Query behavior, read the actual implementation rather than guessing: `repos/solid/` (pinned to the installed solid-js version; the reactive core, including createResource and SuspenseContext, is `packages/solid/src/reactive/signal.ts`) and `repos/query/` (pinned to the installed @tanstack/solid-query version; the Solid adapter is `packages/solid-query/`, cache/observer logic in `packages/query-core/`).
 
 ## Service Deployment
+
+**Never install a local build of Timeline in the live macOS account, even temporarily for testing.** This includes running `build.sh --install`, copying a local bundle into Applications, patching or re-signing the installed app, and switching the live service to a local payload. Changing the signing identity can interrupt recordings and invalidate macOS permissions. A local build number ahead of the release feed can block Sparkle updates. For a requested reinstall, use the [signed, notarized CI release](docs/operations/macos-distribution.md#installing) for the Mac's configured update channel.
 
 Timeline self-hosts on a **macOS** host. The menu bar app runs recall capture in-process and owns the service and Tailscale LaunchAgents; the service runs under launchd from the packaged runtime inside `~/Applications/Timeline.app` — see [docs/user/macos-host.md](docs/user/macos-host.md).
 
@@ -42,7 +54,7 @@ Service (main process: app-bundled Bun runtime)
 - Database: `~/.local/share/timeline/{timeline.db,app-state.db}` · Media: `~/.local/share/timeline/media`
 - Logs: `~/Library/Logs/timeline/service.log`
 - Runtime: `~/Applications/Timeline.app/Contents/Resources/timeline-service`
-- Apply source changes by rebuilding/installing the app; the service never reads or mutates the checkout.
+- The installed service never reads or mutates the checkout.
 
 **Service commands (macOS)**:
 ```bash
@@ -54,8 +66,6 @@ curl -s http://127.0.0.1:3001/api/health                              # API is l
 
 > **Stopping the service (backfills/maintenance)**: `touch ~/.local/share/timeline/service.hold` *before* `launchctl bootout` — Timeline.app self-heals a bare bootout within ~30s. Remove the hold to restore (see [docs/user/macos-host.md](docs/user/macos-host.md), "Stopping the service for maintenance").
 
-Install: `cd tools/timeline-app && ./build.sh --install && open ~/Applications/Timeline.app` (macOS app-owned LaunchAgents — see [docs/user/macos-host.md](docs/user/macos-host.md)).
-
 **Authentication**: `AUTH_PASSWORD` is required outside development/test. Protects `/status`, `/status.md`, and all `/api/*` routes except `/api/health` and `/api/auth/*`; MCP endpoints use their own token auth ([MCP server](#mcp-server)). Uses Basic Auth (`curl -u ':password' URL`). Cookie set automatically on success. For local development authentication, see [Running locally](docs/operations/development.md#running-locally).
 
 **Status page**: `/status` shows service health, sync stats, and scheduler state. Use `/status.md` (or `Accept: text/markdown` header) for markdown output suitable for LLMs/agents.
@@ -64,7 +74,7 @@ Install: `cd tools/timeline-app && ./build.sh --install && open ~/Applications/T
 
 ## Development Workflow
 
-Development happens locally. The **macOS host** runs the service packaged inside `Timeline.app`, so apply source changes with `cd tools/timeline-app && ./build.sh --install` (see [docs/user/macos-host.md](docs/user/macos-host.md)).
+Test changes locally without waiting for CI. Use `bun run dev` for the service and web app. For the native app, run `(cd tools/timeline-app && ./build.sh && ./smoke.sh)` to build and test the bundle in the checkout. If a test needs to launch or install a local build, use a [separate macOS test account](docs/operations/macos-distribution.md#native-updates).
 
 **Worktree/clone setup**: `bun run setup` (`scripts/setup.sh`) installs the pinned toolchain with mise (see [Toolchain](docs/operations/development.md#toolchain)), installs root + `web/` dependencies, links `./imports`, and runs `bun run seed` when `./timeline.db` doesn't exist yet. Agent harnesses run it on worktree creation; re-run it by hand any time.
 
@@ -173,7 +183,7 @@ sqlite3 ./timeline.db "SELECT * FROM events WHERE id IN (SELECT rowid FROM event
 
 ## Recall Tooling
 
-Mac screen recall runs inside `tools/timeline-app`, which also owns the service and Tailscale LaunchAgents. Build with `./build.sh`; refresh the installed copy with `./build.sh --install`. The **Record Screen** menu toggle requests permission for Timeline and controls `~/.local/share/timeline/recall.pause`. Quitting the app stops capture; enable **Launch at Login** to resume after signing in. See `docs/user/recall-setup.md` for setup and migration from the retired Recall LaunchAgent.
+Mac screen recall runs inside `tools/timeline-app`, which also owns the service and Tailscale LaunchAgents. See [Development Workflow](#development-workflow) for local testing. The **Record Screen** menu toggle requests permission for Timeline and controls `~/.local/share/timeline/recall.pause`. Quitting the app stops capture; enable **Launch at Login** to resume after signing in. See `docs/user/recall-setup.md` for setup and migration from the retired Recall LaunchAgent.
 
 `tools/timeline-recall` retains a standalone diagnostic capture tool sharing the app's capture engine. It is not required for normal recording. Its `create-signing-identity.sh` also supplies the stable identity used by local app builds.
 
