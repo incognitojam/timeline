@@ -13,7 +13,7 @@ import { link, open, mkdir, rm, statfs, type FileHandle } from "fs/promises";
 import { Hono, type Context } from "hono";
 import { stream } from "hono/streaming";
 import { bodyLimit } from "hono/body-limit";
-import { collectExport, collectionRequest } from "../platforms/claude/collect";
+import { collectExport, collectionRequest, partWaitMs } from "../platforms/claude/collect";
 import { basename, join } from "path";
 import { loadConfig, parseInterval, resolveSourcePath } from "../config";
 import { getAppStateDb } from "../db/app-state";
@@ -327,8 +327,8 @@ export function collectingClaudeExport(source: string) {
   return collectingSource === source;
 }
 
-// Retain only hashes of opened links. After an interruption a save dialog
-// might still deliver the same filename during a different export.
+// Until expiry or a service restart, guard against reusing links and against
+// a late save dialog delivering the same filename during another export.
 const unfinished = new Map<string, number>();
 const attempted = new Map<string, number>();
 
@@ -370,7 +370,7 @@ async function startCollection(c: Context) {
   c.header("Cache-Control", "no-store");
   return stream(c, async out => {
     const stop = new AbortController();
-    const signal = AbortSignal.any([stop.signal, c.req.raw.signal, AbortSignal.timeout(10 * 60_000)]);
+    const signal = AbortSignal.any([stop.signal, c.req.raw.signal, AbortSignal.timeout(parts.length * partWaitMs + 60_000)]);
     out.onAbort(() => stop.abort());
     // Keep the response alive across the service’s 30-second idle timeout.
     const heartbeat = setInterval(() => void out.writeln(""), 10000);

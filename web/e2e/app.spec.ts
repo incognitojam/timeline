@@ -2689,7 +2689,7 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   await page.getByRole("button", { name: "Remove projects-000.zip" }).click();
   await expect(page.getByText("Incomplete ZIP")).toHaveCount(0);
   await expect(button).toBeDisabled();
-  await input.setInputFiles(copy);
+  await input.setInputFiles({ ...copy, name: "projects-000-2.zip" });
   await button.click();
   await expect(page.getByText(/Processed 1 file.*4 events/)).toBeVisible();
   expect(uploads).toHaveLength(2);

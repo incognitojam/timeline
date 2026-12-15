@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { batchName, packBatch } from "./batch";
 import { collectExport } from "./collect";
+import { completeParts } from "./shared/parts";
 
 let folder: string;
 beforeEach(async () => { folder = await mkdtemp(join(tmpdir(), "test-downloads-")); });
@@ -98,3 +99,35 @@ test("a second copy of an earlier part arriving during a later download prevents
   const result = collectExport(request, new AbortController().signal, async () => {}, async () => {}, { folder, launch });
   await expect(result).rejects.toThrow("More than one");
 });
+
+test.each(["-1", " 2", "(1)"])("accepts a new numbered ZIP with suffix %s and leaves old files alone", async suffix => {
+  const name = "conversations-000" + suffix + ".zip";
+  const original = join(folder, parts[0].filename);
+  await writeFile(original, "old");
+  expect(completeParts([name])).toBe(false);
+  const launch = async (url: string) => {
+    await manualRedirect(url);
+    await writeFile(join(folder, "conversations.json"), "[]");
+    await Bun.$`zip -q ${name} conversations.json`.cwd(folder);
+  };
+  const result = await collectExport({ ...request, parts: [parts[0]] }, new AbortController().signal,
+    async () => {}, async (_, write) => {
+      const path = join(folder, "batch.zip");
+      await write(path);
+      return (await Bun.$`unzip -Z1 ${path}`.quiet()).text().trim();
+    }, { folder, launch, waitMs: 3000 });
+  expect(result).toBe(parts[0].filename);
+  expect(await Bun.file(original).text()).toBe("old");
+});
+
+test.each(["conversations-000.zip.part", "conversations-000(1).zip.part"])(
+  "a placeholder alongside %s waits only for its own partial download", async partial => {
+    const launch = async (url: string) => {
+      await manualRedirect(url);
+      await writeFile(join(folder, parts[0].filename), "");
+      await writeFile(join(folder, partial), "in progress");
+    };
+    const result = collectExport(request, new AbortController().signal, async () => {}, async () => {}, { folder, launch, waitMs: 0 });
+    await expect(result).rejects.toThrow(partial === parts[0].filename + ".part" ? "No completed ZIP" : "More than one");
+  },
+);

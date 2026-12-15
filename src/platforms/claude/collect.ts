@@ -7,6 +7,8 @@ import { batchName, InvalidClaudePart, packStaged, verifyPart } from "./batch";
 import { launchBrowser } from "./download-check";
 import { canonicalPart, type ClaudePart, completeParts, isDownloadLink } from "./shared/parts";
 
+export const partWaitMs = 90_000;
+
 export const collectionRequest = z.strictObject({
   source: z.string().min(1),
   account: z.string().trim().min(1),
@@ -32,6 +34,8 @@ function matchingNames(names: string[], filename: string) {
 function newDownload(names: string[], filename: string, existing: Set<string>) {
   const { complete, pending } = matchingNames(names, filename);
   const fresh = complete.filter(name => !existing.has(name));
+  // A browser can reserve the destination while it writes the adjacent .part.
+  if (pending.length === 1 && fresh.length === 1 && pending[0] === fresh[0] + ".part") return;
   if (fresh.length + pending.length > 1) throw ambiguous();
   return fresh[0];
 }
@@ -42,8 +46,7 @@ async function baseline(folder: string, filename: string) {
   return new Set(complete);
 }
 
-// Give open(1) only an ephemeral loopback address. The export link never
-// appears in process arguments and only the browser requests it from Claude.
+// open(1) receives a one-use loopback URL that redirects the browser to Claude.
 async function downloadPart(
   part: ClaudePart, folder: string, signal: AbortSignal, launch: typeof launchBrowser, waitMs: number,
 ) {
@@ -148,7 +151,7 @@ export async function collectExport<T>(
   signal: AbortSignal,
   progress: (index: number) => Promise<void>,
   publish: (filename: string, write: (path: string) => Promise<void>) => Promise<T>,
-  { folder = join(homedir(), "Downloads"), launch = launchBrowser, waitMs = 90_000 } = {},
+  { folder = join(homedir(), "Downloads"), launch = launchBrowser, waitMs = partWaitMs } = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), `timeline-claude-${process.pid}-downloads-`));
   try {

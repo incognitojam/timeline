@@ -1,7 +1,7 @@
 export const importedCategories = ["conversations", "projects", "memories"];
 
 export function canonicalPart(name: string): string | undefined {
-  const match = /^([a-z_]+)-(\d{3})(?: \(\d+\))?\.zip$/.exec(name);
+  const match = /^([a-z_]+)-(\d{3})(?: ?\(\d+\)|[- ]\d+)?\.zip$/.exec(name);
   if (match && importedCategories.includes(match[1])) return `${match[1]}-${match[2]}.zip`;
 }
 
