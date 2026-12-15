@@ -44,7 +44,7 @@ File exports are imported by dropping them into an inbox source's folder, or by 
 
 ### Inbox sources
 
-Inbox sources are set up on the web app's **Sync** page, under **Inbox Sources**: **Add source** asks for a name, the parser for the files, the account their events are stored under, and a folder, plus file patterns under **Advanced** and an rclone remote for a source that pulls from one. A change applies as soon as it is saved, with no restart. A source keeps its name, because its import history and upload tokens refer to it, and keeps its account once it has imported a file, so later files never land under a second account; add another source instead. A source's folder is always a folder in `[inbox].base_path`, given by its name, for local and rclone sources alike: uploads write into the folder, archiving moves files out of it, and an rclone pull removes files the remote lacks, so a folder set here is one the inbox owns. It can't be another source's folder, or the archive, data or media folder if one of those is in the inbox. A source copied from `config.toml` keeps its folder, wherever it is, until you give it a folder name; switching it between local and rclone needs one too. When `[inbox].archive_path` is set and the folder already holds matching files, saving says how many will be imported and moved to the archive, and asks first.
+Inbox sources are set up on the web app's **Sync** page, under **Add source → Add watched folder**. The form asks for a name, the parser for the files, the account their events are stored under, and a folder, plus file patterns under **Advanced** and an rclone remote for a source that pulls from one. A change applies as soon as it is saved, with no restart. A source keeps its name, because its import history and upload tokens refer to it, and keeps its account once it has imported a file, so later files never land under a second account; add another source instead. A source's folder is always a folder in `[inbox].base_path`, given by its name, for local and rclone sources alike: uploads write into the folder, archiving moves files out of it, and an rclone pull removes files the remote lacks, so a folder set here is one the inbox owns. It can't be another source's folder, or the archive, data or media folder if one of those is in the inbox. A source copied from `config.toml` keeps its folder, wherever it is, until you give it a folder name; switching it between local and rclone needs one too. When `[inbox].archive_path` is set and the folder already holds matching files, saving says how many will be imported and moved to the archive, and asks first.
 
 `[inbox].base_path`, `archive_path` and `watch_enabled` stay in `config.toml`, and the Sync page shows them. Sources that were configured under `[inbox.sources.*]` in `config.toml` are copied into Timeline's database the first time the service starts, and those sections are ignored from then on: the Sync page says so until you delete them. If that copy fails, the service keeps using the sections and tries again at the next start.
 
@@ -70,7 +70,7 @@ Uploads must match the source’s filename patterns. A form upload is limited to
 
 #### Companion app
 
-The Android app in [`tools/timeline-android`](../../tools/timeline-android/README.md) uploads Cube ACR recordings (see [Call recordings Setup](#call-recordings-setup)), the phone's call log and WhatsApp's backup. On the **Sync** page, under **Inbox Sources**, add these sources with files arriving **In the folder**; the app sends to these names:
+The Android app in [`tools/timeline-android`](../../tools/timeline-android/README.md) uploads Cube ACR recordings (see [Call recordings Setup](#call-recordings-setup)), the phone's call log and WhatsApp's backup. On the **Sync** page, under **Add source → Add watched folder**, add these sources with files arriving **In the folder**; the app sends to these names:
 - `phone-recordings`, with the **Cube ACR call recordings** parser, an account such as `personal`, and the folder `phone-recordings`.
 - `phone-calls`, with the **SMS Backup & Restore** parser, the folder `phone-calls`, and the account this phone's earlier call imports used, which the field suggests among the accounts of existing `phone` calls; for a first import, any account such as `personal`. Under a different account, every call the log still holds is imported a second time, and you appear as a different person in them.
 - `whatsapp`, if you want the app to send WhatsApp's backup, set up as [WhatsApp Setup](#whatsapp-setup) describes, with the folder `whatsapp`. If you already import backups through a source with another name, add this one beside it with the same account, since that is your own identity in the messages; a source can't be renamed.
@@ -633,25 +633,31 @@ Periodic Apple Vision OCR'd screen captures imported as `screen:capture` events.
 
 ## Claude category exports
 
-In **Sync → File Upload**, select your local Claude inbox and choose the JSON
-from the export email. Check the destination account before starting. Links
-expire within 24 hours and may work only once.
+In **Sync → Sources**, choose **Import** beside the Claude inbox. Check the
+destination account, then drop the JSON from the export email or choose it
+with **Choose files**. Links expire within 24 hours and may work only once.
 
 - **Download and import** sends the listed conversation, project and memory
   links to the Mac hosting Timeline. Sign in to Claude in its default browser
-  first. Keep Sync open while the Mac opens each link in turn. Timeline looks
+  first. Keep Sync open while the Mac opens each link in turn. Timeline asks
+  macOS to keep the browser in the background. It looks
   for new matching ZIPs in Downloads and leaves them there. Avoid downloading
   another export at the same time. **Stop** cancels collection, though a
   download already open in the browser may finish.
 - **Import ZIPs** works with files you already have, including after a stopped
-  download. Open any missing parts in this browser, then select or drop all
+  download. Use **Download parts manually** for missing parts, then select all
   listed ZIPs from the same export. With manual selection the links stay in
   this browser.
 
-Timeline keeps the ZIPs together in one archive and checks the whole batch
+If you already have the ZIPs, you can skip the JSON and choose them together
+from the initial picker. Include all conversation, project and memory parts
+from one export. Without the JSON, Timeline cannot tell if the last part is
+missing. You can also upload a single ZIP.
+
+For multiple parts, Timeline keeps the ZIPs together and checks the batch
 before importing. For exports over 128 MiB, use the folder command below.
 
-**Test automatic downloads** checks whether the Mac service can recognise one
+**Download settings → Run test on Mac** checks whether the Mac service can recognise one
 sample ZIP saved by its default browser. Allow Downloads access if prompted.
 A save prompt, automatic extraction or a different download folder can prevent
 detection. You can delete the test file afterwards.

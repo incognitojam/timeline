@@ -416,6 +416,12 @@ export default function InboxSourceView() {
                   </span>
                 )}
               </Show>
+              <Show when={source()?.enabled && !dirty() && !save.isPending}>
+                <A href={`/sync?import=${encodeURIComponent(routeName())}`}
+                  class="ml-auto rounded-lg bg-primary/10 px-3 py-2 text-sm font-medium text-primary hover:bg-primary/20">
+                  Import
+                </A>
+              </Show>
             </div>
             <p class="mt-1 text-sm text-muted-foreground">
               Files dropped into the source's folder are imported with its parser

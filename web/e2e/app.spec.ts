@@ -1402,12 +1402,17 @@ test("renders the sync overview", async ({ page }) => {
 
   await expect(page).toHaveTitle("Sync · Timeline");
   await expect(page.getByRole("heading", { name: "Sync", level: 2 })).toBeVisible();
-  await expect(page.locator("a.source-card").filter({ hasText: "discord" })).toBeVisible();
-  await expect(page.getByText("Recent Activity")).toBeVisible();
+  await expect(page.getByRole("link", { name: "View Discord sync details" })).toBeVisible();
   await expect(page.getByText("Packaged build")).toHaveCount(0);
   await expectAppReady(page, unexpectedRequests);
 
   await expect(page).toHaveScreenshot("sync-overview.png");
+  await page.getByRole("button", { name: "Activity" }).click();
+  await expect(page.getByText("Recent Activity")).toBeVisible();
+  await page.getByRole("button", { name: "Service", exact: true }).click();
+  await expect(page.getByText("Uptime")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByText("Recent Activity")).toBeVisible();
 });
 
 test("renders sync action states", async ({ page }) => {
@@ -1519,10 +1524,10 @@ test("renders sync action states", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Queued" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Running…" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Disabled" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Sync Now" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Sync now" })).toBeEnabled();
   await expectAppReady(page, unexpectedRequests);
 
-  const syncSourcesSection = page.getByText("Sync Sources", { exact: true }).locator("..").locator("..");
+  const syncSourcesSection = page.getByRole("list", { name: "Sources", exact: true });
   await expect(syncSourcesSection).toHaveScreenshot("sync-action-states.png");
 });
 
@@ -2642,14 +2647,14 @@ test("Claude export manifest keeps links local and uploads only the completed pa
     name: "export.json", buffer: Buffer.from(text), mimeType: "application/json",
   });
   await page.goto("/sync");
-  const source = page.getByLabel("Source to upload to");
   for (const target of ["remote", "unconfigured"]) {
-    await source.selectOption(target);
+    await page.getByRole("button", { name: `Import ${target}`, exact: true }).click();
     await selectManifest(json);
     await expect(page.getByText(/Choose a local Claude inbox/)).toBeVisible();
-    await expect(page.getByRole("button", { name: "Upload", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Import ZIP", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Sources", exact: true }).click();
   }
-  await source.selectOption("claude");
+  await page.getByRole("button", { name: "Import claude", exact: true }).click();
   for (const invalid of ["https://claude.ai.example.com/export/a", "https://claude.ai/export/a/../b",
     "https://claude.ai/export/a//b", "https://claude.ai/export/a/%2e%2e/b", "https://claude.ai/export/a/b?query",
     "https://claude.ai/export/", "https://claude.ai/export/a/", "https://claude.ai/export/a/b#fragment"]) {
@@ -2659,7 +2664,8 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   await selectManifest(json.replace(data_files[1].export_url, data_files[0].export_url));
   await expect(page.getByText("Duplicate Claude download link for memories-000.zip.")).toBeVisible();
   await selectManifest(json);
-  await expect(page.getByText(/Skipped — feedback, claude_code_cloud/)).toBeVisible();
+  await page.getByText("2 categories skipped").click();
+  await expect(page.getByText("feedback, claude_code_cloud")).toBeVisible();
   const button = page.getByRole("button", { name: "Import ZIPs" });
   await expect(button).toBeDisabled();
   expect(downloads).toEqual([]);
@@ -2670,7 +2676,7 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   await expect.poll(() => downloads).toHaveLength(2);
   const input = page.getByLabel(/Select or drop ZIPs/);
   const parts = data_files.slice(0, 4).map(row => ({ name: row.filename, buffer: Buffer.from("sample"), mimeType: "application/zip" }));
-  const picker = page.getByText("Select or drop ZIPs together or one at a time");
+  const picker = page.getByText("Select or drop ZIPs");
   await picker.evaluate(el => el.scrollIntoView({ block: "center" }));
   const choosing = page.waitForEvent("filechooser");
   await picker.click();
@@ -2698,9 +2704,11 @@ test("Claude export manifest keeps links local and uploads only the completed pa
     expect(uploads.join("")).not.toContain(segment);
   }
   for (const part of parts) expect(uploads[0]).toContain(`filename="${part.name}"`);
+  await page.getByRole("button", { name: "Import another" }).click();
   await selectManifest(json);
   await expect(button).toBeVisible();
-  await source.selectOption("phone-sms");
+  await page.getByRole("button", { name: "Sources", exact: true }).click();
+  await page.getByRole("button", { name: "Import phone-sms" }).click();
   await expect(button).toHaveCount(0);
   await expect(page.locator("#file-upload")).toHaveValue("");
   expect(unexpected).toEqual([]);
@@ -2721,8 +2729,8 @@ test("Claude download check is explicit and leaves the manual importer available
     return route.fulfill({ status: 503, json: { message: "Test download unavailable" } });
   });
   await page.goto("/sync");
-  await page.getByLabel("Source to upload to").selectOption("claude");
-  await page.getByText("Test automatic downloads").click();
+  await page.getByRole("button", { name: "Import claude", exact: true }).click();
+  await page.getByText("Download settings").click();
   expect(requests).toBe(0);
   await page.getByRole("button", { name: "Run test on Mac" }).click();
   await expect(page.getByText("Test download unavailable")).toBeVisible();
@@ -2761,7 +2769,7 @@ test("Claude automatic import sends only listed parts on click and tracks the in
     job: { id: 123, status: "succeeded", result: { filesProcessed: 1, eventsAdded: 4 } },
   } }));
   await page.goto("/sync");
-  await page.getByLabel("Source to upload to").selectOption("claude");
+  await page.getByRole("button", { name: "Import claude", exact: true }).click();
   await select();
   const run = page.getByRole("button", { name: "Download and import" });
   await expect(run).toBeVisible();
@@ -2774,7 +2782,7 @@ test("Claude automatic import sends only listed parts on click and tracks the in
   await select();
   await run.click();
   await expect(page.getByText(/Processed 1 file.*4 events/)).toBeVisible();
-  await expect(page.locator("#file-upload")).toHaveValue("");
+  await expect(page.getByText("Import complete")).toBeVisible();
   expect(attempts).toBe(2);
   expect(unexpected).toEqual([]);
 });
@@ -2801,8 +2809,7 @@ test("Claude progress locks the destination and Stop restores manual selection",
     };
   });
   await page.goto("/sync");
-  const source = page.getByLabel("Source to upload to");
-  await source.selectOption("claude");
+  await page.getByRole("button", { name: "Import claude", exact: true }).click();
   const data_files = ["projects", "memories", "conversations"].map(category => ({
     category, part: 0, filename: category + "-000.zip", export_url: "https://claude.ai/export/test/" + category,
   }));
@@ -2812,6 +2819,7 @@ test("Claude progress locks the destination and Stop restores manual selection",
   });
   await page.getByRole("button", { name: "Download and import" }).click();
   await expect(page.getByText(/Downloading 2 of 3/)).toBeVisible();
+  const source = page.getByRole("button", { name: "Sources", exact: true });
   await expect(source).toBeDisabled();
   await expect(page.getByText("Verified", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Stop", exact: true }).click();
@@ -2819,4 +2827,55 @@ test("Claude progress locks the destination and Stop restores manual selection",
   await expect(source).toBeEnabled();
   await expect(page.getByLabel(/Select or drop ZIPs/)).toBeEnabled();
   await expect(page.getByRole("button", { name: "Download conversations-000.zip" })).toBeEnabled();
+});
+
+test("Sync picker accepts Claude ZIPs together or singly and keeps other imports separate", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  const inbox = apiResponses["/api/inbox/sources"];
+  await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
+    ...inbox, claudeDownloads: true, sources: [
+      { ...inbox.sources[0], parser: "claude", name: "claude", patterns: ["*.zip"] }, ...inbox.sources,
+    ],
+  } }));
+  const uploads: string[] = [];
+  await page.route("**/api/inbox/upload", route => {
+    uploads.push(route.request().postData() ?? "");
+    return route.fulfill({ json: { success: true, message: "Queued", jobId: 123 } });
+  });
+  await page.route("**/api/jobs/123", route => route.fulfill({ json: {
+    job: { id: 123, status: "succeeded", result: { filesProcessed: 1, eventsAdded: 4 } },
+  } }));
+  await page.setViewportSize({ width: 320, height: 665 });
+  await page.goto("/sync");
+  const search = page.getByRole("searchbox", { name: "Find a source" });
+  await search.fill("claude");
+  await expect(page.getByRole("button", { name: "Import phone-sms" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Import claude" }).click();
+  const input = page.locator("#file-upload");
+  const file = (name: string) => ({ name, mimeType: "application/octet-stream", buffer: Buffer.from("synthetic") });
+  const part = file("projects-000.zip");
+  for (const extra of ["export.json", "projects-000 (1).zip", "conversations-001.zip"]) {
+    await input.setInputFiles([part, file(extra)]);
+    await expect(page.getByRole("alert")).toContainText("Choose one JSON");
+  }
+  expect(uploads).toEqual([]);
+  await input.setInputFiles([part, file("conversations-000 (2).zip")]);
+  await page.getByRole("button", { name: "Import 2 ZIPs" }).click();
+  await expect(page.getByText("Import complete")).toBeVisible();
+  expect(uploads[0]).toContain("conversations-000.zip,projects-000.zip");
+  await page.getByRole("button", { name: "Import another" }).click();
+  await input.setInputFiles(part);
+  await page.getByRole("button", { name: "Import ZIP" }).click();
+  await expect(page.getByText("Import complete")).toBeVisible();
+  expect(uploads[1]).toContain('name="file"; filename="projects-000.zip"');
+  await page.getByRole("button", { name: "Done" }).click();
+  await search.clear();
+  await page.getByRole("button", { name: "Import phone-sms" }).click();
+  await input.setInputFiles(file("sample.xml"));
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+  await expect(page.getByText("Import complete")).toBeVisible();
+  expect(uploads[2]).toContain("phone-sms");
+  await page.getByRole("button", { name: "View activity" }).click();
+  await expect(page.getByText("Recent Activity")).toBeVisible();
+  expect(unexpected).toEqual([]);
 });

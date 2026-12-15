@@ -22,7 +22,7 @@ export default function ClaudeDownloadCheck() {
 
   return (
     <details class="mt-4 text-sm">
-      <summary class="cursor-pointer text-muted-foreground">Test automatic downloads</summary>
+      <summary class="cursor-pointer text-muted-foreground">Download settings</summary>
       <p class="mt-2">
         Opens the default browser on the Mac hosting Timeline and downloads one small test ZIP.
         Timeline checks only that file in Downloads. No Claude links are used. You can delete the test file afterwards.
