@@ -15,6 +15,26 @@ test("inference accepts only one exact structured path match", () => {
   expect(inferProject([{ content: [{ structured_content: { path_segments: [id, "second"] } }] }], projects)).toBeNull();
 });
 
+test("new memory links require assistant tool metadata with an exact project path", () => {
+  const other = "00000000-0000-4000-8000-000000000002";
+  const projects = new Set([id, "second"]);
+  const path = `/projects/${id}/topics/notes.md`;
+  const tool = (memory: unknown) => ({ type: "tool_result", meta: { "anthropic/memory.document": memory } });
+  const infer = (...content: unknown[]) => inferProject([{ assistant: true, content }], projects);
+  expect(infer(tool({ path }))).toBe(id);
+  expect(infer({ type: "unknown", raw: tool({ documents: [null, { path }] }) })).toBe(id);
+  expect(infer(tool({ path }), tool({ documents: [{ path }] }))).toBe(id);
+  expect(infer(tool({ path }), { structured_content: { path_segments: ["second"] } })).toBeNull();
+  const missing = { path: `/projects/${other}/file` };
+  expect(infer(tool(missing))).toBeNull();
+  expect(infer(tool({ path, documents: [missing] }))).toBeNull();
+  expect(inferProject([{ content: [tool({ path })] }], projects)).toBeNull();
+  expect(infer({ ...tool({ path }), type: "text" }, { text: path }, { input: { path } })).toBeNull();
+  for (const bad of [42, null, "/projects/missing/doc", path + "/../a", "/other" + path, `/projects/${id}/`]) {
+    expect(infer(tool({ path: bad, documents: {} }))).toBeNull();
+  }
+});
+
 test("projects preserve documents, are idempotent and version edits through ZIP imports", async () => {
   const dir = await mkdtemp(join(tmpdir(), "claude-projects-"));
   const db = new Database(":memory:");
@@ -59,7 +79,20 @@ test("inbox project linking is order-independent and preserves old message conte
     const oldMessage = { uuid: "old", text: "Original text", sender: "human", created_at: date, attachments: [{ file_name: "notes.txt", extracted_content: "Original attachment", file_type: "text/plain", file_size: 19 }], content: [] };
     const conversation = { uuid: "conversation", name: "Original title", created_at: date, updated_at: date, chat_messages: [oldMessage] };
     const legacy = await zip("legacy.zip", { "conversations.json": [conversation], "memories.json": [{ conversations_memory: "Legacy memory", updated_at: date }] });
-    const messages = await zip("conversations-000 (1).zip", { "export/conversations.json": [{ ...conversation, name: "Renamed", chat_messages: [{ ...oldMessage, text: "Changed text", attachments: [] }, { uuid: "new", text: "", sender: "assistant", created_at: date, content: [{ type: "tool_result", structured_content: { documents: [{ path_segments: ["notes", id, "file.md"] }] } }] }] }] });
+    const result = { uuid: "new", text: "", sender: "assistant", created_at: date };
+    const messages = await zip("conversations-000 (1).zip", { "export/conversations.json": [
+      { ...conversation, name: "Renamed", chat_messages: [
+        { ...oldMessage, text: "Changed text", attachments: [] },
+        { ...result, content: [{ type: "tool_result", meta: { "anthropic/memory.document": {
+          documents: [{ path: `/projects/${id}/notes/file.md` }],
+        } } }] },
+      ] },
+      { ...conversation, uuid: "older", chat_messages: [
+        { ...result, uuid: "prior", content: [{ type: "tool_result", structured_content: {
+          documents: [{ path_segments: ["notes", id, "file.md"] }],
+        } }] },
+      ] },
+    ] });
     const projects = await zip("projects-000 (1).zip", { [`projects/${id}.json`]: { uuid: id, name: "", description: "", prompt_template: "", is_private: true, is_starter_project: false, created_at: date, updated_at: date, creator: { uuid: "account", full_name: null }, docs: [{ uuid: "doc", filename: "", content: "", created_at: date }] } });
     const memories = await zip("memories-000 (1).zip", { "memories/account.json": { account_uuid: "account", conversations_memory: "Legacy memory", project_memories: {}, memory_files: [{ path: `/notes/${id}/file.md`, content: "Memory", updated_at: date }] } });
     const results = [];
@@ -69,8 +102,10 @@ test("inbox project linking is order-independent and preserves old message conte
       const before = db.query("SELECT content, raw_data, timestamp, source_account FROM events WHERE source_id = 'conversation:old'").get();
       for (const path of order) expect((await processAutoDetectZip(db, path, "operator")).detectedType).toBe("claude");
       expect(db.query("SELECT content, raw_data, timestamp, source_account FROM events WHERE source_id = 'conversation:old'").get()).toEqual(before);
-      const rows = db.query("SELECT source_id, type, timestamp, title, content, raw_data, tags FROM events ORDER BY source_id").all() as { source_id: string; tags: string | null; title: string }[];
-      for (const row of rows.filter((row) => row.source_id.startsWith("conversation:"))) {
+      const rows = db.query("SELECT source_id, type, timestamp, title, content, raw_data, tags FROM events ORDER BY source_id").all() as { source_id: string; type: string; tags: string | null; title: string }[];
+      const chatRows = rows.filter((row) => row.type.startsWith("claude:message:"));
+      expect(chatRows).toHaveLength(3);
+      for (const row of chatRows) {
         expect(JSON.parse(row.tags ?? "[]")).toContain(`project:${id}`);
         expect(JSON.parse(row.tags ?? "[]")).toContain("project-link:inferred-memory-path");
       }

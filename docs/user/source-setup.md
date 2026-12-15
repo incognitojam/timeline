@@ -707,9 +707,12 @@ Empty memory content is skipped and counted, never used to blank an existing rec
 Project ZIPs import project descriptions, instructions and full documents as
 `claude:project` events, identified by project UUID within the account. Edits archive
 prior raw data before updating the record. Project and memory records share
-`project:<UUID>` tags. Conversation links use those tags only when the confirmed
-structured memory-path segments match exactly one known exported project; the
+`project:<UUID>` tags. Timeline links a conversation when its structured memory
+paths point to exactly one known project in that account. It recognises both older path segments and
+Claude’s newer memory document paths in assistant tool results. The
 `project-link:inferred-memory-path` tag distinguishes these from declared links.
+Mac chat workspaces can use the newer paths in already imported chats immediately.
+The next Claude import reconciles the stored tags.
 No project field is declared by the conversation export. Plain text mentions are
 ignored. Import order does not matter: project imports reconcile links from
 stored messages and memories, without changing their raw data or unrelated tags.

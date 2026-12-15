@@ -31,23 +31,51 @@ export async function loadProjects(path: string): Promise<ClaudeProject[]> {
 function object(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
-export function projectCandidates(messages: { content?: unknown[] }[], projects: Set<string>): Set<string> {
+
+export const memoryDocumentKey = "anthropic/memory.document";
+
+function memoryPaths(record: Record<string, unknown> | null, field: string, collect: (value: unknown) => void) {
+  if (!record) return;
+  collect(record[field]);
+  if (Array.isArray(record.documents)) {
+    for (const document of record.documents) collect(object(document)?.[field]);
+  }
+}
+
+type ProjectMessage = { content?: unknown[]; assistant?: boolean };
+
+export function projectCandidates(messages: ProjectMessage[], projects: Set<string>) {
+  let fromDocument = false;
   const matches = new Set<string>();
   const collect = (value: unknown) => {
     if (Array.isArray(value)) for (const segment of value) if (typeof segment === "string" && projects.has(segment)) matches.add(segment);
   };
+  const documentPath = (value: unknown) => {
+    if (typeof value !== "string") return;
+    const [root, prefix, id, ...parts] = value.split("/");
+    // Even a project missing from this export must count towards ambiguity.
+    if (root !== "" || prefix !== "projects" || !projectSchema.shape.uuid.safeParse(id).success) return;
+    if (!parts.length || parts.some(part => !part || part === "." || part === "..")) return;
+    fromDocument = true;
+    matches.add(id);
+  };
   for (const message of messages) for (const block of message.content ?? []) {
     const data = object(block);
-    const structured = object((data?.type === "unknown" ? object(data.raw) : data)?.structured_content);
-    collect(structured?.path_segments);
-    if (Array.isArray(structured?.documents)) for (const document of structured.documents) collect(object(document)?.path_segments);
+    const raw = data?.type === "unknown" ? object(data.raw) : data;
+    memoryPaths(object(raw?.structured_content), "path_segments", collect);
+    if (!message.assistant || raw?.type !== "tool_result") continue;
+    memoryPaths(object(object(raw.meta)?.[memoryDocumentKey]), "path", documentPath);
   }
-  return matches;
+  return { matches, fromDocument };
 }
 
-export function inferProject(messages: { content?: unknown[] }[], projects: Set<string>): string | null {
-  const matches = projectCandidates(messages, projects);
-  return matches.size === 1 ? [...matches][0] : null;
+function uniqueProject(matches: Set<string>, projects: Set<string>) {
+  const [id] = matches;
+  return matches.size === 1 && projects.has(id) ? id : null;
+}
+
+export function inferProject(messages: ProjectMessage[], projects: Set<string>): string | null {
+  return uniqueProject(projectCandidates(messages, projects).matches, projects);
 }
 
 export async function importProjects(db: Database, projects: ClaudeProject[], account: string, dryRun: boolean): Promise<{ added: number; otherAccountProjects: number; changed: number; present: number }> {
@@ -91,6 +119,7 @@ export async function reconcileProjectLinks(db: Database, account: string, proje
     const tags = storedTags ? z.array(z.string()).parse(JSON.parse(storedTags)) : [];
     // Only this marker's project tags are managed by inference. Other tags,
     // including attachment tags absent from a newer export, are preserved.
+    if (inferred && !tags.includes(marker) && tags.some(tag => tag.startsWith("project:"))) return;
     const next = inferred && tags.includes(marker)
       ? tags.filter((tag) => tag !== marker && !(tag.startsWith("project:") && projects.has(tag.slice(8))))
       : [...tags];
@@ -104,8 +133,8 @@ export async function reconcileProjectLinks(db: Database, account: string, proje
   };
   if (projects.size) {
     const groups = new Map<string, { rows: { id: number; tags: string | null }[]; matches: Set<string> }>();
-    const rows = db.prepare("SELECT id, conversation_id, tags, raw_data FROM events WHERE source = 'claude' AND source_account = ? AND type IN ('claude:message:user', 'claude:message:assistant') ORDER BY conversation_id");
-    for (const row of rows.iterate(account) as Iterable<{ id: number; conversation_id: string | null; tags: string | null; raw_data: string }>) {
+    const rows = db.prepare("SELECT id, type, conversation_id, tags, raw_data FROM events WHERE source = 'claude' AND source_account = ? AND type IN ('claude:message:user', 'claude:message:assistant') ORDER BY conversation_id");
+    for (const row of rows.iterate(account) as Iterable<{ id: number; type: string; conversation_id: string | null; tags: string | null; raw_data: string }>) {
       const raw = object(JSON.parse(row.raw_data));
       const conversation = row.conversation_id ?? raw?.conversation_uuid;
       if (typeof conversation !== "string") continue;
@@ -113,10 +142,12 @@ export async function reconcileProjectLinks(db: Database, account: string, proje
       if (!group) { group = { rows: [], matches: new Set() }; groups.set(conversation, group); }
       group.rows.push({ id: row.id, tags: row.tags });
       const blocks = raw?.original_content ?? raw?.content;
-      for (const candidate of projectCandidates([{ content: Array.isArray(blocks) ? blocks : [] }], projects)) group.matches.add(candidate);
+      if (!Array.isArray(blocks)) continue;
+      const { matches } = projectCandidates([{ content: blocks, assistant: row.type === "claude:message:assistant" }], projects);
+      for (const candidate of matches) group.matches.add(candidate);
     }
     for (const group of groups.values()) {
-      const project = group.matches.size === 1 ? [...group.matches][0] : null;
+      const project = uniqueProject(group.matches, projects);
       if (project) linked++;
       for (const row of group.rows) await update(row.id, row.tags, project, true);
       await writer.breathe();
