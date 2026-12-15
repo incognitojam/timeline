@@ -1,5 +1,4 @@
 import type { QueryExecutor } from "./pool";
-import { conversationTypeClause } from "./conversations";
 import { notSupersededClause } from "./superseded-conversations";
 
 export interface CodingProject {
@@ -35,236 +34,38 @@ export interface ListCodingProjectConversationsOptions {
   offset?: number;
 }
 
-// Per-source filter fragments. `?` is bound to the project name; some sources
-// bind it more than once. Each fragment is wrapped in parens so it can be
-// combined with the shared `conversationTypeClause()` and grouping logic.
-//
-// Matching strategy notes:
-//   * conductor: exact `repo_name` from raw_data.
-//   * t3code: exact `project_title` from raw_data (T3 Code names projects
-//     after the workspace root's basename).
-//   * claude-code: title prefix — `raw_data.cwd` is per-message and changes
-//     when the user cd's mid-session, but the title's project name is derived
-//     from the launch directory (`~/.claude/projects/<dir>`) and is stable.
-//     Same pattern as WakaTime ("Project (Language)" -> "Project (slug)").
-//   * amp / opencode / codex: workspace_roots[0] / project_path / cwd is
-//     session-level and stable. Conductor-aware so sessions under
-//     ~/conductor/workspaces/<repo>/<workspace-vN> roll up to <repo>.
-interface ProjectFilter {
-  source: string;
-  hasConversationId: boolean;
-  clause: string;
-  paramCount: number;
-}
+const visibleProjectConversations = `
+    FROM coding_agent_conversations cac
+    JOIN conversation_summaries cs
+      ON cs.source = cac.source
+     AND cs.source_account_key = cac.source_account_key
+     AND cs.conversation_id = cac.conversation_id
+    WHERE ${notSupersededClause("cs")}`;
 
-const PROJECT_FILTERS: ProjectFilter[] = [
-  {
-    source: "conductor",
-    hasConversationId: true,
-    clause: "json_extract(raw_data, '$.repo_name') = ?",
-    paramCount: 1,
-  },
-  {
-    source: "t3code",
-    hasConversationId: true,
-    clause: "json_extract(raw_data, '$.project_title') = ?",
-    paramCount: 1,
-  },
-  {
-    source: "claude-code",
-    hasConversationId: true,
-    clause: "(title = ? OR title LIKE ? || ' (%')",
-    paramCount: 2,
-  },
-  {
-    source: "amp",
-    hasConversationId: false,
-    clause: `(
-      json_extract(raw_data, '$.workspace_roots[0]') LIKE '%/conductor/workspaces/' || ? || '/%'
-      OR (
-        json_extract(raw_data, '$.workspace_roots[0]') LIKE '%/' || ?
-        AND json_extract(raw_data, '$.workspace_roots[0]') NOT LIKE '%/conductor/workspaces/%'
-      )
-    )`,
-    paramCount: 2,
-  },
-  {
-    source: "opencode",
-    hasConversationId: true,
-    clause: `(
-      json_extract(raw_data, '$.project_path') LIKE '%/conductor/workspaces/' || ? || '/%'
-      OR (
-        json_extract(raw_data, '$.project_path') LIKE '%/' || ?
-        AND json_extract(raw_data, '$.project_path') NOT LIKE '%/conductor/workspaces/%'
-      )
-    )`,
-    paramCount: 2,
-  },
-  {
-    source: "codex",
-    hasConversationId: true,
-    clause: `(
-      json_extract(raw_data, '$.cwd') LIKE '%/conductor/workspaces/' || ? || '/%'
-      OR (
-        json_extract(raw_data, '$.cwd') LIKE '%/' || ?
-        AND json_extract(raw_data, '$.cwd') NOT LIKE '%/conductor/workspaces/%'
-      )
-    )`,
-    paramCount: 2,
-  },
-];
-
-/**
- * List AI coding conversations associated with a coding project. Groups
- * messages by stable `conversation_id` when the source provides one (conductor,
- * claude-code, opencode); falls back to `(source, source_account, title)` for
- * amp which doesn't set `conversation_id`. The displayed title is the most
- * recent one, matching `listConversations()` semantics.
- */
 export async function getCodingProjectConversations(
   db: QueryExecutor,
   projectName: string,
   options: ListCodingProjectConversationsOptions = {}
 ): Promise<{ conversations: CodingProjectConversation[]; total: number }> {
   const { limit = 50, offset = 0 } = options;
-
-  // Build the per-source subqueries. Each yields rows with the same shape so
-  // we can UNION ALL them and apply ordering/pagination at the end.
-  const subqueries: string[] = [];
-  const params: (string | number)[] = [];
-
-  for (const filter of PROJECT_FILTERS) {
-    const projectParams = Array(filter.paramCount).fill(projectName);
-
-    if (filter.hasConversationId) {
-      // Group by conversation_id, then fall back to title for rows without one.
-      subqueries.push(`
-        SELECT
-          source,
-          source_account,
-          conversation_id,
-          NULL AS group_title,
-          COUNT(*) AS message_count,
-          MIN(timestamp) AS first_message,
-          MAX(timestamp) AS last_message,
-          MAX(id) AS last_event_id
-        FROM events
-        WHERE source = ?
-          AND conversation_id IS NOT NULL
-          AND ${conversationTypeClause()}
-          AND ${notSupersededClause("events")}
-          AND title IS NOT NULL
-          AND ${filter.clause}
-        GROUP BY source, source_account, conversation_id
-      `);
-      params.push(filter.source, ...projectParams);
-
-      subqueries.push(`
-        SELECT
-          source,
-          source_account,
-          NULL AS conversation_id,
-          title AS group_title,
-          COUNT(*) AS message_count,
-          MIN(timestamp) AS first_message,
-          MAX(timestamp) AS last_message,
-          MAX(id) AS last_event_id
-        FROM events
-        WHERE source = ?
-          AND conversation_id IS NULL
-          AND ${conversationTypeClause()}
-          AND ${notSupersededClause("events")}
-          AND title IS NOT NULL
-          AND ${filter.clause}
-        GROUP BY source, source_account, title
-      `);
-      params.push(filter.source, ...projectParams);
-    } else {
-      // amp: title-only grouping.
-      subqueries.push(`
-        SELECT
-          source,
-          source_account,
-          NULL AS conversation_id,
-          title AS group_title,
-          COUNT(*) AS message_count,
-          MIN(timestamp) AS first_message,
-          MAX(timestamp) AS last_message,
-          MAX(id) AS last_event_id
-        FROM events
-        WHERE source = ?
-          AND ${conversationTypeClause()}
-          AND ${notSupersededClause("events")}
-          AND title IS NOT NULL
-          AND ${filter.clause}
-        GROUP BY source, source_account, title
-      `);
-      params.push(filter.source, ...projectParams);
-    }
-  }
-
-  const groupedSql = subqueries.join(" UNION ALL ");
-
-  const [countResult, rows] = await Promise.all([
-    db.get<{ total: number }>(`SELECT COUNT(*) as total FROM (${groupedSql})`, ...params),
-    db.query<{
-      source: string;
-      source_account: string | null;
-      conversation_id: string | null;
-      group_title: string | null;
-      message_count: number;
-      first_message: string | null;
-      last_message: string | null;
-      last_event_id: number;
-    }>(
-      `WITH grouped AS (
-        ${groupedSql}
-        ORDER BY last_message DESC LIMIT ? OFFSET ?
-      )
-      SELECT
-        g.source,
-        g.source_account,
-        g.conversation_id,
-        CASE WHEN g.conversation_id IS NOT NULL THEN
-          (SELECT e.title FROM events e
-           WHERE e.source = g.source
-             AND e.source_account IS g.source_account
-             AND e.conversation_id = g.conversation_id
-             AND ${conversationTypeClause("e.")}
-             AND e.title IS NOT NULL
-           ORDER BY e.timestamp DESC, e.id DESC LIMIT 1)
-        ELSE g.group_title
-        END AS group_title,
-        g.message_count,
-        g.first_message,
-        g.last_message,
-        g.last_event_id
-      FROM grouped g
-      ORDER BY g.last_message DESC`,
-      ...params,
+  const project = `${visibleProjectConversations} AND cac.project = ?`;
+  const [count, conversations] = await Promise.all([
+    db.get<{ total: number }>(`SELECT COUNT(*) AS total ${project}`, projectName),
+    db.query<CodingProjectConversation>(
+      `SELECT cs.source, cs.source_account AS sourceAccount, cs.conversation_id AS conversationId,
+              cs.title, cs.message_count AS messageCount, cs.first_message AS firstMessage,
+              cs.last_message AS lastMessage, cs.latest_title_event_id AS lastEventId
+       ${project}
+       ORDER BY lastMessage DESC, cs.source, sourceAccount, conversationId
+       LIMIT ? OFFSET ?`,
+      projectName,
       limit,
       offset,
     ),
   ]);
-
-  const conversations: CodingProjectConversation[] = rows.map((r) => ({
-    source: r.source,
-    sourceAccount: r.source_account,
-    conversationId: r.conversation_id,
-    title: r.group_title ?? "",
-    messageCount: r.message_count,
-    firstMessage: r.first_message,
-    lastMessage: r.last_message,
-    lastEventId: r.last_event_id,
-  }));
-
-  return { conversations, total: countResult?.total ?? 0 };
+  return { conversations, total: count?.total ?? 0 };
 }
 
-// Extract a project name from amp's workspace_roots[0] or opencode's project_path.
-// Mirrors the SQL match logic in PROJECT_FILTERS so listing and lookup agree:
-//   * `.../conductor/workspaces/<name>/...` -> `<name>` (Conductor workspace)
-//   * else the trailing path segment (basename)
 export function projectNameFromWorkspacePath(path: string | null): string | null {
   if (!path) return null;
   const conductorMatch = path.match(/\/conductor\/workspaces\/([^/]+)/);
@@ -393,13 +194,7 @@ export async function getCodingProjects(
       SUM(cs.message_count) AS message_count,
       MIN(cs.first_message) AS first_message,
       MAX(cs.last_message) AS last_message
-    FROM coding_agent_conversations cac
-    JOIN conversation_summaries cs
-      ON cs.source = cac.source
-     AND cs.source_account_key = cac.source_account_key
-     AND cs.conversation_id = cac.conversation_id
-    WHERE cac.project IS NOT NULL
-      AND ${notSupersededClause("cs")}
+    ${visibleProjectConversations} AND cac.project IS NOT NULL
     GROUP BY cac.project, cs.source
   `);
 
