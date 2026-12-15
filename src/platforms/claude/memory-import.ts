@@ -2,7 +2,7 @@
  * claude.ai's memory files as Timeline memory notes, from either export:
  * claude-memory-<date>.zip (Settings → Your Claude → Memory → Export memory),
  * the memory tree as Markdown files under one dated folder, or memories-000.zip
- * from the account data export, the same files in one JSON with an updated_at
+ * from the account data export, the same files in inline or separate JSON with an updated_at
  * each. The data export's older prose summaries (conversations_memory,
  * project_memories) are not imported.
  */
@@ -13,7 +13,7 @@ import { join } from "node:path";
 import type { ImportedMemoryNote } from "../../db/memory-notes";
 import { projectScope } from "../../db/memory-notes";
 import { z } from "zod";
-import { memorySchema } from "./memories";
+import { memoryEntries, memorySchema, readMemoryExport, summaryOnlySchema } from "./memories";
 
 interface MemoryFile {
   path: string;
@@ -69,6 +69,9 @@ const unzipEntry = (zip: string, entry: string, limit: number) =>
 function dataExportFiles(value: unknown): MemoryFile[] {
   const parsed = exportSchema.safeParse(value);
   if (!parsed.success) {
+    if (summaryOnlySchema.safeParse(value).success) {
+      throw new Error("This Claude export contains summaries but no individual notes. Import the ZIP in Sync → Claude.");
+    }
     const at = parsed.error.issues[0]?.path.join(".") || "the top level";
     throw new Error(`This is not claude.ai's memories export: unexpected content at ${at}.`);
   }
@@ -153,15 +156,17 @@ export async function readClaudeMemoryUpload(upload: Uint8Array): Promise<Memory
     }
     if (entries.length > MAX_ZIP_ENTRIES) throw new Error(`The zip lists more than ${MAX_ZIP_ENTRIES} files.`);
 
-    const files = entries.filter((entry) => entry !== "memories/");
-    if (files.length === 1 && DATA_EXPORT_ENTRY.test(files[0])) {
-      const bytes = await unzipEntry(zip, files[0], MEMORY_EXPORT_MAX_BYTES);
-      let value: unknown;
-      try {
-        value = JSON.parse(utf8(bytes));
-      } catch {
-        throw new Error("The memories file in the zip is not valid JSON.");
-      }
+    if (entries.some((name) => DATA_EXPORT_ENTRY.test(name))) {
+      let budget = MEMORY_EXPORT_MAX_BYTES;
+      const value = await readMemoryExport(memoryEntries(entries), async (name) => {
+        const bytes = await unzipEntry(zip, name, budget);
+        budget -= bytes.length;
+        try {
+          return JSON.parse(utf8(bytes));
+        } catch {
+          throw new Error("The memories file in the zip is not valid JSON.");
+        }
+      });
       return { files: dataExportFiles(value), problems: [] };
     }
 

@@ -4,6 +4,7 @@ import { rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { z } from "zod";
 import { extractZip, cleanupExtract } from "../../inbox/zip";
+import { memoryEntries } from "./memories";
 import { readJsonArray } from "./json-array";
 
 export const categoryPattern = /^(light_metadata|projects|memories|feedback|design_chats|frames|conversations)-(\d{3})(?: \(\d+\))?\.zip$/;
@@ -94,6 +95,12 @@ function cleanStaleExtracts() {
 export async function* extractedExports(path: string) {
   cleanStaleExtracts();
   for (const zipPath of await exportZips(path)) {
+    // Check before extraction: duplicate entries would prompt unzip to overwrite a file.
+    if (categoryPattern.exec(basename(zipPath))?.[1] === "memories") {
+      const listing = await Bun.$`unzip -Z1 ${zipPath}`.quiet().nothrow();
+      if (listing.exitCode !== 0) throw new Error("Could not list Claude memory ZIP entries");
+      memoryEntries(listing.text().split("\n").filter(Boolean));
+    }
     const extracted = await extractZip(zipPath, `timeline-claude-${process.pid}-`);
     activeExtracts.add(extracted.tempDir);
     try {
