@@ -160,6 +160,17 @@ describe("editing a source", () => {
       .toMatchObject({ status: 409, field: "expectedUpdatedAt" });
   });
 
+  test("a save advances the version even when the clock has not caught up", async () => {
+    await stored();
+    const expectedUpdatedAt = "2099-03-01T23:59:59.999Z";
+    getAppStateDb().run("UPDATE inbox_sources SET updated_at = ? WHERE name = 'ui-sms'", [expectedUpdatedAt]);
+    const save = () => patch("ui-sms", { ...sms, account: "work", expectedUpdatedAt });
+    const res = await save();
+    expect(res.status).toBe(200);
+    expect((await res.json()).updatedAt).toBe("2099-03-02T00:00:00.000Z");
+    expect(await refusal(save())).toMatchObject({ status: 409, field: "expectedUpdatedAt" });
+  });
+
   test("the name is fixed", async () => {
     const { updatedAt } = await stored();
     expect(await refusal(patch("ui-sms", { ...sms, name: "ui-renamed", expectedUpdatedAt: updatedAt })))
