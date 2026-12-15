@@ -44,9 +44,15 @@ export function workspaceRefresh(db: Database, app: Database, root: string) {
       const existing = existingFolders(root);
       const spaces = workspaces(projects, memory, new Set(hidden.map((row) => row.id)), existing);
       if (refreshChats) {
-        const ids = new Set(projects.map((row) => row.source_id.slice("project:".length)));
-        stored ??= storedDocumentChats(db);
-        watched = addChats(db, heads, spaces, hidden.flatMap(({ person }) => person ? [person] : []), ids, stored);
+        const ids = new Map<string, Set<string>>();
+        for (const row of projects) {
+          if (!row.source_id.startsWith("project:")) continue;
+          const account = ids.get(row.source_account) ?? new Set<string>();
+          account.add(row.source_id.slice("project:".length));
+          ids.set(row.source_account, account);
+        }
+        if (ids.size) stored ??= storedDocumentChats(db);
+        watched = addChats(db, heads, spaces, hidden.flatMap(({ person }) => person ? [person] : []), ids, stored ?? new Set());
         edits = messageChanges(db, watched);
       }
       return { signature, spaces, existing, refreshChats, chatInputs };

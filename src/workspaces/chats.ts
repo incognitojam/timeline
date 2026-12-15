@@ -70,12 +70,13 @@ export function storedDocumentChats(db: Database) {
   const rows = db.query<{ account: string; conversation_id: string }, [string]>(`
     SELECT DISTINCT source_account AS account, conversation_id FROM events
     WHERE source = 'claude' AND type = 'claude:message:assistant'
-      AND conversation_id IS NOT NULL AND instr(raw_data, ?) > 0
+      AND conversation_id IS NOT NULL AND (tags IS NULL OR instr(tags, 'project:') = 0)
+      AND instr(raw_data, ?) > 0 AND instr(raw_data, '/projects/') > 0
   `).all(memoryDocumentKey);
   return new Set(rows.map(row => JSON.stringify([row.account, row.conversation_id])));
 }
 
-function claudeScope(account: string, tagged: string, rows: Message[], projectIds: Set<string>) {
+function claudeScope(account: string, tagged: string, rows: Message[], projectIds = new Set<string>()) {
   const blocks = rows.flatMap(row => {
     const content: unknown = row.blocks && JSON.parse(row.blocks);
     return Array.isArray(content) ? [{ content, assistant: row.type === "claude:message:assistant" }] : [];
@@ -84,6 +85,7 @@ function claudeScope(account: string, tagged: string, rows: Message[], projectId
   if (matches.size > 1) return;
   const [match] = matches;
   if (!match) return tagged;
+  if (!projectIds.has(match)) return;
   const inferred = projectId(account, "project:" + match);
   if (tagged === inferred || (tagged === "personal" && fromDocument)) return inferred;
 }
@@ -105,7 +107,7 @@ function writeChat(index: { files: Workspace["files"]; lines: string[] }, chat: 
   return true;
 }
 
-export function addChats(db: Database, { roots, chats }: ReturnType<typeof chatHeads>, spaces: Map<string, Workspace>, hidden: string[], projectIds: Set<string>, stored: Set<string>) {
+export function addChats(db: Database, { roots, chats }: ReturnType<typeof chatHeads>, spaces: Map<string, Workspace>, hidden: string[], projectIds: Map<string, Set<string>>, stored: Set<string>) {
   const watched: number[] = [];
   const paths = new Map<string, string>();
   for (const root of roots) for (const { folder, id } of spaces.values()) paths.set(join(root, folder), id);
@@ -135,10 +137,10 @@ export function addChats(db: Database, { roots, chats }: ReturnType<typeof chatH
     if (tagged === "personal" && personal >= personalLimit &&
         !(chat.source === "claude" && stored.has(JSON.stringify([chat.account, chat.conversation_id])))) continue;
     const rows = messages.all(people, chat.source, chat.account, chat.conversation_id);
+    const id = chat.source === "claude" ? claudeScope(chat.account, tagged, rows, projectIds.get(chat.account)) : tagged;
+    if (id === "personal" && personal >= personalLimit) continue;
     for (const row of rows) watched.push(row.id);
-    if (rows.some((row) => row.hidden || row.deleted || scope(chat, row, paths) !== tagged)) continue;
-    const id = chat.source === "claude" ? claudeScope(chat.account, tagged, rows, projectIds) : tagged;
-    if (!id || (id === "personal" && personal >= personalLimit)) continue;
+    if (!id || rows.some((row) => row.hidden || row.deleted || scope(chat, row, paths) !== tagged)) continue;
     const index = indexes.get(id);
     if (!index) continue;
     if (writeChat(index, chat, rows) && id === "personal") personal++;

@@ -229,6 +229,30 @@ test("stored memory documents recover older project chats before and after impor
   expect(db.query("SELECT tags FROM events WHERE conversation_id = 'declared'").get()).toEqual({ tags: JSON.stringify(["project:" + other]) });
 });
 
+test("late project imports recover old chats using only that account's known project IDs", async () => {
+  const { db, message, search, refresh } = fixture();
+  const foreign = "00000000-0000-4000-8000-000000000004";
+  refresh();
+  const raw = { content: [
+    { type: "tool_result", meta: { "anthropic/memory.document": { path: `/projects/${uuid}/plan.md` } } },
+    { structured_content: { path_segments: [foreign] } },
+  ] };
+  seed(db, () => {
+    message("claude", "old", "Fruit trees", { role: "assistant", raw });
+    for (let i = 0; i < 100; i++) message("chatgpt", String(i), "item-" + i);
+    db.run("INSERT INTO contacts(id, display_name, hidden) VALUES(1, 'Alice', 1)");
+    db.run("INSERT INTO identities(platform, platform_id, contact_id) VALUES('claude', 'a', 1)");
+    message("claude", "hidden", "Private plan", { role: "assistant", raw, people: ["claude:a"] });
+  });
+  refresh();
+  await importProjects(db, [project], "alice", false);
+  await importProjects(db, [{ ...project, uuid: foreign, name: "Orchard" }], "bob", false);
+  refresh();
+  expect(search("garden", "Fruit trees")).toBeTruthy();
+  expect(search("orchard", "Fruit trees")).toBe("");
+  for (const folder of ["garden", "orchard", "personal"]) expect(search(folder, "Private plan")).toBe("");
+});
+
 test("personal keeps only the latest 100 chats, even after a rerun", () => {
   const { message, db, search, refresh } = fixture();
   seed(db, () => {
