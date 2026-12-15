@@ -1,5 +1,5 @@
 /**
- * WhatsApp importer: text messages from Android's `msgstore.db`.
+ * WhatsApp importer: text messages and one-to-one calls from Android's `msgstore.db`.
  *
  * Each database is a full snapshot, so every import walks every message and
  * `INSERT OR IGNORE` on WhatsApp's own message key drops those already stored.
@@ -32,9 +32,12 @@ export const REQUIRED_COLUMNS = {
   jid_map: ["lid_row_id", "jid_row_id"],
   /** A row for each message sent while disappearing messages were on. */
   message_ephemeral: ["message_row_id"],
+  message_call_log: ["message_row_id", "call_log_row_id"],
+  call_log: ["_id", "jid_row_id", "from_me", "timestamp", "duration", "video_call", "group_jid_row_id", "call_type"],
 } as const satisfies Record<string, readonly string[]>;
 
 export const TEXT_MESSAGE_TYPE = 0;
+export const CALL_MESSAGE_TYPE = 90;
 /** `message.status` of system rows (joins, renames, security-code changes). */
 export const SYSTEM_STATUS = 6;
 /**
@@ -58,10 +61,17 @@ export const SKIPPED_MESSAGE_TYPES: Readonly<Record<number, string>> = {
   20: "sticker",
 };
 
+/** Older message-only backups can lack both tables. A partial call schema is an error. */
+function hasCallTables(db: Database): boolean {
+  return !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('message_call_log', 'call_log')").get();
+}
+
 /** Required columns the database lacks, as `table.column`. */
 export function missingColumns(db: Database): string[] {
   const missing: string[] = [];
+  const calls = hasCallTables(db);
   for (const [table, columns] of Object.entries(REQUIRED_COLUMNS)) {
+    if (!calls && (table === "message_call_log" || table === "call_log")) continue;
     const present = new Set(
       (db.query(`SELECT name FROM pragma_table_info(?)`).all(table) as { name: string }[]).map((row) => row.name),
     );
@@ -112,6 +122,8 @@ export interface ImportOptions {
 
 export interface ImportStats {
   imported: number;
+  /** Calls newly available for matching recordings, including newly resolved LIDs. */
+  callsAvailable: number;
   /** Already imported from an earlier snapshot, unchanged. */
   existing: number;
   /** Already imported, but whose sender or chat now resolves differently (a LID the phone has since mapped to a number). */
@@ -135,6 +147,8 @@ interface MessageRow {
   chat_expiration: unknown;
   sender_jid: string | null;
   disappearing: number;
+  call_seconds?: number | null;
+  video_call?: number | null;
 }
 
 /** A JID with whichever of its phone and LID forms are known. */
@@ -267,7 +281,7 @@ function chatSkipReason(row: MessageRow): string | null {
   if (!kind) return `chat:${leftOutChat(row.chat_jid)}`;
   const disappearing = disappearingReason(row);
   if (disappearing) return disappearing;
-  if (row.status === SYSTEM_STATUS) return "system";
+  if (row.status === SYSTEM_STATUS && row.message_type !== CALL_MESSAGE_TYPE) return "system";
   return null;
 }
 
@@ -294,19 +308,30 @@ function validTimestamp(timestamp: unknown): boolean {
   );
 }
 
-/** Why a row is not a text message to import, or null when it is. */
+function callSkipReason(row: MessageRow): string | null {
+  if (!row.chat_jid || chatKind(row.chat_jid) !== "dm" || row.call_seconds == null) return "call:no-direct-log";
+  if (!Number.isSafeInteger(row.call_seconds) || row.call_seconds < 0) return "call:invalid-duration";
+  if (row.call_seconds === 0) return "call:unanswered";
+  if (row.timestamp == null || !validTimestamp(row.timestamp + row.call_seconds * 1000)) return "call:invalid-duration";
+  return null;
+}
+
+/** Why a row is skipped, or null when it can be imported. */
 function skipReason(row: MessageRow): string | null {
   const chatReason = chatSkipReason(row);
   if (chatReason) return chatReason;
+  if (typeof row.key_id !== "string" || row.key_id === "") return "no-key";
+  if (row.from_me !== 0 && row.from_me !== 1) return "invalid-direction";
+  if (!validTimestamp(row.timestamp)) return "invalid-timestamp";
+  if (row.message_type === CALL_MESSAGE_TYPE) {
+    return callSkipReason(row);
+  }
   if (row.message_type !== TEXT_MESSAGE_TYPE) {
     if (typeof row.message_type !== "number" || !Number.isSafeInteger(row.message_type)) return "type:invalid";
     const named = SKIPPED_MESSAGE_TYPES[row.message_type];
     return named ? `type:${named}` : `type:unknown:${row.message_type}`;
   }
   if (typeof row.text_data !== "string" || row.text_data.trim() === "") return "no-text";
-  if (typeof row.key_id !== "string" || row.key_id === "") return "no-key";
-  if (row.from_me !== 0 && row.from_me !== 1) return "invalid-direction";
-  if (!validTimestamp(row.timestamp)) return "invalid-timestamp";
   return null;
 }
 
@@ -316,6 +341,8 @@ interface MessageEvent {
   timestamp: string;
   title: string;
   content: string;
+  durationMs: number | null;
+  endTimestamp: string | null;
   people: string[];
   parties: Party[];
   rawData: {
@@ -346,6 +373,21 @@ function participants(chat: Party | null, sender: Party | null, owner: string): 
   };
 }
 
+function messageDetails(row: MessageRow, kind: "dm" | "group" | null) {
+  if (row.message_type !== CALL_MESSAGE_TYPE) {
+    return { type: `message:${kind}`, content: row.text_data as string, durationMs: null, endTimestamp: null };
+  }
+  const seconds = row.call_seconds;
+  if (seconds == null || row.timestamp == null) throw new Error("Missing WhatsApp call interval");
+  const durationMs = seconds * 1000;
+  return {
+    type: "message:dm:call",
+    content: `${Math.floor(seconds / 60)}m ${seconds % 60}s call`,
+    durationMs,
+    endTimestamp: new Date(row.timestamp + durationMs).toISOString(),
+  };
+}
+
 /** The event a row becomes, or why it is not imported. */
 function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | string {
   const reason = skipReason(row);
@@ -362,6 +404,7 @@ function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | s
   const sender = fromMe ? null : kind === "group" ? partyFor(senderResolved) : chat;
   if (!fromMe && !sender) return "no-sender";
 
+  const details = messageDetails(row, kind);
   const rawData = {
     key_id: row.key_id,
     from_me: row.from_me,
@@ -369,6 +412,7 @@ function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | s
     text_data: row.text_data,
     message_type: row.message_type,
     status: row.status,
+    ...(details.durationMs !== null && { call_seconds: row.call_seconds, video_call: row.video_call }),
     chat_jid: chatJid,
     ...forms("chat", chatResolved),
     chat_subject: row.chat_subject,
@@ -384,26 +428,33 @@ function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | s
   const sourceId = `${conversationId}:${messageKey}`;
   return {
     sourceId,
-    type: `message:${kind}`,
+    ...details,
     timestamp: new Date(row.timestamp as number).toISOString(),
     title: chat ? chat.label : row.chat_subject?.trim() || chatJid,
-    content: row.text_data as string,
     ...participants(chat, sender, owner),
     rawData,
     conversationId,
   };
 }
 
-const MESSAGES_SQL = `
+// Use the chat message for identity, deduplication and disappearing-message
+// rules. A group call can name an individual in the log, even in a DM.
+function messagesSql(calls: boolean): string {
+  return `
   SELECT m.from_me, m.key_id, m.timestamp, m.text_data, m.message_type, m.status,
     chat_jid.raw_string AS chat_jid, c.subject AS chat_subject, c.ephemeral_expiration AS chat_expiration,
     sender_jid.raw_string AS sender_jid,
     m._id IN (SELECT message_row_id FROM message_ephemeral) AS disappearing
+    ${calls ? ", l.duration AS call_seconds, l.video_call" : ""}
   FROM message m
   LEFT JOIN chat c ON c._id = m.chat_row_id
   LEFT JOIN jid chat_jid ON chat_jid._id = c.jid_row_id
   LEFT JOIN jid sender_jid ON sender_jid._id = m.sender_jid_row_id
-`;
+  ${calls ? `LEFT JOIN message_call_log link ON link.message_row_id = m._id AND m.message_type = ${CALL_MESSAGE_TYPE}
+  LEFT JOIN call_log l ON l._id = link.call_log_row_id AND l.jid_row_id = c.jid_row_id
+    AND l.timestamp = m.timestamp AND l.from_me = m.from_me AND l.call_type = 0 AND l.group_jid_row_id = 0` : ""}
+  `;
+}
 
 /**
  * Store the snapshot's LID ↔ number pairs for the account, then resolve them
@@ -439,8 +490,9 @@ function upgradeStoredEvents(
   owner: string,
   jids: JidMap,
   identities: Map<string, UpsertIdentityOptions>,
-): number {
-  if (!jids.hasMappings) return 0;
+  stats: ImportStats,
+): void {
+  if (!jids.hasMappings) return;
   const stale = (jid: string | null, phone: string | null) => {
     const resolved = jids.phoneOf(jid);
     return resolved !== undefined && resolved !== phone;
@@ -459,7 +511,6 @@ function upgradeStoredEvents(
   const move = db.prepare("UPDATE OR IGNORE events SET source_id = ?, title = ?, people = ?, raw_data = ?, conversation_id = ? WHERE id = ?");
   const drop = db.prepare("DELETE FROM events WHERE id = ?");
   const same = sameMessageQuery(db);
-  let upgraded = 0;
   for (const id of ids) {
     const { raw_data } = read.get(id) as { raw_data: string };
     const raw = JSON.parse(raw_data) as MessageRow;
@@ -473,9 +524,9 @@ function upgradeStoredEvents(
       if (!same.get(EVENT_SOURCE, event.sourceId, account, raw.timestamp)) continue;
       drop.run(id);
     }
-    upgraded++;
+    stats.updated++;
+    if (event.durationMs !== null) stats.callsAvailable++;
   }
-  return upgraded;
 }
 
 /**
@@ -500,15 +551,15 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
   const account = normaliseAccount(options.sourceAccount);
   assertSupportedSchema(msgstore);
 
-  const stats: ImportStats = { imported: 0, existing: 0, updated: 0, identities: 0, disputedLids: 0, notImported: {} };
+  const stats: ImportStats = { imported: 0, callsAvailable: 0, existing: 0, updated: 0, identities: 0, disputedLids: 0, notImported: {} };
   const identities = new Map<string, UpsertIdentityOptions>();
   const owner = formatIdentifier(PHONE_IDENTITY_PLATFORM, account);
   identities.set(owner, { platform: PHONE_IDENTITY_PLATFORM, platformId: account });
   const insert = db.prepare(`
     INSERT OR IGNORE INTO events (
       source, source_id, source_account, type, timestamp,
-      title, content, people, raw_data, import_batch, conversation_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      title, content, people, raw_data, import_batch, conversation_id, duration_ms, end_timestamp
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   // A stored row whose sender the snapshot now names by number, with no
   // mapping to its LID, takes the number. An older snapshot replayed later
@@ -527,7 +578,7 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
   db.transaction(() => {
     const jids = learnMappings(db, msgstore, account);
     stats.disputedLids = jids.disputedCount;
-    stats.updated += upgradeStoredEvents(db, account, owner, jids, identities);
+    upgradeStoredEvents(db, account, owner, jids, identities, stats);
     const same = sameMessageQuery(db);
     // A one-to-one message by number may already be stored from that chat's
     // LID, under another number the now-disputed LID was mapped to before.
@@ -535,14 +586,14 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       "SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ? AND raw_data->>'$.timestamp' = ? AND raw_data->>'$.chat_jid' = ?",
     );
     const storedUnderOtherNumber = (event: MessageEvent) =>
-      event.type === "message:dm" &&
+      chatKind(event.rawData.chat_jid) === "dm" &&
       phoneNumberFromJid(event.rawData.chat_jid) !== null &&
       jids
         .otherNumbersOf(event.rawData.chat_jid)
         .some(({ lid, phone }) =>
           fromLid.get(EVENT_SOURCE, `${phoneNumberFromJid(phone)}:${event.rawData.from_me}:${event.rawData.key_id}`, account, event.rawData.timestamp, lid),
         );
-    for (const row of msgstore.query(MESSAGES_SQL).iterate() as IterableIterator<MessageRow>) {
+    for (const row of msgstore.query(messagesSql(hasCallTables(msgstore))).iterate() as IterableIterator<MessageRow>) {
       const event = toEvent(row, owner, jids);
       if (typeof event === "string") {
         notImported(event);
@@ -556,9 +607,11 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       const peopleJson = JSON.stringify(event.people);
       const rawJson = JSON.stringify(event.rawData);
       const key = [EVENT_SOURCE, event.sourceId, account] as const;
-      const inserted = insert.run(...key, event.type, event.timestamp, event.title, event.content, peopleJson, rawJson, options.importBatch, event.conversationId);
-      if (inserted.changes > 0) stats.imported++;
-      else if (event.rawData.chat_lid_jid === event.rawData.chat_jid && !same.get(...key, event.rawData.timestamp)) notImported("key-collision");
+      const inserted = insert.run(...key, event.type, event.timestamp, event.title, event.content, peopleJson, rawJson, options.importBatch, event.conversationId, event.durationMs, event.endTimestamp);
+      if (inserted.changes > 0) {
+        stats.imported++;
+        if (event.durationMs !== null && event.rawData.chat_phone_jid) stats.callsAvailable++;
+      } else if (event.rawData.chat_lid_jid === event.rawData.chat_jid && !same.get(...key, event.rawData.timestamp)) notImported("key-collision");
       else if (reconcile.run(event.title, peopleJson, rawJson, event.conversationId, ...key, event.rawData.chat_phone_jid, event.rawData.sender_phone_jid).changes > 0) stats.updated++;
       else stats.existing++;
     }
@@ -623,6 +676,7 @@ export async function importBackupFile(db: Database, path: string, sourceAccount
     const stats = importMsgstore(db, msgstore, { sourceAccount, importBatch: `${EVENT_SOURCE}-${sourceAccount}-${Date.now()}` });
     return {
       eventsAdded: stats.imported,
+      callsAdded: stats.callsAvailable,
       eventsUpdated: stats.updated,
       metadata: {
         ...Object.fromEntries(Object.entries(stats.notImported).map(([reason, count]) => [`notImported:${reason}`, count])),

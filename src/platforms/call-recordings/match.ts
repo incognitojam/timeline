@@ -12,6 +12,7 @@ import type { TimelineEvent } from "../../db/schema";
 import { DECLARED_SOURCES } from "../../shared/sources";
 import { getDiscordCallDetails } from "../discord/shared/call";
 import { phoneMeta } from "../phone/meta";
+import { whatsappMeta } from "../whatsapp/meta";
 import { callRecordingsMeta } from "./meta";
 export { callTypeClause } from "./shared/calls";
 import { MAX_LEAD_MS, MAX_OFFSET_MS, RING_SLACK_MS, callTypeClause, isCallEventType } from "./shared/calls";
@@ -19,6 +20,8 @@ import { MAX_LEAD_MS, MAX_OFFSET_MS, RING_SLACK_MS, callTypeClause, isCallEventT
 const RECORDING_SOURCE = callRecordingsMeta.sources[0].id;
 /** The phone's call log, kept by the same clock as the recorder on that phone. */
 const CALL_LOG_SOURCE = phoneMeta.sources[0].id;
+const WHATSAPP = whatsappMeta.sources[0].id;
+const WHATSAPP_EDGE_MS = 20_000;
 /**
  * How long after an outgoing call is dialled the recorder may start. A guess
  * of a few seconds: no recording of an unanswered call has been timed yet.
@@ -31,6 +34,7 @@ export const CALL_SOURCES: readonly string[] = DECLARED_SOURCES.filter((source) 
 
 /** A recording's time, padded by what the recorder may have missed at either end. */
 export interface RecordingSpan {
+  app: string;
   start: number;
   end: number;
   pad: number;
@@ -38,12 +42,12 @@ export interface RecordingSpan {
   precision: number;
 }
 
-export function recordingSpan(start: string, end: string | null, precisionS: number): RecordingSpan | null {
+export function recordingSpan(start: string, end: string | null, precisionS: number, app: string): RecordingSpan | null {
   const startMs = Date.parse(start);
   if (Number.isNaN(startMs)) return null;
   const endMs = end ? Date.parse(end) : startMs;
   const precision = precisionS * 1000;
-  return { start: startMs, end: Number.isNaN(endMs) ? startMs : endMs, pad: precision + RING_SLACK_MS, precision };
+  return { app, start: startMs, end: Number.isNaN(endMs) ? startMs : endMs, pad: precision + RING_SLACK_MS, precision };
 }
 
 /** Text bounds on `timestamp` that hold every call that could overlap the span. */
@@ -91,11 +95,18 @@ export interface OverlappingCall {
 export function overlappingCalls(events: readonly TimelineEvent[], span: RecordingSpan): OverlappingCall[] {
   return events.flatMap((call) => {
     if (call.source === RECORDING_SOURCE || !isCallEventType(call.type)) return [];
+    if ((span.app === WHATSAPP) !== (call.source === WHATSAPP)) return [];
     const interval = callInterval(call);
     if (!interval || interval[0] > span.end + span.pad || interval[1] < span.start - span.pad) return [];
     const gap = Math.abs(interval[0] - span.start);
-    if (call.source !== CALL_LOG_SOURCE) return [{ call, gap }];
     const overlap = Math.min(interval[1], span.end) - Math.max(interval[0], span.start);
+    if (call.source === WHATSAPP) {
+      // Cube can start late or stop early. Require one aligned end and
+      // real coverage of the audio, without the allowance for ringing.
+      if (overlap <= 0 || overlap < 0.75 * (span.end - span.start)) return [];
+      if (Math.min(gap, Math.abs(interval[1] - span.end)) > WHATSAPP_EDGE_MS) return [];
+    }
+    if (call.source !== CALL_LOG_SOURCE) return [{ call, gap }];
     return [{ call, gap, outside: overlap < 0, certain: overlap > span.pad && overlap * 2 > span.end - span.start }];
   });
 }

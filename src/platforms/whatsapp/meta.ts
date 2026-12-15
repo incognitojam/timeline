@@ -8,7 +8,7 @@ export const whatsappMeta = {
       id: "whatsapp",
       label: "WhatsApp",
       traits: { conversation: "social", phoneIdentity: true, corpus: true },
-      eventTypes: ["message:dm", "message:group"],
+      eventTypes: ["message:dm", "message:group", "message:dm:call"],
     },
   ],
   // `whatsapp:lid:<id>` for people the phone knows only by their privacy id.

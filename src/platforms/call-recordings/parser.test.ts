@@ -9,6 +9,8 @@ import { createContact } from "../../db/contacts";
 import { getDayContext, getEventContext, getEvents, hiddenContactsOfEvent, searchTimeline, invalidateHiddenClauseCaches } from "../../db/events";
 import { batchLinkIdentitiesToContact } from "../../db/identities";
 import { wrapDatabase } from "../../db/pool";
+import { buildMsgstore, encryptCrypt15 } from "../whatsapp/msgstore-fixture";
+import { importMsgstore } from "../whatsapp/parser";
 import { findCallLinks } from "./links";
 import { readRecordingEvent } from "./transcribe/store";
 import { readAmr } from "./amr";
@@ -255,8 +257,34 @@ describe("call recordings importer", () => {
     expect((await findCallLinks(wrapDatabase(db), rows())).size).toBe(0);
   });
 
+  it("waits for a WhatsApp number and protects its hidden contact without hiding an unrelated phone recording", async () => {
+    const file = recordingFile("whatsapp_20261109-065019_Alice.amr");
+    const chat = "100000000000007@lid";
+    const number = "+447700900456";
+    const account = { sourceAccount: "+447700900000", importBatch: "test" };
+    const backup = buildMsgstore({
+      chats: [{ jid: chat }],
+      messages: [{ chat, fromMe: false, keyId: "call", timestamp: Date.parse("2026-11-09T06:50:10Z"), callSeconds: 160, text: null }],
+    });
+    importMsgstore(db, backup, account);
+    expect((await importRecordingFile(db, file, options())).status).toBe("waiting");
+    importMsgstore(db, buildMsgstore({ chats: [], messages: [], lidMap: { [chat]: number.slice(1) + "@s.whatsapp.net" } }), account);
+    const hidden = createContact(db, "Alice");
+    batchLinkIdentitiesToContact(db, [{ platform: "phone", platformId: number, contactId: hidden }]);
+    db.prepare("UPDATE contacts SET hidden = 1 WHERE id = ?").run(hidden);
+    const wa = await importRecordingFile(db, file, options());
+    if (wa.status !== "imported") throw new Error("expected a recording");
+    await importRecordingFile(db, recordingFile("phone_20261109-065019.amr", 151), options());
+    expect(rows().map(row => JSON.parse(row.people))).toEqual([[`phone:${number}`], []]);
+    expect(db.query("SELECT event_id FROM hidden_recording_contacts").all()).toEqual([{ event_id: wa.eventId }]);
+    importMsgstore(db, buildMsgstore({ chats: [{ jid: chat }], messages: [
+      { chat, fromMe: true, keyId: "other", timestamp: Date.parse("2026-11-08T12:00:00Z"), text: "hello" },
+    ] }), { ...account, sourceAccount: "+447700900001" });
+    expect((await importRecordingFile(db, recordingFile("whatsapp_20261109-065020.amr", 149), options())).status).toBe("waiting");
+  });
+
   it("waits with a recording without a number until exactly one Timeline call overlaps it", async () => {
-    const path = recordingFile("whatsapp_20261109-065019_John Doe.amr");
+    const path = recordingFile("gmeet_20261109-065019_John Doe.amr");
     expect(await importRecordingFile(db, path, options())).toEqual({ status: "waiting", reason: "no Timeline call overlaps it yet" });
 
     const first = call("2026-11-09T06:50:00.000Z", 180_000, ["phone:owner", "phone:+447700900123"], "John Doe");
@@ -291,12 +319,20 @@ describe("call recordings importer", () => {
 });
 
 describe("the cube-acr inbox source", () => {
-  it("archives a bare phone recording while a named WhatsApp recording waits for its call", async () => {
+  it("retries a late-starting WhatsApp recording after the backup supplies its call and identity", async () => {
     const root = join(dir, "inbox");
     mkdirSync(root);
     writeFileSync(join(root, "whatsapp_20261109-065019_John Doe.amr"), amrNb(150));
     writeFileSync(join(root, "phone_20250101-100000.amr"), amrNb(2));
     writeFileSync(join(root, "phone_20250101-110000_Alice.amr"), amrNb(3));
+    const chat = "100000000000003@lid";
+    const key = Buffer.alloc(32, 1);
+    const backup = buildMsgstore({
+      chats: [{ jid: chat }], lidMap: { [chat]: "447700900123@s.whatsapp.net" },
+      messages: [{ chat, fromMe: true, keyId: "K1", timestamp: Date.parse("2026-11-09T06:15:00Z"), text: null, callSeconds: 2265 }],
+    });
+    writeFileSync(join(root, "backup.crypt15"), encryptCrypt15(backup.serialize(), key));
+    backup.close();
     const resultPath = join(dir, "result.json");
     const script = `
       import { processSource } from ${JSON.stringify(join(import.meta.dir, "../../inbox/process.ts"))};
@@ -311,20 +347,25 @@ describe("the cube-acr inbox source", () => {
       const first = await processSource(config, "calls", source, {});
       const afterFirst = state();
       const db = getDb();
-      db.run("INSERT INTO events (source, source_id, source_account, type, timestamp, duration_ms, title, people, raw_data, conversation_id) VALUES ('phone', 'c1', 'owner', 'call:incoming', '2026-11-09T06:50:00.000Z', 180000, 'John Doe', '[\\"phone:+447700900123\\"]', '{}', '+447700900123')");
+      const wa = { ...source, parser: "whatsapp-backup", account: "+447700900000", patterns: ["*.crypt15"] };
+      const imported = await processSource(config, "whatsapp", wa, {});
       const second = await processSource(config, "calls", source, {});
-      const events = db.query("SELECT title FROM events WHERE source = 'call-recordings' ORDER BY title").all();
-      await Bun.write(${JSON.stringify(resultPath)}, JSON.stringify({ first, afterFirst, second, afterSecond: state(), events }));
+      const events = db.query("SELECT title, people FROM events WHERE source = 'call-recordings' ORDER BY title").all();
+      await Bun.write(${JSON.stringify(resultPath)}, JSON.stringify({ first, afterFirst, imported, second, afterSecond: state(), events }));
     `;
-    const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, TZ: "Europe/London", TIMELINE_DB_PATH: join(dir, "inbox.db") }, stdout: "pipe", stderr: "pipe" });
+    const child = Bun.spawn([process.execPath, "-e", script], { env: { ...process.env, WHATSAPP_BACKUP_KEY: key.toString("hex"), TZ: "Europe/London", TIMELINE_DB_PATH: join(dir, "inbox.db") }, stdout: "pipe", stderr: "pipe" });
     const code = await child.exited;
     expect({ code, stderr: await new Response(child.stderr).text() }).toMatchObject({ code: 0 });
     const result = await Bun.file(resultPath).json();
     expect(result.first).toMatchObject({ filesProcessed: 2, filesWaiting: 1, eventsAdded: 2, errors: [] });
     expect(result.afterFirst).toEqual({ processed: 2, logs: 2 });
+    expect(result.imported).toMatchObject({ eventsAdded: 1, callsAdded: 1, errors: [] });
     expect(result.second).toMatchObject({ filesProcessed: 1, filesWaiting: 0, eventsAdded: 1, errors: [] });
-    expect(result.afterSecond).toEqual({ processed: 3, logs: 3 });
-    expect(result.events).toEqual([{ title: "John Doe" }, { title: "Unknown caller" }, { title: "Unknown caller" }]);
+    expect(result.afterSecond).toEqual({ processed: 4, logs: 4 });
+    expect(result.events).toEqual([
+      { title: "+447700900123", people: '["phone:+447700900123"]' },
+      { title: "Unknown caller", people: "[]" }, { title: "Unknown caller", people: "[]" },
+    ]);
     expect(await Bun.file(join(dir, "archive/calls/phone_20250101-100000.amr")).exists()).toBe(true);
     expect(await Bun.file(join(dir, "archive/calls/whatsapp_20261109-065019_John Doe.amr")).exists()).toBe(true);
   });

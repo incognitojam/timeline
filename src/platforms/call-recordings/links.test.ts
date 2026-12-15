@@ -181,9 +181,25 @@ describe("call recording links", () => {
     expect(await links()).toEqual({ Other_person: [], Long: [], WhatsApp: [], No_number: [] });
   });
 
+  it("matches WhatsApp only to WhatsApp, with most of the audio covered and at least one end aligned", async () => {
+    const logged = call("whatsapp", "message:dm:call", "2026-06-02T12:00:00Z", 3600_000, ["phone:owner", `phone:${ALICE}`]);
+    const phone = call("phone", "call:outgoing", "2026-06-02T12:30:00Z", 1800_000, ["phone:owner", `phone:${ALICE}`]);
+    const wa = { app: "whatsapp", number: null };
+    importRecordings(
+      recording({ ...wa, id: "Late", start: "2026-06-02T12:30:00Z", end: "2026-06-02T13:00:05Z" }),
+      recording({ ...wa, id: "Early", start: "2026-06-02T12:00:04Z", end: "2026-06-02T12:30:00Z" }),
+      recording({ ...wa, id: "Middle", start: "2026-06-02T12:02:00Z", end: "2026-06-02T12:50:00Z" }),
+      recording({ ...wa, id: "Sliver", start: "2026-06-02T12:59:59Z", end: "2026-06-02T13:00:15Z" }),
+      recording({ id: "Phone", number: null, start: "2026-06-02T12:30:00Z", end: "2026-06-02T13:00:05Z" }),
+    );
+    expect(await links()).toEqual({ Late: [logged], Early: [logged], Middle: [], Sliver: [], Phone: [phone] });
+    call("whatsapp", "message:dm:call", "2026-06-02T12:30:00Z", 1800_000, ["phone:owner", `phone:${BOB}`]);
+    expect((await links()).Late).toEqual([]);
+  });
+
   it("links a recording without a number to the one call that placed it, while it is the only one", async () => {
     const facebook = call("facebook", "message:call", "2026-06-02T13:00:20+01:00", 600_000, ["facebook:alice", "facebook:owner"]);
-    importRecordings(recording({ app: "whatsapp", number: null }));
+    importRecordings(recording({ app: "gmeet", number: null }));
     expect(await links()).toEqual({ Call_1: [facebook] });
 
     // A second overlapping call makes it ambiguous: the recording stays, unlinked.
@@ -348,7 +364,7 @@ describe("call recording links", () => {
     importRecordings(
       recording({ id: "Alice", start: "2026-06-02T13:00:05+01:00", end: "2026-06-02T13:10:05+01:00" }),
       recording({ id: "Bob", number: BOB, start: "2026-06-02T12:59:57+01:00", end: "2026-06-02T13:05:00+01:00" }),
-      recording({ id: "WA", app: "whatsapp", number: null, start: "2026-06-02T12:59:58+01:00", end: "2026-06-02T13:01:00+01:00" }),
+      recording({ id: "Meet", app: "gmeet", number: null, start: "2026-06-02T12:59:58+01:00", end: "2026-06-02T13:01:00+01:00" }),
     );
     const alice = db.prepare("SELECT * FROM events WHERE source_id = 'Alice'").all() as TimelineEvent[];
     expect((await findCallLinks(wrapDatabase(db), alice)).get(alice[0]?.id ?? 0)?.map((c) => c.id)).toEqual([own]);
@@ -379,7 +395,7 @@ describe("call recording links", () => {
   it("leaves a recording without a number unlinked when a second call reaches it, even one during it", async () => {
     // Imported from the one call then near it, which rang before the recorder started.
     const rang = call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 10_000, ["phone:owner", `phone:${ALICE}`]);
-    importRecordings(recording({ app: "whatsapp", number: null, start: "2026-06-02T13:00:40+01:00", end: "2026-06-02T13:00:50+01:00" }));
+    importRecordings(recording({ app: "gmeet", number: null, start: "2026-06-02T13:00:40+01:00", end: "2026-06-02T13:00:50+01:00" }));
     expect(await links()).toEqual({ Call_1: [rang] });
     const other = call("discord", "message:dm:call", "2026-06-02T13:00:48+01:00", 60_000, ["discord:bob", "discord:owner"]);
     expect(await links()).toEqual({ Call_1: [] });
@@ -409,7 +425,7 @@ describe("call recording links", () => {
     call("discord", "message:dm:call", "2026-06-02T12:00:30.000Z", null, ["discord:111", "discord:owner"], {
       call: { participants: ["111"], ended_timestamp: "2026-06-02T12:01:00.000Z" },
     });
-    importRecordings(recording({ app: "whatsapp", number: null }));
+    importRecordings(recording({ app: "gmeet", number: null }));
     expect(await links()).toEqual({ Call_1: [answered] });
   });
 
@@ -448,13 +464,13 @@ describe("call recording links", () => {
     const logged = call("phone", "call:outgoing", "2026-06-02T13:00:00+01:00", 600_000, ["phone:owner", `phone:${ALICE}`]);
     importRecordings(
       recording({ id: "Cube_1", start: "2026-06-02T13:00:30+01:00" }),
-      recording({ id: "WA_1", app: "whatsapp", number: null, start: "2026-06-02T13:01:00+01:00" }),
+      recording({ id: "Meet_1", app: "gmeet", number: null, start: "2026-06-02T13:01:00+01:00" }),
     );
-    expect(await links()).toEqual({ Cube_1: [logged], WA_1: [logged] });
+    expect(await links()).toEqual({ Cube_1: [logged], Meet_1: [logged] });
   });
 
   it("finds each call's recordings from the call's side, a long recording that began hours before included", async () => {
-    importRecordings(recording({ app: "whatsapp", number: null, start: "2026-06-02T00:00:00Z", end: "2026-06-02T22:00:00Z" }));
+    importRecordings(recording({ app: "gmeet", number: null, start: "2026-06-02T00:00:00Z", end: "2026-06-02T22:00:00Z" }));
     const facebook = call("facebook", "message:call", "2026-06-02T21:00:00Z", 600_000, ["facebook:alice", "facebook:owner"]);
     const recordingId = (db.prepare("SELECT id FROM events WHERE source = ?").get(EVENT_SOURCE) as { id: number }).id;
     const events = db.prepare("SELECT * FROM events WHERE id = ?").all(facebook) as TimelineEvent[];
