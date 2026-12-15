@@ -23,8 +23,7 @@ export const CHAT_ASSISTANT_SOURCES_SQL = sqlList(CHAT_ASSISTANT_SOURCES);
 
 /**
  * SQL expression for the coding project a coding-agent event belongs to,
- * evaluated against the events row `ref` (e.g. `NEW`). Matches the per-source
- * rules in coding-projects.ts:
+ * evaluated against the events row `ref` (e.g. `NEW`).
  *   - claude-code: title prefix before " (" ("<project> (<slug>)")
  *   - conductor / t3code: the raw_data field as-is
  *   - amp / opencode / codex: workspace path, rolling Conductor workspaces

@@ -6,9 +6,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Database } from "./sqlite";
 import { getCodingProjectConversations } from "./coding-projects";
 import {
+  getConversationAround,
   listCodingAgentConversationProjects,
   listCodingAgentConversations,
   listConversationSources,
@@ -16,6 +16,7 @@ import {
 } from "./conversations";
 import { wrapDatabase } from "./pool";
 import { initDb } from "./schema";
+import { Database } from "./sqlite";
 
 let db: Database;
 
@@ -35,7 +36,7 @@ function insertMessage(args: {
   type: string;
   conversationId: string;
   title: string;
-  timestamp: string;
+  timestamp: string | null;
   rawData?: Record<string, unknown> | string;
 }): void {
   nextId += 1;
@@ -140,6 +141,47 @@ describe("conversation scopes", () => {
     const list = await listCodingAgentConversations(wrapDatabase(db), { project: { kind: "project", name: "example-app" } });
     const listIds: (string | null)[] = list.conversations.map((c) => c.conversationId);
     expect(listIds.sort()).toEqual(page.conversations.map((c) => c.conversationId).sort());
+  });
+
+  test("project pages keep same-title threads separate and open the latest dated message", async () => {
+    const message = {
+      source: "amp", type: "amp:message:user", title: "Plan",
+      timestamp: "2026-01-02T10:00:00Z", rawData: { workspace_roots: ["/code/example-app"] },
+    };
+    for (const conversationId of ["b", "a"]) insertMessage({ ...message, conversationId });
+    const lastEventId = db.prepare<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
+    insertMessage({ ...message, conversationId: "a", title: "Earlier", timestamp: "2026-01-01T10:00:00Z" });
+    insertMessage({ ...message, conversationId: "a", title: "Undated", timestamp: null });
+
+    const page = (offset: number) => getCodingProjectConversations(wrapDatabase(db), "example-app", { limit: 1, offset });
+    const first = await page(0);
+    expect(first).toEqual({
+      total: 2,
+      conversations: [{
+        source: "amp", sourceAccount: "test-account", conversationId: "a", title: "Plan", messageCount: 3,
+        firstMessage: "2026-01-01T10:00:00Z", lastMessage: message.timestamp, lastEventId,
+      }],
+    });
+    const target = await getConversationAround(wrapDatabase(db), {
+      source: "amp", conversationId: "a", eventId: first.conversations[0]!.lastEventId,
+    });
+    expect(target.events[target.targetIndex]?.id).toBe(lastEventId);
+    expect((await page(1)).conversations.map((c) => c.conversationId)).toEqual(["b"]);
+    expect(await page(2)).toEqual({ total: 2, conversations: [] });
+  });
+
+  test("both project queries use the project index without visiting events", async () => {
+    const plans: string[][] = [];
+    const explain = (sql: string) => {
+      plans.push(db.prepare<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map((row) => row.detail));
+    };
+    await getCodingProjectConversations({
+      async get(sql) { explain(sql); return null; },
+      async query(sql) { explain(sql); return []; },
+    }, "example-app");
+    expect(plans).toHaveLength(2);
+    for (const plan of plans) expect(plan.find((line) => /^(SEARCH|SCAN) /.test(line))).toContain("idx_coding_agent_conversations_project (project=?)");
+    expect(plans.flat().join("\n")).not.toMatch(/(?:SEARCH|SCAN) events\b|idx_events_/);
   });
 
   test("the first event carrying a project assigns it", async () => {
