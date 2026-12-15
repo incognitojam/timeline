@@ -125,7 +125,10 @@ export function updateInboxSource(
   expectedUpdatedAt: string,
 ): InboxSourceRow | null {
   const changed = db.prepare(
-    `UPDATE inbox_sources SET config = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    `UPDATE inbox_sources SET config = ?, updated_at = max(
+       strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+       strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds')
+     )
      WHERE name = ? AND updated_at = ?`,
   ).run(JSON.stringify(config), name, expectedUpdatedAt);
   return changed.changes === 0 ? null : getInboxSourceRow(db, name);
