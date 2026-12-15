@@ -3,11 +3,36 @@ name: Trusted CI
 on:
   push:
     branches: [main]
+  workflow_call:
+    secrets:
+      VITE_MAPTILER_API_KEY:
+        required: true
 
 permissions:
   contents: read
 
 jobs:
+  coverage:
+    if: github.event_name == 'push'
+    # An unavailable planner should cost a full run, not block a green build.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      native: ${{ steps.plan.outcome == 'success' && steps.plan.outputs.native || 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select checks for the merged commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/trusted_ci.py
+
   test:
     runs-on: ubuntu-latest
     env:
@@ -29,6 +54,8 @@ jobs:
   # CI must not register the SMAppService agent or touch the runner user's live
   # launchd/Login Items state. Uses only throwaway local credentials; macOS-only.
   macos-service:
+    needs: coverage
+    if: ${{ !cancelled() && (needs.coverage.result != 'success' || needs.coverage.outputs.native != 'false') }}
     runs-on: macos-26
     env:
       NO_COLOR: "1"

@@ -350,7 +350,7 @@ On an unshared machine, `./test.sh` must pass before committing, pushing or open
 
 One `./test.sh` runs five jobs in parallel. Across all worktrees on the machine, designate one agent at a time to run heavy checks and wait for any existing heavy run to finish before starting another. If output goes quiet, keep waiting on the same execution handle.
 
-The required `macOS app bundle` PR job runs automatically for native app, packaging, workflow and toolchain changes; its exact path policy lives in [scripts/ci/native_check.py](scripts/ci/native_check.py). Add the `native-check` label to force it for any other PR when Darwin-specific behavior needs validation. Source/web-only changes normally use Linux coverage, and every main push still builds the native app.
+The required `macOS app bundle` PR job runs automatically for native app, packaging, workflow and toolchain changes. Its exact path policy lives in [scripts/ci/native_check.py](scripts/ci/native_check.py). Add the `native-check` label to force it for any other PR when Darwin-specific behavior needs validation. See [native CI checks](docs/operations/development.md#native-ci-checks) for coverage on `main`.
 
 - **No real personal data in tests** - Use generic names ("Alice", "Bob"), `example.com` emails, and placeholder locations
 - **New API endpoints need smoke tests** - Basic coverage ensuring the endpoint responds correctly

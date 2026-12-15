@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from native_check import app_commit, app_path, detect, native_path
+from trusted_ci import main as plan_coverage, native_required
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +46,37 @@ class NativeCheckTests(unittest.TestCase):
         self.write("web/src/example.ts", "// web\n")
         self.write(".changeset/synthetic.md", "---\n---\n")
         self.assertFalse(detect(self.base, self.commit(), self.repo)[0])
+
+    @patch("trusted_ci.api")
+    def test_main_compares_to_the_latest_green_first_parent(self, api):
+        self.write("web/bun.lock", "{}\n")
+        native = self.commit()
+        self.write("src/example.ts", "// portable follow-up\n")
+        head = self.commit()
+        api.return_value = {"workflow_runs": [{"head_sha": self.base}]}
+        self.assertTrue(native_required(head, self.repo)[0])
+        api.return_value["workflow_runs"].append({"head_sha": native})
+        self.assertFalse(native_required(head, self.repo)[0])
+
+    @patch("trusted_ci.api")
+    def test_main_never_uses_itself_or_a_newer_run_as_baseline(self, api):
+        self.write("src/example.ts", "// first change\n")
+        head = self.commit()
+        self.write("src/example.ts", "// later\n")
+        newer = self.commit()
+        api.return_value = {"workflow_runs": [{"head_sha": newer}, {"head_sha": head}]}
+        self.assertTrue(native_required(head, self.repo)[0])
+
+    @patch("trusted_ci.api")
+    def test_failed_nightly_or_unavailable_history_never_permits_a_skip(self, api):
+        output = self.repo / "outputs"
+        with patch.dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_SHA=self.base):
+            api.return_value = {"workflow_runs": [{"conclusion": "failure"}]}
+            plan_coverage()
+            api.assert_called_once()
+            api.side_effect = OSError()
+            plan_coverage()
+        self.assertNotIn("native=false", output.read_text())
 
     def test_darwin_only_source_change_runs(self):
         self.write("src/lib/background-priority.ts", "// Darwin FFI change\n")
@@ -109,7 +141,12 @@ class NativeCheckTests(unittest.TestCase):
     def test_native_dependency_and_coverage_paths(self):
         for path in ["mise.toml", "bunfig.toml", "package.json", "bun.lock",
                      "web/package.json", "web/bun.lock", "web/bunfig.toml",
-                     "src/lib/background-priority.ts", "scripts/print-build-number.sh",
+                     "src/lib/background-priority.ts", "src/media/cache-size.ts",
+                     "src/db/sqlite-pin.ts", "src/db/sqlite-runtime.ts",
+                     "src/sync/network-guard.ts", "src/sync/power-guard.ts",
+                     "src/platforms/call-recordings/parser.ts",
+                     "src/platforms/call-recordings/transcribe/audio.ts",
+                     "scripts/print-build-number.sh",
                      "scripts/build-service-artifact.ts", "scripts/artifact/timeline-service",
                      "scripts/sqlite/build.ts", "scripts/smoke-service.sh",
                      "tools/timeline-app/sparkle.sh", "tools/timeline-app/package-dmg.sh",

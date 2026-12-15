@@ -1,0 +1,15 @@
+name: Nightly CI
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  full:
+    uses: ./.github/workflows/trusted-ci.yml
+    secrets:
+      VITE_MAPTILER_API_KEY: ${{ secrets.VITE_MAPTILER_API_KEY }}
