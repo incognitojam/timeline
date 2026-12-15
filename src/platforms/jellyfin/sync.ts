@@ -3,8 +3,9 @@ import { getDb } from "../../db/schema";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import type { SyncSource } from "../../sync/types";
 import { columns, saveSession, sessionRow, type Item } from "./parser";
-import { ids } from "./ids";
+import { guidPattern, ids } from "./ids";
 import { reconcileActivity } from "./activity";
+import { syncArtwork } from "./artwork";
 
 function settings(config: Record<string, unknown> = {}) {
   const users = ids(config.users);
@@ -58,7 +59,18 @@ async function loadItems(
       ProviderIds,
       RunTimeTicks,
       Overview,
+      ImageTags,
+      BackdropImageTags,
+      ParentBackdropItemId,
+      ParentBackdropImageTags,
     } = item;
+    // Image fields end up in request and storage paths. A play is worth keeping without them, so one that
+    // isn't the documented shape is left out rather than failing the sync.
+    const tags = (value: unknown) =>
+      Array.isArray(value) && value.every((tag) => typeof tag === "string") ? (value as string[]) : undefined;
+    const tagged =
+      ImageTags && typeof ImageTags === "object" && Object.values(ImageTags).every((tag) => typeof tag === "string");
+    const parent = typeof ParentBackdropItemId === "string" && guidPattern.test(ParentBackdropItemId);
     metadata.set(Id.replaceAll("-", "").toLowerCase(), {
       Id,
       Name,
@@ -70,6 +82,10 @@ async function loadItems(
       ProviderIds,
       RunTimeTicks,
       Overview,
+      ImageTags: tagged ? ImageTags : undefined,
+      BackdropImageTags: tags(BackdropImageTags),
+      ParentBackdropItemId: parent ? ParentBackdropItemId : undefined,
+      ParentBackdropImageTags: parent ? tags(ParentBackdropImageTags) : undefined,
     });
   }
   return metadata;
@@ -121,7 +137,7 @@ export const jellyfinSyncSource: SyncSource = {
           metadata: { skipReason: "Jellyfin requested a later retry" },
         };
       }
-      async function request(path: string, body?: object) {
+      async function send(path: string, body?: object) {
         const response = await fetch(base + path, {
           method: body ? "POST" : "GET",
           redirect: "error",
@@ -129,13 +145,17 @@ export const jellyfinSyncSource: SyncSource = {
           headers: { Authorization: 'MediaBrowser Token="' + token + '"', "Content-Type": "application/json" },
           body: body && JSON.stringify(body),
         });
-        if (response.status === 429) {
+        if (response.status === 429 || response.status === 503) {
           const retry = response.headers.get("Retry-After");
           if (retry) {
             const until = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
             if (Number.isFinite(until)) setSyncState(getAppStateDb(), cooldown, until);
           }
         }
+        return response;
+      }
+      async function request(path: string, body?: object) {
+        const response = await send(path, body);
         if (!response.ok) throw new Error("Jellyfin HTTP " + response.status);
         // Parse errors quote the body, which a misconfigured server may fill with the request's token.
         return response.json().catch(() => {
@@ -150,7 +170,7 @@ export const jellyfinSyncSource: SyncSource = {
         const key = "jellyfin/sessions/" + account;
         const state = getSyncState<{ lastFull: number; latestDay: string; filter: string }>(getAppStateDb(), key);
         // The last entry names the item fields stored, so a build that stores more rereads every play once.
-        const filter = JSON.stringify([libraries.sort(), zone, "overview"]);
+        const filter = JSON.stringify([libraries.sort(), zone, "overview,images"]);
         const full = !state || state.filter !== filter || started - state.lastFull >= 7 * 86400000;
         let latestDay = full ? "" : state.latestDay;
         if (latestDay && !/^\d{4}-\d{2}-\d{2}$/.test(latestDay)) throw new Error("Invalid Jellyfin checkpoint");
@@ -212,7 +232,15 @@ export const jellyfinSyncSource: SyncSource = {
         }
         setSyncState(getAppStateDb(), key, { latestDay, lastFull: full ? started : state.lastFull, filter });
       }
-      return { source: "jellyfin", success: true, eventsAdded, eventsUpdated, durationMs: Date.now() - started };
+      const artwork = await syncArtwork(db, server, send, options.signal);
+      return {
+        source: "jellyfin",
+        success: true,
+        eventsAdded,
+        eventsUpdated,
+        durationMs: Date.now() - started,
+        metadata: { artwork },
+      };
     } catch (error) {
       return {
         source: "jellyfin",

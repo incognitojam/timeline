@@ -1,3 +1,4 @@
+import type { EventArtwork } from "@shared/artwork";
 import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
 import type { JudgementInput, JudgementSummary } from "@shared/judging";
 import type { LiveStatus } from "@shared/live-status";
@@ -155,6 +156,8 @@ export interface DayContextData {
   attachments?: Record<number, Attachment[]>;
   /** Call events each call recording recorded, keyed by recording event id. */
   callLinks?: Record<number, TimelineEvent[]>;
+  /** The stored image for each event that has one, by event ID. */
+  artwork?: Record<number, EventArtwork>;
   summary: {
     totalEvents: number;
     bySource: { source: string; count: number }[];

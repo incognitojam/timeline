@@ -1,3 +1,4 @@
+import type { EventArtwork } from "@shared/artwork";
 import { type PlayedItem, playedItem, totalQualifier } from "@platforms/jellyfin/shared/plays";
 import type { CardSpec } from "../../cards/types";
 import { formatDuration, formatShortDuration } from "../../lib/format";
@@ -25,10 +26,11 @@ function watched(event: TimelineEvent, item: PlayedItem | null, device: string |
 }
 
 /** One play. Without the item, all that is known is the title the server logged. */
-export function describePlay(event: TimelineEvent): CardSpec {
+export function describePlay(event: TimelineEvent, artwork?: EventArtwork): CardSpec {
   const item = playedItem(event.raw_data);
   const device = (JSON.parse(event.raw_data) as { session?: { DeviceName?: string } }).session?.DeviceName;
   return {
+    media: artwork && { src: `/api/media/${artwork.path}`, thumbhash: artwork.thumbhash },
     eyebrow: KINDS[event.type],
     title: item?.Name ?? event.title ?? "Untitled",
     subtitle: item?.SeriesName ? [item.SeriesName, episodeNumber(item)].filter(Boolean).join(" · ") : undefined,

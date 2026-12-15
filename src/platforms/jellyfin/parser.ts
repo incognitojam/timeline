@@ -50,6 +50,12 @@ export interface Item {
   ProductionYear?: number;
   ProviderIds?: Record<string, string>;
   Overview?: string;
+  /** Image tags by type, such as `Primary`. A tag changes when its image does. */
+  ImageTags?: Record<string, string>;
+  BackdropImageTags?: string[];
+  /** The nearest parent with a backdrop, usually the series, when the item has none of its own. */
+  ParentBackdropItemId?: string;
+  ParentBackdropImageTags?: string[];
   /** In 100 ns units. */
   RunTimeTicks?: number | null;
 }

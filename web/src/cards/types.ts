@@ -5,6 +5,8 @@
 export interface CardSpec {
   /** What kind of thing this is, after the source's name: "Episode", "Movie". */
   eyebrow?: string;
+  /** Artwork for the thing the card is about, shown as a thumbnail. */
+  media?: { src: string; thumbhash: string | null };
   title: string;
   subtitle?: string;
   /** Short facts, shown on one line where they fit. */
