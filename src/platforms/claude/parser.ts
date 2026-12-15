@@ -1,5 +1,7 @@
 import { loadProjects, importProjects, reconcileProjectLinks } from "./projects";
 import { importMemories } from "./memories";
+import { batchPattern, unpackBatch } from "./batch";
+import { importedCategories } from "./shared/parts";
 import { parseConversation, extractedExports, detectClaudeCategory, categoryPattern } from "./export";
 import { createBoundedWriter } from "../../db/bounded-writes";
 import { isDeepStrictEqual } from "node:util";
@@ -50,11 +52,14 @@ const CLAUDE_ASSISTANT_DISPLAY_NAME = "Claude";
 
 export function getClaudeSkipReason(path: string): string | undefined {
   const category = categoryPattern.exec(basename(path))?.[1];
-  if (!category || ["conversations", "memories", "projects"].includes(category)) return undefined;
+  if (!category || importedCategories.includes(category)) return undefined;
   return `skipped: not imported (${category})`;
 }
 
 export async function importClaudeExport(db: Database, zipPath: string, sourceAccount: string, options: ImportClaudeOptions = {}): Promise<number> {
+  if (batchPattern.test(basename(zipPath))) {
+    return unpackBatch(zipPath, dir => importClaudeExport(db, dir, sourceAccount, options));
+  }
   const preview = await runClaudeImport(db, zipPath, sourceAccount, { ...options, dryRun: true }, !options.dryRun);
   if (options.dryRun) return preview.added;
   if (!options.allowNewAccount && (preview.otherAccountMessages || preview.otherAccountMemories || preview.otherAccountProjects || preview.accountHasNoHistory)) {
@@ -74,6 +79,9 @@ async function runClaudeImport(
   const accounts = db.prepare("SELECT DISTINCT source_account FROM events WHERE source = 'claude'").all() as { source_account: string }[];
   const accountHasNoHistory = accounts.length > 0 && !accounts.some((row) => row.source_account === sourceAccount);
   const skippedCategories = new Set<string>();
+  // An export can span multiple ZIPs. Compare the IDs that Claude supplies
+  // during validation, before any part gets written under the selected account.
+  const exportAccounts = new Set<string>();
   const projects = await loadProjects(zipPath);
   const projectIds = new Set(projects.map((project) => project.uuid));
   for (const row of db.prepare("SELECT source_id FROM events WHERE source = 'claude' AND source_account = ? AND type = 'claude:project'").all(sourceAccount) as { source_id: string }[]) projectIds.add(row.source_id.slice("project:".length));
@@ -142,6 +150,7 @@ async function runClaudeImport(
     if (category === "memories") {
       await writer.flush();
       const memoryResult = await importMemories(db, tempDir, files, sourceAccount, options.dryRun ?? false);
+      exportAccounts.add(memoryResult.accountUuid);
       stats.memories += memoryResult.added;
       existingMemories += memoryResult.present;
       changedMemories += memoryResult.changed;
@@ -161,6 +170,7 @@ async function runClaudeImport(
     if (await conversationsFile.exists()) {
       for await (const value of readJsonArray(conversationsPath)) {
         const conv = parseConversation(value);
+        if (conv.account) exportAccounts.add(conv.account.uuid);
         let conversationExists = false;
         let renamed = false;
         let importable = false;
@@ -320,6 +330,7 @@ async function runClaudeImport(
   }
   await writer.flush();
 
+  if (exportAccounts.size > 1) throw new Error("Claude ZIPs contain different account IDs. Choose parts from one export.");
   const links = preflight ? null : await reconcileProjectLinks(db, sourceAccount, projectIds, options.dryRun ?? false);
 
   // Upsert all collected identities

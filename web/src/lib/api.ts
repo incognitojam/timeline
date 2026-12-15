@@ -1,3 +1,4 @@
+import { canonicalPart } from "@platforms/claude/shared/parts";
 import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
 import type { JudgementInput, JudgementSummary } from "@shared/judging";
 import type { LiveStatus } from "@shared/live-status";
@@ -2472,17 +2473,36 @@ export interface UploadInboxResponse {
   message: string;
 }
 
+export type InboxUpload = File | { files: File[]; expected: string[] };
+
 export async function uploadInboxFile(
-  file: File,
+  file: InboxUpload,
   source: string
 ): Promise<UploadInboxResponse> {
   const formData = new FormData();
-  formData.append("file", file);
+  if (file instanceof File) {
+    formData.append("file", file);
+  } else {
+    formData.append("expected", [...file.expected].sort().join(","));
+    for (const part of file.files) {
+      const name = canonicalPart(part.name);
+      if (!name) throw new Error("Invalid Claude ZIP name");
+      formData.append("claudeParts[]", part, name);
+    }
+  }
   formData.append("source", source);
   const res = await apiFetch(`${API_BASE}/api/inbox/upload`, {
     method: "POST",
     body: formData,
   });
+  if (res.status === 413) {
+    const guidance = file instanceof File ? "" : " Use the Claude folder import for larger batches.";
+    return { success: false, message: `The upload exceeds 128 MiB.${guidance}` };
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    return { success: false, message: data?.message || `Upload failed (HTTP ${res.status}).` };
+  }
   return res.json();
 }
 

@@ -50,7 +50,7 @@ export async function readMemoryExport(entries: ReturnType<typeof memoryEntries>
   return { ...summary.data, ...files.data };
 }
 
-export async function importMemories(db: Database, root: string, files: string[], account: string, dryRun: boolean): Promise<{ added: number; otherAccountMemories: number; changed: number; present: number; skipped: number }> {
+export async function importMemories(db: Database, root: string, files: string[], account: string, dryRun: boolean): Promise<{ accountUuid: string; added: number; otherAccountMemories: number; changed: number; present: number; skipped: number }> {
   const writer = createBoundedWriter(db);
   let added = 0;
   let otherAccountMemories = 0;
@@ -91,5 +91,5 @@ export async function importMemories(db: Database, root: string, files: string[]
     }, raw.length * 2);
   }
   await writer.flush();
-  return { added, otherAccountMemories, changed, present, skipped };
+  return { accountUuid: memory.account_uuid, added, otherAccountMemories, changed, present, skipped };
 }

@@ -161,6 +161,7 @@ const PARSERS: Record<string, ParserDefinition> = {
     label: "Claude export",
     account: "required",
     eventSource: "claude",
+    uploadExtension: ".zip",
     defaultPatterns: ["*.zip"],
     tokenEligible: false,
     load: async () => {

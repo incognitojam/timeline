@@ -633,6 +633,14 @@ Periodic Apple Vision OCR'd screen captures imported as `screen:capture` events.
 
 ## Claude category exports
 
+In **Sync → File Upload**, select your local Claude inbox and choose the JSON
+from the export email. Open each listed download once in a browser signed in to
+Claude. If you already have the ZIPs, skip the downloads. Select or drop the
+listed ZIPs from the same export and choose **Import ZIPs**. The JSON and links
+stay in your browser. Timeline keeps the ZIPs together in one archive and checks
+the whole batch before importing conversations, projects and memories. The web
+request limit is 128 MiB. For larger batches, use the folder command below.
+
 Supply the same account name used for previous imports; the export's account UUID
 is retained as metadata, not used as the database account key. Inbox sources pass
 `account` from their source configuration to the parser.
@@ -644,7 +652,7 @@ TIMELINE_DB_PATH=/path/to/timeline.db bun run src/platforms/claude/parser.ts /pa
 
 The input may also be a single ZIP. Category parts are processed in filename order;
 a manifest is optional, but listed files must be present when one is supplied.
-Download links are never fetched. Browser download suffixes are accepted; unknown
+The CLI never fetches download links. Browser download suffixes are accepted; unknown
 ZIPs, duplicate parts and gaps are rejected. Unsupported memory and project ZIPs stay unprocessed in the inbox until a
 version supporting them is installed. Other unsupported categories are explicitly
 skipped. Legacy combined exports

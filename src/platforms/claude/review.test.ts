@@ -298,3 +298,34 @@ test("Claude inbox retains a failed ZIP, retries a correction and skips identica
     events: [{ content: "Summary" }, { content: "Plan" }, { content: "Original" }],
   });
 }));
+
+test("a manifest batch preflights every ZIP, imports all parts and deduplicates reimports", () => fixture(async (db, root, zip) => {
+  const { packBatch, batchName } = await import("./batch");
+  const part = async (name: string, files: Record<string, unknown>) =>
+    new File([await Bun.file(await zip(name, files)).arrayBuffer()], name);
+  const first = await part("conversations-000.zip", { "conversations.json": [conversation()] });
+  const second = await part("conversations-001.zip", { "conversations.json": [conversation("second")] });
+  const memory = await part("memories-000.zip", {
+    "memories/account.json": { account_uuid: "account", conversations_memory: "Summary", project_memories: {} },
+    "memories/account/memory_files.json": { account_uuid: "account", memory_files: [] },
+  });
+  const id = "00000000-0000-4000-8000-000000000001";
+  const project = await part("projects-000.zip", {
+    [`projects/${id}.json`]: { uuid: id, name: "Example", is_private: true, is_starter_project: false,
+      created_at: date, updated_at: date, creator: { uuid: "account" }, docs: [] },
+  });
+  const run = async (last: File) => {
+    const parts = [first, second, last, project];
+    const dest = join(root, await batchName(parts));
+    await packBatch(parts, dest);
+    return importClaudeExport(db, dest, "operator");
+  };
+  await expect(run(new File([first], memory.name))).rejects.toThrow("Missing Claude memory");
+  const other = await part("memories-001.zip", {
+    "memories/other.json": { account_uuid: "other", conversations_memory: "Summary", project_memories: {}, memory_files: [] },
+  });
+  await expect(run(new File([other], memory.name))).rejects.toThrow("different account IDs");
+  expect(db.query("SELECT count(*) AS n FROM events").get()).toEqual({ n: 0 });
+  expect(await run(memory)).toBe(4);
+  expect(await run(memory)).toBe(0);
+}));
