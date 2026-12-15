@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 import { liveMemoryIndex } from "../db/memory-notes";
 import { Database } from "../db/sqlite";
 import type { LocalWorkGate } from "../jobs/local-work";
-import { addChats, chatHeads } from "./chats";
+import { addChats, chatHeads, storedDocumentChats } from "./chats";
 import { projectRows, workspaces } from "./context";
 import { digest, existingFolders, publish } from "./files";
 
@@ -25,6 +25,7 @@ export function workspaceRefresh(db: Database, app: Database, root: string) {
   let last: string | undefined;
   let chatSignature: string | undefined;
   let watched = "[]";
+  let stored: Set<string> | undefined;
   let edits: string | undefined;
   return () => {
     const memory = app.transaction(() => liveMemoryIndex(app))();
@@ -43,8 +44,15 @@ export function workspaceRefresh(db: Database, app: Database, root: string) {
       const existing = existingFolders(root);
       const spaces = workspaces(projects, memory, new Set(hidden.map((row) => row.id)), existing);
       if (refreshChats) {
-        const ids = new Set(projects.map((row) => row.source_id.slice("project:".length)));
-        watched = addChats(db, heads, spaces, hidden.flatMap(({ person }) => person ? [person] : []), ids);
+        const ids = new Map<string, Set<string>>();
+        for (const row of projects) {
+          if (!row.source_id.startsWith("project:")) continue;
+          const account = ids.get(row.source_account) ?? new Set<string>();
+          account.add(row.source_id.slice("project:".length));
+          ids.set(row.source_account, account);
+        }
+        if (ids.size) stored ??= storedDocumentChats(db);
+        watched = addChats(db, heads, spaces, hidden.flatMap(({ person }) => person ? [person] : []), ids, stored ?? new Set());
         edits = messageChanges(db, watched);
       }
       return { signature, spaces, existing, refreshChats, chatInputs };

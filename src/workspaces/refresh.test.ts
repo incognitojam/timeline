@@ -11,7 +11,7 @@ import { initAppStateDb } from "../db/app-state";
 import { deleteMemoryNote, saveMemoryNote, setProjectUsesAccountMemory } from "../db/memory-notes";
 import { initDb } from "../db/schema";
 import { Database } from "../db/sqlite";
-import { importProjects } from "../platforms/claude/projects";
+import { importProjects, reconcileProjectLinks } from "../platforms/claude/projects";
 import { gracefullyStopWorker } from "../scheduler/worker-control";
 import { seed } from "../testing/seed";
 import { workspaceRefresh } from "./refresh";
@@ -182,6 +182,75 @@ test("duplicate Claude slugs isolate documents by account, keeping ambiguous not
     }
   }
   expect(found).toBe(2);
+});
+
+test("stored memory documents recover older project chats before and after import reconciliation", async () => {
+  const { db, message, search, refresh } = fixture();
+  const other = "00000000-0000-4000-8000-000000000002";
+  await importProjects(db, [project, { ...project, uuid: other, name: "Orchard" }], "alice", false);
+  const raw = { original_content: [{ type: "tool_result", meta: { "anthropic/memory.document": {
+    path: `/projects/${uuid}/topics/plans.md`,
+  } } }] };
+  seed(db, () => {
+    message("claude", "old", "Plant seeds", { tags: ["attachment:has"] });
+    message("claude", "old", "Use compost", { role: "assistant", raw });
+    for (let i = 0; i < 100; i++) message("chatgpt", String(i), "news-" + i);
+    message("claude", "old", "wrong account", { account: "bob", role: "assistant", raw });
+    message("claude", "conflict", "ambiguous", { role: "assistant", raw });
+    message("claude", "conflict", "ambiguous", { raw: { content: [{ structured_content: { path_segments: [other] } }] } });
+    message("claude", "recent", "New flowerbed", { role: "assistant", raw });
+    message("claude", "declared", "conflicting tag", { role: "assistant", raw, tags: ["project:" + other] });
+    message("claude", "missing", "unknown project", { role: "assistant", raw: { content: [{
+      type: "tool_result", meta: { "anthropic/memory.document": { path: "/projects/00000000-0000-4000-8000-000000000003/doc" } },
+    }] } });
+  });
+  const before = db.query("SELECT id, raw_data, content FROM events ORDER BY id").all();
+  const projects = new Set([uuid, other]);
+  const check = () => {
+    expect(refresh()).toBe(true);
+    for (const term of ["Plant seeds", "Use compost", "New flowerbed"]) {
+      expect(search("garden", term)).toBeTruthy();
+      expect(search("personal", term)).toBe("");
+    }
+    for (const folder of ["garden", "orchard", "personal"]) {
+      expect(search(folder, "ambiguous")).toBe("");
+      expect(search(folder, "wrong account")).toBe("");
+      expect(search(folder, "unknown project")).toBe("");
+      expect(search(folder, "conflicting tag")).toBe("");
+    }
+    expect(search("personal", "news-0")).toBeTruthy();
+    expect(db.query("SELECT id, raw_data, content FROM events ORDER BY id").all()).toEqual(before);
+  };
+  check();
+  expect(await reconcileProjectLinks(db, "alice", projects, true)).toMatchObject({ tagChanges: 3 });
+  expect(await reconcileProjectLinks(db, "alice", projects, false)).toMatchObject({ tagChanges: 3 });
+  check();
+  expect(await reconcileProjectLinks(db, "alice", projects, false)).toMatchObject({ tagChanges: 0 });
+  expect(db.query("SELECT tags FROM events WHERE conversation_id = 'declared'").get()).toEqual({ tags: JSON.stringify(["project:" + other]) });
+});
+
+test("late project imports recover old chats using only that account's known project IDs", async () => {
+  const { db, message, search, refresh } = fixture();
+  const foreign = "00000000-0000-4000-8000-000000000004";
+  refresh();
+  const raw = { content: [
+    { type: "tool_result", meta: { "anthropic/memory.document": { path: `/projects/${uuid}/plan.md` } } },
+    { structured_content: { path_segments: [foreign] } },
+  ] };
+  seed(db, () => {
+    message("claude", "old", "Fruit trees", { role: "assistant", raw });
+    for (let i = 0; i < 100; i++) message("chatgpt", String(i), "item-" + i);
+    db.run("INSERT INTO contacts(id, display_name, hidden) VALUES(1, 'Alice', 1)");
+    db.run("INSERT INTO identities(platform, platform_id, contact_id) VALUES('claude', 'a', 1)");
+    message("claude", "hidden", "Private plan", { role: "assistant", raw, people: ["claude:a"] });
+  });
+  refresh();
+  await importProjects(db, [project], "alice", false);
+  await importProjects(db, [{ ...project, uuid: foreign, name: "Orchard" }], "bob", false);
+  refresh();
+  expect(search("garden", "Fruit trees")).toBeTruthy();
+  expect(search("orchard", "Fruit trees")).toBe("");
+  for (const folder of ["garden", "orchard", "personal"]) expect(search(folder, "Private plan")).toBe("");
 });
 
 test("personal keeps only the latest 100 chats, even after a rerun", () => {
