@@ -1,19 +1,13 @@
 import { For, Show } from "solid-js";
-import { playItem, totalQualifier } from "@platforms/jellyfin/shared/plays";
+import { playItem } from "@platforms/jellyfin/shared/plays";
 import type { TimelineEvent } from "../../lib/types";
-import { formatShortDuration, formatTime } from "../../lib/format";
+import { formatTime } from "../../lib/format";
+import { playDuration } from "./card";
 
 interface Props {
   events: TimelineEvent[];
   highlightEventId?: number;
   setEventRef?: (eventId: number, el: HTMLDivElement) => void;
-}
-
-/** Time played, marked as a ceiling when any play in it was cut to the item's runtime. */
-export function playDuration(...plays: TimelineEvent[]): string | null {
-  const qualifier = totalQualifier(plays);
-  if (qualifier === null) return null;
-  return qualifier + formatShortDuration(plays.reduce((sum, e) => sum + (e.duration_ms ?? 0), 0));
 }
 
 // Back-to-back plays of one item by one viewer: a stop and restart, or several sittings.

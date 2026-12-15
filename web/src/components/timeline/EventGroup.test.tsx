@@ -130,3 +130,29 @@ describe("EventGroup conversation cards", () => {
     expect(container.textContent).toContain(`${fmt("2026-07-10T10:20:00.000Z")} - ${fmt("2026-07-10T10:25:00.000Z")}`);
   });
 });
+
+describe("EventGroup described cards", () => {
+  it("draws a lone Jellyfin play from its description", () => {
+    const overview = "The tide goes out further than anyone remembers.";
+    const groups = groupEvents([makeMessage({
+      source: "jellyfin",
+      type: "jellyfin:episode",
+      title: "Lantern Row - s01e02 - Low Water",
+      content: null,
+      people: null,
+      conversation_id: null,
+      duration_ms: 2_520_000,
+      raw_data: JSON.stringify({
+        session: { ItemId: "a".repeat(32), PlayDuration: "2520" },
+        item: { Name: "Low Water", SeriesName: "Lantern Row", ParentIndexNumber: 1, IndexNumber: 2, Overview: overview },
+      }),
+    })]);
+    const { container, queryByRole } = render(() => <EventGroup group={groups[0]} highlightEventId={1} />);
+    expect(container.querySelector("#event-1")?.textContent).toContain(`${fmt("2026-07-10T10:20:00.000Z")}JellyfinEpisodeLow WaterLantern Row · S1 E2Watched 42m`);
+    expect(container.textContent).not.toContain("jellyfin:episode");
+    expect(container.querySelector(".ring-ring")).not.toBeNull();
+    // jsdom lays nothing out, so the overview is never measured as cut off: no button to open what already fits.
+    expect(container.textContent).toContain(overview);
+    expect(queryByRole("button")).toBeNull();
+  });
+});
