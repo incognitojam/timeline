@@ -76,7 +76,7 @@ class NativeCheckTests(unittest.TestCase):
             api.assert_called_once()
             api.side_effect = OSError()
             plan_coverage()
-        self.assertNotIn("native=false", output.read_text())
+        self.assertFalse(output.exists())
 
     def test_darwin_only_source_change_runs(self):
         self.write("src/lib/background-priority.ts", "// Darwin FFI change\n")
