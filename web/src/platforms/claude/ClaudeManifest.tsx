@@ -8,6 +8,12 @@ interface Part {
 
 class ManifestError extends Error {}
 
+function isDownloadLink(value: unknown): value is string {
+  const prefix = "https://claude.ai/export/";
+  return typeof value === "string" && value.startsWith(prefix)
+    && value.slice(prefix.length).split("/").every(segment => /^[a-zA-Z0-9_-][a-zA-Z0-9_.~-]*$/.test(segment));
+}
+
 function manifestRows(value: unknown) {
   const invalid = new ManifestError("Choose the original Claude export JSON with its download links.");
   if (!value || typeof value !== "object" || !("version" in value) || value.version !== "1.0"
@@ -30,8 +36,8 @@ function readManifest(value: unknown) {
       continue;
     }
     const url = row.export_url;
-    if (typeof url !== "string" || !/^https:\/\/claude\.ai\/export\/[a-zA-Z0-9_-][a-zA-Z0-9_.~-]*$/.test(url)
-      || links.has(url)) throw new ManifestError("Invalid or duplicate Claude download link.");
+    if (!isDownloadLink(url)) throw new ManifestError(`Invalid Claude download link for ${row.filename}.`);
+    if (links.has(url)) throw new ManifestError(`Duplicate Claude download link for ${row.filename}.`);
     links.add(url);
     parts.push({ filename: row.filename, url });
   }

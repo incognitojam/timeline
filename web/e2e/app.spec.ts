@@ -2630,7 +2630,8 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   } }));
   const data_files = ["projects", "memories", "conversations", "conversations", "feedback", "claude_code_cloud"].map((category, i) => {
     const part = i === 3 ? 1 : 0;
-    return { category, part, filename: `${category}-00${part}.zip`, export_url: `https://claude.ai/export/synthetic-${i}` };
+    const path = i === 0 ? "synthetic-0" : `00000000-0000-4000-8000-000000000000/12345678/${String(i).padStart(32, "0")}`;
+    return { category, part, filename: `${category}-00${part}.zip`, export_url: `https://claude.ai/export/${path}` };
   });
   const json = JSON.stringify({ version: "1.0", created_at: new Date().toISOString(), total_files: data_files.length, data_files });
   const selectManifest = (text: string) => page.locator("#file-upload").setInputFiles({
@@ -2645,8 +2646,13 @@ test("Claude export manifest keeps links local and uploads only the completed pa
     await expect(page.getByRole("button", { name: "Upload", exact: true })).toHaveCount(0);
   }
   await source.selectOption("claude");
-  await selectManifest(json.replace("claude.ai/", "claude.ai.example.com/"));
-  await expect(page.getByText(/Invalid or duplicate Claude download link/)).toBeVisible();
+  for (const invalid of ["https://claude.ai.example.com/export/a", "https://claude.ai/export/a/../b",
+    "https://claude.ai/export/a//b", "https://claude.ai/export/a/%2e%2e/b", "https://claude.ai/export/a/b?query"]) {
+    await selectManifest(json.replace(data_files[0].export_url, invalid));
+    await expect(page.getByText("Invalid Claude download link for projects-000.zip.")).toBeVisible();
+  }
+  await selectManifest(json.replace(data_files[1].export_url, data_files[0].export_url));
+  await expect(page.getByText("Duplicate Claude download link for memories-000.zip.")).toBeVisible();
   await selectManifest(json);
   await expect(page.getByText(/Skipped — feedback, claude_code_cloud/)).toBeVisible();
   const button = page.getByRole("button", { name: "Import ZIPs" });
