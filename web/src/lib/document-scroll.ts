@@ -17,10 +17,13 @@ export function useDocumentScroll(appShown: () => boolean) {
 
   // The router's scroll restoration records an entry's offset only from scroll
   // events, and Back to an entry it has no offset for keeps the current one. A
-  // scroll event as each entry settles, after any restore, records pages that
-  // are left without being scrolled.
+  // scroll event as each entry settles records pages left without scrolling.
+  // Wait for all routing effects: an earlier scroll cancels the router's
+  // pending Back/Forward restore and saves the outgoing offset instead.
   const isRouting = useIsRouting();
   createEffect(on(isRouting, (routing) => {
-    if (!routing) window.dispatchEvent(new Event("scroll"));
+    if (!routing) queueMicrotask(() => {
+      if (!isRouting()) window.dispatchEvent(new Event("scroll"));
+    });
   }));
 }
