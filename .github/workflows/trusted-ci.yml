@@ -12,6 +12,14 @@ permissions:
   contents: read
 
 jobs:
+  payload:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.EDGE_BUILDS_ENABLED == 'true'
+    uses: ./.github/workflows/build-service-payload.yml
+    with:
+      commit: ${{ github.sha }}
+    secrets:
+      VITE_MAPTILER_API_KEY: ${{ secrets.VITE_MAPTILER_API_KEY }}
+
   coverage:
     if: github.event_name == 'push'
     # An unavailable planner should cost a full run, not block a green build.
