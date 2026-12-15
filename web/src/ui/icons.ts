@@ -42,6 +42,7 @@ export { default as IconDescription } from "~icons/material-symbols/description-
 export { default as IconDirectionsBoat } from "~icons/material-symbols/directions-boat-outline-rounded";
 export { default as IconDirectionsBus } from "~icons/material-symbols/directions-bus-outline-rounded";
 export { default as IconDirectionsCar } from "~icons/material-symbols/directions-car-outline-rounded";
+export { default as IconDirectionsWalk } from "~icons/material-symbols/directions-walk-rounded";
 export { default as IconDownload } from "~icons/material-symbols/download-rounded";
 export { default as IconDraft } from "~icons/material-symbols/draft-outline-rounded";
 export { default as IconEditNote } from "~icons/material-symbols/edit-note-outline-rounded";
@@ -49,6 +50,7 @@ export { default as IconEdit } from "~icons/material-symbols/edit-outline-rounde
 export { default as IconFactCheck } from "~icons/material-symbols/fact-check-outline-rounded";
 export { default as IconFavorite } from "~icons/material-symbols/favorite-outline-rounded";
 export { default as IconFilterList } from "~icons/material-symbols/filter-list-rounded";
+export { default as IconFitnessCenter } from "~icons/material-symbols/fitness-center-rounded";
 export { default as IconFlight } from "~icons/material-symbols/flight-outline-rounded";
 export { default as IconFormatPaint } from "~icons/material-symbols/format-paint-outline-rounded";
 export { default as IconForum } from "~icons/material-symbols/forum-outline-rounded";

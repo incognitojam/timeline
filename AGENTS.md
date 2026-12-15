@@ -422,7 +422,7 @@ Generated from each platform's `meta.ts` by `bun run docs:sources`; a test fails
 | google | `youtube` | `youtube:watch`, `youtube:search`, `youtube:like`, `youtube:subscribe`, `youtube:subscription`, `youtube:view` |
 | google | `google-location` | `location:visit`, `location:transit` |
 | google | `fitbit` | `sleep`, `sleep:nap`, `daily:breathing`, `daily:hrv`, `daily:readiness`, `daily:spo2`, `daily:stress` |
-| google | `google-health` | `sleep`, `sleep:nap`, `daily:activity`, `daily:azm`, `daily:breathing`, `daily:heart`, `daily:hrv`, `daily:spo2`, `daily:temperature`, `daily:weight` |
+| google | `google-health` | `sleep`, `sleep:nap`, `exercise`, `daily:activity`, `daily:azm`, `daily:breathing`, `daily:heart`, `daily:hrv`, `daily:spo2`, `daily:temperature`, `daily:weight` |
 | google-messages | `google-messages` | `sms:sent`, `sms:received`, `mms:sent`, `mms:received`, `rcs:sent`, `rcs:received` |
 | instagram | `instagram` | `message:dm`, `message:dm:attachment`, `message:dm:audio`, `message:dm:share`, `message:dm:share:reel`, `message:dm:sticker`, `message:dm:unsent`, `message:group`, `message:group:attachment`, `message:group:audio`, `message:group:share`, `message:group:share:reel`, `message:group:sticker`, `message:group:unsent` |
 | jellyfin | `jellyfin` | `jellyfin:movie`, `jellyfin:episode`, `jellyfin:activity` |

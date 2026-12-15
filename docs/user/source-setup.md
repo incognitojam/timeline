@@ -27,7 +27,7 @@
 | Swarm | Check-ins | API sync |
 | Google Fit | Activity | Takeout |
 | Fitbit | Sleep, readiness, stress, HRV | Takeout |
-| Google Health | Sleep, HRV, heart rate, SpO2, activity, weight | API sync |
+| Google Health | Sleep, HRV, heart rate, SpO2, activity, workouts, weight | API sync |
 | Thriva | Blood test biomarkers | API sync |
 | Monzo | Transactions | API sync |
 | Amex | Transactions | CSV export |
