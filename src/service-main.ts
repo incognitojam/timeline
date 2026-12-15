@@ -166,11 +166,12 @@ export async function runService(
     return newWorker;
   };
 
+  const workspaces = process.platform === "darwin" && getPackagedResourceRoot() !== null;
   const sendWorkerInit = (targetWorker: Worker, cfg: ServiceConfig): void => {
     targetWorker.postMessage({
       type: "init",
       config: cfg,
-      options: { verbose },
+      options: { verbose, workspaces },
     });
   };
 
@@ -286,7 +287,7 @@ export async function runService(
   }
 
   // Start scheduler worker (handles sync scheduler + inbox watcher)
-  if (config.scheduler.enabled || config.inbox.watch_enabled) {
+  if (workspaces || config.scheduler.enabled || config.inbox.watch_enabled) {
     try {
       worker = startWorker(config);
       await waitForWorkerStatus(worker, "ready", RELOAD_TIMEOUT_MS, () => {

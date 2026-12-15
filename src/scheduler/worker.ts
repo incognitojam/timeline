@@ -41,6 +41,7 @@ import { refreshTargetOf, runRefreshJob } from "../sync/refresh";
 import { lowerThreadToBackground } from "../lib/background-priority";
 import { getAppStateDb } from "../db/app-state";
 import { inboxSourceNeedsSweep, withInboxSources } from "../inbox/sources-store";
+import { startWorkspaces } from "../workspaces/refresh";
 import { getDb } from "../db/schema";
 import { runTranscribeJob } from "../platforms/call-recordings/transcribe/job";
 
@@ -53,9 +54,10 @@ interface WorkerMessage {
     | "shutdown";
   details?: Record<string, unknown>;
   config?: ServiceConfig;
-  options?: { verbose?: boolean; stopTimeoutMs?: number };
+  options?: { workspaces?: boolean; verbose?: boolean; stopTimeoutMs?: number };
 }
 
+let workspaces: ReturnType<typeof startWorkspaces> | undefined;
 let scheduler: Scheduler | null = null;
 let watcher: InboxWatcher | null = null;
 let runner: JobRunner | null = null;
@@ -137,7 +139,7 @@ function buildHandlers(
   };
 }
 
-async function startComponents(startupConfig: ServiceConfig, verbose: boolean): Promise<void> {
+async function startComponents(startupConfig: ServiceConfig, verbose: boolean, exportWorkspaces = false): Promise<void> {
   // A restarted worker gets the service's startup config; sources edited since live in app-state.db.
   const config = withInboxSources(getAppStateDb(), startupConfig);
   startedConfig = { config: startupConfig, verbose };
@@ -154,9 +156,11 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean): 
       console.log("[Worker] Inbox watcher started");
     }
 
+    const localWork = new LocalWorkGate();
+    if (exportWorkspaces) workspaces = startWorkspaces(config.database.path, getAppStateDb(), localWork);
+
     // Start the job runner whenever we have anything that produces or consumes jobs.
     if (scheduler || watcher) {
-      const localWork = new LocalWorkGate();
       runner = new JobRunner({
         verbose,
         handlers: buildHandlers(scheduler),
@@ -211,6 +215,8 @@ async function reloadInboxSources(): Promise<void> {
 }
 
 async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boolean }> {
+  workspaces?.stop();
+  workspaces = undefined;
   // Together, within one budget: the runner's jobs are interrupted (and
   // requeued) while the listener stops serve, which ends any pass they run.
   await Promise.all([
@@ -247,13 +253,13 @@ async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boo
   return { schedulerOk };
 }
 
-async function initializeWorker(config: ServiceConfig, options: { verbose?: boolean } = {}): Promise<void> {
+async function initializeWorker(config: ServiceConfig, options: { verbose?: boolean; workspaces?: boolean } = {}): Promise<void> {
   console.log("[Worker] Initializing scheduler worker");
 
   try {
     // Syncs and imports run on the efficiency cores, leaving the API thread at normal priority.
     lowerThreadToBackground();
-    await startComponents(config, options.verbose ?? false);
+    await startComponents(config, options.verbose ?? false, options.workspaces);
     sendMessage({ type: "status", details: { status: "ready" } });
   } catch (error) {
     console.error("[Worker] Initialization error:", error);

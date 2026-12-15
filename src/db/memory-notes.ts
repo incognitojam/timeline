@@ -271,6 +271,20 @@ export function releaseContactMemoryNotes(db: Database, contactId: number, delet
 
 /** Every live note and, per project, whether it uses the account's notes, plus the notes now deleted. */
 export function memoryIndex(db: Database): MemoryIndex {
+  const deleted = db.prepare(`
+    SELECT ${COLUMNS}, replaced_at FROM memory_notes old
+    WHERE replaced_at IS NOT NULL
+      AND id = (SELECT MAX(id) FROM memory_notes v WHERE v.project = old.project AND v.name = old.name)
+      AND NOT EXISTS (
+        SELECT 1 FROM memory_notes live
+        WHERE live.replaced_at IS NULL AND live.project = old.project AND live.name = old.name
+      )
+    ORDER BY id DESC
+  `).all() as MemoryVersion[];
+  return { ...liveMemoryIndex(db), deleted };
+}
+
+export function liveMemoryIndex(db: Database): Omit<MemoryIndex, "deleted"> {
   const live = db
     .prepare(`SELECT ${COLUMNS} FROM memory_notes WHERE replaced_at IS NULL ORDER BY project, name`)
     .all() as MemoryNote[];
@@ -284,16 +298,6 @@ export function memoryIndex(db: Database): MemoryIndex {
     }
     notes.push(note);
   }
-  const deleted = db.prepare(`
-    SELECT ${COLUMNS}, replaced_at FROM memory_notes old
-    WHERE replaced_at IS NOT NULL
-      AND id = (SELECT MAX(id) FROM memory_notes v WHERE v.project = old.project AND v.name = old.name)
-      AND NOT EXISTS (
-        SELECT 1 FROM memory_notes live
-        WHERE live.replaced_at IS NULL AND live.project = old.project AND live.name = old.name
-      )
-    ORDER BY id DESC
-  `).all() as MemoryVersion[];
   // A project with account memory off stays listed after its last note goes, so it can be switched back on.
   const off = projectsWithoutAccountMemory(db);
   for (const key of off) if (!projects.has(key)) projects.set(key, []);
@@ -302,7 +306,6 @@ export function memoryIndex(db: Database): MemoryIndex {
     projects: [...projects]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([key, notes]) => ({ key, useAccountMemory: !off.includes(key), notes })),
-    deleted,
   };
 }
 
