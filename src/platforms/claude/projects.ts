@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import type { Database } from "../../db/sqlite";
 import { createBoundedWriter } from "../../db/bounded-writes";
 const date = z.string().refine((value) => Number.isFinite(Date.parse(value)), "Invalid project timestamp");
-const projectSchema = z.object({
+export const projectSchema = z.object({
   uuid: z.string().uuid(), name: z.string(), description: z.string().nullish(), prompt_template: z.string().nullish(),
   is_private: z.boolean(), is_starter_project: z.boolean(), created_at: date, updated_at: date,
   creator: z.object({ uuid: z.string(), full_name: z.string().nullish() }).passthrough(),
@@ -31,7 +31,7 @@ export async function loadProjects(path: string): Promise<ClaudeProject[]> {
 function object(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
-function projectCandidates(messages: { content?: unknown[] }[], projects: Set<string>): Set<string> {
+export function projectCandidates(messages: { content?: unknown[] }[], projects: Set<string>): Set<string> {
   const matches = new Set<string>();
   const collect = (value: unknown) => {
     if (Array.isArray(value)) for (const segment of value) if (typeof segment === "string" && projects.has(segment)) matches.add(segment);
