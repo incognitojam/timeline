@@ -641,6 +641,12 @@ stay in your browser. Timeline keeps the ZIPs together in one archive and checks
 the whole batch before importing conversations, projects and memories. The web
 request limit is 128 MiB. For larger batches, use the folder command below.
 
+**Test automatic downloads** is optional. It checks whether the service on the
+Mac can recognise one sample ZIP saved by its default browser. A save prompt,
+automatic extraction or a different download folder can prevent detection.
+Delete the test file afterwards. Even if the check succeeds, select your Claude
+ZIPs manually.
+
 Supply the same account name used for previous imports; the export's account UUID
 is retained as metadata, not used as the database account key. Inbox sources pass
 `account` from their source configuration to the parser.

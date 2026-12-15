@@ -2705,3 +2705,27 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   await expect(page.locator("#file-upload")).toHaveValue("");
   expect(unexpected).toEqual([]);
 });
+
+test("Claude download check is explicit and leaves the manual importer available", async ({ page }) => {
+  await mockApi(page);
+  const inbox = apiResponses["/api/inbox/sources"];
+  await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
+    ...inbox, sources: [{ ...inbox.sources[0], parser: "claude", name: "claude", patterns: ["*.zip"] }],
+  } }));
+  let requests = 0;
+  await page.route("**/api/inbox/claude/download-check", route => {
+    requests++;
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postData()).toBeNull();
+    expect(route.request().headers()["x-timeline-download-check"]).toBe("1");
+    return route.fulfill({ status: 503, json: { message: "Test download unavailable" } });
+  });
+  await page.goto("/sync");
+  await page.getByLabel("Source to upload to").selectOption("claude");
+  await page.getByText("Test automatic downloads").click();
+  expect(requests).toBe(0);
+  await page.getByRole("button", { name: "Run test on Mac" }).click();
+  await expect(page.getByText("Test download unavailable")).toBeVisible();
+  await expect(page.getByLabel("Claude export JSON or ZIP")).toBeEnabled();
+  expect(requests).toBe(1);
+});

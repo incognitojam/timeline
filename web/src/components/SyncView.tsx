@@ -1,4 +1,5 @@
 import { canImportClaudeBatch } from "@platforms/claude/shared/parts";
+import ClaudeDownloadCheck from "../platforms/claude/ClaudeDownloadCheck";
 import ClaudeManifest from "../platforms/claude/ClaudeManifest";
 import { A } from "@solidjs/router";
 import {
@@ -909,6 +910,10 @@ export default function SyncView() {
                     <ClaudeManifest file={file} busy={uploadInboxFileMutation.isPending} upload={handleUpload} clearMessage={() => setUploadMessage(null)} />
                   </Show>
                 )}
+              </Show>
+
+              <Show when={canImportManifest()}>
+                <ClaudeDownloadCheck />
               </Show>
 
               {/* Upload message */}

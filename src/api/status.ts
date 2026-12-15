@@ -15,6 +15,8 @@ import { basename, join } from "path";
 import { loadConfig, parseInterval, resolveSourcePath } from "../config";
 import { getAppStateDb } from "../db/app-state";
 import type { ServiceConfig } from "../config/types";
+import { isAuthEnabled } from "./auth";
+import { checkBrowserDownload } from "../platforms/claude/download-check";
 import { tokenSourceEligible } from "./upload-tokens";
 import { batchName, batchPattern, InvalidClaudePart, packBatch } from "../platforms/claude/batch";
 import { canImportClaudeBatch, completeParts } from "../platforms/claude/shared/parts";
@@ -311,7 +313,41 @@ export function formatInterval(ms: number): string {
   return `${ms / 1000}s`;
 }
 
+let nextDownloadCheck = 0;
+const downloadMessages = {
+  verified: "Timeline verified the test ZIP in Downloads. You can delete it. Claude exports still use manual ZIP selection.",
+  missing: "No matching ZIP appeared in Downloads. Check for a save prompt, automatic extraction or a different download folder.",
+  unrequested: "The Mac’s browser never requested the test ZIP. Check whether the browser opened or needs a profile selection.",
+};
+
 export const statusRoutes = new Hono()
+  .post("/api/inbox/claude/download-check", async c => {
+    if (c.req.header("X-Timeline-Download-Check") !== "1" || c.get("uploadSources")) {
+      return c.json({ message: "Use the download check in Sync." }, 400);
+    }
+    if (process.platform !== "darwin" || !isAuthEnabled()) {
+      return c.json({ message: "This check requires a Mac running Timeline with authentication enabled." }, 400);
+    }
+    if (performance.now() < nextDownloadCheck) {
+      return c.json({ message: "Wait a minute before starting another check." }, 429);
+    }
+    nextDownloadCheck = Infinity;
+    try {
+      const outcome = await checkBrowserDownload(c.req.raw.signal);
+      return c.json({ message: downloadMessages[outcome] });
+    } catch (error) {
+      if (c.req.raw.signal.aborted) throw new DOMException("Request cancelled", "AbortError");
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const denied = code === "EPERM" || code === "EACCES";
+      console.error(JSON.stringify({ event: "claude.download-check.failed", reason: denied ? "permission" : "browser-or-file" }));
+      return c.json({ message: denied
+        ? "Timeline couldn’t access the test file. Check Downloads permissions on the Mac."
+        : "Timeline couldn’t open the browser or read the test ZIP on the Mac. You can still select ZIPs manually." }, 503);
+    } finally {
+      nextDownloadCheck = performance.now() + 60000;
+    }
+  })
+
   // Main status endpoint - comprehensive service status
   .get("/api/status", async (c) => {
     // Get scheduler status from database (scheduler runs in worker thread)
