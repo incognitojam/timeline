@@ -80,6 +80,17 @@ function activeSyncJobFor(queue: Job[], source: string): Job | null {
   );
 }
 
+// Some inbox formats use a different identifier from their Timeline source.
+function inboxIcon(parser: string) {
+  switch (parser) {
+    case "cube-acr": return "call-recordings";
+    case "jellyfin-activity": return "jellyfin";
+    case "whatsapp-backup": return "whatsapp";
+    case "google-timeline": return "google-location";
+    default: return parser;
+  }
+}
+
 function parserLabel(inbox: InboxSourcesResponse, parser: string): string {
   return getSourceDefinition(parser)?.label ?? inbox.parsers.find((candidate) => candidate.name === parser)?.label ?? parser;
 }
@@ -402,7 +413,7 @@ export default function SyncView() {
     const item = props.item;
     const inbox = "parser" in item ? item : undefined;
     const sync = "source" in item ? item : undefined;
-    const id = "parser" in item ? item.parser : item.source;
+    const id = "parser" in item ? inboxIcon(item.parser) : item.source;
     const href = "parser" in item ? `/sync/inbox/${encodeURIComponent(item.name)}` : `/sync/${encodeURIComponent(item.source)}`;
     const authBadge = () => {
       const auth = syncSourcesQuery.data?.sources.find(entry => entry.name === id)?.authStatus;
@@ -474,10 +485,12 @@ export default function SyncView() {
             <Show when={target()} keyed fallback={
               <>
                 <button type="button" class="mb-4 text-primary" onClick={() => go()}>Back to sources</button>
-                <p>{inboxSourcesQuery.isPending ? "Loading…" : "This import source is unavailable."}</p>
+                <Show when={!inboxSourcesQuery.isError} fallback={<p role="alert">Failed to load inbox sources.</p>}>
+                  <p>{inboxSourcesQuery.isPending ? "Loading…" : "This import source is unavailable."}</p>
+                </Show>
               </>
             }>{source => (
-              <InboxImport source={source} label={inboxLabel(source)} automatic={!!inboxSources()?.claudeDownloads}
+              <InboxImport source={source} icon={inboxIcon(source.parser)} label={inboxLabel(source)} automatic={!!inboxSources()?.claudeDownloads}
                 lastImport={lastImport(source.name)} back={() => go()} activity={() => go("activity")} refresh={refresh} />
             )}</Show>
           </Match>
@@ -547,7 +560,8 @@ export default function SyncView() {
                   onClick={() => go(name === "Sources" ? undefined : name.toLowerCase())}>{name}</button>
               )}</For>
             </nav>
-            <Show when={statusQuery.isError}><p role="alert">Failed to load sync sources.</p></Show>
+            <Show when={statusQuery.isError}><p role="alert">Failed to load service status.</p></Show>
+            <Show when={tab() === "service" && statusQuery.isPending}><p role="status">Loading service status…</p></Show>
             <Show when={tab() === "sources"}>
               <div class="flex items-center gap-2 text-muted-foreground mb-1">
                 <IconSearch class="size-5" />
@@ -583,7 +597,8 @@ export default function SyncView() {
 
               <ul aria-label="Sources">
                 <For each={matches()} fallback={<li class="py-6 text-muted-foreground">
-                  {statusQuery.isPending || inboxSourcesQuery.isPending ? "Loading sources…" : search() ? "No matching sources." : "No sources configured."}
+                  {statusQuery.isPending || inboxSourcesQuery.isPending ? "Loading sources…" : search() ? "No matching sources." :
+                    status()?.scheduler.enabled === false ? "No sources configured. The scheduler is off." : "No sources configured."}
                 </li>}>{item => <SourceRow item={item} />}</For>
               </ul>
             </Show>

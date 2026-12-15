@@ -41,6 +41,7 @@ export default function ClaudeManifest(props: {
   file: File;
   busy: boolean;
   clearMessage: () => void;
+  bindDrop: (handler: ((files: FileList) => void) | undefined) => void;
   destination?: { name: string; account: string | null };
   collecting: (busy: boolean) => void;
   finish: (result: UploadInboxResponse) => void;
@@ -56,6 +57,7 @@ export default function ClaudeManifest(props: {
   let disposed = false;
   onCleanup(() => {
     disposed = true;
+    props.bindDrop(undefined);
     controller?.abort();
     if (controller) props.collecting(false);
   });
@@ -85,7 +87,7 @@ export default function ClaudeManifest(props: {
       if (!disposed) props.finish(result);
     } catch {
       if (!disposed) setError(controller.signal.aborted
-        ? "Stopped. A download already open on the Mac may still finish. Select the ZIPs below."
+        ? "Stopped. A download already open on the Mac may still finish. Select the ZIPs from Downloads."
         : "Download interrupted. Check the Mac’s Downloads folder before opening any link again.");
     } finally {
       controller.abort();
@@ -106,10 +108,11 @@ export default function ClaudeManifest(props: {
       if (!disposed) setError(cause instanceof ManifestError ? cause.message : "Could not read the Claude export JSON.");
     }
   }
+  props.bindDrop(select);
   void load();
 
   function select(incoming: FileList) {
-    if (!incoming.length) return;
+    if (!incoming.length || !manifest() || props.busy) return;
     props.clearMessage();
     const next = new Map<string, File>();
     setError("");
@@ -151,6 +154,8 @@ export default function ClaudeManifest(props: {
     link.click();
   }
 
+  const missingDownloads = () => manifest()?.parts.filter((part, index) =>
+    index >= verified() && !files().has(part.filename));
   const offerAutomatic = () => props.destination && !files().size && !opened().size;
   return (
     <div class="mt-3 space-y-4 text-sm">
@@ -162,7 +167,8 @@ export default function ClaudeManifest(props: {
                 <span>{part.filename}</span>
                 <Show when={files().has(part.filename)} fallback={
                   <span class="text-muted-foreground">
-                    {index() < verified() ? "Verified" : index() === progress() ? "Downloading…" :
+                    {index() < verified() ? (progress() === undefined ? "Select from Downloads" : "Verified") :
+                      index() === progress() ? "Downloading…" :
                       progress() !== undefined ? "Waiting" : opened().has(part.filename) ? "Opened" : "1 ZIP"}
                   </span>
                 }>
@@ -193,10 +199,7 @@ export default function ClaudeManifest(props: {
                 </button>
               </Show>
               <label class="relative cursor-pointer rounded-md text-primary hover:underline py-2 focus-within:ring-2 focus-within:ring-primary"
-                onDragOver={event => event.preventDefault()} onDrop={event => {
-                  event.preventDefault();
-                  if (!props.busy && event.dataTransfer) select(event.dataTransfer.files);
-                }}>
+                classList={{ "w-full border border-dashed border-primary/50 bg-primary/5 py-4 text-center": !offerAutomatic() }}>
                 {offerAutomatic() ? "Select ZIPs instead" : "Select or drop ZIPs"}
                 <input class="sr-only" type="file" accept=".zip" multiple disabled={props.busy} onChange={event => {
                   const input = event.currentTarget;
@@ -213,11 +216,11 @@ export default function ClaudeManifest(props: {
                 <span role="status" class="text-muted-foreground">{files().size} of {data().parts.length} selected</span>
               </Show>
             </div>
-            <details open={!offerAutomatic() && !files().size} class="text-muted-foreground">
-              <summary class="cursor-pointer">Download parts manually</summary>
-              <p class="py-2">Check Downloads first. Links expire within 24 hours and may work only once. Select all listed ZIPs from the same export.</p>
-              <For each={data().parts}>{part => (
-                <Show when={!files().has(part.filename)}>
+            <Show when={missingDownloads()?.length}>
+              <details open={!offerAutomatic()} class="text-muted-foreground">
+                <summary class="cursor-pointer">Download parts manually</summary>
+                <p class="py-2">Check Downloads first. Links expire within 24 hours and may work only once. Select all listed ZIPs from the same export.</p>
+                <For each={missingDownloads()}>{part => (
                   <div class="flex flex-wrap items-center justify-between gap-2 py-2">
                     <span>{part.filename}</span>
                     <button type="button" class="text-primary enabled:hover:underline disabled:text-muted-foreground"
@@ -226,9 +229,9 @@ export default function ClaudeManifest(props: {
                       {opened().has(part.filename) ? "Retry download" : "Download"}
                     </button>
                   </div>
-                </Show>
-              )}</For>
-            </details>
+                )}</For>
+              </details>
+            </Show>
           </Show>
           <Show when={data().skipped.length}>
             <details class="text-muted-foreground break-words">

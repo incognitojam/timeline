@@ -2826,7 +2826,31 @@ test("Claude progress locks the destination and Stop restores manual selection",
   await expect(page.getByText(/Stopped. A download/)).toBeVisible();
   await expect(source).toBeEnabled();
   await expect(page.getByLabel(/Select or drop ZIPs/)).toBeEnabled();
-  await expect(page.getByRole("button", { name: "Download conversations-000.zip" })).toBeEnabled();
+  await expect(page.getByText("Verified", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Select from Downloads")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry download projects-000.zip" })).toHaveCount(0);
+  const remaining = page.getByRole("button", { name: "Download conversations-000.zip" });
+  await expect(remaining).toBeVisible();
+
+  // Drop on the Change header, then the part list, without replacing the manifest.
+  async function drop(target: Locator, filename: string) {
+    const cancelled = await target.evaluate((element, name) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(["sample"], name, { type: "application/zip" }));
+      return !element.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+    }, filename);
+    expect(cancelled).toBe(true);
+  }
+  await drop(page.getByText("Change", { exact: true }), "projects-000.zip");
+  await expect(page.getByText("1 of 3 selected")).toBeVisible();
+  await expect(remaining).toBeVisible();
+  await drop(page.getByText("Selected · Remove"), "memories-000.zip");
+  await expect(page.getByText("2 of 3 selected")).toBeVisible();
+  await expect(remaining).toBeVisible();
+  await drop(page.getByText("Select or drop ZIPs"), "conversations-000.zip");
+  await expect(page.getByText("3 of 3 selected")).toBeVisible();
+  await expect(page.getByText("Download parts manually")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Import ZIPs" })).toBeEnabled();
 });
 
 test("Sync picker accepts Claude ZIPs together or singly and keeps other imports separate", async ({ page }) => {

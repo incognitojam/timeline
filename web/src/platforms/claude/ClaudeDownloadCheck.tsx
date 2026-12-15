@@ -24,7 +24,7 @@ export default function ClaudeDownloadCheck() {
     <details class="mt-4 text-sm">
       <summary class="cursor-pointer text-muted-foreground">Download settings</summary>
       <p class="mt-2">
-        Opens the default browser on the Mac hosting Timeline and downloads one small test ZIP.
+        Opens a small test ZIP in the Mac’s default browser. Check that browser for prompts, even if it stays in the background.
         Timeline checks only that file in Downloads. No Claude links are used. You can delete the test file afterwards.
       </p>
       <button type="button" onClick={run} disabled={busy()}

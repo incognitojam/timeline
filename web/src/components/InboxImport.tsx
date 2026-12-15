@@ -39,6 +39,7 @@ function summarizeInboxJob(job: Job): { message: string; success: boolean } {
 export default function InboxImport(props: {
   source: InboxSourceInfo;
   label: string;
+  icon: string;
   automatic: boolean;
   lastImport?: string;
   back: () => void;
@@ -58,6 +59,7 @@ export default function InboxImport(props: {
   const title = () => claude() ? "Import Claude export" : `Import ${props.label}`;
   let uploadJobAbort: AbortController | undefined;
   let disposed = false;
+  let selectParts: ((files: FileList) => void) | undefined;
   onCleanup(() => {
     disposed = true;
     uploadJobAbort?.abort();
@@ -152,11 +154,17 @@ export default function InboxImport(props: {
   };
 
   return (
-    <section class="max-w-2xl mx-auto text-sm">
+    <section class="max-w-2xl mx-auto text-sm"
+      onDragOver={event => event.preventDefault()}
+      onDrop={event => {
+        event.preventDefault();
+        if (uploadBusy() || complete() || !event.dataTransfer) return;
+        (selectParts ?? select)(event.dataTransfer.files);
+      }}>
       <button type="button" class="flex items-center gap-1 py-2 mb-3 text-primary hover:underline disabled:opacity-50"
         disabled={uploadBusy()} onClick={props.back}><IconChevronLeft /> Sources</button>
       <div class="flex items-center gap-3 mb-5">
-        <SourceIcon source={props.source.parser} class="size-7 shrink-0" style={{ color: getSourceColorValue(props.source.parser) }} />
+        <SourceIcon source={props.icon} class="size-7 shrink-0" style={{ color: getSourceColorValue(props.icon) }} />
         <div class="min-w-0">
           <h2 class="text-lg font-medium">{complete() ? "Import complete" : title()}</h2>
           <p class="text-muted-foreground break-all">{props.source.name}{props.source.account && ` · ${props.source.account}`}</p>
@@ -165,12 +173,7 @@ export default function InboxImport(props: {
       <Show when={!complete()}>
         <label class={manifest() || selection()
           ? "relative flex items-center gap-2 border-b border-border py-3 cursor-pointer focus-within:ring-2 focus-within:ring-ring"
-          : "relative block text-center rounded-xl cursor-pointer border border-dashed border-primary/50 bg-primary/5 p-6 hover:bg-primary/10 focus-within:ring-2 focus-within:ring-ring"}
-          onDragOver={event => event.preventDefault()}
-          onDrop={event => {
-            event.preventDefault();
-            if (event.dataTransfer) select(event.dataTransfer.files);
-          }}>
+          : "relative block text-center rounded-xl cursor-pointer border border-dashed border-primary/50 bg-primary/5 p-6 hover:bg-primary/10 focus-within:ring-2 focus-within:ring-ring"}>
           <input id="file-upload" type="file" class="sr-only" multiple={batch()}
             aria-label={batch() ? "Claude export JSON or ZIP" : "File to upload"}
             accept={batch() ? ".json,.zip" : claude() ? ".zip" : undefined}
@@ -213,6 +216,7 @@ export default function InboxImport(props: {
           {file => (
             <Show when={batch()} fallback={<p role="alert" class="mt-3 text-destructive">Choose a local Claude inbox with an account to use an export JSON.</p>}>
               <ClaudeManifest file={file} busy={uploadBusy()} upload={handleUpload} clearMessage={() => setUploadMessage(null)}
+                bindDrop={handler => { selectParts = handler; }}
                 destination={automatic() ? props.source : undefined} collecting={setCollecting} finish={finishUpload} />
             </Show>
           )}
