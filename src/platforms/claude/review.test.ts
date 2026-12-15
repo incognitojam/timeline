@@ -300,7 +300,7 @@ test("Claude inbox retains a failed ZIP, retries a correction and skips identica
 }));
 
 test("a manifest batch preflights every ZIP, imports all parts and deduplicates reimports", () => fixture(async (db, root, zip) => {
-  const { packBatch } = await import("./batch");
+  const { packBatch, batchName } = await import("./batch");
   const part = async (name: string, files: Record<string, unknown>) =>
     new File([await Bun.file(await zip(name, files)).arrayBuffer()], name);
   const first = await part("conversations-000.zip", { "conversations.json": [conversation()] });
@@ -314,11 +314,12 @@ test("a manifest batch preflights every ZIP, imports all parts and deduplicates 
     [`projects/${id}.json`]: { uuid: id, name: "Example", is_private: true, is_starter_project: false,
       created_at: date, updated_at: date, creator: { uuid: "account" }, docs: [] },
   });
-  const run = (last: File) => packBatch([first, second, last, project], async (path, name) => {
-    const dest = join(root, name);
-    await Bun.write(dest, Bun.file(path));
+  const run = async (last: File) => {
+    const parts = [first, second, last, project];
+    const dest = join(root, await batchName(parts));
+    await packBatch(parts, dest);
     return importClaudeExport(db, dest, "operator");
-  });
+  };
   await expect(run(new File([first], memory.name))).rejects.toThrow("Missing Claude memory");
   const other = await part("memories-001.zip", {
     "memories/other.json": { account_uuid: "other", conversations_memory: "Summary", project_memories: {}, memory_files: [] },

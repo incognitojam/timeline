@@ -1,3 +1,4 @@
+import { canImportClaudeBatch } from "@platforms/claude/shared/parts";
 import ClaudeManifest from "../platforms/claude/ClaudeManifest";
 import { A } from "@solidjs/router";
 import {
@@ -375,7 +376,8 @@ export default function SyncView() {
     })();
   }
 
-  const claudeSource = () => selectedSourceInfo()?.parser === "claude" && selectedSourceInfo()?.type === "local";
+  const claudeSource = () => selectedSourceInfo()?.parser === "claude";
+  const canImportManifest = () => canImportClaudeBatch(selectedSourceInfo());
   const [manifest, setManifest] = createSignal<File | null>(null);
 
   function resetUpload() {
@@ -841,8 +843,8 @@ export default function SyncView() {
                 {/* File input */}
                 <input
                   id="file-upload"
-                  aria-label={claudeSource() ? "Claude export JSON or ZIP" : "File to upload"}
-                  accept={claudeSource() ? ".json,.zip" : undefined}
+                  aria-label={canImportManifest() ? "Claude export JSON or ZIP" : "File to upload"}
+                  accept={canImportManifest() ? ".json,.zip" : claudeSource() ? ".zip" : undefined}
                   disabled={uploadInboxFileMutation.isPending}
                   type="file"
                   class="min-w-0 flex-1 px-3 py-2 rounded-md border border-border bg-background text-sm file:mr-3 file:px-3 file:py-1 file:rounded-md file:border-0 file:bg-accent file:text-foreground file:text-sm"
@@ -850,9 +852,13 @@ export default function SyncView() {
                     uploadJobAbort?.abort();
                     setUploadMessage(null);
                     const file = e.currentTarget.files?.[0] ?? null;
-                    const isManifest = claudeSource() && file?.name.toLowerCase().endsWith(".json");
-                    setManifest(isManifest ? file : null);
-                    setSelectedFile(isManifest ? null : file);
+                    if (claudeSource() && file && !file.name.toLowerCase().endsWith(".zip")) {
+                      setSelectedFile(null);
+                      setManifest(file);
+                    } else {
+                      setManifest(null);
+                      setSelectedFile(file);
+                    }
                   }}
                 />
 
@@ -868,7 +874,7 @@ export default function SyncView() {
                   </button>
                 </Show>
               </div>
-              <Show when={claudeSource() && !selectedFile() && !manifest()}>
+              <Show when={canImportManifest() && !selectedFile() && !manifest()}>
                 <p class="mt-2 text-sm text-muted-foreground">Choose the Claude export JSON to download and import multiple parts, or upload a single ZIP.</p>
               </Show>
 
@@ -898,7 +904,11 @@ export default function SyncView() {
               </Show>
 
               <Show when={manifest()} keyed>
-                {file => <ClaudeManifest file={file} busy={uploadInboxFileMutation.isPending} upload={handleUpload} />}
+                {file => (
+                  <Show when={canImportManifest()} fallback={<p role="alert" class="mt-2 text-sm text-red-400">Choose a local Claude inbox with an account to use an export JSON.</p>}>
+                    <ClaudeManifest file={file} busy={uploadInboxFileMutation.isPending} upload={handleUpload} clearMessage={() => setUploadMessage(null)} />
+                  </Show>
+                )}
               </Show>
 
               {/* Upload message */}

@@ -1,26 +1,36 @@
 import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { hashFile } from "../../inbox/tracker";
+import { join, resolve } from "node:path";
 import { completeParts } from "./shared/parts";
 
 export const batchPattern = /^claude-batch-[a-f0-9]{64}\.zip$/;
 
-// Publish one ordinary inbox file so the watcher can never pick up half a batch.
-// Normalise entry dates and order so repeated uploads have the same tracker hash.
-export async function packBatch<T>(parts: File[], publish: (file: string, name: string) => Promise<T>) {
+export class InvalidClaudePart extends Error {}
+
+export async function batchName(parts: File[]) {
+  const hash = new Bun.CryptoHasher("sha256");
+  for (const file of [...parts].sort((a, b) => a.name < b.name ? -1 : 1)) {
+    hash.update(`${file.name}:${file.size}:`);
+    for await (const chunk of file.stream()) hash.update(chunk);
+  }
+  return `claude-batch-${hash.digest("hex")}.zip`;
+}
+
+// Write the inbox's hidden staging file only after every download passes CRC
+// checks. Stable ordering and timestamps keep the tracker hash reproducible.
+export async function packBatch(parts: File[], destination: string) {
+  const names = parts.map(file => file.name).sort();
+  if (!completeParts(names)) throw new Error("Invalid Claude export parts");
   const dir = await mkdtemp(join(tmpdir(), `timeline-claude-${process.pid}-batch-`));
   try {
-    const names = parts.map(file => file.name).sort();
-    if (!completeParts(names)) throw new Error("Invalid Claude export parts");
     for (const file of parts) {
       const path = join(dir, file.name);
       await Bun.write(path, file);
+      const check = Bun.spawn(["unzip", "-tqq", path], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      if (await check.exited !== 0) throw new InvalidClaudePart(`Could not verify ${file.name}. Choose a complete ZIP download.`);
       await utimes(path, 946684800, 946684800);
     }
-    const path = join(dir, "batch.zip");
-    await Bun.$`zip -0 -X -q batch.zip ${names}`.cwd(dir).quiet();
-    return await publish(path, `claude-batch-${await hashFile(path)}.zip`);
+    await Bun.$`TZ=UTC zip -0 -X -q - ${names} > ${resolve(destination)}`.cwd(dir).quiet();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

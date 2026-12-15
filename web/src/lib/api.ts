@@ -2495,7 +2495,14 @@ export async function uploadInboxFile(
     method: "POST",
     body: formData,
   });
-  if (res.status === 413) return { success: false, message: "The upload exceeds 128 MB. Try uploading the ZIPs individually." };
+  if (res.status === 413) {
+    const guidance = file instanceof File ? "" : " Use the Claude folder import for larger batches.";
+    return { success: false, message: `The upload exceeds 128 MiB.${guidance}` };
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    return { success: false, message: data?.message || `Upload failed (HTTP ${res.status}).` };
+  }
   return res.json();
 }
 

@@ -635,8 +635,8 @@ Periodic Apple Vision OCR'd screen captures imported as `screen:capture` events.
 
 In **Sync → File Upload**, select your local Claude inbox and choose the JSON
 from the export email. Open each listed download once in a browser signed in to
-Claude. If you already have the ZIPs, skip the downloads. Select or drop all
-the listed ZIPs together and choose **Import ZIPs**. The JSON and download links
+Claude. If you already have the ZIPs, skip the downloads. Select or drop the
+listed ZIPs from the same export and choose **Import ZIPs**. The JSON and links
 stay in your browser. Timeline keeps the ZIPs together in one archive and checks
 the whole batch before importing conversations, projects and memories. The web
 request limit is 128 MiB. For larger batches, use the folder command below.

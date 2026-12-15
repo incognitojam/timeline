@@ -16,3 +16,7 @@ export function completeParts(names: string[]): boolean {
     return part === 0 || parts.has(`${category}-${String(part - 1).padStart(3, "0")}.zip`);
   });
 }
+
+export function canImportClaudeBatch(source: { parser: string; type: string; account?: string | null } | undefined) {
+  return source?.parser === "claude" && source.type === "local" && !!source.account?.trim();
+}

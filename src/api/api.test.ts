@@ -3488,11 +3488,26 @@ describe("API Smoke Tests", () => {
       try {
         process.env.TIMELINE_CONFIG = join(root, "config.toml");
         writeFileSync(process.env.TIMELINE_CONFIG, `[inbox]\narchive_path = "${root}/archive"\n`);
-        db.run("INSERT INTO inbox_sources (name, config) VALUES (?, ?)", [source, JSON.stringify({
-          type: "local", parser: "claude", local, account: "operator", patterns: ["*.zip"],
+        const configure = (overrides = {}) => db.run("INSERT OR REPLACE INTO inbox_sources (name, config) VALUES (?, ?)", [source, JSON.stringify({
+          type: "local", parser: "claude", local, account: "operator", patterns: ["*"], ...overrides,
         })]);
         const first = await makePart("conversations-000.zip", "[]");
         const last = await makePart("conversations-001.zip", "[]");
+        for (const change of [{ account: "" }, { parser: "amex" }, { type: "rclone" }, { patterns: ["other-*.zip"] }]) {
+          configure(change);
+          expect((await upload([first, last])).status).toBe(400);
+          expect(existsSync(local)).toBe(false);
+        }
+        configure();
+        const raw = new FormData();
+        raw.set("file", new File(["{}"], "export.json"));
+        raw.set("source", source);
+        expect((await app.request("/api/inbox/upload", { method: "POST", body: raw })).status).toBe(400);
+        expect(existsSync(local)).toBe(false);
+        const broken = await upload([first, new File([last.slice(0, -10)], last.name)]);
+        expect(broken.status).toBe(400);
+        expect((await broken.json()).message).toContain(last.name);
+        expect(readdirSync(local)).toEqual([]);
         expect((await upload([first])).status).toBe(400);
         expect((await upload([first, first])).status).toBe(400);
         expect((await upload([first, new File(["<html>"], last.name)])).status).toBe(400);

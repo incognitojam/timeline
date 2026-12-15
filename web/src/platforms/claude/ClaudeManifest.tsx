@@ -43,6 +43,7 @@ function readManifest(value: unknown) {
 export default function ClaudeManifest(props: {
   file: File;
   busy: boolean;
+  clearMessage: () => void;
   upload: (batch: { files: File[]; expected: string[] }) => void;
 }) {
   const [manifest, setManifest] = createSignal<ReturnType<typeof readManifest>>();
@@ -63,7 +64,8 @@ export default function ClaudeManifest(props: {
   void load();
 
   function select(incoming: FileList) {
-    setFiles(new Map());
+    if (!incoming.length) return;
+    props.clearMessage();
     const next = new Map<string, File>();
     setError("");
     for (const file of Array.from(incoming)) {
@@ -78,7 +80,15 @@ export default function ClaudeManifest(props: {
       }
       next.set(name, file);
     }
+    setFiles(previous => new Map([...previous, ...next]));
+  }
+
+  function remove(name: string) {
+    const next = new Map(files());
+    next.delete(name);
     setFiles(next);
+    props.clearMessage();
+    setError("");
   }
 
   function download(part: Part, expires: number) {
@@ -86,7 +96,7 @@ export default function ClaudeManifest(props: {
       setError("These links have expired. Use downloaded ZIPs or request a fresh export.");
       return;
     }
-    if (opened().has(part.filename)) return;
+    setError("");
     setOpened(previous => new Set(previous).add(part.filename));
     const link = document.createElement("a");
     link.href = part.url;
@@ -100,16 +110,19 @@ export default function ClaudeManifest(props: {
     <div class="mt-4 space-y-3 border-t border-border pt-4 text-sm">
       <Show when={manifest()}>{data => (
         <>
-          <p>Download each ZIP once in this browser while signed in to Claude. Links expire within 24 hours and may only work once.</p>
+          <p>Sign in to Claude in this browser, then download any missing ZIPs. Links expire within 24 hours and may only work once.</p>
           <ul class="divide-y divide-border">
             <For each={data().parts}>{part => (
               <li class="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span class="font-mono text-xs">{part.filename}</span>
-                <Show when={!files().has(part.filename)} fallback={<span class="text-muted-foreground">Selected</span>}>
+                <Show when={!files().has(part.filename)} fallback={
+                  <button type="button" disabled={props.busy} aria-label={`Remove ${part.filename}`}
+                    class="text-muted-foreground enabled:hover:underline" onClick={() => remove(part.filename)}>Selected · Remove</button>
+                }>
                   <button type="button" class="text-primary enabled:hover:underline disabled:text-muted-foreground"
-                    aria-label={`Download ${part.filename}`} disabled={props.busy || opened().has(part.filename)}
+                    aria-label={`${opened().has(part.filename) ? "Retry download" : "Download"} ${part.filename}`} disabled={props.busy}
                     onClick={() => download(part, data().expires)}>
-                    {opened().has(part.filename) ? "Opened" : "Download"}
+                    {opened().has(part.filename) ? "Retry download" : "Download"}
                   </button>
                 </Show>
               </li>
@@ -118,16 +131,17 @@ export default function ClaudeManifest(props: {
           <Show when={data().skipped.length}>
             <p class="text-xs text-muted-foreground break-words">Skipped — {data().skipped.join(", ")}</p>
           </Show>
-          <label class="block rounded-md border border-dashed border-border p-3"
+          <label class="block cursor-pointer rounded-md border border-dashed border-border p-3 focus-within:ring-2 focus-within:ring-primary"
             onDragOver={event => event.preventDefault()} onDrop={event => {
               event.preventDefault();
               if (!props.busy && event.dataTransfer) select(event.dataTransfer.files);
             }}>
-            Select or drop all the ZIPs together
-            <input class="block mt-2 w-full text-sm file:mr-2 file:rounded-md file:bg-accent file:px-3 file:py-1"
+            Select or drop ZIPs together or one at a time
+            <input class="sr-only"
               type="file" accept=".zip" multiple disabled={props.busy} onChange={event => {
                 const input = event.currentTarget;
                 if (input.files) select(input.files);
+                input.value = "";
               }} />
           </label>
           <div class="flex items-center gap-3">

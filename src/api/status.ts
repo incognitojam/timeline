@@ -16,8 +16,8 @@ import { loadConfig, parseInterval, resolveSourcePath } from "../config";
 import { getAppStateDb } from "../db/app-state";
 import type { ServiceConfig } from "../config/types";
 import { tokenSourceEligible } from "./upload-tokens";
-import { batchPattern, packBatch } from "../platforms/claude/batch";
-import { completeParts } from "../platforms/claude/shared/parts";
+import { batchName, batchPattern, InvalidClaudePart, packBatch } from "../platforms/claude/batch";
+import { canImportClaudeBatch, completeParts } from "../platforms/claude/shared/parts";
 import { isHiddenInboxFile } from "../inbox/filename";
 import { inboxParser, MAX_REQUEST_BODY_BYTES, streamedUploadLimit } from "../inbox/process";
 import { withInboxSources } from "../inbox/sources-store";
@@ -440,20 +440,14 @@ export const statusRoutes = new Hono()
         || !completeParts(parts.map(part => part.name)) || body.expected !== parts.map(part => part.name).sort().join(",")) {
         return c.json({ success: false, message: "Choose every ZIP listed for import exactly once." }, 400);
       }
-      for (const part of parts) {
-        if (await part.slice(0, 4).text() !== "PK\u0003\u0004") {
-          return c.json({ success: false, message: `${part.name} is not a complete ZIP download.` }, 400);
-        }
+      const target = await uploadTarget(c, sourceName, await batchName(parts), true);
+      if (target instanceof Response) return target;
+      try {
+        return await storeUpload(c, target, path => packBatch(parts, path));
+      } catch (error) {
+        if (error instanceof InvalidClaudePart) return c.json({ success: false, message: error.message }, 400);
+        throw error;
       }
-      return packBatch(parts, async (path, name) => {
-        const target = await uploadTarget(c, sourceName, name);
-        if (target instanceof Response) return target;
-        const source = target.config.inbox.sources[sourceName];
-        if (source.parser !== "claude" || !source.account || source.type !== "local") {
-          return c.json({ success: false, message: "Choose a local Claude inbox with an account." }, 400);
-        }
-        return storeUpload(c, target, (temp) => Bun.write(temp, Bun.file(path)).then(() => {}));
-      });
     }
 
     if (!file || !(file instanceof File)) {
@@ -520,7 +514,7 @@ function watcherDisabled(c: Context) {
 interface UploadTarget { scope?: string[]; config: ServiceConfig; sourceName: string; filename: string; targetDir: string }
 
 /** Checks an upload's source and name, and makes the source's directory; a refusal comes back as a response. */
-async function uploadTarget(c: Context, sourceName: string, filename: string): Promise<UploadTarget | Response> {
+async function uploadTarget(c: Context, sourceName: string, filename: string, claudeBatch = false): Promise<UploadTarget | Response> {
   if (!filename || basename(filename) !== filename || filename.includes("..") || isHiddenInboxFile(filename)) {
     return c.json({ success: false, message: "Invalid filename" }, 400);
   }
@@ -544,6 +538,9 @@ async function uploadTarget(c: Context, sourceName: string, filename: string): P
     return c.json({ success: false, message: `Inbox source "${sourceName}" is disabled` }, 400);
   }
 
+  if (claudeBatch && !canImportClaudeBatch(sourceConfig)) {
+    return c.json({ success: false, message: "Choose a local Claude inbox with an account." }, 400);
+  }
   const extension = inboxParser(sourceConfig.parser)?.uploadExtension;
   if (extension && !filename.toLowerCase().endsWith(extension)) {
     return c.json({ success: false, message: `Only ${extension} files can be uploaded to this source` }, 400);

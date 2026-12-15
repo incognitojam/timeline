@@ -2606,7 +2606,12 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   const unexpected = await mockApi(page);
   const inbox = apiResponses["/api/inbox/sources"];
   await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
-    ...inbox, sources: [{ ...inbox.sources[0], parser: "claude", name: "claude", patterns: ["*.zip"] }, ...inbox.sources],
+    ...inbox, sources: [
+      { ...inbox.sources[0], parser: "claude", name: "claude", patterns: ["*.zip"] },
+      { ...inbox.sources[0], parser: "claude", name: "remote", type: "rclone", patterns: ["*"] },
+      { ...inbox.sources[0], parser: "claude", name: "unconfigured", account: null },
+      ...inbox.sources,
+    ],
   } }));
   const downloads: string[] = [];
   await context.route("https://claude.ai/**", route => {
@@ -2617,6 +2622,7 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   const uploads: string[] = [];
   await page.route("**/api/inbox/upload", route => {
     uploads.push(route.request().postData() ?? "");
+    if (uploads.length === 1) return route.fulfill({ status: 400, json: { message: "Incomplete ZIP" } });
     return route.fulfill({ json: { success: true, message: "Processing queued", jobId: 123 } });
   });
   await page.route("**/api/jobs/123", route => route.fulfill({ json: {
@@ -2632,6 +2638,12 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   });
   await page.goto("/sync");
   const source = page.getByLabel("Source to upload to");
+  for (const target of ["remote", "unconfigured"]) {
+    await source.selectOption(target);
+    await selectManifest(json);
+    await expect(page.getByText(/Choose a local Claude inbox/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload", exact: true })).toHaveCount(0);
+  }
   await source.selectOption("claude");
   await selectManifest(json.replace("claude.ai/", "claude.ai.example.com/"));
   await expect(page.getByText(/Invalid or duplicate Claude download link/)).toBeVisible();
@@ -2643,7 +2655,9 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   expect(uploads).toEqual([]);
   await page.getByRole("button", { name: "Download conversations-000.zip" }).click();
   await expect.poll(() => downloads).toEqual([data_files[2].export_url]);
-  const input = page.getByLabel(/Select or drop all/);
+  await page.getByRole("button", { name: "Retry download conversations-000.zip" }).click();
+  await expect.poll(() => downloads).toHaveLength(2);
+  const input = page.getByLabel(/Select or drop ZIPs/);
   const parts = data_files.slice(0, 4).map(row => ({ name: row.filename, buffer: Buffer.from("sample"), mimeType: "application/zip" }));
   await input.setInputFiles(parts.slice(0, 3));
   await expect(page.getByText("3 of 4 selected")).toBeVisible();
@@ -2652,11 +2666,18 @@ test("Claude export manifest keeps links local and uploads only the completed pa
   await input.setInputFiles([...parts, copy]);
   await expect(page.getByText(/Choose just one copy/)).toBeVisible();
   await expect(button).toBeDisabled();
-  await input.setInputFiles([copy, ...parts.slice(1)]);
+  await expect(page.getByText("3 of 4 selected")).toBeVisible();
+  await input.setInputFiles(parts[3]);
+  await button.click();
+  await expect(page.getByText("Incomplete ZIP")).toBeVisible();
+  await page.getByRole("button", { name: "Remove projects-000.zip" }).click();
+  await expect(page.getByText("Incomplete ZIP")).toHaveCount(0);
+  await expect(button).toBeDisabled();
+  await input.setInputFiles(copy);
   await button.click();
   await expect(page.getByText(/Processed 1 file.*4 events/)).toBeVisible();
-  expect(uploads).toHaveLength(1);
-  expect(uploads[0]).not.toMatch(/export\.json|claude\.ai|synthetic-|feedback|claude_code_cloud/);
+  expect(uploads).toHaveLength(2);
+  expect(uploads.join("")).not.toMatch(/export\.json|claude\.ai|synthetic-|feedback|claude_code_cloud/);
   for (const part of parts) expect(uploads[0]).toContain(`filename="${part.name}"`);
   await selectManifest(json);
   await expect(button).toBeVisible();
