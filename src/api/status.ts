@@ -16,6 +16,8 @@ import { loadConfig, parseInterval, resolveSourcePath } from "../config";
 import { getAppStateDb } from "../db/app-state";
 import type { ServiceConfig } from "../config/types";
 import { tokenSourceEligible } from "./upload-tokens";
+import { batchPattern, packBatch } from "../platforms/claude/batch";
+import { completeParts } from "../platforms/claude/shared/parts";
 import { isHiddenInboxFile } from "../inbox/filename";
 import { inboxParser, MAX_REQUEST_BODY_BYTES, streamedUploadLimit } from "../inbox/process";
 import { withInboxSources } from "../inbox/sources-store";
@@ -430,6 +432,30 @@ export const statusRoutes = new Hono()
     const file = body.file;
     const sourceName = body.source;
 
+    const parts = body["claudeParts[]"];
+    if (parts) {
+      if (c.get("uploadSources")) return c.json({ error: "forbidden" }, 403);
+      if (file || typeof sourceName !== "string" || !Array.isArray(parts)
+        || !parts.every((part): part is File => part instanceof File && part.size > 0)
+        || !completeParts(parts.map(part => part.name)) || body.expected !== parts.map(part => part.name).sort().join(",")) {
+        return c.json({ success: false, message: "Choose every ZIP listed for import exactly once." }, 400);
+      }
+      for (const part of parts) {
+        if (await part.slice(0, 4).text() !== "PK\u0003\u0004") {
+          return c.json({ success: false, message: `${part.name} is not a complete ZIP download.` }, 400);
+        }
+      }
+      return packBatch(parts, async (path, name) => {
+        const target = await uploadTarget(c, sourceName, name);
+        if (target instanceof Response) return target;
+        const source = target.config.inbox.sources[sourceName];
+        if (source.parser !== "claude" || !source.account || source.type !== "local") {
+          return c.json({ success: false, message: "Choose a local Claude inbox with an account." }, 400);
+        }
+        return storeUpload(c, target, (temp) => Bun.write(temp, Bun.file(path)).then(() => {}));
+      });
+    }
+
     if (!file || !(file instanceof File)) {
       return c.json({ success: false, message: "No file provided" }, 400);
     }
@@ -561,7 +587,8 @@ async function storeUpload(c: Context, target: UploadTarget, write: (path: strin
   const targetPath = join(targetDir, filename);
   const tempPath = join(targetDir, `.upload-${crypto.randomUUID()}.tmp`);
   const publish = async () => {
-    const stored = scope && config.inbox.archive_path ? [targetPath, join(config.inbox.archive_path, sourceName, filename)] : [targetPath];
+    const stored = (scope || batchPattern.test(filename)) && config.inbox.archive_path
+      ? [targetPath, join(config.inbox.archive_path, sourceName, filename)] : [targetPath];
     let identical = false;
     for (const path of stored) {
       const result = await compareStoredUpload(path, tempPath);

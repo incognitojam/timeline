@@ -1,0 +1,146 @@
+import { canonicalPart, completeParts } from "@platforms/claude/shared/parts";
+import { createSignal, For, onCleanup, Show } from "solid-js";
+
+interface Part {
+  filename: string;
+  url: string;
+}
+
+class ManifestError extends Error {}
+
+function manifestRows(value: unknown) {
+  const invalid = new ManifestError("Choose the original Claude export JSON with its download links.");
+  if (!value || typeof value !== "object" || !("version" in value) || value.version !== "1.0"
+    || !("created_at" in value) || typeof value.created_at !== "string" || !Number.isFinite(Date.parse(value.created_at))
+    || !("data_files" in value) || !Array.isArray(value.data_files)
+    || !("total_files" in value) || value.total_files !== value.data_files.length) throw invalid;
+  return { rows: value.data_files, expires: Date.parse(value.created_at) + 86400000 };
+}
+
+function readManifest(value: unknown) {
+  const { rows, expires } = manifestRows(value);
+  const parts: Part[] = [];
+  const skipped = new Set<string>();
+  const links = new Set<string>();
+  for (const row of rows) {
+    if (typeof row?.category !== "string" || !/^[a-z_]+$/.test(row.category) || !Number.isInteger(row.part)
+      || row.part < 0 || row.part > 999 || row.filename !== `${row.category}-${String(row.part).padStart(3, "0")}.zip`) throw new ManifestError("Invalid Claude export part.");
+    if (!canonicalPart(row.filename)) {
+      skipped.add(row.category);
+      continue;
+    }
+    const url = row.export_url;
+    if (typeof url !== "string" || !/^https:\/\/claude\.ai\/export\/[a-zA-Z0-9_-][a-zA-Z0-9_.~-]*$/.test(url)
+      || links.has(url)) throw new ManifestError("Invalid or duplicate Claude download link.");
+    links.add(url);
+    parts.push({ filename: row.filename, url });
+  }
+  if (!parts.length) throw new ManifestError("This export contains no conversations, projects or memories.");
+  if (!completeParts(parts.map(part => part.filename))) throw new ManifestError("The manifest has missing or duplicate parts.");
+  return { parts, skipped: [...skipped], expires };
+}
+
+export default function ClaudeManifest(props: {
+  file: File;
+  busy: boolean;
+  upload: (batch: { files: File[]; expected: string[] }) => void;
+}) {
+  const [manifest, setManifest] = createSignal<ReturnType<typeof readManifest>>();
+  const [error, setError] = createSignal("");
+  const [files, setFiles] = createSignal(new Map<string, File>());
+  const [opened, setOpened] = createSignal(new Set<string>());
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
+  async function load() {
+    try {
+      if (props.file.size > 2 * 1024 * 1024) throw new ManifestError("The manifest exceeds 2 MB.");
+      const data = await props.file.text();
+      if (!disposed) setManifest(readManifest(JSON.parse(data)));
+    } catch (cause) {
+      if (!disposed) setError(cause instanceof ManifestError ? cause.message : "Could not read the Claude export JSON.");
+    }
+  }
+  void load();
+
+  function select(incoming: FileList) {
+    setFiles(new Map());
+    const next = new Map<string, File>();
+    setError("");
+    for (const file of Array.from(incoming)) {
+      const name = canonicalPart(file.name);
+      if (!name || !manifest()?.parts.some(part => part.filename === name) || !file.size) {
+        setError("Select only the completed ZIPs listed above.");
+        return;
+      }
+      if (next.has(name)) {
+        setError(`Choose just one copy of ${name}.`);
+        return;
+      }
+      next.set(name, file);
+    }
+    setFiles(next);
+  }
+
+  function download(part: Part, expires: number) {
+    if (Date.now() >= expires) {
+      setError("These links have expired. Use downloaded ZIPs or request a fresh export.");
+      return;
+    }
+    if (opened().has(part.filename)) return;
+    setOpened(previous => new Set(previous).add(part.filename));
+    const link = document.createElement("a");
+    link.href = part.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.referrerPolicy = "no-referrer";
+    link.click();
+  }
+
+  return (
+    <div class="mt-4 space-y-3 border-t border-border pt-4 text-sm">
+      <Show when={manifest()}>{data => (
+        <>
+          <p>Download each ZIP once in this browser while signed in to Claude. Links expire within 24 hours and may only work once.</p>
+          <ul class="divide-y divide-border">
+            <For each={data().parts}>{part => (
+              <li class="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span class="font-mono text-xs">{part.filename}</span>
+                <Show when={!files().has(part.filename)} fallback={<span class="text-muted-foreground">Selected</span>}>
+                  <button type="button" class="text-primary enabled:hover:underline disabled:text-muted-foreground"
+                    aria-label={`Download ${part.filename}`} disabled={props.busy || opened().has(part.filename)}
+                    onClick={() => download(part, data().expires)}>
+                    {opened().has(part.filename) ? "Opened" : "Download"}
+                  </button>
+                </Show>
+              </li>
+            )}</For>
+          </ul>
+          <Show when={data().skipped.length}>
+            <p class="text-xs text-muted-foreground break-words">Skipped — {data().skipped.join(", ")}</p>
+          </Show>
+          <label class="block rounded-md border border-dashed border-border p-3"
+            onDragOver={event => event.preventDefault()} onDrop={event => {
+              event.preventDefault();
+              if (!props.busy && event.dataTransfer) select(event.dataTransfer.files);
+            }}>
+            Select or drop all the ZIPs together
+            <input class="block mt-2 w-full text-sm file:mr-2 file:rounded-md file:bg-accent file:px-3 file:py-1"
+              type="file" accept=".zip" multiple disabled={props.busy} onChange={event => {
+                const input = event.currentTarget;
+                if (input.files) select(input.files);
+              }} />
+          </label>
+          <div class="flex items-center gap-3">
+            <button type="button" class="px-4 py-2 text-sm rounded-md bg-primary text-primary-foreground enabled:hover:bg-primary/90 disabled:opacity-50"
+              disabled={props.busy || files().size !== data().parts.length}
+              onClick={() => props.upload({ files: [...files().values()], expected: data().parts.map(part => part.filename) })}>
+              {props.busy ? "Uploading…" : "Import ZIPs"}
+            </button>
+            <span role="status" class="text-muted-foreground">{files().size} of {data().parts.length} selected</span>
+          </div>
+        </>
+      )}</Show>
+      <Show when={error()}><p role="alert" class="text-red-400">{error()}</p></Show>
+    </div>
+  );
+}

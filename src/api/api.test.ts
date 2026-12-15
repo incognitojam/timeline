@@ -9,7 +9,7 @@
 process.env.NODE_ENV = "test";
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { dirname, join } from "path";
 import { MAX_TIMEOUT_DELAY_MS } from "../config/types";
@@ -3464,6 +3464,59 @@ describe("API Smoke Tests", () => {
       const json = await res.json();
       expect(json.success).toBe(false);
       expect(json.message).toContain("Invalid filename");
+    });
+
+    test("Claude upload queues one complete batch and preserves earlier archives on retry", async () => {
+      const source = "claude-batch";
+      const root = mkdtempSync(join(tmpdir(), "claude-batch-"));
+      const local = join(root, "inbox");
+      const archive = join(root, "archive", source);
+      const previous = process.env.TIMELINE_CONFIG;
+      const db = getAppStateDb();
+      const makePart = async (name: string, json: string) => {
+        writeFileSync(join(root, "conversations.json"), json);
+        await Bun.$`zip -q ${name} conversations.json`.cwd(root);
+        return new File([readFileSync(join(root, name))], name);
+      };
+      const upload = (parts: File[]) => {
+        const body = new FormData();
+        body.set("source", source);
+        body.set("expected", "conversations-000.zip,conversations-001.zip");
+        for (const part of parts) body.append("claudeParts[]", part);
+        return app.request("/api/inbox/upload", { method: "POST", body });
+      };
+      try {
+        process.env.TIMELINE_CONFIG = join(root, "config.toml");
+        writeFileSync(process.env.TIMELINE_CONFIG, `[inbox]\narchive_path = "${root}/archive"\n`);
+        db.run("INSERT INTO inbox_sources (name, config) VALUES (?, ?)", [source, JSON.stringify({
+          type: "local", parser: "claude", local, account: "operator", patterns: ["*.zip"],
+        })]);
+        const first = await makePart("conversations-000.zip", "[]");
+        const last = await makePart("conversations-001.zip", "[]");
+        expect((await upload([first])).status).toBe(400);
+        expect((await upload([first, first])).status).toBe(400);
+        expect((await upload([first, new File(["<html>"], last.name)])).status).toBe(400);
+        expect(db.query("SELECT id FROM jobs WHERE source=?").get(source)).toBeNull();
+        const res = await upload([last, first]);
+        expect(res.status).toBe(200);
+        const { filename, jobId } = await res.json();
+        expect(jobId).toBeNumber();
+        expect(readdirSync(local)).toEqual([filename]);
+        expect((await Bun.$`unzip -Z1 ${join(local, filename)}`.text()).trim().split("\n")).toEqual([first.name, last.name]);
+        mkdirSync(archive, { recursive: true });
+        const path = join(archive, filename);
+        renameSync(join(local, filename), path);
+        expect((await upload([first, last])).status).toBe(200);
+        expect(readdirSync(local)).toEqual([]);
+        writeFileSync(path, "prior archive");
+        expect((await upload([first, last])).status).toBe(409);
+        expect(readFileSync(path, "utf8")).toBe("prior archive");
+      } finally {
+        process.env.TIMELINE_CONFIG = previous;
+        db.run("DELETE FROM jobs WHERE source=?", [source]);
+        db.run("DELETE FROM inbox_sources WHERE name=?", [source]);
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     test("POST /api/inbox/upload publishes complete files and cleans up failed writes", async () => {

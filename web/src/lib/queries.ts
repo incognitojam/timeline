@@ -158,6 +158,7 @@ import {
   updateNetworkSettings,
   updateSyncSourceConfiguration,
   updateTransportEvent,
+  type InboxUpload,
   uploadInboxFile,
   type WakaTimePreset,
   type AudioPreparation,
@@ -2614,7 +2615,7 @@ export function useUploadInboxFile() {
   const queryClient = useQueryClient();
 
   return createMutation(() => ({
-    mutationFn: ({ file, source }: { file: File; source: string }) => uploadInboxFile(file, source),
+    mutationFn: ({ file, source }: { file: InboxUpload; source: string }) => uploadInboxFile(file, source),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });
       queryClient.invalidateQueries({ queryKey: queryKeys.syncHistoryRoot() });

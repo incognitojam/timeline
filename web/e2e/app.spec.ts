@@ -2601,3 +2601,67 @@ for (const width of [390, 1096, 1536]) {
     expect(await readChart()).toEqual(month);
   });
 }
+
+test("Claude export manifest keeps links local and uploads only the completed parts", async ({ page, context }) => {
+  const unexpected = await mockApi(page);
+  const inbox = apiResponses["/api/inbox/sources"];
+  await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
+    ...inbox, sources: [{ ...inbox.sources[0], parser: "claude", name: "claude", patterns: ["*.zip"] }, ...inbox.sources],
+  } }));
+  const downloads: string[] = [];
+  await context.route("https://claude.ai/**", route => {
+    downloads.push(route.request().url());
+    expect(route.request().headers().referer).toBeUndefined();
+    return route.fulfill({ body: "Synthetic ZIP", contentType: "application/zip" });
+  });
+  const uploads: string[] = [];
+  await page.route("**/api/inbox/upload", route => {
+    uploads.push(route.request().postData() ?? "");
+    return route.fulfill({ json: { success: true, message: "Processing queued", jobId: 123 } });
+  });
+  await page.route("**/api/jobs/123", route => route.fulfill({ json: {
+    job: { id: 123, status: "succeeded", result: { filesProcessed: 1, eventsAdded: 4 } },
+  } }));
+  const data_files = ["projects", "memories", "conversations", "conversations", "feedback", "claude_code_cloud"].map((category, i) => {
+    const part = i === 3 ? 1 : 0;
+    return { category, part, filename: `${category}-00${part}.zip`, export_url: `https://claude.ai/export/synthetic-${i}` };
+  });
+  const json = JSON.stringify({ version: "1.0", created_at: new Date().toISOString(), total_files: data_files.length, data_files });
+  const selectManifest = (text: string) => page.locator("#file-upload").setInputFiles({
+    name: "export.json", buffer: Buffer.from(text), mimeType: "application/json",
+  });
+  await page.goto("/sync");
+  const source = page.getByLabel("Source to upload to");
+  await source.selectOption("claude");
+  await selectManifest(json.replace("claude.ai/", "claude.ai.example.com/"));
+  await expect(page.getByText(/Invalid or duplicate Claude download link/)).toBeVisible();
+  await selectManifest(json);
+  await expect(page.getByText(/Skipped — feedback, claude_code_cloud/)).toBeVisible();
+  const button = page.getByRole("button", { name: "Import ZIPs" });
+  await expect(button).toBeDisabled();
+  expect(downloads).toEqual([]);
+  expect(uploads).toEqual([]);
+  await page.getByRole("button", { name: "Download conversations-000.zip" }).click();
+  await expect.poll(() => downloads).toEqual([data_files[2].export_url]);
+  const input = page.getByLabel(/Select or drop all/);
+  const parts = data_files.slice(0, 4).map(row => ({ name: row.filename, buffer: Buffer.from("sample"), mimeType: "application/zip" }));
+  await input.setInputFiles(parts.slice(0, 3));
+  await expect(page.getByText("3 of 4 selected")).toBeVisible();
+  await expect(button).toBeDisabled();
+  const copy = { ...parts[0], name: "projects-000 (1).zip" };
+  await input.setInputFiles([...parts, copy]);
+  await expect(page.getByText(/Choose just one copy/)).toBeVisible();
+  await expect(button).toBeDisabled();
+  await input.setInputFiles([copy, ...parts.slice(1)]);
+  await button.click();
+  await expect(page.getByText(/Processed 1 file.*4 events/)).toBeVisible();
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0]).not.toMatch(/export\.json|claude\.ai|synthetic-|feedback|claude_code_cloud/);
+  for (const part of parts) expect(uploads[0]).toContain(`filename="${part.name}"`);
+  await selectManifest(json);
+  await expect(button).toBeVisible();
+  await source.selectOption("phone-sms");
+  await expect(button).toHaveCount(0);
+  await expect(page.locator("#file-upload")).toHaveValue("");
+  expect(unexpected).toEqual([]);
+});

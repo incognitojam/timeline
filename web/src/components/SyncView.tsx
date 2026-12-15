@@ -1,3 +1,4 @@
+import ClaudeManifest from "../platforms/claude/ClaudeManifest";
 import { A } from "@solidjs/router";
 import {
   describeQuiet,
@@ -9,6 +10,7 @@ import { sourceLabel } from "@shared/sources";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import {
   type InboxSourcesResponse,
+  type InboxUpload,
   type Job,
   type SyncHistoryEntry,
   waitForJob,
@@ -373,11 +375,23 @@ export default function SyncView() {
     })();
   }
 
-  async function handleUpload() {
-    const file = selectedFile();
+  const claudeSource = () => selectedSourceInfo()?.parser === "claude" && selectedSourceInfo()?.type === "local";
+  const [manifest, setManifest] = createSignal<File | null>(null);
+
+  function resetUpload() {
+    uploadJobAbort?.abort();
+    setUploadMessage(null);
+    setSelectedFile(null);
+    setManifest(null);
+    const input = document.getElementById("file-upload") as HTMLInputElement | null;
+    if (input) input.value = "";
+  }
+
+  async function handleUpload(file: InboxUpload | null) {
     const source = selectedSource();
     if (!file || !source) return;
 
+    uploadJobAbort?.abort();
     setUploadMessage({ message: "Uploading...", success: true });
 
     let result: Awaited<ReturnType<typeof uploadInboxFileMutation.mutateAsync>>;
@@ -393,9 +407,7 @@ export default function SyncView() {
       return;
     }
 
-    setSelectedFile(null);
-    const input = document.getElementById("file-upload") as HTMLInputElement | null;
-    if (input) input.value = "";
+    resetUpload();
     setUploadMessage({ message: result.message, success: true });
 
     if (result.jobId) {
@@ -809,7 +821,11 @@ export default function SyncView() {
                   aria-label="Source to upload to"
                   class="px-3 py-2 rounded-md border border-border bg-background text-foreground text-sm"
                   value={selectedSource()}
-                  onChange={(e) => setSelectedSource(e.currentTarget.value)}
+                  disabled={uploadInboxFileMutation.isPending}
+                  onChange={(e) => {
+                    resetUpload();
+                    setSelectedSource(e.currentTarget.value);
+                  }}
                 >
                   <option value="">Select source...</option>
                   <For each={uploadSources()}>
@@ -825,25 +841,36 @@ export default function SyncView() {
                 {/* File input */}
                 <input
                   id="file-upload"
+                  aria-label={claudeSource() ? "Claude export JSON or ZIP" : "File to upload"}
+                  accept={claudeSource() ? ".json,.zip" : undefined}
+                  disabled={uploadInboxFileMutation.isPending}
                   type="file"
-                  class="flex-1 px-3 py-2 rounded-md border border-border bg-background text-sm file:mr-3 file:px-3 file:py-1 file:rounded-md file:border-0 file:bg-accent file:text-foreground file:text-sm"
+                  class="min-w-0 flex-1 px-3 py-2 rounded-md border border-border bg-background text-sm file:mr-3 file:px-3 file:py-1 file:rounded-md file:border-0 file:bg-accent file:text-foreground file:text-sm"
                   onChange={(e) => {
-                    const files = e.currentTarget.files;
-                    setSelectedFile(files && files.length > 0 ? files[0] : null);
+                    uploadJobAbort?.abort();
+                    setUploadMessage(null);
+                    const file = e.currentTarget.files?.[0] ?? null;
+                    const isManifest = claudeSource() && file?.name.toLowerCase().endsWith(".json");
+                    setManifest(isManifest ? file : null);
+                    setSelectedFile(isManifest ? null : file);
                   }}
                 />
 
-                {/* Upload button */}
-                <button
-                  class="px-4 py-2 text-sm rounded-md bg-primary text-primary-foreground enabled:hover:bg-primary/90 transition-colors disabled:opacity-50"
-                  disabled={!selectedSource() || !selectedFile() || uploadInboxFileMutation.isPending}
-                  onClick={handleUpload}
-                >
-                  <Show when={!uploadInboxFileMutation.isPending} fallback="Uploading...">
-                    Upload
-                  </Show>
-                </button>
+                <Show when={!manifest()}>
+                  <button
+                    class="px-4 py-2 text-sm rounded-md bg-primary text-primary-foreground enabled:hover:bg-primary/90 transition-colors disabled:opacity-50"
+                    disabled={!selectedSource() || !selectedFile() || uploadInboxFileMutation.isPending}
+                    onClick={() => handleUpload(selectedFile())}
+                  >
+                    <Show when={!uploadInboxFileMutation.isPending} fallback="Uploading...">
+                      Upload
+                    </Show>
+                  </button>
+                </Show>
               </div>
+              <Show when={claudeSource() && !selectedFile() && !manifest()}>
+                <p class="mt-2 text-sm text-muted-foreground">Choose the Claude export JSON to download and import multiple parts, or upload a single ZIP.</p>
+              </Show>
 
               {/* Account info */}
               <Show when={selectedSourceInfo()}>
@@ -870,10 +897,14 @@ export default function SyncView() {
                 )}
               </Show>
 
+              <Show when={manifest()} keyed>
+                {file => <ClaudeManifest file={file} busy={uploadInboxFileMutation.isPending} upload={handleUpload} />}
+              </Show>
+
               {/* Upload message */}
               <Show when={uploadMessage()}>
                 {(msg) => (
-                  <div class={`mt-2 text-sm ${msg().success ? "text-green-400" : "text-red-400"}`}>
+                  <div role="status" class={`mt-2 text-sm ${msg().success ? "text-green-400" : "text-red-400"}`}>
                     {msg().message}
                   </div>
                 )}
