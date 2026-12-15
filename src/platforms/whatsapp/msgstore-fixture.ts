@@ -7,7 +7,7 @@ import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { Database } from "../../db/sqlite";
 import { fileKey } from "./crypt15";
-import { REQUIRED_COLUMNS, SYSTEM_STATUS, TEXT_MESSAGE_TYPE } from "./parser";
+import { CALL_MESSAGE_TYPE, REQUIRED_COLUMNS, SYSTEM_STATUS, TEXT_MESSAGE_TYPE } from "./parser";
 
 export interface FixtureChat {
   /** `447700900123@s.whatsapp.net`, `<id>@lid`, `<id>@g.us`, `status@broadcast`, … */
@@ -27,6 +27,7 @@ export interface FixtureMessage {
   /** The sender's JID, for messages others sent to a group. */
   sender?: string;
   messageType?: number;
+  callSeconds?: number;
   system?: true;
   /** Sent while disappearing messages were on. */
   disappearing?: true;
@@ -94,16 +95,25 @@ export function buildMsgstore(store: Msgstore, options: { omit?: readonly string
     for (const message of store.messages) {
       const chat = chatIds.get(message.chat);
       if (chat === undefined) throw new Error(`Fixture message ${message.keyId} names unknown chat ${message.chat}`);
+      const fromMe = message.fromMe ? 1 : 0;
+      const isCall = message.callSeconds !== undefined;
       const messageId = insert("message", {
         chat_row_id: chat,
-        from_me: message.fromMe ? 1 : 0,
+        from_me: fromMe,
         key_id: message.keyId,
         sender_jid_row_id: message.sender ? jidId(message.sender) : 0,
         timestamp: message.timestamp,
         text_data: message.text,
-        message_type: message.messageType ?? TEXT_MESSAGE_TYPE,
-        status: message.system ? SYSTEM_STATUS : 0,
+        message_type: isCall ? CALL_MESSAGE_TYPE : message.messageType ?? TEXT_MESSAGE_TYPE,
+        status: message.system || isCall ? SYSTEM_STATUS : 0,
       });
+      if (isCall) {
+        const log = insert("call_log", {
+          jid_row_id: jidId(message.chat), from_me: fromMe, timestamp: message.timestamp,
+          duration: message.callSeconds, video_call: 0, group_jid_row_id: 0, call_type: 0,
+        });
+        insert("message_call_log", { message_row_id: messageId, call_log_row_id: log });
+      }
       if (message.disappearing) insert("message_ephemeral", { message_row_id: messageId });
     }
   })();

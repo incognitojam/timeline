@@ -85,7 +85,7 @@ async function soleCall(db: QueryExecutor, span: RecordingSpan, hidden: string):
 async function candidatesFor(db: QueryExecutor, recording: RecordingEvent, people: Map<string, string[]>, hidden: string): Promise<Candidate[]> {
   const record = readRecording(recording.raw_data);
   if (!record) return [];
-  const span = recordingSpan(String(recording.timestamp), recording.end_timestamp ? String(recording.end_timestamp) : null, record.start_precision_s);
+  const span = recordingSpan(String(recording.timestamp), recording.end_timestamp ? String(recording.end_timestamp) : null, record.start_precision_s, record.app);
   if (!span) return [];
   const caller = record.number ? (JSON.parse(recording.people ?? "[]") as string[])[0] : undefined;
   const calls = caller ? await callsWithCaller(db, caller, record.app, span, people, hidden) : await soleCall(db, span, hidden);

@@ -78,6 +78,7 @@ describe("whatsapp parser", () => {
     const stats = run(buildMsgstore(store()));
     expect(stats).toEqual({
       imported: 8,
+      callsAvailable: 0,
       existing: 0,
       updated: 0,
       identities: 4,
@@ -104,6 +105,48 @@ describe("whatsapp parser", () => {
       { platform: "phone", platform_id: "+447700900002" },
       { platform: "whatsapp", platform_id: "lid:100000000000003" },
     ]);
+  });
+
+  it("keeps the caller, interval and message key when a call's LID later resolves", () => {
+    const first = buildMsgstore({
+      chats: [{ jid: BOB_LID }],
+      messages: [{ chat: BOB_LID, fromMe: false, keyId: "call1", timestamp: T0, text: null, callSeconds: 135 }],
+    });
+    expect(run(first)).toMatchObject({ imported: 1, callsAvailable: 0 });
+    expect(rows()[0]?.conversation_id).toBe(BOB_LID);
+    expect(run(buildMsgstore({ chats: [], messages: [], lidMap: { [BOB_LID]: BOB } }))).toMatchObject({ updated: 1, callsAvailable: 1 });
+    expect(run(first)).toMatchObject({ imported: 0, callsAvailable: 0, existing: 1 });
+    expect(rows()).toMatchObject([{
+      source_id: "+447700900002:0:call1", type: "message:dm:call", conversation_id: "+447700900002",
+      people: JSON.stringify(["phone:+447700900002", `phone:${OWNER}`]), timestamp: new Date(T0).toISOString(),
+    }]);
+    expect(db.query("SELECT duration_ms, end_timestamp FROM events").get()).toEqual({
+      duration_ms: 135_000, end_timestamp: new Date(T0 + 135_000).toISOString(),
+    });
+  });
+
+  it("requires a connected direct call and respects disappearing messages", () => {
+    const direct = { chat: ALICE, fromMe: true, text: null, callSeconds: 90 };
+    const backup = buildMsgstore({
+      chats: [{ jid: ALICE }, { jid: BOB, disappearingSeconds: 300 }, { jid: GROUP }],
+      messages: [
+        msg({ ...direct, callSeconds: 0 }), msg({ ...direct, callSeconds: -1 }), msg({ ...direct, chat: GROUP }),
+        msg({ ...direct, disappearing: true }), msg({ ...direct, chat: BOB }),
+        msg(direct), msg(direct), msg(direct),
+      ],
+    });
+    backup.exec("UPDATE call_log SET group_jid_row_id = 2 WHERE _id = 6");
+    backup.exec("UPDATE call_log SET timestamp = timestamp + 1 WHERE _id = 7");
+    backup.exec("UPDATE call_log SET from_me = 0 WHERE _id = 8");
+    expect(run(backup)).toMatchObject({
+      imported: 0, callsAvailable: 0,
+      notImported: { "call:unanswered": 1, "call:invalid-duration": 1, "call:no-direct-log": 4, "disappearing:message": 1, "disappearing:chat": 1 },
+    });
+  });
+
+  it("accepts a text-only snapshot but checks the columns of an included call log", () => {
+    expect(run(buildMsgstore(store(), { omit: ["message_call_log", "call_log"] }))).toMatchObject({ imported: 8, callsAvailable: 0 });
+    expect(() => run(buildMsgstore(store(), { omit: ["call_log.duration"] }))).toThrow("missing call_log.duration");
   });
 
   it("adds nothing when the same snapshot, or a later one, is imported again", () => {
@@ -398,10 +441,12 @@ describe("whatsapp parser", () => {
     expect(report).toBe(
       [
         "user_version: 7",
+        "call_log (0 rows): _id, jid_row_id, from_me, timestamp, duration, video_call, group_jid_row_id, call_type",
         "chat (6 rows): _id, jid_row_id, subject, ephemeral_expiration",
         "jid (7 rows): _id, raw_string",
         "jid_map (1 rows): lid_row_id, jid_row_id",
         "message (13 rows): _id, chat_row_id, from_me, key_id, sender_jid_row_id, timestamp, text_data, message_type, status",
+        "message_call_log (0 rows): message_row_id, call_log_row_id",
         "message_ephemeral (0 rows): message_row_id",
         "missing for import: none",
       ].join("\n"),

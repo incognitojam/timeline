@@ -731,17 +731,22 @@ function createSchema(db: Database) {
   db.exec("CREATE INDEX IF NOT EXISTS idx_contacts_hidden ON contacts(hidden)");
   // Probe just call events in each recording's time window, even on a busy message day.
   db.exec(`CREATE INDEX IF NOT EXISTS idx_call_times ON events(timestamp) WHERE ${callTypeClause()}`);
-  const numberless = `source = 'call-recordings' AND json_valid(raw_data)
-    AND json_extract(raw_data, '$.app') = 'phone' AND json_extract(raw_data, '$.number') IS NULL`;
-  db.exec(`CREATE INDEX IF NOT EXISTS idx_numberless_phone ON events(source, timestamp) WHERE ${numberless}`);
+  const numberless = (app: "phone" | "whatsapp") => `source = 'call-recordings' AND json_valid(raw_data)
+    AND json_extract(raw_data, '$.app') = '${app}' AND json_extract(raw_data, '$.number') IS NULL`;
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_numberless_phone ON events(source, timestamp) WHERE ${numberless("phone")}`);
   const pad = `(${RING_SLACK_MS} + 1000 * json_extract(r.raw_data, '$.start_precision_s'))`;
   // Privacy follows every possible caller, even when ambiguity prevents a link.
   // Keep these associations out of event_people and contact activity counts.
   const visibility = `CREATE VIEW hidden_recording_contacts AS
     SELECT r.id AS event_id, c.id AS contact_id
-    FROM (SELECT * FROM events WHERE ${numberless}) r CROSS JOIN events candidate CROSS JOIN event_people ep
+    FROM (
+      SELECT id, timestamp, end_timestamp, raw_data, 0 AS whatsapp FROM events WHERE ${numberless("phone")}
+      UNION ALL
+      SELECT id, timestamp, end_timestamp, raw_data, 1 AS whatsapp FROM events WHERE ${numberless("whatsapp")}
+    ) r CROSS JOIN events candidate CROSS JOIN event_people ep
     CROSS JOIN identities i CROSS JOIN contacts c
     WHERE ${callTypeClause("candidate.")}
+      AND (candidate.source = 'whatsapp') = r.whatsapp
       AND candidate.timestamp BETWEEN
         strftime('%Y-%m-%dT%H:%M:%fZ', r.timestamp, '-' || ((${MAX_LEAD_MS + MAX_OFFSET_MS} + ${pad}) / 1000.0) || ' seconds')
         AND strftime('%Y-%m-%dT%H:%M:%fZ', r.end_timestamp, '+' || ((${MAX_OFFSET_MS} + ${pad}) / 1000.0) || ' seconds')

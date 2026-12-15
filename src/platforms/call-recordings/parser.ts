@@ -91,13 +91,24 @@ function callerFor(db: Database, name: RecordingName, start: Date, end: Date): C
       .get(PHONE_IDENTITY_PLATFORM, number) as { name: string | null } | null;
     return { title: known?.name ?? number, people: [formatIdentifier(PHONE_IDENTITY_PLATFORM, number)], number };
   }
-  const span = recordingSpan(start.toISOString(), end.toISOString(), START_PRECISION_S);
+  const span = recordingSpan(start.toISOString(), end.toISOString(), START_PRECISION_S, name.app);
   const matches = span ? callsDuring(db, span) : [];
   const [match] = matches;
   if (name.app === "phone" && matches.length !== 1) return { title: "Unknown caller", people: [], number: null };
   if (!match) return "no Timeline call overlaps it yet";
   if (matches.length > 1) return `${matches.length} Timeline calls overlap it`;
-  return { title: match.call.title ?? "Unknown caller", people: match.call.people ? (JSON.parse(match.call.people) as string[]) : [], number: null };
+  const people = match.call.people ? (JSON.parse(match.call.people) as string[]) : [];
+  if (name.app === "whatsapp") {
+    // An unresolved LID may move to a different identity on a later backup.
+    // The recording keeps its people permanently, so wait for the number.
+    const peer = people.filter(person => person.startsWith("phone:+") && person !== `phone:${match.call.source_account}`);
+    if (peer.length !== 1) return "no unique WhatsApp phone number";
+    if (db.query("SELECT 1 FROM events WHERE source = 'whatsapp' AND source_account <> ? LIMIT 1").get(match.call.source_account)) {
+      return "multiple WhatsApp accounts";
+    }
+    return { title: match.call.title ?? "Unknown caller", people: peer, number: null };
+  }
+  return { title: match.call.title ?? "Unknown caller", people, number: null };
 }
 
 /**
