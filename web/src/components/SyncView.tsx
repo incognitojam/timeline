@@ -1,45 +1,35 @@
-import { canImportClaudeBatch } from "@platforms/claude/shared/parts";
-import ClaudeDownloadCheck from "../platforms/claude/ClaudeDownloadCheck";
-import ClaudeManifest from "../platforms/claude/ClaudeManifest";
-import { A } from "@solidjs/router";
+import InboxImport from "./InboxImport";
+import { A, useSearchParams } from "@solidjs/router";
 import {
   describeQuiet,
   QUIET_RULE_SUMMARY,
   type QuietSourceFreshness as QuietSource,
   type SourceFreshness,
 } from "@shared/source-freshness";
-import { sourceLabel } from "@shared/sources";
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { getSourceDefinition, sourceLabel } from "@shared/sources";
+import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import {
   type InboxSourcesResponse,
-  type InboxUpload,
-  type UploadInboxResponse,
+  type InboxSourceInfo,
+  type SchedulerSourceStatus,
   type Job,
   type SyncHistoryEntry,
   waitForJob,
 } from "../lib/api";
-import { formatDuration, formatIntervalMs, formatRelativeTime } from "../lib/format";
-import { useInboxSources, useServiceStatus, useSyncHistory, useSyncSources, useTriggerSyncSource, useUploadInboxFile } from "../lib/queries";
+import { formatDuration, formatFileSize, formatIntervalMs, formatRelativeTime, formatShortDuration } from "../lib/format";
+import { useInboxSources, useServiceStatus, useSyncHistory, useSyncSources, useTriggerSyncSource } from "../lib/queries";
 import { SYNC_HISTORY_LIMIT } from "../lib/query-params";
-import { getSourceColorStyle } from "../lib/source-styles";
+import { getSourceColorValue } from "../lib/source-styles";
 import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-status";
 import { historyStatusLabel } from "../lib/sync-history";
 import { summarizeSyncJob } from "../lib/sync-jobs";
-import { IconChevronRight, IconWarning } from "../ui/icons";
+import { IconAdd, IconChevronLeft, IconChevronRight, IconCloudUpload, IconSearch, IconWarning } from "../ui/icons";
 import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
 
 type ActivityEntry =
   | { type: "job"; job: Job }
   | { type: "history"; entry: SyncHistoryEntry };
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
-}
 
 function timestampToIso(timestamp: string): string {
   if (/[zZ]|[+-]\d\d:?\d\d$/.test(timestamp)) return timestamp;
@@ -57,18 +47,12 @@ function jobActivityLabel(job: Job): string {
   return job.kind;
 }
 
-function runStatusLabel(run: { success: boolean; skipped?: boolean }): { label: string; className: string } {
-  if (run.skipped) return { label: "Deferred", className: "text-yellow-400" };
-  if (run.success) return { label: "OK", className: "text-green-400" };
-  return { label: "ERR", className: "text-red-400" };
-}
-
 type SyncActionState = "idle" | "queueing" | "queued" | "running" | "disabled";
 type PendingSyncActionState = Extract<SyncActionState, "queueing" | "queued" | "running">;
 type SyncMessage = { message: string; success: boolean };
 
 const SYNC_ACTION_LABEL: Record<SyncActionState, string> = {
-  idle: "Sync Now",
+  idle: "Sync now",
   queueing: "Queueing…",
   queued: "Queued",
   running: "Running…",
@@ -81,14 +65,6 @@ const SYNC_ACTION_TITLE: Record<SyncActionState, string> = {
   queued: "A sync run is already queued for this source",
   running: "A sync run is already in progress for this source",
   disabled: "This source is disabled in the scheduler",
-};
-
-const SYNC_ACTION_BUTTON_CLASS: Record<SyncActionState, string> = {
-  idle: "border-border bg-background text-foreground enabled:hover:bg-accent",
-  queueing: "border-border bg-background text-muted-foreground",
-  queued: "border-border bg-background text-yellow-400/90 enabled:hover:bg-accent",
-  running: "border-border bg-background text-yellow-400",
-  disabled: "border-border/60 bg-background text-muted-foreground opacity-70",
 };
 
 function activeSyncJobFor(queue: Job[], source: string): Job | null {
@@ -104,8 +80,19 @@ function activeSyncJobFor(queue: Job[], source: string): Job | null {
   );
 }
 
+// Some inbox formats use a different identifier from their Timeline source.
+function inboxIcon(parser: string) {
+  switch (parser) {
+    case "cube-acr": return "call-recordings";
+    case "jellyfin-activity": return "jellyfin";
+    case "whatsapp-backup": return "whatsapp";
+    case "google-timeline": return "google-location";
+    default: return parser;
+  }
+}
+
 function parserLabel(inbox: InboxSourcesResponse, parser: string): string {
-  return inbox.parsers.find((candidate) => candidate.name === parser)?.label ?? parser;
+  return getSourceDefinition(parser)?.label ?? inbox.parsers.find((candidate) => candidate.name === parser)?.label ?? parser;
 }
 
 /** Why inbox sources can't be edited yet, what config.toml still holds, and a change the worker couldn't apply. */
@@ -155,7 +142,7 @@ function SyncStatePip(props: { state: SyncActionState }) {
 /** Quiet-source warning text; light yellow is unreadable on the light theme's pale panels. */
 const QUIET_TONE = "text-yellow-800 dark:text-yellow-400";
 
-/** A sync card's newest event, flagged when the source has gone quiet. */
+/** A sync row's newest event, flagged when the source has gone quiet. */
 function NewestEventLine(props: { entry: SourceFreshness | undefined }) {
   const newestAt = () => {
     const entry = props.entry;
@@ -194,7 +181,7 @@ function NewestEventLine(props: { entry: SourceFreshness | undefined }) {
 function ActivitySourceLabel(props: { source: string; linked: boolean }) {
   const content = () => (
     <>
-      <span><SourceIcon source={props.source} /></span>
+      <SourceIcon class="size-5 shrink-0" style={{ color: getSourceColorValue(props.source) }} source={props.source} />
       <span>{sourceLabel(props.source)}</span>
     </>
   );
@@ -221,7 +208,6 @@ export default function SyncView() {
   const inboxSourcesQuery = useInboxSources();
   const syncSourcesQuery = useSyncSources();
   const triggerSyncMutation = useTriggerSyncSource();
-  const uploadInboxFileMutation = useUploadInboxFile();
 
   const status = () => statusQuery.data ?? null;
   const history = () => historyQuery.data?.entries ?? [];
@@ -229,20 +215,6 @@ export default function SyncView() {
 
   const [pendingSyncActions, setPendingSyncActions] = createSignal<Record<string, PendingSyncActionState>>({});
   const [syncMessages, setSyncMessages] = createSignal<Record<string, SyncMessage>>({});
-
-  // Upload state
-  const [selectedSource, setSelectedSource] = createSignal("");
-  const [selectedFile, setSelectedFile] = createSignal<File | null>(null);
-  const [uploadMessage, setUploadMessage] = createSignal<{ message: string; success: boolean } | null>(null);
-  const [collecting, setCollecting] = createSignal(false);
-  const uploadBusy = () => collecting() || uploadInboxFileMutation.isPending;
-  const uploadSources = () => inboxSources()?.sources.filter((source) => source.enabled) ?? [];
-  const selectedSourceInfo = () => uploadSources().find((s) => s.name === selectedSource());
-
-  // Background tracker for the most recent upload's processing job. Held
-  // outside `uploading` so the upload button re-enables as soon as the file
-  // is on disk; the user can queue another upload while polling continues.
-  let uploadJobAbort: AbortController | null = null;
 
   // All in-flight sync-trigger polls. handleTriggerSync registers its own
   // AbortController here for the duration of the poll, so the cleanup hook
@@ -275,42 +247,11 @@ export default function SyncView() {
   }
 
   onCleanup(() => {
-    uploadJobAbort?.abort();
     for (const controller of activeSyncPolls) {
       controller.abort();
     }
     activeSyncPolls.clear();
   });
-
-  function summarizeInboxJob(job: Job): { message: string; success: boolean } {
-    if (job.status === "succeeded") {
-      const result = job.result ?? {};
-      const filesProcessed =
-        typeof result.filesProcessed === "number" ? result.filesProcessed : 0;
-      const eventsAdded = typeof result.eventsAdded === "number" ? result.eventsAdded : 0;
-      const errors = Array.isArray(result.errors) ? (result.errors as string[]) : [];
-
-      if (errors.length > 0) {
-        // Partial success: some files imported, some failed. The job succeeded
-        // (work was done) but the UI should surface the per-file errors.
-        return {
-          success: filesProcessed > 0,
-          message: `Processed ${filesProcessed} file(s), +${eventsAdded} events; ${errors.length} error(s): ${errors[0]}`,
-        };
-      }
-
-      return {
-        success: true,
-        message: filesProcessed > 0
-          ? `Processed ${filesProcessed} file(s), +${eventsAdded} events`
-          : "Processing complete (no new files)",
-      };
-    }
-    if (job.status === "cancelled") {
-      return { success: false, message: "Processing was cancelled" };
-    }
-    return { success: false, message: job.error ?? "Processing failed" };
-  }
 
   async function handleTriggerSync(source: string) {
     setPendingSyncAction(source, "queueing");
@@ -359,72 +300,6 @@ export default function SyncView() {
     }
   }
 
-  function trackUploadJob(jobId: number): void {
-    // Cancel any previous tracker so its update doesn't clobber this one.
-    uploadJobAbort?.abort();
-    const controller = new AbortController();
-    uploadJobAbort = controller;
-
-    void (async () => {
-      try {
-        const finalJob = await waitForJob(jobId, { intervalMs: 1000, signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setUploadMessage(summarizeInboxJob(finalJob));
-        await refresh();
-      } catch {
-        if (controller.signal.aborted) return;
-        setUploadMessage({ message: "Lost track of job — refresh to see result", success: false });
-      } finally {
-        if (uploadJobAbort === controller) uploadJobAbort = null;
-      }
-    })();
-  }
-
-  const claudeSource = () => selectedSourceInfo()?.parser === "claude";
-  const canImportManifest = () => canImportClaudeBatch(selectedSourceInfo());
-  const [manifest, setManifest] = createSignal<File | null>(null);
-
-  function resetUpload() {
-    uploadJobAbort?.abort();
-    setUploadMessage(null);
-    setSelectedFile(null);
-    setManifest(null);
-    const input = document.getElementById("file-upload") as HTMLInputElement | null;
-    if (input) input.value = "";
-  }
-
-  async function handleUpload(file: InboxUpload | null) {
-    const source = selectedSource();
-    if (!file || !source) return;
-
-    uploadJobAbort?.abort();
-    setUploadMessage({ message: "Uploading...", success: true });
-
-    let result: Awaited<ReturnType<typeof uploadInboxFileMutation.mutateAsync>>;
-    try {
-      result = await uploadInboxFileMutation.mutateAsync({ file, source });
-    } catch {
-      setUploadMessage({ message: "Upload failed", success: false });
-      return;
-    }
-
-    finishUpload(result);
-  }
-
-  function finishUpload(result: UploadInboxResponse) {
-    if (!result.success) {
-      setUploadMessage({ message: result.message, success: false });
-      return;
-    }
-
-    resetUpload();
-    setUploadMessage({ message: result.message, success: true });
-
-    if (result.jobId) {
-      trackUploadJob(result.jobId);
-    }
-  }
-
   const filteredHistory = () => {
     const filter = historyFilter();
     if (!filter) return history();
@@ -432,8 +307,8 @@ export default function SyncView() {
   };
 
   const freshnessFor = (source: string) => status()?.freshness.find((entry) => entry.source === source);
-  // Quiet sources that have no sync card to carry the warning, such as hand imports.
-  const quietWithoutCard = (): QuietSource[] => {
+  // File imports have no scheduled row to carry the warning.
+  const quietImports = (): QuietSource[] => {
     const s = status();
     if (!s) return [];
     return s.freshness.filter(
@@ -469,635 +344,362 @@ export default function SyncView() {
     return Array.from(sources).sort((a, b) => sourceLabel(a).localeCompare(sourceLabel(b)));
   };
 
+  const [params, navigate] = useSearchParams<{ tab: string; import: string }>();
+  const tab = () => params.tab === "activity" || params.tab === "service" || params.tab === "add" ? params.tab : "sources";
+  const go = (tab?: string) => {
+    if (tab === "activity") setHistoryFilter("");
+    navigate({ tab, import: undefined });
+  };
+  const [search, setSearch] = createSignal("");
+  // Refetching an unchanged inbox after upload must not reset its job tracker.
+  const target = createMemo(
+    () => inboxSources()?.sources.find(item => item.enabled && item.name === params.import), undefined,
+    { equals: (a, b) => a?.name === b?.name && a?.updatedAt === b?.updatedAt && a?.parser === b?.parser && a?.account === b?.account && a?.type === b?.type },
+  );
+  const lastImport = (name: string) => {
+    const date = status()?.inbox.sources.find(item => item.source === name)?.lastProcessed;
+    return date ? timestampToIso(date) : undefined;
+  };
+  const inboxLabel = (item: InboxSourceInfo) => {
+    const inbox = inboxSources();
+    return inbox ? parserLabel(inbox, item.parser) : sourceLabel(item.parser);
+  };
+  type Source = SchedulerSourceStatus | InboxSourceInfo;
+  const label = (item: Source) => "parser" in item ? inboxLabel(item) : sourceLabel(item.source);
+  const sources = createMemo((): Source[] =>
+    [...(status()?.scheduler.sources ?? []), ...(inboxSources()?.sources ?? [])]
+      .sort((a, b) => label(a).localeCompare(label(b))));
+  const matches = createMemo(() => {
+    const query = search().trim().toLowerCase();
+    return sources().filter(item => [label(item), ...("parser" in item
+      ? [item.name, item.parser, item.account] : [item.source])].some(value => value?.toLowerCase().includes(query)));
+  });
+
+  function SyncAction(props: { item: SchedulerSourceStatus }) {
+    const source = props.item;
+    const activeJob = () => activeSyncJobFor(status()?.queue ?? [], source.source);
+    const actionState = (): SyncActionState => {
+      const pendingState = pendingSyncActions()[source.source];
+      if (pendingState) return pendingState;
+      const job = activeJob();
+      if (job?.status === "running" || source.isRunning || source.lastRun?.isRunning) return "running";
+      if (job) return "queued";
+      if (!source.enabled) return "disabled";
+      return "idle";
+    };
+    const triggerEnabled = () => {
+      const state = actionState();
+      return source.enabled && (
+        state === "idle" ||
+        (state === "queued" && pendingSyncActions()[source.source] === undefined)
+      );
+    };
+    const actionTitle = () => {
+      if (actionState() === "queued" && triggerEnabled()) {
+        return "Prioritize this queued sync";
+      }
+      return SYNC_ACTION_TITLE[actionState()];
+    };
+    return (
+      <button type="button" class="relative flex items-center gap-1 rounded-md px-2 py-2 font-medium text-primary enabled:hover:bg-primary/10 disabled:text-muted-foreground"
+        disabled={!triggerEnabled()} title={actionTitle()} onClick={() => handleTriggerSync(source.source)}>
+        <SyncStatePip state={actionState()} />
+        {SYNC_ACTION_LABEL[actionState()]}
+      </button>
+    );
+  }
+
+  function SourceRow(props: { item: Source }) {
+    const item = props.item;
+    const inbox = "parser" in item ? item : undefined;
+    const sync = "source" in item ? item : undefined;
+    const id = "parser" in item ? inboxIcon(item.parser) : item.source;
+    const href = "parser" in item ? `/sync/inbox/${encodeURIComponent(item.name)}` : `/sync/${encodeURIComponent(item.source)}`;
+    const authBadge = () => {
+      const auth = syncSourcesQuery.data?.sources.find(entry => entry.name === id)?.authStatus;
+      return sync && auth !== "connected" ? syncAuthStatusBadge(auth) : null;
+    };
+    const subtitle = () => {
+      if ("parser" in item) {
+        const method = item.type === "rclone" ? "Remote folder" : item.parser === "claude" ? "File import" : "Watched folder";
+        return [method, item.name !== item.parser && item.name, item.account].filter(Boolean).join(" · ");
+      }
+      return item.intervalMs === 3600000 ? "Every hour" : `Every ${formatIntervalMs(item.intervalMs)}`;
+    };
+    const time = () => {
+      if ("parser" in item) {
+        const last = lastImport(item.name);
+        return last ? formatRelativeTime(last) : "No imports yet";
+      }
+      if (item.lastRun?.isRunning) return `Started ${formatRelativeTime(item.lastRun.time)}`;
+      return item.lastRun ? formatRelativeTime(item.lastRun.time) : "No runs yet";
+    };
+    return (
+      <li class="border-b border-border py-2">
+        <div class="relative flex items-center gap-2 text-[13px] sm:text-sm min-h-12">
+          <A href={href} aria-label={inbox ? `${inbox.name}, ${label(item)}${inbox.enabled ? "" : ", off"}` : `View ${label(item)} sync details`}
+            class="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 no-underline text-inherit hover:text-primary after:absolute after:inset-0">
+            <SourceIcon source={id} class="size-6 shrink-0" style={{ color: getSourceColorValue(id) }} />
+            <span class="min-w-0">
+              <span class="block font-medium break-words text-sm">{label(item)}</span>
+              <span class="block text-xs text-muted-foreground break-words">{subtitle()}<span class="sm:hidden"> · {time()}</span></span>
+            </span>
+            <span class="hidden sm:block w-1/3 ml-auto text-muted-foreground text-[13px] tabular-nums">{time()}</span>
+          </A>
+          <div class="flex justify-end sm:w-28 shrink-0">
+            {"parser" in item ? (
+              <Show when={item.enabled} fallback={<span class="text-muted-foreground px-2">Off</span>}>
+                <button type="button" aria-label={`Import ${item.name}`} onClick={() => navigate({ import: item.name, tab: undefined })}
+                  class="relative inline-flex items-center gap-1.5 rounded-lg text-primary bg-primary/10 hover:bg-primary/20 px-2.5 py-2 font-medium">
+                  <IconCloudUpload class="size-4" /> Import
+                </button>
+              </Show>
+            ) : <SyncAction item={item} />}
+          </div>
+          <IconChevronRight class="size-5 text-muted-foreground pointer-events-none" aria-hidden="true" />
+        </div>
+        <Show when={sync}>{entry => (
+          <div class="pl-8 sm:pl-9 text-xs break-words">
+            <Show when={authBadge()}>{badge => <span class={`${syncStatusBadgeClass} ${badge().tone}`}>{badge().label}</span>}</Show>
+            <Show when={entry().lastRun}>{run => (
+              <Show when={!run().isRunning && (run().skipped || !run().success || run().error)}>
+                <p class={run().skipped ? QUIET_TONE : "text-destructive"}>{run().skipped ? "Deferred" : "Failed"} {run().error}</p>
+              </Show>
+            )}</Show>
+            <LiveStatusLine status={entry().live} />
+            <NewestEventLine entry={freshnessFor(id)} />
+            <Show when={syncMessages()[id]}>{msg => (
+              <p role="status" class={msg().success ? "text-primary" : "text-destructive"}>{msg().message}</p>
+            )}</Show>
+          </div>
+        )}</Show>
+      </li>
+    );
+  }
+
   return (
     <div class="h-full overflow-auto">
-      <div class="max-w-6xl mx-auto px-4 py-6">
-        {/* Header */}
-        <div class="flex items-center justify-between mb-6">
-          <h2 class="font-display text-2xl font-medium">Sync</h2>
-          <Show when={status()}>
-            {(s) => {
-              const queuedCount = () => s().queue.filter((j) => j.status === "queued").length;
-              const runningCount = () => s().queue.filter((j) => j.status === "running").length;
-              const queueLabel = () =>
-                queuedCount() === 0 && runningCount() === 0
-                  ? "idle"
-                  : `${queuedCount()} queued, ${runningCount()} running`;
-              return (
-                <div class="text-sm text-muted-foreground">
-                  Uptime: {formatDuration(s().service.uptime * 1000)}
-                  {" | "}
-                  Scheduler: {s().scheduler.enabled ? "on" : "off"}
-                  {" | "}
-                  Inbox watcher: {s().inbox.enabled ? "on" : "off"}
-                  {" | "}
-                  Queue: {queueLabel()}
-                </div>
-              );
-            }}
-          </Show>
-        </div>
-
-        <Show when={quietWithoutCard().length > 0}>
-          <div
-            class="mb-6 rounded-lg border border-yellow-400/30 bg-yellow-400/10 p-3 text-sm"
-            title={QUIET_RULE_SUMMARY}
-          >
-            <div class={`flex items-center gap-1.5 font-medium ${QUIET_TONE}`}>
-              <IconWarning class="h-4 w-4 shrink-0" aria-hidden="true" />
-              Quiet sources
-            </div>
-            <ul class="mt-1.5 space-y-1">
-              <For each={quietWithoutCard()}>
-                {(entry) => (
-                  <li class="flex items-center gap-1.5">
-                    <SourceIcon source={entry.source} />
-                    <span>{sourceLabel(entry.source)}</span>
-                    <span class="text-muted-foreground">{describeQuiet(entry)}</span>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </div>
-        </Show>
-
-        {/* Sync Sources */}
-        <div class="mb-8">
-          <h3 class="flex items-center gap-2 mb-4">
-            <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-            Sync Sources
-            </span>
-            <span class="h-px flex-1 bg-border" />
-            <Show when={status()}>
-              {(s) => (
-                <span class="text-xs font-normal text-muted-foreground ml-2">
-                  <span class="font-mono">{s().scheduler.sources.length}</span> configured
-                </span>
-              )}
+      <div class="max-w-4xl mx-auto px-4 py-6 text-sm">
+        <Switch>
+          <Match when={params.import}>
+            <Show when={target()} keyed fallback={
+              <>
+                <button type="button" class="mb-4 text-primary" onClick={() => go()}>Back to sources</button>
+                <Show when={!inboxSourcesQuery.isError} fallback={<p role="alert">Failed to load inbox sources.</p>}>
+                  <p>{inboxSourcesQuery.isPending ? "Loading…" : "This import source is unavailable."}</p>
+                </Show>
+              </>
+            }>{source => (
+              <InboxImport source={source} icon={inboxIcon(source.parser)} label={inboxLabel(source)} automatic={!!inboxSources()?.claudeDownloads}
+                lastImport={lastImport(source.name)} back={() => go()} activity={() => go("activity")} refresh={refresh} />
+            )}</Show>
+          </Match>
+          <Match when={tab() === "add"}>
+            <button type="button" class="flex items-center gap-1 text-primary py-2" onClick={() => go()}><IconChevronLeft /> Sources</button>
+            <h2 class="font-display text-2xl my-3">Add source</h2>
+            <Show when={inboxSourcesQuery.isError}><p role="alert">Failed to load inbox sources.</p></Show>
+            <Show when={inboxSources()}>{inbox => <InboxSourceNotices inbox={inbox()} />}</Show>
+            <Show when={inboxSources()?.imported}>
+              <A href="/sync/inbox/new" class="flex items-center gap-3 rounded-lg bg-primary/10 text-primary hover:bg-primary/15 p-4 mb-5">
+                <IconAdd class="size-5" /> Add watched folder <IconChevronRight class="size-5 ml-auto" />
+              </A>
             </Show>
-          </h3>
-          <Show
-            when={!statusQuery.isError}
-            fallback={
-              <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                Failed to load sync sources.
-              </div>
-            }
-          >
-            <Show
-              when={status()}
-              fallback={
-                <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                  Loading sync sources...
-                </div>
-              }
-            >
-              {(s) => (
+            {/* Registered sources with no saved settings; the scheduler has no card for them. */}
+            <Show when={notSetUp().length > 0 || (syncSourcesQuery.isError && !syncSourcesQuery.data)}>
+              <div class="mb-8">
+                <h3 id="sync-not-set-up" class="flex items-center gap-2 mb-4">
+                  <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">Not set up</span>
+                  <span class="h-px flex-1 bg-border" />
+                </h3>
                 <Show
-                  when={s().scheduler.sources.length > 0}
+                  when={notSetUp().length > 0}
+                  fallback={
+                    <p class="text-sm text-muted-foreground">
+                      Couldn't load the sources that are not set up.{" "}
+                      <button type="button" class="text-primary hover:underline" onClick={() => void syncSourcesQuery.refetch()}>
+                        Retry
+                      </button>
+                    </p>
+                  }
+                >
+                  <ul aria-labelledby="sync-not-set-up" class="rounded-lg bg-card divide-y divide-border">
+                    <For each={notSetUp()}>
+                      {(source) => (
+                        <li>
+                          <A
+                            href={`/sync/${encodeURIComponent(source.name)}`}
+                            class="flex items-center gap-3 rounded-lg px-4 py-3 text-sm text-inherit no-underline hover:bg-accent"
+                          >
+                            <SourceIcon source={source.name} class="size-6 shrink-0" style={{ color: getSourceColorValue(source.name) }} />
+                            <span class="min-w-0 flex-1">
+                              <span class="font-medium">{sourceLabel(source.name)}</span>
+                              <span class="block text-xs text-muted-foreground">{source.description}</span>
+                            </span>
+                            <IconChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          </A>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </Show>
+              </div>
+            </Show>
+
+          </Match>
+          <Match when={true}>
+            <header class="flex justify-between items-center mb-3">
+              <h2 class="font-display text-[27px] font-medium tracking-tight">Sync</h2>
+              <button type="button" onClick={() => go("add")} class="inline-flex items-center gap-1.5 rounded-lg py-2 px-3 text-primary bg-primary/10 hover:bg-primary/20 font-medium">
+                <IconAdd class="size-4" /> Add source
+              </button>
+            </header>
+            <nav aria-label="Sync sections" class="flex gap-6 border-b border-border mb-3">
+              <For each={["Sources", "Activity", "Service"]}>{name => (
+                <button type="button" aria-current={tab() === name.toLowerCase() ? "page" : undefined}
+                  class="py-2.5 border-b-2 border-transparent text-muted-foreground hover:text-foreground font-medium aria-[current=page]:border-primary aria-[current=page]:text-primary"
+                  onClick={() => go(name === "Sources" ? undefined : name.toLowerCase())}>{name}</button>
+              )}</For>
+            </nav>
+            <Show when={statusQuery.isError}><p role="alert">Failed to load service status.</p></Show>
+            <Show when={tab() === "service" && statusQuery.isPending}><p role="status">Loading service status…</p></Show>
+            <Show when={tab() === "sources"}>
+              <div class="flex items-center gap-2 text-muted-foreground mb-1">
+                <IconSearch class="size-5" />
+                <input class="min-w-0 flex-1 py-2 bg-transparent text-foreground placeholder:text-muted-foreground"
+                  type="search" aria-label="Find a source" placeholder="Find a source"
+                  value={search()} onInput={event => setSearch(event.currentTarget.value)} />
+                <span class="text-xs">{matches().length} {matches().length === 1 ? "source" : "sources"}</span>
+              </div>
+              <Show when={inboxSourcesQuery.isError}><p role="alert">Failed to load inbox sources.</p></Show>
+              <Show when={inboxSources()}>{inbox => <InboxSourceNotices inbox={inbox()} />}</Show>
+              <Show when={quietImports().length > 0}>
+                <div
+                  class="mb-6 rounded-lg border border-yellow-400/30 bg-yellow-400/10 p-3 text-sm"
+                  title={QUIET_RULE_SUMMARY}
+                >
+                  <div class={`flex items-center gap-1.5 font-medium ${QUIET_TONE}`}>
+                    <IconWarning class="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Quiet sources
+                  </div>
+                  <ul class="mt-1.5 space-y-1">
+                    <For each={quietImports()}>
+                      {(entry) => (
+                        <li class="flex items-center gap-1.5">
+                          <SourceIcon source={entry.source} />
+                          <span>{sourceLabel(entry.source)}</span>
+                          <span class="text-muted-foreground">{describeQuiet(entry)}</span>
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </div>
+              </Show>
+
+              <ul aria-label="Sources">
+                <For each={matches()} fallback={<li class="py-6 text-muted-foreground">
+                  {statusQuery.isPending || inboxSourcesQuery.isPending ? "Loading sources…" : search() ? "No matching sources." :
+                    status()?.scheduler.enabled === false ? "No sources configured. The scheduler is off." : "No sources configured."}
+                </li>}>{item => <SourceRow item={item} />}</For>
+              </ul>
+            </Show>
+            <Show when={tab() === "service"}>
+              <Show when={status()}>{service => (
+                <dl class="bg-card px-4 py-1 rounded-xl divide-y divide-border [&>div]:flex [&>div]:justify-between [&>div]:py-3 [&_dd]:text-muted-foreground">
+                  <div><dt>Scheduler</dt><dd>{service().scheduler.enabled ? "Running" : "Off"}</dd></div>
+                  <div><dt>Inbox watcher</dt><dd>{service().inbox.enabled ? "Running" : "Off"}</dd></div>
+                  <div><dt>Queue</dt><dd>{service().queue.length
+                    ? `${queuedJobs().length} queued, ${service().queue.filter(job => job.status === "running").length} running` : "Idle"}</dd></div>
+                  <div><dt>Uptime</dt><dd>{formatDuration(service().service.uptime * 1000)}</dd></div>
+                </dl>
+              )}</Show>
+            </Show>
+            <Show when={tab() === "activity"}>
+              {/* Recent Sync History */}
+              <div>
+                <div class="flex items-center justify-between gap-3 mb-4">
+                  <h3 class="text-xs font-medium text-muted-foreground uppercase tracking-wider">Recent Activity</h3>
+                  <span class="h-px flex-1 bg-border" />
+                  <select
+                    aria-label="Filter activity" class="min-w-0 max-w-1/2 px-2 py-1 rounded-md border border-border bg-background text-foreground text-sm"
+                    value={historyFilter()}
+                    onChange={(e) => setHistoryFilter(e.currentTarget.value)}
+                  >
+                    <option value="">All sources</option>
+                    <For each={historySources()}>
+                      {(source) => <option value={source}>{sourceLabel(source)}</option>}
+                    </For>
+                  </select>
+                </div>
+
+                <Show
+                  when={!historyQuery.isError}
                   fallback={
                     <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                      No sync sources configured. The scheduler is {s().scheduler.enabled ? "enabled" : "disabled"}.
+                      Failed to load sync history.
                     </div>
                   }
                 >
-                  <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    <For each={s().scheduler.sources}>
-                      {(source) => {
-                        const authBadge = () => {
-                          const authStatus = syncSourcesQuery.data?.sources.find(
-                            (entry) => entry.name === source.source
-                          )?.authStatus;
-                          return authStatus === "connected" ? null : syncAuthStatusBadge(authStatus);
-                        };
-                        const activeJob = () => activeSyncJobFor(s().queue, source.source);
-                        const actionState = (): SyncActionState => {
-                          const pendingState = pendingSyncActions()[source.source];
-                          if (pendingState) return pendingState;
-                          const job = activeJob();
-                          if (job?.status === "running" || source.lastRun?.isRunning) return "running";
-                          if (job) return "queued";
-                          if (!source.enabled) return "disabled";
-                          return "idle";
-                        };
-                        const triggerEnabled = () => {
-                          const state = actionState();
-                          return source.enabled && (
-                            state === "idle" ||
-                            (state === "queued" && pendingSyncActions()[source.source] === undefined)
-                          );
-                        };
-                        const actionTitle = () => {
-                          if (actionState() === "queued" && triggerEnabled()) {
-                            return "Prioritize this queued sync";
-                          }
-                          return SYNC_ACTION_TITLE[actionState()];
-                        };
-                        return (
-                        <A
-                          href={`/sync/${encodeURIComponent(source.source)}`}
-                          class="source-card source-card-interactive block cursor-pointer rounded-lg border p-4 text-inherit no-underline transition hover:brightness-110"
-                          style={getSourceColorStyle(source.source)}
-                        >
-                        <div class="flex items-center justify-between mb-2">
-                          <span class="flex items-center gap-2 font-medium">
-                            <span class="text-lg"><SourceIcon source={source.source} /></span>
-                            {sourceLabel(source.source)}
-                          </span>
-                          <div class="flex items-center gap-2">
-                            <Show when={authBadge()}>
-                              {(badge) => (
-                                <span class={`${syncStatusBadgeClass} ${badge().tone}`}>
-                                  {badge().label}
-                                </span>
-                              )}
-                            </Show>
-                            <span class="text-xs text-muted-foreground">
-                              every <span class="font-mono">{formatIntervalMs(source.intervalMs)}</span>
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Last run info */}
-                        <Show when={source.lastRun} fallback={
-                          <div class="text-sm text-muted-foreground mb-2">No runs yet</div>
-                        }>
-                          {(lastRun) => (
-                            <div class="text-sm mb-2 space-y-0.5">
-                              <div class="flex items-center gap-1.5">
-                                <Show when={!lastRun().isRunning} fallback={
-                                  <span class="text-yellow-400 animate-pulse">Running</span>
-                                }>
-                                  {(() => {
-                                    const status = runStatusLabel(lastRun());
-                                    return <span class={status.className}>{status.label}</span>;
-                                  })()}
-                                </Show>
-                                <span class="text-muted-foreground">
-                                  <span class="font-mono">{formatRelativeTime(lastRun().time)}</span>
-                                </span>
-                                <Show when={lastRun().durationMs > 0}>
-                                  <span class="text-muted-foreground">
-                                    (<span class="font-mono">{formatDuration(lastRun().durationMs)}</span>)
-                                  </span>
-                                </Show>
-                              </div>
-                              <Show when={lastRun().eventsAdded > 0}>
-                                <div class="text-muted-foreground">
-                                  <span class="font-mono">+{lastRun().eventsAdded}</span> events
-                                </div>
-                              </Show>
-                              <Show when={lastRun().error}>
-                                <div class="text-red-400 text-xs truncate" title={lastRun().error ?? undefined}>
-                                  {lastRun().error}
-                                </div>
-                              </Show>
-                            </div>
-                          )}
-                        </Show>
-
-                        <LiveStatusLine status={source.live} class="mb-2" />
-
-                        <NewestEventLine entry={freshnessFor(source.source)} />
-
-                        {/* Next run */}
-                        <Show when={source.nextRunAt}>
-                          {(nextRun) => (
-                            <div class="text-xs text-muted-foreground mb-2">
-                              Next: <span class="font-mono">{formatRelativeTime(nextRun())}</span>
-                            </div>
-                          )}
-                        </Show>
-
-                        {/* Sync message for this source */}
-                        <Show when={syncMessages()[source.source]}>
-                          {(message) => (
-                            <div class={`text-xs mb-2 ${message().success ? "text-green-400" : "text-red-400"}`}>
-                              {message().message}
-                            </div>
-                          )}
-                        </Show>
-
-                        {/* Sync now button */}
-                        <button
-                          type="button"
-                          class={`w-full mt-1 flex cursor-not-allowed items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-sm transition-colors enabled:cursor-pointer motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${SYNC_ACTION_BUTTON_CLASS[actionState()]}`}
-                          disabled={!triggerEnabled()}
-                          title={actionTitle()}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleTriggerSync(source.source);
-                          }}
-                        >
-                          <SyncStatePip state={actionState()} />
-                          <span>{SYNC_ACTION_LABEL[actionState()]}</span>
-                        </button>
-                        </A>
-                        );
-                      }}
-                    </For>
-                  </div>
-                </Show>
-              )}
-            </Show>
-          </Show>
-        </div>
-
-        {/* Registered sources with no saved settings; the scheduler has no card for them. */}
-        <Show when={notSetUp().length > 0 || (syncSourcesQuery.isError && !syncSourcesQuery.data)}>
-          <div class="mb-8">
-            <h3 id="sync-not-set-up" class="flex items-center gap-2 mb-4">
-              <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">Not set up</span>
-              <span class="h-px flex-1 bg-border" />
-            </h3>
-            <Show
-              when={notSetUp().length > 0}
-              fallback={
-                <p class="text-sm text-muted-foreground">
-                  Couldn't load the sources that are not set up.{" "}
-                  <button type="button" class="text-primary hover:underline" onClick={() => void syncSourcesQuery.refetch()}>
-                    Retry
-                  </button>
-                </p>
-              }
-            >
-              <ul aria-labelledby="sync-not-set-up" class="rounded-lg bg-card divide-y divide-border">
-                <For each={notSetUp()}>
-                  {(source) => (
-                    <li>
-                      <A
-                        href={`/sync/${encodeURIComponent(source.name)}`}
-                        class="flex items-center gap-3 rounded-lg px-4 py-2.5 text-sm text-inherit no-underline transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <SourceIcon source={source.name} />
-                        <span class="font-medium">{sourceLabel(source.name)}</span>
-                        <span class="min-w-0 flex-1 truncate text-muted-foreground">{source.description}</span>
-                        <IconChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      </A>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-          </div>
-        </Show>
-
-        {/* Inbox sources */}
-        <div class="mb-8">
-          <h3 class="flex items-center gap-2 mb-4">
-            <span id="inbox-sources" class="text-xs font-medium text-muted-foreground uppercase tracking-wider">Inbox Sources</span>
-            <span class="h-px flex-1 bg-border" />
-            <Show when={inboxSources()?.imported}>
-              <A
-                href="/sync/inbox/new"
-                class="rounded-sm border border-border px-2.5 py-1 text-sm text-foreground no-underline transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                Add source
-              </A>
-            </Show>
-          </h3>
-          <Show
-            when={!inboxSourcesQuery.isError}
-            fallback={
-              <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                Failed to load inbox sources.
-              </div>
-            }
-          >
-            <Show
-              when={inboxSources()}
-              fallback={
-                <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                  Loading inbox sources...
-                </div>
-              }
-            >
-              {(inbox) => (
-                <>
-                  <InboxSourceNotices inbox={inbox()} />
                   <Show
-                    when={inbox().sources.length > 0}
+                    when={filteredActivity().length > 0}
                     fallback={
                       <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                        No inbox sources yet. Add one to import the exports you drop into a folder.
+                        No sync history yet.
                       </div>
                     }
                   >
-                    <ul aria-labelledby="inbox-sources" class="rounded-lg bg-card divide-y divide-border">
-                      <For each={inbox().sources}>
-                        {(source) => (
-                          <li>
-                            <A
-                              href={`/sync/inbox/${encodeURIComponent(source.name)}`}
-                              aria-label={`${source.name}, ${parserLabel(inbox(), source.parser)}${source.enabled ? "" : ", off"}`}
-                              class="flex items-center gap-3 rounded-lg px-4 py-2.5 text-sm text-inherit no-underline transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              <span class="font-medium">{source.name}</span>
-                              <span class="text-muted-foreground">{parserLabel(inbox(), source.parser)}</span>
-                              <Show when={source.account}>
-                                {(account) => <span class="font-mono text-xs text-muted-foreground">{account()}</span>}
-                              </Show>
-                              <span class="min-w-0 flex-1 truncate text-right font-mono text-xs text-muted-foreground" title={source.folder}>
-                                {source.type === "rclone" ? `${source.remote} → ` : ""}{source.folder}
-                              </span>
-                              <Show when={!source.enabled}>
-                                <span class="rounded-sm border border-border px-1.5 py-0.5 text-xs text-muted-foreground">Off</span>
-                              </Show>
-                              <IconChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                            </A>
+                    <ul class="divide-y divide-border" aria-label="Recent activity">
+                      <For each={filteredActivity()}>{activity => {
+                        if (activity.type === "job") {
+                          const job = activity.job;
+                          return (
+                            <li class="flex items-center justify-between gap-3 py-3">
+                              <div>
+                                <ActivitySourceLabel source={jobSource(job)} linked={job.kind === "sync" && isSyncSource(jobSource(job))} />
+                                <p class="pl-6 text-xs text-muted-foreground">{jobActivityLabel(job)} <span>#{job.id}</span> · Queued
+                                  {job.notBefore !== job.enqueuedAt && ` until ${formatRelativeTime(timestampToIso(job.notBefore))}`}</p>
+                              </div>
+                              <span class="shrink-0 text-muted-foreground text-xs">{formatRelativeTime(timestampToIso(job.enqueuedAt))}</span>
+                            </li>
+                          );
+                        }
+                        const entry = activity.entry;
+                        const state = historyStatusLabel(entry);
+                        return (
+                          <li class="flex items-center justify-between gap-3 py-3">
+                            <div class="min-w-0 break-words">
+                              <ActivitySourceLabel source={entry.source} linked={isSyncSource(entry.source)} />
+                              <p class="pl-6 text-xs text-muted-foreground">
+                                <Show when={entry.finished_at !== null} fallback="Running">
+                                  <span class={state.className} title={state.title}>{state.label}</span>
+                                  {entry.events_added > 0 && ` · +${entry.events_added} events`}
+                                  {entry.duration_ms !== null && ` · ${formatShortDuration(entry.duration_ms)}`}
+                                </Show>
+                              </p>
+                            </div>
+                            <span class="shrink-0 text-muted-foreground text-xs">{formatRelativeTime(timestampToIso(entry.started_at))}</span>
                           </li>
-                        )}
-                      </For>
+                        );
+                      }}</For>
                     </ul>
                   </Show>
-                </>
-              )}
-            </Show>
-          </Show>
-        </div>
-
-        {/* File Upload */}
-        <Show when={uploadSources().length > 0}>
-        <div class="mb-8">
-          <h3 class="flex items-center gap-2 mb-4">
-            <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">File Upload</span>
-            <span class="h-px flex-1 bg-border" />
-          </h3>
-            <div class="rounded-lg bg-card p-4">
-              <div class="flex flex-col sm:flex-row gap-3">
-                {/* Source selector */}
-                <select
-                  aria-label="Source to upload to"
-                  class="px-3 py-2 rounded-md border border-border bg-background text-foreground text-sm"
-                  value={selectedSource()}
-                  disabled={uploadBusy()}
-                  onChange={(e) => {
-                    resetUpload();
-                    setSelectedSource(e.currentTarget.value);
-                  }}
-                >
-                  <option value="">Select source...</option>
-                  <For each={uploadSources()}>
-                    {(source) => (
-                      <option value={source.name}>
-                        {sourceLabel(source.name)}
-                        {source.parser !== source.name ? ` (${sourceLabel(source.parser)})` : ""}
-                      </option>
-                    )}
-                  </For>
-                </select>
-
-                {/* File input */}
-                <input
-                  id="file-upload"
-                  aria-label={canImportManifest() ? "Claude export JSON or ZIP" : "File to upload"}
-                  accept={canImportManifest() ? ".json,.zip" : claudeSource() ? ".zip" : undefined}
-                  disabled={uploadBusy()}
-                  type="file"
-                  class="min-w-0 flex-1 px-3 py-2 rounded-md border border-border bg-background text-sm file:mr-3 file:px-3 file:py-1 file:rounded-md file:border-0 file:bg-accent file:text-foreground file:text-sm"
-                  onChange={(e) => {
-                    uploadJobAbort?.abort();
-                    setUploadMessage(null);
-                    const file = e.currentTarget.files?.[0] ?? null;
-                    if (claudeSource() && file && !file.name.toLowerCase().endsWith(".zip")) {
-                      setSelectedFile(null);
-                      setManifest(file);
-                    } else {
-                      setManifest(null);
-                      setSelectedFile(file);
-                    }
-                  }}
-                />
-
-                <Show when={!manifest()}>
-                  <button
-                    class="px-4 py-2 text-sm rounded-md bg-primary text-primary-foreground enabled:hover:bg-primary/90 transition-colors disabled:opacity-50"
-                    disabled={!selectedSource() || !selectedFile() || uploadInboxFileMutation.isPending}
-                    onClick={() => handleUpload(selectedFile())}
-                  >
-                    <Show when={!uploadInboxFileMutation.isPending} fallback="Uploading...">
-                      Upload
-                    </Show>
-                  </button>
                 </Show>
               </div>
-              <Show when={canImportManifest() && !selectedFile() && !manifest()}>
-                <p class="mt-2 text-sm text-muted-foreground">Choose the Claude export JSON to download and import multiple parts, or upload a single ZIP.</p>
-              </Show>
-
-              {/* Account info */}
-              <Show when={selectedSourceInfo()}>
-                {(info) => (
-                  <div class="mt-2 text-sm">
-                    <Show
-                      when={info().account}
-                      fallback={
-                        <span class="text-yellow-500">No account configured — processing may fail</span>
-                      }
-                    >
-                      {(account) => <span class="text-muted-foreground">Account: <span class="font-mono">{account()}</span></span>}
-                    </Show>
-                  </div>
-                )}
-              </Show>
-
-              {/* Selected file info */}
-              <Show when={selectedFile()}>
-                {(file) => (
-                  <div class="mt-2 text-sm text-muted-foreground">
-                    {file().name} (<span class="font-mono">{formatBytes(file().size)}</span>)
-                  </div>
-                )}
-              </Show>
-
-              <Show when={manifest()} keyed>
-                {file => (
-                  <Show when={canImportManifest()} fallback={<p role="alert" class="mt-2 text-sm text-red-400">Choose a local Claude inbox with an account to use an export JSON.</p>}>
-                    <ClaudeManifest file={file} busy={uploadBusy()} upload={handleUpload} clearMessage={() => setUploadMessage(null)}
-                      destination={inboxSources()?.claudeDownloads ? selectedSourceInfo() : undefined}
-                      collecting={busy => {
-                        if (busy) uploadJobAbort?.abort();
-                        setCollecting(busy);
-                      }}
-                      finish={finishUpload} />
-                  </Show>
-                )}
-              </Show>
-
-              <Show when={inboxSources()?.claudeDownloads && canImportManifest() && !collecting()}>
-                <ClaudeDownloadCheck />
-              </Show>
-
-              {/* Upload message */}
-              <Show when={uploadMessage()}>
-                {(msg) => (
-                  <div role="status" class={`mt-2 text-sm ${msg().success ? "text-green-400" : "text-red-400"}`}>
-                    {msg().message}
-                  </div>
-                )}
-              </Show>
-            </div>
-        </div>
-        </Show>
-
-        {/* Inbox Stats */}
-        <Show when={status()?.inbox.sources.length}>
-          <div class="mb-8">
-            <h3 class="flex items-center gap-2 mb-4">
-              <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-              Inbox History
-              </span>
-              <span class="h-px flex-1 bg-border" />
-              <span class="text-sm font-normal text-muted-foreground ml-2">
-                files processed via inbox
-              </span>
-            </h3>
-            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              <For each={status()?.inbox.sources}>
-                {(source) => (
-                  <div
-                    class="rounded-lg border p-4 source-card"
-                    style={getSourceColorStyle(source.source)}
-                  >
-                    <div class="flex items-center gap-2 mb-2">
-                      <span class="text-lg"><SourceIcon source={source.source} /></span>
-                      <span class="font-medium">{sourceLabel(source.source)}</span>
+              <Show when={status()?.inbox.sources.length && !historyFilter()}>
+                <details class="mt-5 text-muted-foreground">
+                  <summary class="cursor-pointer">Inbox history</summary>
+                  <For each={status()?.inbox.sources}>{item => (
+                    <div class="flex flex-wrap justify-between gap-2 border-b border-border py-3">
+                      <div><ActivitySourceLabel source={item.source} linked={false} />
+                        <p class="pl-6 text-xs">{item.filesProcessed} files ({formatFileSize(item.totalSize)}) · +{item.totalEvents} events</p>
+                      </div>
+                      <Show when={item.lastProcessed}>{date => <span class="text-xs">{formatRelativeTime(timestampToIso(date()))}</span>}</Show>
                     </div>
-                    <div class="text-sm space-y-0.5 text-muted-foreground">
-                      <div><span class="font-mono">{source.filesProcessed}</span> files (<span class="font-mono">{formatBytes(source.totalSize)}</span>)</div>
-                      <div><span class="font-mono">+{source.totalEvents}</span> events</div>
-                      <Show when={source.lastProcessed}>
-                        <div>Last: <span class="font-mono">{formatRelativeTime(source.lastProcessed + "Z")}</span></div>
-                      </Show>
-                    </div>
-                  </div>
-                )}
-              </For>
-            </div>
-          </div>
-        </Show>
-
-        {/* Recent Sync History */}
-        <div>
-          <div class="flex items-center justify-between gap-3 mb-4">
-            <h3 class="text-xs font-medium text-muted-foreground uppercase tracking-wider">Recent Activity</h3>
-            <span class="h-px flex-1 bg-border" />
-            <select
-              class="px-2 py-1 rounded-md border border-border bg-background text-foreground text-sm"
-              value={historyFilter()}
-              onChange={(e) => setHistoryFilter(e.currentTarget.value)}
-            >
-              <option value="">All sources</option>
-              <For each={historySources()}>
-                {(source) => <option value={source}>{sourceLabel(source)}</option>}
-              </For>
-            </select>
-          </div>
-
-          <Show
-            when={!historyQuery.isError}
-            fallback={
-              <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                Failed to load sync history.
-              </div>
-            }
-          >
-            <Show
-              when={filteredActivity().length > 0}
-              fallback={
-                <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-                  No sync history yet.
-                </div>
-              }
-            >
-            <div class="rounded-lg border border-border overflow-hidden">
-              <table class="w-full text-sm">
-                <thead>
-                  <tr class="border-b border-border bg-muted/50">
-                    <th class="text-left px-3 py-2 font-medium">Source</th>
-                    <th class="text-left px-3 py-2 font-medium">Time</th>
-                    <th class="text-left px-3 py-2 font-medium">Duration</th>
-                    <th class="text-left px-3 py-2 font-medium">Status</th>
-                    <th class="text-right px-3 py-2 font-medium">Events</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <For each={filteredActivity()}>
-                    {(activity) => {
-                      if (activity.type === "job") {
-                        const job = activity.job;
-                        return (
-                          <tr class="border-b border-border last:border-0">
-                            <td class="px-3 py-2">
-                              <span class="flex items-center gap-1.5">
-                                <ActivitySourceLabel
-                                  source={jobSource(job)}
-                                  linked={job.kind === "sync" && isSyncSource(jobSource(job))}
-                                />
-                                <span class="text-xs text-muted-foreground">
-                                  {jobActivityLabel(job)} <span class="font-mono">#{job.id}</span>
-                                </span>
-                              </span>
-                            </td>
-                            <td class="px-3 py-2 text-muted-foreground">
-                              <span class="font-mono">{formatRelativeTime(timestampToIso(job.enqueuedAt))}</span>
-                            </td>
-                            <td class="px-3 py-2 text-muted-foreground">—</td>
-                            <td class="px-3 py-2">
-                              <span class="text-yellow-400">Queued</span>
-                              <Show when={job.notBefore !== job.enqueuedAt}>
-                                <span class="text-muted-foreground">
-                                  {" until "}<span class="font-mono">{formatRelativeTime(timestampToIso(job.notBefore))}</span>
-                                </span>
-                              </Show>
-                            </td>
-                            <td class="px-3 py-2 text-right text-muted-foreground">—</td>
-                          </tr>
-                        );
-                      }
-
-                      const entry = activity.entry;
-                      return (
-                        <tr class="border-b border-border last:border-0">
-                          <td class="px-3 py-2">
-                            <ActivitySourceLabel source={entry.source} linked={isSyncSource(entry.source)} />
-                          </td>
-                          <td class="px-3 py-2 text-muted-foreground">
-                            <span class="font-mono">{formatRelativeTime(entry.started_at + "Z")}</span>
-                          </td>
-                          <td class="px-3 py-2 text-muted-foreground">
-                            <span class="font-mono">{entry.duration_ms ? formatDuration(entry.duration_ms) : "—"}</span>
-                          </td>
-                          <td class="px-3 py-2">
-                            <Show when={entry.finished_at !== null} fallback={
-                              <span class="text-yellow-400 animate-pulse">Running</span>
-                            }>
-                              {(() => {
-                                const status = historyStatusLabel(entry);
-                                return (
-                                  <span class={status.className} title={status.title}>
-                                    {status.label}
-                                  </span>
-                                );
-                              })()}
-                            </Show>
-                          </td>
-                          <td class="px-3 py-2 text-right">
-                            <Show when={entry.events_added > 0}>
-                              <span class="font-mono">+{entry.events_added}</span>
-                            </Show>
-                          </td>
-                        </tr>
-                      );
-                    }}
-                  </For>
-                </tbody>
-              </table>
-            </div>
+                  )}</For>
+                </details>
+              </Show>
             </Show>
-          </Show>
-        </div>
+          </Match>
+        </Switch>
       </div>
     </div>
   );

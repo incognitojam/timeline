@@ -77,7 +77,7 @@ true` (and `inbox.watch_enabled = true` if using inboxes), then restart:
 
 After first startup, sync-source settings live in `app-state.db` and are edited
 from the web UI's Sync page. Sources with no saved settings, such as ones added
-by an update, are listed under **Not set up** there; turning one on from its
+by an update, are listed under **Add source → Not set up** there. Turning one on from its
 page saves its settings and moves it to the main list. `config.toml` `[sync.*]`
 sections left behind are ignored and logged as a warning until removed.
 Inbox sources move the same way and are edited on the same page; see
@@ -481,7 +481,7 @@ changed and nothing is held.
 
 2. **Backup.** On the web app's Sync page, open the `backup` source and run it
    with **Sync Now**. Sync Now stays disabled until the source is on: if its
-   card shows Disabled, or it is listed under **Not set up** (see
+   row shows Disabled, or it is listed under **Add source → Not set up** (see
    [Enable syncing](#enable-syncing)), first set its **Backup directory**, turn
    on **Automatic sync** and save. It writes `timeline-<date>T<time>.db` to
    that directory, normally on the NAS, and keeps only the most recent copies,

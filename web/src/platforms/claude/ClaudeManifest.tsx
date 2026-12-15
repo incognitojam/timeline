@@ -41,6 +41,7 @@ export default function ClaudeManifest(props: {
   file: File;
   busy: boolean;
   clearMessage: () => void;
+  bindDrop: (handler: ((files: FileList) => void) | undefined) => void;
   destination?: { name: string; account: string | null };
   collecting: (busy: boolean) => void;
   finish: (result: UploadInboxResponse) => void;
@@ -50,11 +51,13 @@ export default function ClaudeManifest(props: {
   const [error, setError] = createSignal("");
   const [files, setFiles] = createSignal(new Map<string, File>());
   const [opened, setOpened] = createSignal(new Set<string>());
+  const [verified, setVerified] = createSignal(0);
   const [progress, setProgress] = createSignal<number>();
   let controller: AbortController | undefined;
   let disposed = false;
   onCleanup(() => {
     disposed = true;
+    props.bindDrop(undefined);
     controller?.abort();
     if (controller) props.collecting(false);
   });
@@ -77,13 +80,14 @@ export default function ClaudeManifest(props: {
         source: target.name, account: target.account, parts: data.parts, expires: data.expires,
       }, controller.signal, index => {
         setProgress(index);
+        setVerified(index);
         const part = data.parts[index];
         if (part) setOpened(previous => new Set(previous).add(part.filename));
       });
       if (!disposed) props.finish(result);
     } catch {
       if (!disposed) setError(controller.signal.aborted
-        ? "Stopped. A download already open on the Mac may still finish. Select the ZIPs below."
+        ? "Stopped. A download already open on the Mac may still finish. Select the ZIPs from Downloads."
         : "Download interrupted. Check the Mac’s Downloads folder before opening any link again.");
     } finally {
       controller.abort();
@@ -104,10 +108,11 @@ export default function ClaudeManifest(props: {
       if (!disposed) setError(cause instanceof ManifestError ? cause.message : "Could not read the Claude export JSON.");
     }
   }
+  props.bindDrop(select);
   void load();
 
   function select(incoming: FileList) {
-    if (!incoming.length) return;
+    if (!incoming.length || !manifest() || props.busy) return;
     props.clearMessage();
     const next = new Map<string, File>();
     setError("");
@@ -149,20 +154,31 @@ export default function ClaudeManifest(props: {
     link.click();
   }
 
+  const missingDownloads = () => manifest()?.parts.filter((part, index) =>
+    index >= verified() && !files().has(part.filename));
+  const offerAutomatic = () => props.destination && !files().size && !opened().size;
   return (
-    <div class="mt-4 space-y-3 border-t border-border pt-4 text-sm">
+    <div class="mt-3 space-y-4 text-sm">
       <Show when={manifest()}>{data => (
         <>
-          <Show when={props.destination && !files().size && !opened().size && progress() === undefined}>
-            <p>Sign in to Claude in the Mac’s default browser. Timeline sends the listed links to that Mac and imports new ZIPs from Downloads. Keep Sync open and download only this export.</p>
-            <button type="button" disabled={props.busy} onClick={collect}
-              class="rounded-md bg-primary px-4 py-2 text-primary-foreground enabled:hover:bg-primary/90 disabled:opacity-50">
-              Download and import
-            </button>
-          </Show>
-          <Show when={progress() !== undefined} fallback={
-            <p>For manual import, download missing ZIPs in this browser. Links expire within 24 hours and may only work once.</p>
-          }>
+          <ul class="divide-y divide-border">
+            <For each={data().parts}>{(part, index) => (
+              <li class="flex flex-wrap items-center justify-between gap-2 py-3">
+                <span>{part.filename}</span>
+                <Show when={files().has(part.filename)} fallback={
+                  <span class="text-muted-foreground">
+                    {index() < verified() ? (progress() === undefined ? "Select from Downloads" : "Verified") :
+                      index() === progress() ? "Downloading…" :
+                      progress() !== undefined ? "Waiting" : opened().has(part.filename) ? "Opened" : "1 ZIP"}
+                  </span>
+                }>
+                  <button type="button" disabled={props.busy} aria-label={`Remove ${part.filename}`}
+                    class="text-primary enabled:hover:underline" onClick={() => remove(part.filename)}>Selected · Remove</button>
+                </Show>
+              </li>
+            )}</For>
+          </ul>
+          <Show when={progress() !== undefined}>
             <div class="flex items-center justify-between gap-2">
               <span role="status">{progress() === -1 ? "Starting on Mac…" : progress() === data().parts.length
                 ? "Preparing import…" : `Downloading ${(progress() ?? 0) + 1} of ${data().parts.length} on Mac…`}</span>
@@ -171,56 +187,61 @@ export default function ClaudeManifest(props: {
               </Show>
             </div>
           </Show>
-          <ul class="divide-y divide-border">
-            <For each={data().parts}>{(part, index) => (
-              <li class="flex flex-wrap items-center justify-between gap-2 py-2">
-                <span class="font-mono text-xs">{part.filename}</span>
-                <Show when={progress() === undefined} fallback={
-                  <span class="text-muted-foreground">{index() < (progress() ?? -1) ? "Verified" : index() === progress() ? "Downloading…" : "Waiting"}</span>
-                }>
-                  <Show when={!files().has(part.filename)} fallback={
-                    <button type="button" disabled={props.busy} aria-label={`Remove ${part.filename}`}
-                      class="text-muted-foreground enabled:hover:underline" onClick={() => remove(part.filename)}>Selected · Remove</button>
-                  }>
+          <Show when={progress() === undefined}>
+            <Show when={offerAutomatic()}>
+              <p class="text-muted-foreground">Timeline will send these links to your Mac. Sign in to Claude in its default browser and keep Sync open. The ZIPs stay in Downloads. Download only this export.</p>
+            </Show>
+            <div class="flex flex-wrap items-center gap-3">
+              <Show when={offerAutomatic()}>
+                <button type="button" disabled={props.busy} onClick={collect}
+                  class="rounded-lg bg-primary px-4 py-2 text-primary-foreground enabled:hover:bg-primary/90 disabled:opacity-50">
+                  Download and import
+                </button>
+              </Show>
+              <label class="relative cursor-pointer rounded-md text-primary hover:underline py-2 focus-within:ring-2 focus-within:ring-primary"
+                classList={{ "w-full border border-dashed border-primary/50 bg-primary/5 py-4 text-center": !offerAutomatic() }}>
+                {offerAutomatic() ? "Select ZIPs instead" : "Select or drop ZIPs"}
+                <input class="sr-only" type="file" accept=".zip" multiple disabled={props.busy} onChange={event => {
+                  const input = event.currentTarget;
+                  if (input.files) select(input.files);
+                  input.value = "";
+                }} />
+              </label>
+              <Show when={!offerAutomatic()}>
+                <button type="button" class="px-4 py-2 rounded-lg bg-primary text-primary-foreground enabled:hover:bg-primary/90 disabled:opacity-50"
+                  disabled={props.busy || files().size !== data().parts.length}
+                  onClick={() => props.upload({ files: [...files().values()], expected: data().parts.map(part => part.filename) })}>
+                  {props.busy ? "Uploading…" : "Import ZIPs"}
+                </button>
+                <span role="status" class="text-muted-foreground">{files().size} of {data().parts.length} selected</span>
+              </Show>
+            </div>
+            <Show when={missingDownloads()?.length}>
+              <details open={!offerAutomatic()} class="text-muted-foreground">
+                <summary class="cursor-pointer">Download parts manually</summary>
+                <p class="py-2">Check Downloads first. Links expire within 24 hours and may work only once. Select all listed ZIPs from the same export.</p>
+                <For each={missingDownloads()}>{part => (
+                  <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <span>{part.filename}</span>
                     <button type="button" class="text-primary enabled:hover:underline disabled:text-muted-foreground"
                       aria-label={`${opened().has(part.filename) ? "Retry download" : "Download"} ${part.filename}`} disabled={props.busy}
                       onClick={() => download(part, data().expires)}>
                       {opened().has(part.filename) ? "Retry download" : "Download"}
                     </button>
-                  </Show>
-                </Show>
-              </li>
-            )}</For>
-          </ul>
-          <Show when={data().skipped.length}>
-            <p class="text-xs text-muted-foreground break-words">Skipped — {data().skipped.join(", ")}</p>
+                  </div>
+                )}</For>
+              </details>
+            </Show>
           </Show>
-          <Show when={progress() === undefined}>
-            <label class="relative block cursor-pointer rounded-md border border-dashed border-border p-3 focus-within:ring-2 focus-within:ring-primary"
-              onDragOver={event => event.preventDefault()} onDrop={event => {
-                event.preventDefault();
-                if (!props.busy && event.dataTransfer) select(event.dataTransfer.files);
-              }}>
-              Select or drop ZIPs together or one at a time
-              <input class="sr-only"
-                type="file" accept=".zip" multiple disabled={props.busy} onChange={event => {
-                  const input = event.currentTarget;
-                  if (input.files) select(input.files);
-                  input.value = "";
-                }} />
-            </label>
-            <div class="flex items-center gap-3">
-              <button type="button" class="px-4 py-2 text-sm rounded-md bg-primary text-primary-foreground enabled:hover:bg-primary/90 disabled:opacity-50"
-                disabled={props.busy || files().size !== data().parts.length}
-                onClick={() => props.upload({ files: [...files().values()], expected: data().parts.map(part => part.filename) })}>
-                {props.busy ? "Uploading…" : "Import ZIPs"}
-              </button>
-              <span role="status" class="text-muted-foreground">{files().size} of {data().parts.length} selected</span>
-            </div>
+          <Show when={data().skipped.length}>
+            <details class="text-muted-foreground break-words">
+              <summary class="cursor-pointer">{data().skipped.length} {data().skipped.length === 1 ? "category" : "categories"} skipped</summary>
+              <p class="mt-2">{data().skipped.join(", ")}</p>
+            </details>
           </Show>
         </>
       )}</Show>
-      <Show when={error()}><p role="alert" class="text-red-400">{error()}</p></Show>
+      <Show when={error()}><p role="alert" class="text-destructive">{error()}</p></Show>
     </div>
   );
 }

@@ -156,6 +156,7 @@ describe("editing an inbox source", () => {
     testState.save.mockResolvedValue(source({ enabled: false }));
     const view = render(() => <InboxSourceView />);
     expect(view.getByRole("heading", { name: "sms" })).toBeInTheDocument();
+    expect(view.getByRole("link", { name: "Import" })).toHaveAttribute("href", "/sync?import=sms");
     expect(view.queryByLabelText("Name")).not.toBeInTheDocument();
     expect(view.getByLabelText("Folder")).toHaveValue("sms");
     // Not the first parser in the list, which a select shows when its value is set before its options.
@@ -164,6 +165,7 @@ describe("editing an inbox source", () => {
     expect(view.getByRole("button", { name: "Save changes" })).toBeDisabled();
 
     fireEvent.click(view.getByRole("switch", { name: "Enabled" }));
+    expect(view.queryByRole("link", { name: "Import" })).not.toBeInTheDocument();
     fireEvent.click(view.getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(testState.save).toHaveBeenCalledWith({
       name: "sms",

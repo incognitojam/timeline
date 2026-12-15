@@ -1,4 +1,5 @@
 import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { createStore } from "solid-js/store";
 import type { ParentProps } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SourceFreshness } from "@shared/source-freshness";
@@ -22,6 +23,7 @@ vi.mock("../lib/api", async () => {
 });
 
 vi.mock("@solidjs/router", () => ({
+  useSearchParams: () => createStore({}),
   A: (props: ParentProps<{ href: string; class?: string; style?: string; "aria-label"?: string }>) => (
     <a href={props.href} class={props.class} style={props.style} aria-label={props["aria-label"]}>
       {props.children}
@@ -217,7 +219,6 @@ describe("SyncView source actions", () => {
       "/sync/backup",
     );
     expect(queryByText("Sync queued")).not.toBeInTheDocument();
-    expect(getAllByText("#42")).toHaveLength(1);
 
     fireEvent.click(button);
     expect(testState.triggerSync).toHaveBeenCalledWith("backup");
@@ -229,9 +230,11 @@ describe("SyncView source actions", () => {
       );
       expect(getByText("Sync already queued (job #42)")).toBeInTheDocument();
     });
+    fireEvent.click(getByRole("button", { name: "Activity" }));
+    expect(getAllByText("#42")).toHaveLength(1);
   });
 
-  it("labels a running job without duplicating the running card status", () => {
+  it("labels a running job without duplicating the running status", () => {
     const runningSource = source({
       isRunning: true,
       lastRun: {
@@ -245,10 +248,10 @@ describe("SyncView source actions", () => {
         durationMs: 0,
       },
     });
-    const { getByRole, getAllByText, queryByText } = renderWith(runningSource, [job("running")]);
+    const { getByRole, queryByText } = renderWith(runningSource, [job("running")]);
 
     expect(getByRole("button", { name: "Running…" })).toBeDisabled();
-    expect(getAllByText("Running")).toHaveLength(1);
+    expect(queryByText("Running")).not.toBeInTheDocument();
     expect(queryByText("Sync running")).not.toBeInTheDocument();
   });
 
@@ -262,7 +265,7 @@ describe("SyncView source actions", () => {
     testState.triggerSync.mockReturnValue(new Promise(() => {}));
     const { getByRole } = renderWith(source());
 
-    const button = getByRole("button", { name: "Sync Now" });
+    const button = getByRole("button", { name: "Sync now" });
     expect(button).toBeEnabled();
     fireEvent.click(button);
 
@@ -285,7 +288,7 @@ describe("SyncView source actions", () => {
       source({ source: "archive", description: "Archive data" }),
     ]);
 
-    for (const button of getAllByRole("button", { name: "Sync Now" })) {
+    for (const button of getAllByRole("button", { name: "Sync now" })) {
       fireEvent.click(button);
     }
 
@@ -310,7 +313,7 @@ describe("SyncView source actions", () => {
     );
     const { getByRole } = renderWith(source());
 
-    fireEvent.click(getByRole("button", { name: "Sync Now" }));
+    fireEvent.click(getByRole("button", { name: "Sync now" }));
 
     await waitFor(() => expect(getByRole("button", { name: "Running…" })).toBeDisabled());
   });
@@ -318,13 +321,13 @@ describe("SyncView source actions", () => {
   it("links history only for configured sync sources", () => {
     testState.historyEntries = [historyEntry("backup", 1), historyEntry("google-takeout", 2)];
     const { getByRole, queryByRole } = renderWith(source());
-
+    fireEvent.click(getByRole("button", { name: "Activity" }));
     expect(getByRole("link", { name: "View Backup sync details" })).toHaveAttribute("href", "/sync/backup");
     expect(queryByRole("link", { name: "View Google Takeout sync details" })).not.toBeInTheDocument();
-    expect(getByRole("cell", { name: /Google Takeout/ })).toBeInTheDocument();
+    expect(within(getByRole("list", { name: "Recent activity" })).getByText("Google Takeout")).toBeInTheDocument();
   });
 
-  it("shows a live source's connection on its card", () => {
+  it("shows a live source's connection on its row", () => {
     const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
     testState.syncSources = [syncSource({ name: "google-messages" })];
     const { getByText } = renderWith([
@@ -342,9 +345,7 @@ describe("SyncView source actions", () => {
     testState.inboxSources = [inboxSource({ name: "google-takeout", parser: "google-takeout" })];
 
     const { getByRole } = renderWith(source());
-    const option = getByRole("option", { name: "Google Takeout" });
-
-    expect(option).toHaveValue("google-takeout");
+    expect(getByRole("link", { name: /Google Takeout/ })).toHaveTextContent("Google Takeout");
   });
 
   it("lists inbox sources linking to their pages, and offers only enabled ones for upload", () => {
@@ -353,19 +354,22 @@ describe("SyncView source actions", () => {
       inboxSource({ name: "old-takeout", parser: "google-takeout", enabled: false }),
     ];
     const { getByRole } = renderWith(source());
-    const list = getByRole("list", { name: "Inbox Sources" });
+    const list = getByRole("list", { name: "Sources" });
 
     expect(within(list).getByRole("link", { name: "takeout, Google Takeout" })).toHaveAttribute("href", "/sync/inbox/takeout");
     expect(within(list).getByRole("link", { name: "old-takeout, Google Takeout, off" })).toHaveAttribute("href", "/sync/inbox/old-takeout");
-    expect(getByRole("link", { name: "Add source" })).toHaveAttribute("href", "/sync/inbox/new");
-    const uploadable = [...(getByRole("combobox", { name: "Source to upload to" }) as HTMLSelectElement).options].map((option) => option.value);
-    expect(uploadable).toEqual(["", "takeout"]);
+    expect(within(list).getByRole("button", { name: "Import takeout" })).toBeEnabled();
+    expect(within(list).queryByRole("button", { name: "Import old-takeout" })).not.toBeInTheDocument();
+    fireEvent.input(getByRole("searchbox"), { target: { value: "Alex" } });
+    expect(within(list).getAllByRole("link")).toHaveLength(1);
+    fireEvent.click(getByRole("button", { name: "Add source" }));
+    expect(getByRole("link", { name: "Add watched folder" })).toHaveAttribute("href", "/sync/inbox/new");
   });
 
-  it("with no inbox sources, invites adding one and hides the upload form", () => {
-    const { getByText, queryByText } = renderWith(source());
-    expect(getByText(/No inbox sources yet/)).toBeInTheDocument();
-    expect(queryByText("File Upload")).not.toBeInTheDocument();
+  it("offers setup without exposing an upload form when no inbox is enabled", () => {
+    const { getByRole, queryByText, queryByRole } = renderWith(source());
+    expect(getByRole("button", { name: "Add source" })).toBeEnabled();
+    expect(queryByRole("button", { name: /^Import / })).not.toBeInTheDocument();
     expect(queryByText(/config\.toml to enable/)).not.toBeInTheDocument();
   });
 
@@ -379,7 +383,8 @@ describe("SyncView source actions", () => {
     testState.inboxNotices = { imported: false };
     const second = renderWith(source());
     expect(second.getByText(/can't be edited here yet/)).toBeInTheDocument();
-    expect(second.queryByRole("link", { name: "Add source" })).not.toBeInTheDocument();
+    fireEvent.click(second.getByRole("button", { name: "Add source" }));
+    expect(second.queryByRole("link", { name: "Add watched folder" })).not.toBeInTheDocument();
   });
 });
 
@@ -403,19 +408,21 @@ describe("SyncView sources not set up", () => {
     ];
     const { getByRole, getByText } = renderWith(source());
 
+    expect(getByText("1 source")).toBeInTheDocument();
+    fireEvent.click(getByRole("button", { name: "Add source" }));
     const notSetUp = getByRole("list", { name: /Not set up/ });
     const link = within(notSetUp).getByRole("link", { name: /Discord DMs/ });
     expect(link).toHaveAttribute("href", "/sync/discord-dms");
     expect(link).toHaveTextContent("Sync new Discord DMs between full syncs");
     expect(within(notSetUp).queryByText("Backup")).not.toBeInTheDocument();
     expect(within(notSetUp).queryByText("No runs yet")).not.toBeInTheDocument();
-    expect(getByText("configured")).toHaveTextContent("1 configured");
   });
 
   it("offers a retry when the source list fails to load", () => {
     testState.syncSourcesQuery = { ...loadedQuery(undefined), isError: true };
     const { getByRole, getByText } = renderWith(source());
 
+    fireEvent.click(getByRole("button", { name: "Add source" }));
     expect(getByText(/Couldn't load the sources that are not set up/)).toBeInTheDocument();
     fireEvent.click(getByRole("button", { name: "Retry" }));
     expect((testState.syncSourcesQuery as { refetch: () => void }).refetch).toHaveBeenCalled();
@@ -423,7 +430,8 @@ describe("SyncView sources not set up", () => {
 
   it("omits the section when every source has settings", () => {
     testState.syncSources = [syncSource()];
-    const { queryByRole } = renderWith(source());
+    const { queryByRole, getByRole } = renderWith(source());
+    fireEvent.click(getByRole("button", { name: "Add source" }));
 
     expect(queryByRole("list", { name: /Not set up/ })).not.toBeInTheDocument();
   });
@@ -439,7 +447,7 @@ describe("SyncView quiet sources", () => {
 
   const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 
-  it("flags a quiet sync source on its card and a quiet import in the banner", () => {
+  it("flags a quiet sync source on its row and a quiet import in the banner", () => {
     testState.statusQuery = loadedQuery(
       status([source({ source: "spotify", description: "Spotify listening history" })], [], [
         { source: "spotify", status: "quiet", newestAt: daysAgo(9), feed: "sync", quietDays: 9, usualGapDays: 1 },
@@ -452,7 +460,7 @@ describe("SyncView quiet sources", () => {
     expect(getByText("Quiet: newest event")).toBeInTheDocument();
     expect(getByText("9d ago")).toBeInTheDocument();
     expect(getByText("1d").parentElement).toHaveTextContent("Usually at most 1d without new events");
-    // Spotify's warning stays on its card; only the source without one is listed above.
+    // Spotify's warning stays on its row; only the source without one is listed above.
     expect(getByText("Quiet sources")).toBeInTheDocument();
     expect(getByText("quiet 82d, usually at most 29d without new events")).toBeInTheDocument();
     expect(queryByText("Facebook")).not.toBeInTheDocument();
