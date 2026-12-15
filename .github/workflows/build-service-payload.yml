@@ -1,0 +1,102 @@
+name: Build service payload
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+      dry-run:
+        type: boolean
+        default: false
+    secrets:
+      VITE_MAPTILER_API_KEY:
+        required: true
+    outputs:
+      artifact-id:
+        value: ${{ jobs.build.outputs.artifact-id }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # A failed prebuild leaves the publisher to build it, as on a manual run.
+    continue-on-error: ${{ github.event_name == 'push' }}
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+    env:
+      NO_COLOR: "1"
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        # Bound each speculative step so a stall can fall back before publication.
+        timeout-minutes: &step-timeout ${{ github.event_name == 'push' && 3 || 360 }}
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        timeout-minutes: *step-timeout
+        with:
+          install_args: bun
+      - name: Stamp the edge version
+        timeout-minutes: *step-timeout
+        run: |
+          app_commit="$(python3 -B scripts/ci/native_check.py app-commit "$COMMIT")"
+          required="$(scripts/print-build-number.sh "$app_commit")"
+          echo "REQUIRES_APP_BUILD=$required" >> "$GITHUB_ENV"
+          build="$(scripts/print-build-number.sh)"
+          version="$(python3 -B scripts/ci/edge_build.py version "$(jq -er .version package.json)" "$build")"
+          jq --arg version "$version" '.version = $version' package.json > "$RUNNER_TEMP/package.json"
+          mv "$RUNNER_TEMP/package.json" package.json
+          # Keep the runner-only stamp out of version.json's dirty flag.
+          git update-index --skip-worktree package.json
+          { echo "VERSION=$version"; echo "TIMELINE_BUILD_NUMBER=$build"; } >> "$GITHUB_ENV"
+      - run: bun install --frozen-lockfile
+        timeout-minutes: *step-timeout
+      - run: bun install --frozen-lockfile
+        timeout-minutes: *step-timeout
+        working-directory: web
+      - name: Build and archive the payload
+        timeout-minutes: *step-timeout
+        env:
+          VITE_MAPTILER_API_KEY: ${{ secrets.VITE_MAPTILER_API_KEY }}
+        run: |
+          payload="$RUNNER_TEMP/timeline-service-payload"
+          bun run build:service --payload --requires-app-build "$REQUIRES_APP_BUILD" --output "$payload"
+          if find "$payload" ! -type f ! -type d | grep .; then
+            echo "FAIL: the payload holds something other than files and directories" >&2
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/out"
+          cd "$payload"
+          find . -type f -printf '%P\n' | LC_ALL=C sort > "$RUNNER_TEMP/files"
+          tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --no-recursion -cf - -T "$RUNNER_TEMP/files" |
+            gzip -9n > "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz"
+      - name: Describe the payload
+        timeout-minutes: *step-timeout
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          {
+            echo '```json'
+            bun tools/timeline-app/service-payload.ts describe "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz" \
+              --version "$VERSION" --build "$TIMELINE_BUILD_NUMBER" --requires-app-build "$REQUIRES_APP_BUILD" --commit "$COMMIT"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" = true ]; then echo "**Dry run:** nothing was signed or uploaded." >> "$GITHUB_STEP_SUMMARY"; fi
+      - id: archive
+        timeout-minutes: *step-timeout
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ github.event_name == 'push' && format('service-payload-{0}', github.run_attempt) || 'service-payload' }}
+          compression-level: 0
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7

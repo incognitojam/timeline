@@ -1,7 +1,6 @@
 name: Service payload
 
-# Builds a service payload of the newest green main commit, or of the
-# dispatched ref, and publishes it, signed, on the rolling edge release.
+# Signs and publishes the newest green main commit or the dispatched ref.
 # See docs/operations/releases.md.
 on:
   workflow_run:
@@ -49,6 +48,8 @@ jobs:
       actions: read
     outputs:
       commit: ${{ steps.select.outputs.commit }}
+      run-id: ${{ steps.select.outputs.run-id }}
+      artifact-id: ${{ steps.select.outputs.artifact-id }}
       requires-app-build: ${{ steps.select.outputs.requires-app-build }}
       dry-run: ${{ steps.select.outputs.dry-run }}
     steps:
@@ -77,6 +78,7 @@ jobs:
               echo "No green commit on main is newer than service payload $published; nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
+            python3 -B scripts/ci/payload_source.py "$commit" >> "$GITHUB_OUTPUT"
           fi
           # The app must hold every native part the payload's code expects (scripts/ci/native_check.py).
           requires() {
@@ -86,7 +88,7 @@ jobs:
           }
           requires_app_build="$(requires "$commit")"
           { echo "commit=$commit"; echo "requires-app-build=$requires_app_build"; } >> "$GITHUB_OUTPUT"
-          echo "Building service build $(scripts/print-build-number.sh "$commit") from $commit, requiring app build $requires_app_build." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Selected service build $(scripts/print-build-number.sh "$commit") from $commit, requiring app build $requires_app_build." | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$DRY_RUN" = true ]; then
             {
               echo
@@ -101,66 +103,15 @@ jobs:
 
   build:
     needs: select
-    if: needs.select.outputs.commit != ''
-    runs-on: ubuntu-latest
+    if: needs.select.outputs.commit != '' && needs.select.outputs.artifact-id == ''
     permissions:
       contents: read
-    env:
-      COMMIT: ${{ needs.select.outputs.commit }}
-      REQUIRES_APP_BUILD: ${{ needs.select.outputs.requires-app-build }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.select.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: jdx/mise-action@v5
-        with:
-          install_args: bun
-      - name: Stamp the edge version
-        run: |
-          build="$(scripts/print-build-number.sh)"
-          version="$(python3 -B scripts/ci/edge_build.py version "$(jq -er .version package.json)" "$build")"
-          jq --arg version "$version" '.version = $version' package.json > "$RUNNER_TEMP/package.json"
-          mv "$RUNNER_TEMP/package.json" package.json
-          # Keep the runner-only stamp out of version.json's dirty flag.
-          git update-index --skip-worktree package.json
-          { echo "VERSION=$version"; echo "TIMELINE_BUILD_NUMBER=$build"; } >> "$GITHUB_ENV"
-      - run: bun install --frozen-lockfile
-      - run: bun install --frozen-lockfile
-        working-directory: web
-      - name: Build and archive the payload
-        env:
-          VITE_MAPTILER_API_KEY: ${{ secrets.VITE_MAPTILER_API_KEY }}
-        run: |
-          payload="$RUNNER_TEMP/timeline-service-payload"
-          bun run build:service --payload --requires-app-build "$REQUIRES_APP_BUILD" --output "$payload"
-          if find "$payload" ! -type f ! -type d | grep .; then
-            echo "FAIL: the payload holds something other than files and directories" >&2
-            exit 1
-          fi
-          mkdir "$RUNNER_TEMP/out"
-          cd "$payload"
-          find . -type f -printf '%P\n' | LC_ALL=C sort > "$RUNNER_TEMP/files"
-          tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --no-recursion -cf - -T "$RUNNER_TEMP/files" |
-            gzip -9n > "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz"
-      - name: Describe the payload
-        env:
-          DRY_RUN: ${{ needs.select.outputs.dry-run }}
-        run: |
-          {
-            echo '```json'
-            bun tools/timeline-app/service-payload.ts describe "$RUNNER_TEMP/out/timeline-service-$VERSION.tar.gz" \
-              --version "$VERSION" --build "$TIMELINE_BUILD_NUMBER" --requires-app-build "$REQUIRES_APP_BUILD" --commit "$COMMIT"
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          if [ "$DRY_RUN" = true ]; then echo "**Dry run:** nothing was signed or uploaded." >> "$GITHUB_STEP_SUMMARY"; fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: service-payload
-          path: ${{ runner.temp }}/out
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/build-service-payload.yml
+    with:
+      commit: ${{ needs.select.outputs.commit }}
+      dry-run: ${{ needs.select.outputs.dry-run == 'true' }}
+    secrets:
+      VITE_MAPTILER_API_KEY: ${{ secrets.VITE_MAPTILER_API_KEY }}
 
   # The signing key only reaches this job, which never runs bun install or
   # the build: it checks and signs the archive the build job made. It runs this
@@ -168,7 +119,11 @@ jobs:
   # commit's own signer, which Trusted CI passed with it.
   sign:
     needs: [select, build]
-    if: needs.select.outputs.dry-run != 'true' && github.ref == 'refs/heads/main'
+    if: >-
+      ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.commit != '' &&
+      needs.select.outputs.dry-run == 'false' && github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'skipped' && needs.select.outputs.artifact-id != '' ||
+       needs.build.result == 'success') }}
     environment: release
     runs-on: ubuntu-latest
     permissions:
@@ -177,6 +132,7 @@ jobs:
     env:
       COMMIT: ${{ needs.select.outputs.commit }}
       REQUIRES_APP_BUILD: ${{ needs.select.outputs.requires-app-build }}
+      ARTIFACT: ${{ needs.select.outputs.artifact-id || needs.build.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -187,15 +143,13 @@ jobs:
           install_args: bun
           # Restore no cached binaries into a job holding write or signing credentials.
           cache: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: service-payload
-          path: ${{ runner.temp }}/out
       - name: Check the commit, and name the payload from it rather than the build job's output
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          CI_RUN: ${{ needs.select.outputs.run-id }}
+          CI_ARTIFACT: ${{ needs.select.outputs.artifact-id }}
         run: |
+          : "${ARTIFACT:?Missing service payload artifact ID}"
           git fetch --quiet origin main
           git rev-list --first-parent origin/main > "$RUNNER_TEMP/main"
           if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || ! grep -qx "$COMMIT" "$RUNNER_TEMP/main"; then
@@ -203,12 +157,7 @@ jobs:
             exit 1
           fi
           if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
-            conclusion="$(gh api "repos/$GH_REPO/actions/workflows/trusted-ci.yml/runs?head_sha=$COMMIT&event=push" \
-              --jq '[.workflow_runs[]] | sort_by(.created_at) | last | .conclusion // ""')"
-            if [ "$conclusion" != success ]; then
-              echo "FAIL: Trusted CI for $COMMIT is ${conclusion:-unfinished}" >&2
-              exit 1
-            fi
+            python3 -B scripts/ci/payload_source.py "$COMMIT" "$CI_RUN" "$CI_ARTIFACT"
           fi
           app_commit="$(python3 -B scripts/ci/native_check.py app-commit "$COMMIT")"
           if [ "$(scripts/print-build-number.sh "$app_commit")" != "$REQUIRES_APP_BUILD" ]; then
@@ -221,6 +170,13 @@ jobs:
           mkdir "$RUNNER_TEMP/signer"
           git show "$COMMIT:tools/timeline-app/Info.plist" > "$RUNNER_TEMP/signer/Info.plist"
           git show "$COMMIT:tools/timeline-app/service-payload.ts" > "$RUNNER_TEMP/signer/service-payload.ts"
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.select.outputs.run-id || github.run_id }}
+          artifact-ids: ${{ env.ARTIFACT }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/out
       - name: Sign the manifest
         env:
           SERVICE_PAYLOAD_ED_PRIVATE_KEY: ${{ secrets.SERVICE_PAYLOAD_ED_PRIVATE_KEY }}
