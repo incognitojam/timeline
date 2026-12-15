@@ -314,6 +314,12 @@ export function formatInterval(ms: number): string {
 }
 
 let nextDownloadCheck = 0;
+const downloadMessages = {
+  verified: "Timeline verified the test ZIP in Downloads. You can delete it. Claude exports still use manual ZIP selection.",
+  missing: "No matching ZIP appeared in Downloads. Check for a save prompt, automatic extraction or a different download folder.",
+  unrequested: "The Mac’s browser never requested the test ZIP. Check whether the browser opened or needs a profile selection.",
+};
+
 export const statusRoutes = new Hono()
   .post("/api/inbox/claude/download-check", async c => {
     if (c.req.header("X-Timeline-Download-Check") !== "1" || c.get("uploadSources")) {
@@ -325,14 +331,20 @@ export const statusRoutes = new Hono()
     if (performance.now() < nextDownloadCheck) {
       return c.json({ message: "Wait a minute before starting another check." }, 429);
     }
-    nextDownloadCheck = performance.now() + 60000;
+    nextDownloadCheck = Infinity;
     try {
-      const verified = await checkBrowserDownload(c.req.raw.signal);
-      return c.json({ message: verified
-        ? "Timeline verified the test ZIP in Downloads. You can delete it. Claude exports still use manual ZIP selection."
-        : "No matching ZIP appeared in Downloads. Check for a save prompt, automatic extraction or a different download folder." });
-    } catch {
-      return c.json({ message: "Timeline couldn’t open the browser or read the test ZIP on the Mac. You can still select ZIPs manually." }, 503);
+      const outcome = await checkBrowserDownload(c.req.raw.signal);
+      return c.json({ message: downloadMessages[outcome] });
+    } catch (error) {
+      if (c.req.raw.signal.aborted) throw new DOMException("Request cancelled", "AbortError");
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const denied = code === "EPERM" || code === "EACCES";
+      console.error(JSON.stringify({ event: "claude.download-check.failed", reason: denied ? "permission" : "browser-or-file" }));
+      return c.json({ message: denied
+        ? "Timeline couldn’t access the test file. Check Downloads permissions on the Mac."
+        : "Timeline couldn’t open the browser or read the test ZIP on the Mac. You can still select ZIPs manually." }, 503);
+    } finally {
+      nextDownloadCheck = performance.now() + 60000;
     }
   })
 

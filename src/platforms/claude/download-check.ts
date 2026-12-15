@@ -26,8 +26,8 @@ async function matches(path: string, bytes: Buffer) {
   }
 }
 
-async function launch(url: string) {
-  const child = Bun.spawn(["/usr/bin/open", url], { stdout: "ignore", stderr: "ignore", timeout: 4000 });
+async function launch(url: string, signal: AbortSignal) {
+  const child = Bun.spawn(["/usr/bin/open", url], { stdout: "ignore", stderr: "ignore", timeout: 4000, signal });
   if (await child.exited !== 0) throw new Error("Browser launch failed");
 }
 
@@ -39,24 +39,26 @@ export async function checkBrowserDownload(
   openBrowser = launch,
   waitMs = 15000,
 ) {
+  signal.throwIfAborted();
   const id = `Timeline-download-check-${crypto.randomUUID()}`;
   const name = `${id}.zip`;
   const path = join(downloads, name);
   const bytes = await sample(id);
+  signal.throwIfAborted();
   const existing = await lstat(path).catch(error => {
     if (error.code !== "ENOENT") throw error;
     return null;
   });
-  if (existing) return false;
+  if (existing) return "missing";
   let served = false;
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch(request) {
-      if (request.method !== "GET" || new URL(request.url).pathname !== `/${name}` || served) {
+      if (!["HEAD", "GET"].includes(request.method) || new URL(request.url).pathname !== `/${name}` || served) {
         return new Response(null, { status: 404 });
       }
-      served = true;
+      served = request.method === "GET";
       return new Response(new Uint8Array(bytes), { headers: {
         "Content-Type": "application/zip",
         "Content-Disposition": `attachment; filename="${name}"`,
@@ -66,18 +68,18 @@ export async function checkBrowserDownload(
   });
   try {
     signal.throwIfAborted();
-    await openBrowser(new URL(name, server.url).href);
+    await openBrowser(new URL(name, server.url).href, signal);
     const deadline = performance.now() + waitMs;
     do {
       signal.throwIfAborted();
       if (served) {
         try {
-          if (await matches(path, bytes)) return true;
+          if (await matches(path, bytes)) return "verified";
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
       }
-      if (performance.now() >= deadline) return false;
+      if (performance.now() >= deadline) return served ? "missing" : "unrequested";
       await Bun.sleep(300);
     } while (true);
   } finally {
