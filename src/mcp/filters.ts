@@ -10,7 +10,7 @@ import { DECLARED_SOURCES } from "../shared/sources";
 /** Each source that holds events, with the types it declares (current and legacy). */
 const TYPES = new Map(
   DECLARED_SOURCES
-    .filter((source) => source.eventTypes)
+    .filter((source) => source.eventTypes || source.legacyEventTypes)
     .map((source) => [source.id, [...(source.eventTypes ?? []), ...(source.legacyEventTypes ?? [])]]),
 );
 

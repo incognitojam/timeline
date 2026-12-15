@@ -318,6 +318,64 @@ describe("get_schema", () => {
     expect(result.content[0].text).toContain("discord-dms: unknown (no recorded success)");
   });
 
+  test("retired and imported sources cannot be mistaken for stalled syncs", async () => {
+    const app = new Database(":memory:");
+    try {
+      initAppStateDb(app);
+      app.run("INSERT INTO sync_sources(source, enabled) VALUES ('steam-friends', 1)");
+      app.run("INSERT INTO scheduler_state(source, interval_ms) VALUES ('steam-friends', 900000)");
+      db.run(`INSERT INTO events(source,source_id,type,timestamp,raw_data) VALUES
+        ('steam-friends','1','steam:session:friend','2026-01-02T00:00:00Z','{"example":"old"}'),
+        ('pixel-recorder','2','recording:pixel','2026-01-03T00:00:00Z','{}')`);
+      const schema = captureHandlers(db, { appStateDb: app }).get("get_schema")!;
+      const overview = (await schema({})).content[0].text;
+      expect(overview).toContain("steam-friends 1 2026-01-02 retired");
+      expect(overview).toContain("pixel-recorder 1 2026-01-03 import");
+      const retired = await schema({ source: "steam-friends", status_only: true });
+      expect(retired.content[0].text).toContain("steam-friends: retired");
+      expect(retired.content[0].text).not.toMatch(/enabled|example|Sample/);
+      expect((await schema({ source: "steam-friends", type: "steam:session:friend" })).content[0].text).toContain("steam:session:friend 1");
+      for (const source of ["pixel-recorder", "claude", "chatgpt", "google-calendar"]) {
+        expect((await schema({ source, status_only: true })).content[0].text).toContain("imports, no scheduled sync");
+      }
+      for (const args of [{}, { source: "steam,claude" }, { source: "steam", type: "steam:session" }, { source: "unknown" }]) {
+        expect((await schema({ ...args, status_only: true })).isError).toBe(true);
+      }
+    } finally { app.close(); }
+  });
+
+  test("compact status distinguishes the schedule from the last actual run", async () => {
+    const app = new Database(":memory:");
+    try {
+      initAppStateDb(app);
+      const schema = captureHandlers(db, { appStateDb: app }).get("get_schema")!;
+      const status = async () => (await schema({ source: "steam", status_only: true })).content[0].text;
+      expect(await status()).toContain("unconfigured");
+      app.run("INSERT INTO sync_sources(source, enabled) VALUES ('steam', 1)");
+      app.run("INSERT INTO scheduler_state(source, interval_ms) VALUES ('steam', 900000)");
+      app.run(`INSERT INTO sync_log(source,finished_at,success) VALUES
+        ('steam','2026-01-05 07:00:00',1), ('steam','2026-01-05 07:15:00',0)`);
+      expect(await status()).toContain("steam: 2026-01-05 07:00:00; failed at 2026-01-05 07:15:00; enabled every 15m");
+      app.run("UPDATE sync_sources SET enabled=0 WHERE source='steam'");
+      expect(await status()).toContain("disabled");
+      expect((await schema({ source: "codex", status_only: true })).content[0].text).toContain("local job unconfigured");
+    } finally { app.close(); }
+  });
+
+  test("a cleared interval uses the job default even before the scheduler refreshes", async () => {
+    const app = new Database(":memory:");
+    try {
+      initAppStateDb(app);
+      app.run("INSERT INTO sync_sources(source, interval) VALUES ('jellyfin', '15m')");
+      app.run("INSERT INTO scheduler_state(source, interval_ms) VALUES ('jellyfin', 900000)");
+      const schema = captureHandlers(db, { appStateDb: app }).get("get_schema")!;
+      const status = async () => (await schema({ source: "jellyfin", status_only: true })).content[0].text;
+      expect(await status()).toContain("enabled every 15m");
+      app.run("UPDATE sync_sources SET interval=NULL WHERE source='jellyfin'");
+      expect(await status()).toContain("enabled every 1d");
+    } finally { app.close(); }
+  });
+
   test("documents the self contact column", async () => {
     const handlers = captureHandlers(db);
     const result = await handlers.get("get_schema")!({});

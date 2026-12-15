@@ -5,6 +5,7 @@
 
 import { conversationTypeClause } from "../db/conversation-types";
 import type { SourceStats } from "../db/queries";
+import { sourceFeed } from "./freshness";
 
 /** Worked queries shown in the overview, each run by schema.test.ts. */
 export const SCHEMA_RECIPES = [
@@ -36,7 +37,10 @@ export function renderSchemaOverview(sources: SourceStats[], latest: Map<string,
   for (const s of sources) totals.set(s.source, (totals.get(s.source) ?? 0) + s.count);
   const catalog = [...totals]
     .sort((a, b) => b[1] - a[1])
-    .map(([source, n]) => `${source} ${n} ${latest.get(source)?.slice(0, 10) ?? "undated"}`)
+    .map(([source, n]) => {
+      const { kind } = sourceFeed(source);
+      return `${source} ${n} ${latest.get(source)?.slice(0, 10) ?? "undated"}${kind ? " " + kind : ""}`;
+    })
     .join(", ");
   return [
     "SQLite. Timestamps are UTC ISO 8601 text; daily records (health, card transactions) sit at T00:00:00Z; a few keep a local offset (google-health sleep: ...-08:00). For a UTC day across sources, bound timestamp a day wide either side, then test date(timestamp) = '2026-10-05'.",
@@ -60,6 +64,7 @@ export function renderSchemaOverview(sources: SourceStats[], latest: Map<string,
     ...SCHEMA_RECIPES.flatMap((r) => [`${r.label}:`, `  ${r.sql}`]),
     "If you wrote SQL because no tool did what you needed, tell the owner with send_feedback.",
     "",
-    `Sources (event count, latest date): ${catalog}`,
+    "Event dates and feed types do not show sync health. Use get_schema(source, status_only=true).",
+    `Sources (event count, latest date, feed where known): ${catalog}`,
   ].join("\n");
 }

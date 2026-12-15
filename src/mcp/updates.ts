@@ -399,11 +399,11 @@ function freshnessLines(store: CheckpointStore | undefined, later: boolean, requ
   const output: string[] = [];
   const lines = [...sources].sort().map(source => sourceFreshness(appDb, source, requested.size > 0)).filter((line): line is string => line !== null);
   let remaining = Math.min(400, Math.floor(maxTokens / 8));
-  if (lines.length) output.push("Last successful sync (UTC):");
+  if (lines.length) output.push("Sync status and last success (UTC):");
   for (const line of lines) {
     remaining -= countTokens(line) + 1;
     if (remaining < 0) {
-      output.push("More sources: get_schema(source) gives each sync time.");
+      output.push("More sources: use get_schema(source, status_only=true).");
       break;
     }
     output.push(line);

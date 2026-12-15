@@ -1344,15 +1344,17 @@ Examples:
   // ========================================================================
   tool(
     "get_schema",
-    `How to query the database with run_sql: tables, columns, conventions, worked queries and the sources. With source, that source's types and the raw_data JSON paths for json_extract().`,
+    `SQL guide and sources. With source, show sync status, event types, raw_data paths and a sample.`,
     {
-      source: z.string().optional().describe("Source to inspect raw_data JSON structure (spotify, discord, monzo, etc.)"),
-      type: z.string().optional().describe("Optional type filter when inspecting raw_data"),
+      source: z.string().optional(),
+      type: z.string().optional().describe("Filter raw_data by event type"),
+      status_only: z.boolean().optional().describe("Only sync status for one source"),
     },
     reads("SQL guide"),
     async (params, extra) => instrumentToolCall("get_schema", params, extra, async () => {
       const source = params.source?.trim();
       const inputError = filterError(
+        params.status_only && (!source || params.type) ? "For status_only, pass one source and omit type." : null,
         source?.includes(",") ? "get_schema takes one source." : unknownSource(source),
         params.type?.includes(",") ? "get_schema takes one type." : unknownType(params.type, source),
       );
@@ -1360,15 +1362,16 @@ Examples:
       const type = typeFilter(params.type);
       // Source specified → raw_data JSON schema
       if (source) {
-        const schema = await getRawDataSchema(db, { source, type });
         const history = sourceFreshness(getMcpHistoryDb(), source);
-        const freshness = history ? `Last successful sync (UTC)\n${history}` : "";
+        const freshness = `Sync status and last success (UTC)\n${history}`;
+        if (params.status_only) return { content: [{ type: "text" as const, text: freshness }] };
+        const schema = await getRawDataSchema(db, { source, type });
 
         if (schema.sampleCount === 0) {
           return {
             content: [{
               type: "text" as const,
-              text: `No events found for source="${source}"${type ? ` type="${type}"` : ""}${freshness ? `\n${freshness}` : ""}`,
+              text: `No events found for source="${source}"${type ? ` type="${type}"` : ""}\n${freshness}`,
             }],
           };
         }
@@ -1414,16 +1417,8 @@ Examples:
   // ========================================================================
   tool(
     "run_sql",
-    `Execute SELECT queries for complex analysis beyond what specialized tools provide.
-Returns TSV format, max 150 rows. Call get_schema for full table/column details.
-
-Tips:
-- Always specify columns explicitly (never SELECT *)
-- Avoid raw_data column (very large)
-- Use events_fts for full-text search
-- Use json_extract() for raw_data fields
-- Use export_conversation rather than run_sql to read a conversation transcript
-- Select \`id\` from \`events\` to get the timeline event id (same value shown as \`#<id>\` in query_events output)`,
+    `SQLite SELECT, TSV up to 150 rows. See get_schema for tables and examples. Event dates cannot diagnose sync failures. Check get_schema(source, status_only=true).
+Select columns explicitly. Use events_fts for search, json_extract for large raw_data, events.id for event links and export_conversation for transcripts.`,
     {
       sql: z.string().describe("SQL SELECT query to execute"),
     },
