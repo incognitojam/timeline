@@ -2473,6 +2473,17 @@ export interface UploadInboxResponse {
   message: string;
 }
 
+export async function checkClaudeDownload(signal: AbortSignal): Promise<string> {
+  const response = await apiFetch(`${API_BASE}/api/inbox/claude/download-check`, {
+    method: "POST",
+    headers: { "X-Timeline-Download-Check": "1" },
+    signal,
+  });
+  const result = await response.json();
+  if (typeof result.message !== "string") throw new Error("Missing download check result");
+  return result.message;
+}
+
 export type InboxUpload = File | { files: File[]; expected: string[] };
 
 export async function uploadInboxFile(

@@ -3466,6 +3466,16 @@ describe("API Smoke Tests", () => {
       expect(json.message).toContain("Invalid filename");
     });
 
+    test("the Mac download check refuses cross-origin and unauthenticated test requests without launching a browser", async () => {
+      const path = "/api/inbox/claude/download-check";
+      const headers = { "X-Timeline-Download-Check": "1" };
+      expect((await app.request(path, { method: "POST", headers: { ...headers, "Sec-Fetch-Site": "cross-site" } })).status).toBe(403);
+      expect((await app.request(path, { method: "POST" })).status).toBe(400);
+      const response = await app.request(path, { method: "POST", headers });
+      expect(response.status).toBe(400);
+      expect((await response.json()).message).toContain("authentication enabled");
+    });
+
     test("Claude upload queues one complete batch and preserves earlier archives on retry", async () => {
       const source = "claude-batch";
       const root = mkdtempSync(join(tmpdir(), "claude-batch-"));
