@@ -1,8 +1,10 @@
-import { BOT_SECRET, type BackfillCommand, type BackfillResponse, type BackfillRun } from "@platforms/discord/shared/backfill";
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import * as Combobox from "@kobalte/core/combobox";
+import { BOT_SECRET, type BackfillChannel, type BackfillCommand, type BackfillResponse, type BackfillRun } from "@platforms/discord/shared/backfill";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { SecretField } from "../../components/SyncSourceConfigurationForm";
 import { discordBackfill, saveSecret, type SyncSourceInfo } from "../../lib/api";
 import { discordServerSettings } from "../../lib/sync-source-draft";
+import { IconChevronDown } from "../../ui/icons";
 
 const input = "mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm";
 const button = "rounded-md border border-border px-3 py-2 font-medium disabled:opacity-50";
@@ -15,6 +17,64 @@ function invite(applicationId: string, guild: string) {
     guild_id: guild, disable_guild_select: "true", integration_type: "0",
   });
   return `https://discord.com/oauth2/authorize?${query}`;
+}
+
+function ChannelPicker(props: {
+  channels: BackfillChannel[];
+  selected: string;
+  disabled: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const counts = createMemo(() => {
+    const names = new Map<string, number>();
+    for (const c of props.channels) names.set(c.name, (names.get(c.name) ?? 0) + 1);
+    return names;
+  });
+  const name = (c: BackfillChannel) => {
+    const label = c.thread ? c.name : `#${c.name}`;
+    return counts().get(c.name) === 1 ? label : `${label} · ${c.id}`;
+  };
+  const selected = createMemo(() => props.channels.find(c => c.id === props.selected) ?? null);
+  const selectedLabel = () => {
+    const current = selected();
+    return current && name(current);
+  };
+  return (
+    <Combobox.Root<BackfillChannel>
+      options={props.channels} optionValue="id" optionLabel={name} optionTextValue={name}
+      value={selected()}
+      onChange={c => props.onSelect(c?.id ?? "")}
+      onInputChange={value => {
+        if (value === selectedLabel()) return;
+        const id = value.trim();
+        props.onSelect(props.channels.some(c => c.id === id) ? id : "");
+      }}
+      defaultFilter={(c, query) => {
+        if (query === selectedLabel()) return true;
+        const term = query.trim().toLowerCase();
+        return name(c).toLowerCase().includes(term) || c.id.includes(term);
+      }}
+      disabled={props.disabled} triggerMode="focus" noResetInputOnBlur allowsEmptyCollection
+      itemComponent={({ item }) => (
+        <Combobox.Item item={item} class="flex cursor-pointer items-center gap-2 rounded px-2 py-2 data-[highlighted]:bg-accent data-[selected]:text-primary">
+          <Combobox.ItemLabel class="min-w-0 flex-1 wrap-anywhere">{name(item.rawValue)}</Combobox.ItemLabel>
+          <Show when={item.rawValue.thread}><span class="text-xs text-muted-foreground">Thread</span></Show>
+        </Combobox.Item>
+      )}
+    >
+      <Combobox.Label>Channel or thread</Combobox.Label>
+      <Combobox.Control class={`${input} flex items-center gap-1 focus-within:ring-2 focus-within:ring-ring data-[disabled]:opacity-50`}>
+        <Combobox.Input class="min-w-0 flex-1 bg-transparent outline-none" placeholder="Search by name or paste ID" />
+        <Combobox.Trigger><IconChevronDown class="size-4" /></Combobox.Trigger>
+      </Combobox.Control>
+      <Combobox.Portal>
+        <Combobox.Content class="z-50 w-(--kb-popper-anchor-width) rounded-md border border-border bg-card p-1 text-sm shadow-lg">
+          <Combobox.Listbox class="peer max-h-[min(15rem,calc(var(--kb-popper-content-available-height)-12px))] overflow-y-auto overscroll-contain outline-none" />
+          <p class="hidden p-2 text-muted-foreground peer-empty:block">No matching channels or threads.</p>
+        </Combobox.Content>
+      </Combobox.Portal>
+    </Combobox.Root>
+  );
 }
 
 export default function DiscordMaintenance(props: {
@@ -30,6 +90,10 @@ export default function DiscordMaintenance(props: {
   const [run, setRun] = createSignal<BackfillRun>();
   const [bot, setBot] = createSignal<BackfillResponse["bot"]>();
   const [access, setAccess] = createSignal<BackfillResponse["access"]>();
+  const channels = () => {
+    const result = access();
+    return result?.joined ? result.channels : undefined;
+  };
   const installId = () => {
     const result = access();
     return result && !result.joined ? result.applicationId : undefined;
@@ -43,7 +107,7 @@ export default function DiscordMaintenance(props: {
   const [interrupted, setInterrupted] = createSignal(false);
   const active = () => run()?.state === "running" || run()?.state === "stopping";
   const selected = () => bot() && props.source.enabled && servers().some(s => s.id === guild());
-  const ready = () => selected() && access()?.joined && (all() || /^[1-9]\d{0,19}$/.test(channel()));
+  const ready = () => selected() && channels()?.some(c => all() || c.id === channel());
   let timer: ReturnType<typeof setTimeout> | undefined;
   let request: AbortController | undefined;
   function refreshBot() {
@@ -170,7 +234,7 @@ export default function DiscordMaintenance(props: {
             const stats = () => current().stats;
             return (
               <div class="space-y-2 rounded-md bg-muted p-3" role="status">
-                <p class="break-words font-medium">{label[current().state]} · {servers().find(s => s.id === current().guild)?.name || current().guild} · {current().channel === "all" ? "All channels" : current().channel}</p>
+                <p class="break-words font-medium">{label[current().state]} · {servers().find(s => s.id === current().guild)?.name || current().guild} · {current().channel === "all" ? "All channels" : current().channelName || current().channel}</p>
                 <progress class="w-full accent-primary" max={stats().candidates} value={checked()} aria-label="Reaction lists checked" />
                 <p>{checked().toLocaleString()} of {stats().candidates.toLocaleString()} checked · {stats().saved.toLocaleString()} saved · {skipped().toLocaleString()} skipped</p>
                 <Show when={stats().denied}><p>Access denied for {stats().denied} lists. Check the bot’s channel permissions.</p></Show>
@@ -216,17 +280,23 @@ export default function DiscordMaintenance(props: {
                   <For each={servers()}>{s => <option value={s.id} selected={guild() === s.id}>{s.name || s.id}</option>}</For>
                 </select>
               </label>
-              <Show when={selected() && access()?.joined}>
-                <div>
-                  <label>Channel or thread ID
-                    <input class={input} disabled={all()} inputmode="numeric" placeholder="Paste ID from Discord" value={channel()}
-                      onInput={e => { reset(); setChannel(e.currentTarget.value.trim()); }} />
-                  </label>
-                  <label class="mt-2 flex items-center gap-2">
-                    <input type="checkbox" checked={all()} onChange={e => { reset(); setChannel(""); setAll(e.currentTarget.checked); }} />All channels and threads
-                  </label>
-                </div>
-              </Show>
+              <Show when={selected() && channels()}>{choices => (
+                <Show when={choices().length} fallback={<p class="self-center text-muted-foreground">No synced channels or threads on this server.</p>}>
+                  <div class="min-w-0">
+                    <Show when={!all()} fallback={
+                      <label>Channel or thread
+                        <input class={`${input} text-muted-foreground`} disabled value={`All synced (${choices().length.toLocaleString()})`} />
+                      </label>
+                    }>
+                      <ChannelPicker channels={choices()} selected={channel()} disabled={busy()}
+                        onSelect={id => { reset(); setChannel(id); }} />
+                    </Show>
+                    <label class="mt-2 flex items-center gap-2">
+                      <input type="checkbox" checked={all()} onChange={e => { reset(); setChannel(""); setAll(e.currentTarget.checked); }} />All channels and threads
+                    </label>
+                  </div>
+                </Show>
+              )}</Show>
             </fieldset>
             <Show when={selected()}>
               <div role="status" class="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -250,7 +320,7 @@ export default function DiscordMaintenance(props: {
               </div>
             </Show>
           </Show>
-          <Show when={selected() && access()?.joined}>
+          <Show when={selected() && channels()?.length}>
             <Show when={preview()}>
               {p => {
                 const stats = () => p().stats;

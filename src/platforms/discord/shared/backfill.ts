@@ -20,10 +20,17 @@ export interface BackfillStats {
   raced: number;
 }
 
+export interface BackfillChannel {
+  id: string;
+  name: string;
+  thread: boolean;
+}
+
 export interface BackfillRun {
   id: string;
   guild: string;
   channel: string;
+  channelName?: string;
   before: string;
   stats: BackfillStats;
   state: "running" | "stopping" | "stopped" | "complete" | "failed";
@@ -33,7 +40,7 @@ export interface BackfillRun {
 export interface BackfillResponse {
   bot?: "store" | "environment" | null;
   botRevision?: string | null;
-  access?: { joined: true } | { joined: false; applicationId: string };
+  access?: { joined: true; channels: BackfillChannel[] } | { joined: false; applicationId: string };
   preview?: { id: string; stats: BackfillStats };
   run?: BackfillRun;
 }
