@@ -14,6 +14,7 @@
 process.env.NODE_ENV = "test";
 
 import { describe, expect, test } from "bun:test";
+import { getAppStateDb } from "../db/app-state";
 import { invalidateHiddenClauseCaches } from "../db/events";
 import { getDb } from "../db/schema";
 import { app } from "./index";
@@ -185,7 +186,12 @@ describe("hidden contacts", () => {
     db.close();
     invalidateHiddenClauseCaches();
 
+    const vocabulary = getAppStateDb().run(
+      "INSERT INTO scribe_vocabulary (title, terms, contact_id) VALUES (?, ?, ?)",
+      [`${MARKER} terms`, JSON.stringify([MARKER]), hiddenContact],
+    );
     try {
+      expect(await (await app.request("/api/transcription/vocabulary")).text()).toContain(MARKER);
       // Prime the Discord caches while the contact is still visible. This
       // also makes the test independent of whatever earlier test files left
       // in the process-wide cache: the PATCH below must purge it.
@@ -308,6 +314,7 @@ describe("hidden contacts", () => {
       });
       expect(unhide.status).toBe(200);
       expect((await route()).status).toBe(200);
+      expect(await (await app.request("/api/transcription/vocabulary")).text()).toContain(MARKER);
 
       const unhiddenDay = await app.request(`/api/day?date=${DATE}`);
       expect(await unhiddenDay.text()).toContain(MARKER);
@@ -317,6 +324,7 @@ describe("hidden contacts", () => {
       const serverAfter = await app.request(`/api/discord/servers/${GUILD_ID}`);
       expect(await serverAfter.text()).toContain("Hidden Test Contact");
     } finally {
+      getAppStateDb().run("DELETE FROM scribe_vocabulary WHERE id = ?", [vocabulary.lastInsertRowid]);
       // The last server-page fetch refilled the process-wide cache with the
       // fixture guild; any contact PATCH purges it (invalidateContactsCaches),
       // so later test files can't read the deleted fixture for the TTL.
