@@ -11,6 +11,7 @@ import {
 import SyncSourceDetailView from "./SyncSourceDetailView";
 
 const testState = vi.hoisted(() => ({
+  tab: "settings" as string | undefined,
   setRouteSource: (_source: string) => {},
   setSyncSourcesData: (_data: SyncSourcesResponse | undefined) => {},
   beforeLeave: undefined as unknown,
@@ -27,6 +28,10 @@ vi.mock("@solidjs/router", async () => {
   testState.setRouteSource = setRouteSource;
 
   return {
+    useSearchParams: () => {
+      const [tab, setTab] = createSignal(testState.tab);
+      return [{ get tab() { return tab(); } }, (params: { tab?: string }) => setTab(params.tab)];
+    },
     useParams: () => ({
       get source() {
         return routeSource();
@@ -217,6 +222,7 @@ function leaveEvent() {
 
 describe("SyncSourceDetailView configuration form", () => {
   beforeEach(() => {
+    testState.tab = "settings";
     testState.setRouteSource("backup");
     testState.setSyncSourcesData(undefined);
     testState.beforeLeave = undefined;
@@ -445,6 +451,7 @@ describe("SyncSourceDetailView configuration form", () => {
     });
     const form = configurationForm();
 
+    expect(getByRole("link", { name: "Discord Servers" })).toHaveAttribute("href", "/sync/discord-servers?tab=settings");
     // The name from synced messages wins over the one in the settings, unless it has none.
     const trailhead = getByRole("radiogroup", { name: "Sync for Trailhead Collective" });
     expect(within(trailhead).getByRole("radio", { name: "Frequent" })).toBeChecked();
@@ -716,7 +723,20 @@ describe("SyncSourceDetailView configuration form", () => {
     expect(dirtyUnload.defaultPrevented).toBe(true);
   });
 
+  it("falls back to Overview without maintenance and keeps Sync Now on Settings", () => {
+    testState.tab = "maintenance";
+    const view = renderWith(backupSource());
+    expect(view.queryByText("Maintenance")).toBeNull();
+    expect(view.getByText("Run history")).toBeVisible();
+    expect(view.queryByRole("form")).toBeNull();
+    fireEvent.click(view.getByText("Settings"));
+    expect(view.getByRole("form", { name: "Source configuration" })).toBeVisible();
+    expect(view.queryByText("Run history")).toBeNull();
+    expect(view.getByText("Sync Now")).toBeEnabled();
+  });
+
   it("shows a queued sync job before its run-history row exists", () => {
+    testState.tab = undefined;
     testState.statusQuery = loadedQuery({
       scheduler: { enabled: true, sources: [] },
       queue: [{
@@ -737,6 +757,7 @@ describe("SyncSourceDetailView configuration form", () => {
   });
 
   it("charts remaining queue depth metadata in chronological order", () => {
+    testState.tab = undefined;
     testState.setRouteSource("attachment-descriptions");
     testState.historyQuery = loadedQuery({
       entries: [
@@ -768,6 +789,7 @@ describe("SyncSourceDetailView configuration form", () => {
   });
 
   it("renders blocked and deferred skipped runs differently", () => {
+    testState.tab = undefined;
     const reason = "Spotify missing refresh token. Run: bun run src/platforms/spotify/parser-api.ts auth";
     testState.historyQuery = loadedQuery({
       entries: [
@@ -795,6 +817,7 @@ describe("SyncSourceDetailView configuration form", () => {
   });
 
   it("includes blocked runs in the success-rate breakdown", () => {
+    testState.tab = undefined;
     testState.historyQuery = loadedQuery({
       entries: [
         historyEntry(4, "2026-07-10 15:05:00", 0),
@@ -820,6 +843,7 @@ describe("SyncSourceDetailView configuration form", () => {
 
 describe("SyncSourceDetailView secret rows", () => {
   beforeEach(() => {
+    testState.tab = "settings";
     testState.setRouteSource("backup");
     testState.statusQuery = { data: undefined, isError: false, refetch: vi.fn() };
     testState.historyQuery = loadedQuery({ entries: [], count: 0 });

@@ -863,7 +863,7 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
                   <div class="text-sm font-medium">Servers</div>
                   <div class="mt-0.5 text-xs text-muted-foreground">
                     Normal servers sync on the schedule above. Frequent ones are also checked every couple of minutes
-                    by <A class="underline underline-offset-2 hover:text-foreground" href="/sync/discord-servers">Discord Servers</A>,
+                    by <A class="underline underline-offset-2 hover:text-foreground" href="/sync/discord-servers?tab=settings">Discord Servers</A>,
                     once its automatic sync is on. Off stops syncing a server and keeps what it has.
                   </div>
                 </div>

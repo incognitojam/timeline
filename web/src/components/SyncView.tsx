@@ -531,7 +531,7 @@ export default function SyncView() {
                       {(source) => (
                         <li>
                           <A
-                            href={`/sync/${encodeURIComponent(source.name)}`}
+                            href={`/sync/${encodeURIComponent(source.name)}?tab=settings`}
                             class="flex items-center gap-3 rounded-lg px-4 py-3 text-sm text-inherit no-underline hover:bg-accent"
                           >
                             <SourceIcon source={source.name} class="size-6 shrink-0" style={{ color: getSourceColorValue(source.name) }} />

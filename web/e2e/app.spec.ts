@@ -1608,6 +1608,49 @@ test("renders a sync source", async ({ page }) => {
   await expectAppReady(page, unexpectedRequests);
 
   await expect(page).toHaveScreenshot("sync-discord.png");
+
+  const sections = page.getByRole("navigation", { name: "Source sections" });
+  await page.route("**/api/sync/sources/discord/reaction-backfill", async route => {
+    expect(route.request().postDataJSON()).toEqual({ action: "status" });
+    await route.fulfill({ json: { bot: "store", run: {
+      id: "trial", state: "running", guild: "22", channel: "33", before: "2025-01-01",
+      stats: { channels: 1, messages: 4, candidates: 4, saved: 1, changed: 1, denied: 0, invalid: 0, unavailable: 0, raced: 0 },
+    } } });
+  });
+  await sections.getByRole("button", { name: "Maintenance" }).click();
+  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+  await expect(page).toHaveURL(/tab=maintenance$/);
+  await sections.getByRole("button", { name: "Settings" }).click();
+  await expect(sections.getByText("50%")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sync Now" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop" })).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+  await expectAppReady(page, unexpectedRequests);
+});
+
+test("returns Google Health sign-in to Settings and only shows the outcome once", async ({ page }) => {
+  const unexpectedRequests = await mockApi(page);
+  const health = {
+    ...apiResponses["/api/sync/sources"].sources[0],
+    name: "google-health",
+    description: "Import workouts",
+    authStatus: "connected",
+    connection: { newPermissions: false, workoutRoutes: true, webConnected: true },
+  };
+  await page.route("**/api/sync/sources", route => route.fulfill({ json: { sources: [health] } }));
+  await page.goto("/sync/google-health?tab=settings&connection=connected");
+  const outcome = page.getByText(/Google Health connected/);
+  await expect(outcome).toBeVisible();
+  await expect(page).toHaveURL(/\/sync\/google-health\?tab=settings$/);
+  const sections = page.getByRole("navigation", { name: "Source sections" });
+  await expect(sections.getByText("Maintenance")).toHaveCount(0);
+  await sections.getByText("Overview").click();
+  await expect(page).toHaveURL(/\/sync\/google-health$/);
+  await sections.getByText("Settings").click();
+  await expect(page.getByRole("button", { name: "Reconnect" })).toBeVisible();
+  await expect(outcome).toHaveCount(0);
+  await expectAppReady(page, unexpectedRequests);
 });
 
 test("hands a queued sync job off to persisted run history", async ({ page }) => {
@@ -1846,6 +1889,7 @@ test("renders a schema-driven sync source", async ({ page }) => {
   );
   await page.clock.setFixedTime(new Date("2025-01-15T12:00:00.000Z"));
   await page.goto("/sync/backup");
+  await page.getByRole("navigation", { name: "Source sections" }).getByRole("button", { name: "Settings" }).click();
 
   await expect(page).toHaveTitle("Sync · Timeline");
   await expect(page.getByRole("heading", { name: "Backup", level: 1 })).toBeVisible();
@@ -1873,6 +1917,10 @@ test("renders a schema-driven sync source", async ({ page }) => {
   expect(configurationPatches).toEqual([]);
   await expect(page.getByRole("status").filter({ hasText: "6 unsaved changes" })).toBeVisible();
   await expect(page).toHaveScreenshot("sync-backup.png");
+
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await expect(page.getByLabel("Sync interval", { exact: true })).toHaveValue("45m");
 
   await saveChanges.click();
   await expect.poll(() => configurationPatches).toEqual([
@@ -1943,7 +1991,7 @@ test("renders the offsite backup configuration form", async ({ page }) => {
     },
   );
   await page.clock.setFixedTime(new Date("2025-01-15T12:00:00.000Z"));
-  await page.goto("/sync/backup-offsite");
+  await page.goto("/sync/backup-offsite?tab=settings");
 
   await expect(page.getByRole("heading", { name: "Offsite Backup", level: 1 })).toBeVisible();
   await expect(page.getByLabel("Offsite backups to retain", { exact: true })).toHaveValue("14");

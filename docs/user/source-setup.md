@@ -118,8 +118,10 @@ After the first **Upload now**, the app also runs the same pass in the backgroun
 
 Most API source credentials live in `~/.config/timeline/`. Exceptions: WakaTime uses `~/.wakatime.cfg`, Trakt supports env vars. Command-line OAuth2 sign-ins use redirect URI `http://127.0.0.1:8742/callback`.
 
-Sync schedules and per-source settings live in `app-state.db` and, where the
-source exposes editable fields, are managed from the web app's **Sync** page.
+Open a source under **Sync** in the web app. **Overview** shows the schedule,
+stats and run history. Use **Settings** to edit the schedule, credentials and
+source options. **Maintenance** appears only for sources with extra tools.
+Timeline stores schedules and source settings in `app-state.db`.
 The `[sync.*]` TOML examples below are only for bootstrapping a new installation:
 the service imports them when `sync_sources` is empty, then ignores any remaining
 TOML source sections. Remove those sections after checking the imported settings.
@@ -146,7 +148,7 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
    mode = "sparse"        # only your messages + context
    ```
    Once imported into `app-state.db`, later edits to `config.toml` are ignored. Choose a
-   server's `sync` under **Servers** on the Discord source's Sync page.
+   server's `sync` under **Sync → Discord → Settings → Servers**.
 4. Bootstrap sync state from existing data (optional, for migration):
    ```bash
    bun run src/platforms/discord/scripts/bootstrap-state.ts
@@ -172,7 +174,7 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
 - Reactions with user info
 - Incremental sync via per-channel snowflake cursors
 
-**DM pass (`discord-dms`):** Off until you open **Discord DMs** on the Sync page, turn on automatic sync and save. Every 2 minutes by default (edit its interval there), it lists your DMs and fetches only the DMs and group DMs with messages past their cursor, so a quiet pass is one request. It runs beside other syncs rather than queuing behind them, but waits for the current one to finish before storing what it fetched. It starts after the first full Discord sync, skips its turn while a full Discord sync runs, and after an error or a rate limit waits twice its interval, doubling up to 30 minutes. Everything else, including servers, hidden DMs and reaction updates, stays with the full sync. Quiet passes fold into one row an hour in the sync history, shown as "No changes" with how many times it checked.
+**DM pass (`discord-dms`):** Off until you open **Sync → Discord DMs → Settings**, turn on automatic sync and save. Every 2 minutes by default (edit its interval there), it lists your DMs and fetches only the DMs and group DMs with messages past their cursor, so a quiet pass is one request. It runs beside other syncs rather than queuing behind them, but waits for the current one to finish before storing what it fetched. It starts after the first full Discord sync, skips its turn while a full Discord sync runs, and after an error or a rate limit waits twice its interval, doubling up to 30 minutes. Everything else, including servers, hidden DMs and reaction updates, stays with the full sync. Quiet passes fold into one row an hour in the sync history, shown as "No changes" with how many times it checked.
 
 **Server pass (`discord-servers`):** The DM pass for servers set to `frequent`: off until you turn on automatic sync on **Discord Servers**, every 2 minutes by default, and it waits, skips and backs off the same way. It lists each frequent server's channels and fetches only the channels the full sync already collects that have new messages, so a quiet pass is one request per frequent server. Threads, new channels, reaction updates and edits on older messages arrive with the full sync.
 
@@ -194,7 +196,7 @@ Amp syncs threads from the Amp server via the same authenticated API surface use
 
 1. Get an Amp API key from a logged-in development machine. The CLI stores it in `~/.local/share/amp/secrets.json` under the `apiKey@https://ampcode.com/` key.
 2. Put the key on the Timeline machine, either as `AMP_API_KEY` in the service environment or in a copied secrets file readable by the `timeline` user.
-3. Open **Sync → Amp** in the web app, set **Import mode** to `api`, optionally
+3. Open **Sync → Amp → Settings** in the web app, set **Import mode** to `api`, optionally
    set a stable account name or secrets-file path, choose an interval, and enable
    the source.
 
@@ -210,7 +212,7 @@ Amp syncs threads from the Amp server via the same authenticated API surface use
 The **Remote agents** source pulls Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) logs from another machine over SSH and imports them with the same parsers as the local sources. It uses rsync on both machines and bubblewrap (`bwrap`) on the remote one, which must be Linux.
 
 1. On the remote machine, install the forced-command wrapper: `install -m 755 tools/timeline-export/timeline-export ~/.local/bin/timeline-export`.
-2. In the web app, open **Sync → Remote Agents**, set **SSH target** (`user@host`), an **Account** such as `alice@host`, and save. The account is your usual identity plus the machine name, so its sessions stay distinct from the Timeline host's own (`alice`). Use one account per machine and keep it: it is part of each event's identity, so changing it imports everything again under the new name.
+2. In the web app, open **Sync → Remote Agents → Settings**, set **SSH target** (`user@host`), an **Account** such as `alice@host`, and save. The account is your usual identity plus the machine name, so its sessions stay distinct from the Timeline host's own (`alice`). Use one account per machine and keep it: it is part of each event's identity, so changing it imports everything again under the new name.
 3. Under **SSH connection**, choose **Generate key**. Timeline keeps the private key in `remote-agents/` next to `timeline.db` and shows only the line to append to the remote machine's `~/.ssh/authorized_keys`. That line restricts the key to `timeline-export`, which answers a probe and serves read-only rsync of the allow-listed targets from a sandbox that can see only the target directory.
 4. Choose **Test connection**, check the host key fingerprint against the remote machine (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), then **Trust host and test**. Timeline pins the key in its own `known_hosts` and lists the targets the host can serve. If the remote machine's host key later changes, for example after a reinstall, runs fail until you confirm the new fingerprint the same way.
 5. Enable the source and choose an interval.
@@ -257,7 +259,7 @@ Orders are stored as `thriva:order` events with order total and date.
 
 Google Health replaces the Fitbit Web API sync for current health metrics. Existing Fitbit history remains readable, and Fitbit Google Takeout imports still work. VO2 max is not available from Google Health.
 
-1. Open **Sync → Google Health → Google Cloud setup** in your signed-in HTTPS browser. Copy the redirect URI shown there.
+1. Open **Sync → Google Health → Settings → Google Cloud setup** in your signed-in HTTPS browser. Copy the redirect URI shown there.
 2. Enable the [Google Health API](https://console.cloud.google.com/apis/library/health.googleapis.com). In [Google Cloud](https://console.cloud.google.com/auth/clients), add the exact URI to your Web application client's authorized redirect URIs. If you only have a Desktop client, create a Web application client in the same project.
 3. Select the downloaded web client JSON in Timeline if this is a new client. An existing web client in `~/.config/timeline/google-health.json` works without uploading it again. Choose **Connect with Google** or **Reconnect**, sign in and return to Sync. Enable automatic sync separately if needed.
 

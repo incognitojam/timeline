@@ -1,9 +1,9 @@
-import { A, useParams } from "@solidjs/router";
+import { A, useParams, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { foundNothingNew } from "@shared/sync-outcome";
 import type { EChartsOption } from "echarts";
 import { EChartsAutoSize } from "../ui/echarts";
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, type ParentProps, Show } from "solid-js";
 import {
   type SchedulerSourceStatus,
   type SyncSourceInfo,
@@ -89,6 +89,63 @@ function runStatusLabel(run: { success: boolean; skipped?: boolean }): { label: 
   if (run.skipped) return { label: "Deferred", className: "text-yellow-400" };
   if (run.success) return { label: "Healthy", className: "text-green-400" };
   return { label: "Failing", className: "text-red-400" };
+}
+
+function SourceSections(props: ParentProps<{ source: SyncSourceInfo }>) {
+  const [params, navigate] = useSearchParams<{ tab: string; connection: string }>();
+  const discord = () => props.source.name === "discord";
+  const [progress, setProgress] = createSignal<string>();
+  const tab = () => {
+    if (params.tab === "settings") return "settings";
+    if (discord() && params.tab === "maintenance") return "maintenance";
+    return "overview";
+  };
+
+  return (
+    <>
+      <nav aria-label="Source sections" class="flex gap-3 sm:gap-6 border-b border-border mb-5 text-sm sm:text-base">
+        <For each={discord() ? ["Overview", "Settings", "Maintenance"] : ["Overview", "Settings"]}>
+          {name => {
+            const id = name.toLowerCase();
+            return (
+              <button
+                type="button"
+                aria-current={tab() === id ? "page" : undefined}
+                class="py-2.5 border-b-2 border-transparent text-muted-foreground hover:text-foreground font-medium aria-[current=page]:border-primary aria-[current=page]:text-primary"
+                onClick={() => {
+                  if (id !== tab()) navigate({ tab: id === "overview" ? undefined : id, connection: undefined });
+                }}
+              >
+                {name}
+                <Show when={id === "maintenance" && progress()}>
+                  {percent => (
+                    <span class="ml-1.5 inline-block rounded-full bg-primary/10 px-1.5 text-xs text-primary tabular-nums">
+                      {percent()}
+                    </span>
+                  )}
+                </Show>
+              </button>
+            );
+          }}
+        </For>
+      </nav>
+      <Show when={tab() === "overview"}>{props.children}</Show>
+      <Show when={tab() === "settings"}>
+        <Show when={props.source.name === "google-health" && props.source.connection}>
+          {connection => <GoogleHealthConnection connection={connection()} status={props.source.authStatus} />}
+        </Show>
+        <div class="mb-6">
+          <SyncSourceConfigurationForm source={props.source} />
+        </div>
+        <Show when={props.source.name === "remote-agents"}>
+          <RemoteAgentsSshPanel />
+        </Show>
+      </Show>
+      <Show when={discord()}>
+        <DiscordMaintenance source={props.source} visible={tab() === "maintenance"} onProgress={setProgress} />
+      </Show>
+    </>
+  );
 }
 
 export default function SyncSourceDetailView() {
@@ -319,6 +376,8 @@ export default function SyncSourceDetailView() {
                   <SourceIcon source={sourceName()} />
                 </span>
                 <h1 class="font-display text-2xl font-medium truncate">{sourceLabel(sourceName())}</h1>
+              </div>
+              <div class="order-last flex flex-wrap items-center gap-2 empty:hidden max-sm:w-full sm:order-none">
                 <Show when={sourceInfo()}>
                   <span
                     role="status"
@@ -357,6 +416,13 @@ export default function SyncSourceDetailView() {
                 <div class="text-sm text-muted-foreground mt-1">{desc()}</div>
               )}
             </Show>
+            <Show when={syncMessage()}>
+              {(msg) => (
+                <p role="status" class={`mt-2 text-sm ${msg().success ? "text-green-400" : "text-red-400"}`}>
+                  {msg().message}
+                </p>
+              )}
+            </Show>
           </div>
         </div>
 
@@ -388,9 +454,8 @@ export default function SyncSourceDetailView() {
                   </div>
                 </div>
               }
-            >
-              <>
-                {/* Scheduling facts + transient sync message */}
+            >{source => (
+              <SourceSections source={source()}>
                 <div class="mb-6 flex flex-wrap items-center gap-x-3 gap-y-1">
                   <p class="text-sm text-muted-foreground">
                     <Show
@@ -419,38 +484,7 @@ export default function SyncSourceDetailView() {
                     </Show>
                   </p>
                   <LiveStatusLine status={sourceStatus()?.live} class="mt-1" />
-                  <Show when={syncMessage()}>
-                    {(msg) => (
-                      <span class={`text-sm ${msg().success ? "text-green-400" : "text-red-400"}`}>
-                        {msg().message}
-                      </span>
-                    )}
-                  </Show>
                 </div>
-
-                <Show when={sourceName() === "google-health" && sourceInfo()?.connection}>
-                  {connection => <GoogleHealthConnection connection={connection()} status={sourceInfo()?.authStatus} />}
-                </Show>
-
-                {/* Configuration */}
-                <Show when={sourceInfo()}>
-                  {(source) => (
-                    <>
-                      <div class="mb-6">
-                        <SyncSourceConfigurationForm source={source()} />
-                      </div>
-                      <Show when={source().name === "discord"}>
-                        <DiscordMaintenance source={source()} />
-                      </Show>
-                    </>
-                  )}
-                </Show>
-
-                <Show when={sourceName() === "remote-agents"}>
-                  <div class="mb-6">
-                    <RemoteAgentsSshPanel />
-                  </div>
-                </Show>
 
                 {/* Aggregate stats */}
                 <div class="mb-6">
@@ -685,7 +719,8 @@ export default function SyncSourceDetailView() {
                     </Show>
                   </Show>
                 </div>
-              </>
+              </SourceSections>
+            )}
             </Show>
           </Show>
         </Show>
