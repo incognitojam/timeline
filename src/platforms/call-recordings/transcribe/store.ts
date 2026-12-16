@@ -23,6 +23,7 @@
  * while one is being made, so a paid version is never left unreachable.
  */
 import type { Database } from "bun:sqlite";
+import { isKeyterm, MAX_KEYTERMS } from "../../../shared/keyterms";
 import { getAppStateDb } from "../../../db/app-state";
 import { parseIdentifier } from "../../../db/identities";
 import { pixelRecorderMeta } from "../../pixel-recorder/meta";
@@ -137,39 +138,39 @@ export function readRecordingEvent(db: Database, eventId: number): Recording | n
   };
 }
 
-/** A name Scribe accepts as a key term: at most 50 characters and 5 words, none of `<>{}[]\`. */
-function isKeyterm(name: string): boolean {
-  return name.length > 0 && name.length <= 50 && name.split(/\s+/).length <= 5 && !/[<>{}[\]\\]/.test(name) && /\p{L}/u.test(name);
-}
-
 /** The people on the call as Timeline knows them: the owner's name, and the other parties' names. */
-export function partiesFor(db: Database, recording: Recording): { self: string | null; others: string[] } {
-  if (recording.source === pixelRecorderMeta.id) return { self: null, others: [] };
-  const owner = db.prepare("SELECT display_name FROM contacts WHERE is_self = 1").get() as { display_name: string | null } | null;
+export function partiesFor(db: Database, recording: Recording) {
+  if (recording.source === pixelRecorderMeta.id) return { self: null, others: [], hidden: false };
+  const owner = db.prepare("SELECT display_name FROM contacts WHERE is_self = 1 AND hidden = 0").get() as { display_name: string | null } | null;
   const others: string[] = [];
+  let hidden = false;
   for (const person of recording.people) {
     const identity = parseIdentifier(person);
     if (!identity || identity.platform === "contact") continue;
     const row = db
       .prepare(
-        `SELECT COALESCE(c.display_name, i.display_name) AS name, COALESCE(c.is_self, 0) AS is_self
+        `SELECT COALESCE(c.display_name, i.display_name) AS name, COALESCE(c.is_self, 0) AS is_self, c.hidden
          FROM identities i LEFT JOIN contacts c ON c.id = i.contact_id
          WHERE i.platform = ? AND i.platform_id = ?`,
       )
-      .get(identity.platform, identity.platformId) as { name: string | null; is_self: number } | null;
+      .get(identity.platform, identity.platformId) as { name: string | null; is_self: number; hidden: number | null } | null;
+    if (row?.hidden) {
+      hidden = true;
+      continue;
+    }
     const name = row?.name?.trim().replace(/\s+/g, " ");
     if (row && !row.is_self && name && !others.includes(name)) others.push(name);
   }
-  return { self: owner?.display_name?.trim().replace(/\s+/g, " ") || null, others };
+  return { self: owner?.display_name?.trim().replace(/\s+/g, " ") || null, others, hidden };
 }
 
-/** The owner's name and the other party's, where Timeline knows them, to send as Scribe key terms. */
-export function keytermsFor(db: Database, recording: Recording): string[] {
-  const parties = partiesFor(db, recording);
+/** Proposed spellings to review before sending. */
+export function keytermsFor(parties: ReturnType<typeof partiesFor>): string[] {
   const terms: string[] = [];
   for (const name of [parties.self, ...parties.others]) {
     const term = name?.trim().replace(/\s+/g, " ");
     if (term && isKeyterm(term) && !terms.includes(term)) terms.push(term);
+    if (terms.length === MAX_KEYTERMS) break;
   }
   return terms;
 }

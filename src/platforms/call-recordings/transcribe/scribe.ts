@@ -141,7 +141,7 @@ export interface ScribeSettings {
   diarize: boolean;
   tag_audio_events: boolean;
   timestamps_granularity: "word";
-  /** Names of the people on the call, which Scribe otherwise mishears. */
+  /** Spellings confirmed for this transcription. */
   keyterms: string[];
 }
 

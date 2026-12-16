@@ -157,7 +157,7 @@ async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCha
   return app.request(`/api/call-recordings/${eventId}/transcribe`, {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ quote, acceptPossibleCharge, preparation, engine }),
+    body: JSON.stringify({ quote, keyterms: (await getTranscript(eventId)).estimate.keyterms, acceptPossibleCharge, preparation, engine }),
   });
 }
 
@@ -339,7 +339,7 @@ describe("rendering", () => {
 });
 
 describe("asking for a transcription", () => {
-  test("the estimate uses the key-term rate, and names reach no response", async () => {
+  test("the estimate uses the key-term rate, and shows the proposed names", async () => {
     const eventId = await recording(90);
     const res = await app.request(`/api/call-recordings/${eventId}/transcript`);
     const text = await res.text();
@@ -347,15 +347,43 @@ describe("asking for a transcription", () => {
       unavailable: null,
       levellingUnavailable: FFMPEG_MISSING,
       engines: ["elevenlabs/scribe_v3", "elevenlabs/scribe_v2"],
-      estimate: { credits: 35, withKeyterms: true, quote: expect.any(String) },
+      estimate: { credits: 35, keyterms: [OWNER, CALLER], quote: expect.any(String) },
       possiblyCharged: false,
       run: null,
       newVersion: null,
       previous: null,
       parties: null,
     });
-    for (const secret of [OWNER, CALLER, KEY]) expect(text).not.toContain(secret);
+    expect(text).not.toContain(KEY);
   });
+
+  test("an older tab omitting the terms must refresh before it can send names", async () => {
+    const id = await recording();
+    const res = await app.request(`/api/call-recordings/${id}/transcribe`, {
+      method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ quote: await quoteFor(id) }),
+    });
+    expect(res.status).toBe(409);
+    expect(jobsFor(id)).toEqual([]);
+  });
+
+  for (const terms of [[], ["Project Finch"]]) {
+    test(`only confirmed terms reach the worker (${terms.length})`, async () => {
+      const id = await recording(90);
+      const post = (suffix: string, body: unknown) => app.request(`/api/call-recordings/${id}/transcribe${suffix}`, {
+        method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body),
+      });
+      expect((await post("/estimate", ["a", "a"])).status).toBe(400);
+      const { quote, credits } = await (await post("/estimate", terms)).json();
+      expect(credits).toBe(terms.length ? 35 : 29);
+      expect((await post("", { quote, keyterms: ["Other"] })).status).toBe(409);
+      expect((await post("", { quote, keyterms: terms })).status).toBe(202);
+      const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+      await runTranscribeJob(db, runs(id)[0]!.id, new AbortController().signal, { fetch: scribe.fetch });
+      if (terms.length) expect(scribe.sent[0]?.fields.keyterms).toEqual(terms);
+      else expect(scribe.sent[0]?.fields.keyterms).toBeUndefined();
+      finishJobs(id);
+    });
+  }
 
   test("a changed quote, a short balance, a short recording, a missing converter or job runner are refused before anything is queued", async () => {
     const eventId = await recording(90);
@@ -456,7 +484,7 @@ describe("asking for a transcription", () => {
     db.prepare("UPDATE identities SET contact_id = NULL WHERE platform = 'phone' AND platform_id = ?").run(NUMBER);
     try {
       const audioOnly = await getTranscript(eventId);
-      expect(audioOnly.estimate.withKeyterms).toBe(false);
+      expect(audioOnly.estimate.keyterms).toEqual([]);
       db.prepare("UPDATE contacts SET is_self = 1 WHERE display_name = ?").run(OWNER);
       const res = await postTranscribe(eventId, audioOnly.estimate.quote);
       expect(res.status).toBe(409);
@@ -507,9 +535,9 @@ describe("the transcribe job", () => {
     const transcript = await getTranscript(eventId);
     expect(transcript.run).toMatchObject({ status: "done", engine: "elevenlabs/scribe_v3", canRetry: false, olderInputs: null });
     expect(transcript.run.turns).toHaveLength(2);
-    // The names Timeline knows are offered for naming the speakers, and appear nowhere else.
+    // Names are offered for speaker labels and the next estimate only.
     expect(transcript.parties).toEqual({ self: OWNER, others: [CALLER], allOthers: true });
-    expect(JSON.stringify({ ...transcript, parties: null })).not.toContain(OWNER);
+    expect(JSON.stringify({ ...transcript, estimate: null, parties: null })).not.toContain(OWNER);
   });
 
   test("wavPeak reads afconvert extensible PCM and rejects malformed or unsupported formats", async () => {
@@ -574,7 +602,7 @@ describe("the transcribe job", () => {
     finishJobs(eventId);
     const [run] = runs(eventId);
     expect(run?.error).toBe("ElevenLabs refused the API key (HTTP 401, invalid_api_key); nothing was transcribed");
-    const stored = JSON.stringify({ run: { ...run, settings: null }, jobs: jobsFor(eventId), transcript: await getTranscript(eventId) });
+    const stored = JSON.stringify({ run: { ...run, settings: null }, jobs: jobsFor(eventId), transcript: { ...await getTranscript(eventId), estimate: null } });
     for (const secret of [KEY, CALLER, NUMBER]) expect(stored).not.toContain(secret);
     expect((await getTranscript(eventId)).run.canRetry).toBe(true);
     await requestRun(eventId);
@@ -874,6 +902,21 @@ describe("naming the speakers", () => {
     }
   });
 
+  test("a hidden third party is neither proposed nor ruled out when naming speakers", async () => {
+    const id = await transcribed();
+    const hidden = db.prepare("INSERT INTO contacts (display_name, hidden) VALUES ('Hidden participant', 1) RETURNING id").get() as { id: number };
+    try {
+      db.run("INSERT INTO identities (platform, platform_id, contact_id) VALUES ('phone', 'extra-synthetic', ?)", [hidden.id]);
+      db.run("UPDATE events SET people = json_insert(people, '$[#]', 'phone:extra-synthetic') WHERE id = ?", [id]);
+      const transcript = await getTranscript(id);
+      expect(transcript.estimate.keyterms).toEqual([OWNER, CALLER]);
+      expect(transcript.parties).toEqual({ self: OWNER, others: [CALLER], allOthers: false });
+    } finally {
+      db.run("DELETE FROM identities WHERE contact_id = ?", [hidden.id]);
+      db.run("DELETE FROM contacts WHERE id = ?", [hidden.id]);
+    }
+  });
+
   test("offers only names a save accepts, and the owner once", async () => {
     const eventId = await transcribed();
     const caller = db.prepare("SELECT c.id FROM contacts c WHERE c.display_name = ?").get(CALLER) as { id: number };
@@ -1099,7 +1142,7 @@ describe("new versions", () => {
     expect(Buffer.from(await audio.arrayBuffer())).toEqual(bytes);
     expect(content(id)).toBeNull();
     expect(await getTranscript(id)).toMatchObject({
-      run: null, newVersion: null, saved: [], unavailable: null, estimate: { credits: 4, withKeyterms: false },
+      run: null, newVersion: null, saved: [], unavailable: null, estimate: { credits: 4, keyterms: [] },
     });
     expect((await postTranscribe(id, "wrong")).status).toBe(409);
     expect(jobsFor(id)).toHaveLength(0);
@@ -1127,7 +1170,7 @@ describe("new versions", () => {
     const google = initial.run.id;
     expect(initial.run).toMatchObject({ engine: "Google Recorder", speakers: [], words: 4 });
     expect(initial.run.turns[1]).toMatchObject({ start: 6, speaker: "", text: "Plant rosemary." });
-    expect(initial.estimate.withKeyterms).toBe(false);
+    expect(initial.estimate.keyterms).toEqual([]);
     expect((await postTranscribe(id, "wrong")).status).toBe(409);
     expect(jobsFor(id)).toHaveLength(0);
     const original = content(id);

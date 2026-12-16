@@ -1015,7 +1015,7 @@ test("plays a call recording from its timeline card", async ({ page }) => {
     }
     if (url.pathname === `/api/call-recordings/${recording.id}/transcript`) {
       await route.fulfill({
-        json: { unavailable: "Too short to transcribe", estimate: { credits: 1, withKeyterms: false, quote: "quote" }, possiblyCharged: false, run: null },
+        json: { unavailable: "Too short to transcribe", estimate: { credits: 1, keyterms: [], quote: "quote" }, possiblyCharged: false, run: null },
       });
       return true;
     }
