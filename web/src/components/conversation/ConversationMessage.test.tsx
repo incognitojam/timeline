@@ -278,7 +278,7 @@ describe("ConversationMessage", () => {
       unavailable: null,
       levellingUnavailable: null,
       engines: ["elevenlabs/scribe_v3"],
-      estimate: { credits: 5, withKeyterms: false, quote: "quote" },
+      estimate: { credits: 5, keyterms: [], quote: "quote" },
       possiblyCharged: false,
       parties: null,
       newVersion: null,

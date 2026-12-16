@@ -2166,7 +2166,7 @@ export interface RecordingTranscript {
   /** The engines a run can be made with, the default first. */
   engines: string[];
   /** `quote` is sent back with the request, which is refused if it has changed. */
-  estimate: { credits: number; withKeyterms: boolean; quote: string };
+  estimate: { credits: number; keyterms: string[]; quote: string };
   possiblyCharged: boolean;
   run: TranscriptRun | null;
   /** A version made beside the current transcript since the owner last chose one. */
@@ -2295,10 +2295,18 @@ export async function chooseTranscript(
   return parseApiJson<RecordingTranscript>(res, "Failed to choose the transcript");
 }
 
+export async function estimateTranscription(eventId: number, terms: string[], signal: AbortSignal) {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcribe/estimate`, {
+    method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(terms),
+  });
+  return parseApiJson<RecordingTranscript["estimate"]>(res, "Could not estimate transcription");
+}
+
 /** Asks for a paid transcription on the quote the person confirmed. */
 export async function requestTranscription(
   eventId: number,
   quote: string,
+  keyterms: string[],
   acceptPossibleCharge: boolean,
   preparation: AudioPreparation,
   engine: string,
@@ -2306,7 +2314,7 @@ export async function requestTranscription(
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcribe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ quote, acceptPossibleCharge, preparation, engine }),
+    body: JSON.stringify({ quote, keyterms, acceptPossibleCharge, preparation, engine }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to start transcribing");
 }

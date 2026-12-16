@@ -27,7 +27,7 @@ function renderRecording(withGoogle: boolean, people: string | null = null) {
     unavailable: null,
     levellingUnavailable: null,
     engines: ["elevenlabs/scribe_v3"],
-    estimate: { credits: 4, withKeyterms: false, quote: "quote" },
+    estimate: { credits: 4, keyterms: [], quote: "quote" },
     possiblyCharged: false,
     previous: null,
     newVersion: null,
@@ -99,7 +99,7 @@ it("seeks Google passages and shows the cost before sending audio", async () => 
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain("ElevenLabs Scribe");
   expect(dialog.textContent).toContain("4 credits");
-  expect(dialog.textContent).toContain("No contact names");
+  expect(dialog.textContent).toContain("separate speakers automatically");
   expect(requestTranscription).not.toHaveBeenCalled();
 });
 
@@ -121,7 +121,7 @@ it("offers a first transcription only after confirming the quote when Google ret
   expect(dialog.textContent).toContain("4 credits");
   expect(requestTranscription).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "Transcribe" }));
-  await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(42, "quote", false, "original", "elevenlabs/scribe_v3"));
+  await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(42, "quote", [], false, "original", "elevenlabs/scribe_v3"));
 });
 
 it("removes only the chosen participant and keeps both links on a failed save", async () => {

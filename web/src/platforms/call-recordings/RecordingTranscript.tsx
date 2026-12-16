@@ -1,5 +1,6 @@
-import { createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
-import { fetchLevellingSuggestion } from "../../lib/api";
+import { KEYTERM_ERROR, validKeyterms } from "@shared/keyterms";
+import { createEffect, createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
+import { estimateTranscription, fetchLevellingSuggestion } from "../../lib/api";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
 import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
 import { formatShortDuration } from "../../lib/format";
@@ -419,7 +420,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   const request = useRequestTranscription();
   const dismissing = useChooseTranscript();
   const [showTranscript, setShowTranscript] = createSignal(false);
-  const [confirming, setConfirming] = createSignal(false);
+  const [openedFor, setOpenedFor] = createSignal<number>();
+  const confirming = () => openedFor() === props.eventId;
   const [chosenPreparation, setPreparation] = createSignal<AudioPreparation>("original");
   /** The engine chosen in the confirmation, or null for the default. */
   const [engine, setEngine] = createSignal<string | null>(null);
@@ -435,7 +437,42 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   /** A new version being made, or made and not yet compared; until it is settled, neither another nor a switch back is offered. */
   const pending = () => newVersion()?.status === "sending" || newVersion()?.status === "done";
   const canRegenerate = () => regenerating() && transcript()?.unavailable === null && !pending();
-  const automaticSpeakers = () => props.pixel && !transcript()?.estimate.withKeyterms;
+  const [draft, setDraft] = createSignal("");
+  const [estimate, setEstimate] = createSignal<Transcript["estimate"]>();
+  const [termError, setTermError] = createSignal("");
+  createEffect(() => {
+    if (openedFor() === undefined) return;
+    const id = props.eventId;
+    if (!confirming()) {
+      setOpenedFor(undefined);
+      return;
+    }
+    const terms = draft().split("\n").map(line => line.trim()).filter(Boolean);
+    setTermError("");
+    setEstimate(undefined);
+    if (!validKeyterms(terms)) {
+      setTermError(KEYTERM_ERROR);
+      return;
+    }
+    const original = transcript()?.estimate;
+    if (!original) return;
+    if (JSON.stringify(terms) === JSON.stringify(original.keyterms)) {
+      setEstimate(original);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      estimateTranscription(id, terms, controller.signal).then(result => {
+        if (!controller.signal.aborted) setEstimate(result);
+      }, () => {
+        if (!controller.signal.aborted) setTermError("Could not estimate. Edit the terms to retry.");
+      });
+    }, 200);
+    onCleanup(() => {
+      clearTimeout(timer);
+      controller.abort();
+    });
+  });
   /** Opens the comparison with the version the current one replaced. */
   const comparePrevious = () => {
     const shown = run();
@@ -447,7 +484,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   /** The plan is known not to cover the estimate. The balance is read only once loaded, so this never suspends the card. */
   const short = () => {
     const remaining = plan.isSuccess ? plan.data?.balance?.remaining : undefined;
-    const credits = transcript()?.estimate.credits;
+    const credits = estimate()?.credits;
     return remaining !== undefined && credits !== undefined && remaining < credits;
   };
   const canAsk = () => transcript()?.unavailable === null && (run() === null || run()?.canRetry === true);
@@ -458,18 +495,26 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
     request.reset();
     setPreparation(regenerating() ? "levelled" : "original");
     setEngine(null);
-    setConfirming(true);
+    setDraft(transcript()?.estimate.keyterms.join("\n") ?? "");
+    setOpenedFor(props.eventId);
   }
 
+  const submitLabel = () => request.isPending ? "Sending…" : chargedBefore() ? "Pay again" : regenerating() ? "Generate" : "Transcribe";
+  const canSubmit = () => confirming() && !!estimate() && !request.isPending && !short();
+
   async function confirm(current: Transcript) {
+    const confirmed = estimate();
+    if (!confirmed || !canSubmit()) return;
+    const eventId = props.eventId;
     await request.mutateAsync({
-      eventId: props.eventId,
-      quote: current.estimate.quote,
+      eventId,
+      quote: confirmed.quote,
+      keyterms: confirmed.keyterms,
       acceptPossibleCharge: chargedBefore(),
       preparation: preparation(),
       engine: engine() ?? current.engines[0] ?? "",
     });
-    setConfirming(false);
+    if (openedFor() === eventId) setOpenedFor(undefined);
   }
 
   return (
@@ -603,8 +648,9 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
           </Show>
 
           <Dialog
+            class="max-w-[440px] max-sm:p-4"
             open={confirming()}
-            onClose={() => setConfirming(false)}
+            onClose={() => setOpenedFor(undefined)}
             title={chargedBefore() ? "Pay to transcribe again?" : regenerating() ? "Make a new version of this transcript?" : "Transcribe this recording?"}
           >
             <div class="space-y-3 text-sm">
@@ -618,9 +664,18 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
               </Show>
               <p class="text-muted-foreground">
                 The audio<Show when={props.durationMs}>{(ms) => <> ({formatShortDuration(ms())})</>}</Show> goes to ElevenLabs Scribe.
-                <Show when={current().estimate.withKeyterms}> The names of the people on the call go with it, so Scribe spells them right.</Show>
               </p>
-              <Show when={automaticSpeakers()}><p>Scribe will separate speakers automatically. No contact names are sent.</p></Show>
+              <Show when={props.pixel}><p>Scribe will separate speakers automatically.</p></Show>
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <label class="font-medium" for={`terms-${props.eventId}`}>Terms sent to Scribe</label>
+                  <button type="button" class="text-xs text-primary hover:underline disabled:opacity-50" disabled={!draft() || request.isPending} onClick={() => setDraft("")}>Clear</button>
+                </div>
+                <textarea id={`terms-${props.eventId}`} rows={3} placeholder="Names, topics or short phrases" class="block w-full rounded-md border border-border bg-background px-3 py-2 focus-visible:outline-primary"
+                  spellcheck={false} disabled={request.isPending} value={draft()} onInput={e => setDraft(e.currentTarget.value)} />
+                <p class="text-xs text-muted-foreground">One per line. Terms add 20% to the price.</p>
+                <Show when={termError()}><p role="alert" class="text-xs text-destructive">{termError()}</p></Show>
+              </div>
               <fieldset class="space-y-2">
                 <legend class="sr-only">Audio</legend>
                 <label class="flex items-start gap-2">
@@ -657,7 +712,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
               <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
                 <ModelChoice id={`transcribe-model-${props.eventId}`} engines={current().engines} chosen={engine()} onChoose={setEngine} />
                 <dt class="text-muted-foreground">Estimate</dt>
-                <dd class="tabular-nums">about {current().estimate.credits.toLocaleString()} credits</dd>
+                <dd class="tabular-nums" aria-live="polite"><Show when={estimate()} fallback={termError() ? "Unavailable" : "Checking…"}>{value => <>about {value().credits.toLocaleString()} credits</>}</Show></dd>
                 <dt class="text-muted-foreground">Left on your plan</dt>
                 <dd class="tabular-nums">
                   {/* Its own boundary, so loading the balance leaves the card behind the dialog as it was. */}
@@ -676,14 +731,14 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                 {(error) => <p role="alert" class="text-xs text-destructive">{error().message}</p>}
               </Show>
               <div class="flex justify-end gap-2 pt-2">
-                <button type="button" class={BUTTON} onClick={() => setConfirming(false)}>Cancel</button>
+                <button type="button" class={BUTTON} onClick={() => setOpenedFor(undefined)}>Cancel</button>
                 <button
                   type="button"
                   class={PRIMARY_BUTTON}
-                  disabled={request.isPending || short()}
+                  disabled={!canSubmit()}
                   onClick={() => void confirm(current()).catch(() => {})}
                 >
-                  {request.isPending ? "Sending…" : chargedBefore() ? "Pay again" : regenerating() ? "Generate" : "Transcribe"}
+                  {submitLabel()}
                 </button>
               </div>
             </div>

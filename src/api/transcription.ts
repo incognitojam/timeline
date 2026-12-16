@@ -1,3 +1,4 @@
+import { validKeyterms } from "../shared/keyterms";
 import type { Database } from "bun:sqlite";
 import { createHmac, randomBytes } from "node:crypto";
 import { Hono } from "hono";
@@ -160,7 +161,7 @@ export interface RecordingTranscript {
    * what goes with the audio, and the run it follows. The request carries it
    * back, and a changed quote is refused.
    */
-  estimate: { credits: number; withKeyterms: boolean; quote: string };
+  estimate: { credits: number; keyterms: string[]; quote: string };
   /** An earlier attempt stopped while sending, so ElevenLabs may already have charged for it. */
   possiblyCharged: boolean;
   run: TranscriptRunView | null;
@@ -245,22 +246,22 @@ function unavailableReason(db: Database, recording: Recording, run: RunRow | nul
  * the call is offered; elimination relies on it, so a hidden name never
  * makes the one left look like the only counterparty.
  */
-function namingChoices(parties: { self: string | null; others: string[] }): RecordingTranscript["parties"] {
+function namingChoices(parties: ReturnType<typeof partiesFor>): RecordingTranscript["parties"] {
   const self = parties.self !== null && isStorableName(parties.self) ? parties.self : null;
   const others = parties.others.filter((name) => name !== parties.self);
   const offered = others.filter(isStorableName);
-  return { self, others: offered, allOthers: offered.length === others.length };
+  return { self, others: offered, allOthers: !parties.hidden && offered.length === others.length };
 }
 
 /** Signs quotes; a restart only makes an open confirmation ask again. */
 const QUOTE_SECRET = randomBytes(32);
 
-function quote(recording: Recording, credits: number, keyterms: readonly string[], run: RunRow | null, latest: number | null, charged: boolean): string {
-  const terms = JSON.stringify([recording.eventId, credits, keyterms, SCRIBE_MODELS, LEVELLING_FILTER, run?.id ?? null, run?.status ?? null, latest, charged]);
+function quote(recording: Recording, credits: number, keyterms: readonly string[], defaults: string[], run: RunRow | null, latest: number | null, charged: boolean): string {
+  const terms = JSON.stringify([recording.eventId, recording.audioSha256, credits, keyterms, defaults, SCRIBE_MODELS, LEVELLING_FILTER, run?.id ?? null, run?.status ?? null, latest, charged]);
   return createHmac("sha256", QUOTE_SECRET).update(terms).digest("base64url");
 }
 
-function readTranscript(db: Database, recording: Recording) {
+function readTranscript(db: Database, recording: Recording, selected?: string[]) {
   // Every run of the recording, so a charge that may have happened is in the quote.
   ensureGoogleRun(db, recording);
   settleOrphans(db, recording.eventId);
@@ -269,7 +270,9 @@ function readTranscript(db: Database, recording: Recording) {
   const pixel = recording.source !== EVENT_SOURCE;
   const previous = !pixel && run?.status === "done" ? previousRun(db, run) : null;
   const saved = pixel ? savedRuns(db, recording.eventId) : undefined;
-  const keyterms = keytermsFor(db, recording);
+  const parties = partiesFor(db, recording);
+  const defaults = keytermsFor(parties);
+  const keyterms = selected ?? defaults;
   const credits = estimateCredits(recording.durationMs, keyterms);
   const charged = possiblyCharged(db, recording.eventId);
   const latest = latestRunId(db, recording.eventId);
@@ -277,14 +280,14 @@ function readTranscript(db: Database, recording: Recording) {
     unavailable: unavailableReason(db, recording, run, newVersion),
     levellingUnavailable: audioTools()?.level ? null : FFMPEG_MISSING,
     engines: SCRIBE_MODELS.map((model) => `elevenlabs/${model}`),
-    estimate: { credits, withKeyterms: keyterms.length > 0, quote: quote(recording, credits, keyterms, run, latest, charged) },
+    estimate: { credits, keyterms, quote: quote(recording, credits, keyterms, defaults, run, latest, charged) },
     possiblyCharged: charged,
     run: run ? runView(run, recording) : null,
     newVersion: newVersion ? runView(newVersion, recording, false) : null,
     previous: previous ? runView(previous, recording, false) : null,
     saved: saved?.map(other => runView(other, recording, false)),
     parties: run?.status !== "done" || run.engine === GOOGLE_ENGINE ? null
-      : pixel ? { self: null, others: [], allOthers: false } : namingChoices(partiesFor(db, recording)),
+      : pixel ? { self: null, others: [], allOthers: false } : namingChoices(parties),
   };
   return { transcript, run, newVersion, latest, keyterms };
 }
@@ -442,14 +445,24 @@ export function createTranscriptionRoutes(db: Database) {
       },
     )
 
-    .post("/api/call-recordings/:id/transcribe", async (c) => {
+    .post("/api/call-recordings/:id/transcribe/estimate", bodyLimit({ maxSize: 32768 }), async (c) => {
       const recording = recordingFor(db, c.req.param("id"));
       if (!recording) return c.json({ error: "Recording not found" }, 404);
-      const body = await c.req.json().catch(() => null) as { quote?: unknown; acceptPossibleCharge?: unknown; preparation?: unknown; engine?: unknown } | null;
+      const terms: unknown = await c.req.json().catch(() => null);
+      if (!validKeyterms(terms)) return c.json({ error: "Invalid vocabulary" }, 400);
+      return c.json(readTranscript(db, recording, terms).transcript.estimate);
+    })
+
+    .post("/api/call-recordings/:id/transcribe", bodyLimit({ maxSize: 32768 }), async (c) => {
+      const recording = recordingFor(db, c.req.param("id"));
+      if (!recording) return c.json({ error: "Recording not found" }, 404);
+      const body = await c.req.json().catch(() => null) as { keyterms?: unknown; quote?: unknown; acceptPossibleCharge?: unknown; preparation?: unknown; engine?: unknown } | null;
       const choices = runChoices(body);
       if (typeof choices === "string") return c.json({ error: choices }, 400);
       const { audio, model } = choices;
-      const current = readTranscript(db, recording);
+      if (body?.keyterms === undefined) return c.json({ error: "Refresh Timeline and review the terms before transcribing." }, 409);
+      if (!validKeyterms(body.keyterms)) return c.json({ error: "Invalid vocabulary" }, 400);
+      const current = readTranscript(db, recording, body.keyterms);
       const refused = refusal(current, body);
       if (refused) return c.json({ error: refused }, 409);
       if (audio === "levelled" && current.transcript.levellingUnavailable) return c.json({ error: current.transcript.levellingUnavailable }, 409);
