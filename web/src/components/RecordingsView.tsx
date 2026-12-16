@@ -1,6 +1,7 @@
 import { recordingAppLabel } from "@platforms/call-recordings/shared/recording";
 import type { RecordingSummary } from "@shared/recordings";
 import { createInfiniteQuery, keepPreviousData } from "@tanstack/solid-query";
+import { useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, ErrorBoundary, For, onCleanup, Show, Suspense } from "solid-js";
 import { fetchRecordings } from "../lib/api";
 import { formatDateSeparator, formatTime } from "../lib/format";
@@ -10,6 +11,7 @@ import RecordingContacts from "../platforms/call-recordings/RecordingContacts";
 import RecordingPlayer, { clock } from "../platforms/call-recordings/RecordingPlayer";
 import RecordingTranscript from "../platforms/call-recordings/RecordingTranscript";
 import { IconChevronDown, IconSearch } from "../ui/icons";
+import VocabularyLists from "../platforms/call-recordings/VocabularyLists";
 import SourceIcon from "./SourceIcon";
 
 function Details(props: { row: RecordingSummary }) {
@@ -129,10 +131,19 @@ function Library() {
 }
 
 export default function RecordingsView() {
+  const [params, navigate] = useSearchParams<{ tab: string }>();
+  const vocabulary = () => params.tab === "vocabulary";
   return (
     <div class="mx-auto w-full max-w-3xl px-3 pt-6 pb-12 sm:px-5">
       <h1 class="mb-5 font-display text-2xl font-medium">Recordings</h1>
-      <Library />
+      <nav aria-label="Recordings" class="mb-5 flex gap-5 border-b border-border text-sm">
+        <For each={["Library", "Vocabulary lists"]}>{(label, index) => (
+          <button type="button" aria-current={vocabulary() === (index() === 1) ? "page" : undefined}
+            class="-mb-px border-b-2 border-transparent pb-2.5 text-muted-foreground hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-primary"
+            onClick={() => navigate({ tab: index() === 1 ? "vocabulary" : undefined })}>{label}</button>
+        )}</For>
+      </nav>
+      <Show when={vocabulary()} fallback={<Library />}><VocabularyLists /></Show>
     </div>
   );
 }

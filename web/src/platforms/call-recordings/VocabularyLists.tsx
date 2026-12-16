@@ -1,18 +1,53 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { KEYTERM_ERROR, splitTerms, validKeyterms, type VocabularyChange, type VocabularyContact, type VocabularyList } from "@shared/keyterms";
+import { KEYTERM_ERROR, splitTerms, validKeyterms, type VocabularyChange, type VocabularyList } from "@shared/keyterms";
+import ContactSelector from "../../components/ContactSelector";
+import { useContacts } from "../../lib/queries";
+import { ROUTES } from "../../lib/routes";
 import { scribeVocabulary } from "../../lib/api";
 
 const action = "text-xs font-medium text-primary hover:underline disabled:opacity-50";
 const field = "block mt-1 w-full rounded-md border border-border bg-background px-3 py-2 focus-visible:outline-primary";
 
-export default function VocabularyLists(props: { eventId: number; draft: string; onChange: (text: string) => void; onBack: () => void }) {
+function SuggestFor(props: { id: number | null; onChange: (id: number | null) => void }) {
+  const contacts = useContacts(() => ({ includeHidden: false }));
+  const selected = () => contacts.data?.find(person => person.id === props.id);
+  return (
+    <div class="space-y-1">
+      <p>Suggest for <span class="text-xs text-muted-foreground">(optional)</span></p>
+      <Show when={props.id !== null} fallback={
+        <ContactSelector selectedContactIds={[]} label="Suggest for" excludeIds={contacts.data?.filter(c => c.is_self).map(c => c.id)}
+          onChange={ids => props.onChange(ids[0] ?? null)} />
+      }>
+        <div class="flex items-center gap-3">
+          <span>{selected()?.display_name ?? (contacts.isPending ? "Loading…" : "Contact unavailable")}</span>
+          <button type="button" class={action} onClick={() => props.onChange(null)}>Remove contact</button>
+        </div>
+      </Show>
+      <Show when={contacts.isError}><p role="alert" class="text-xs text-destructive">Could not load contacts.</p></Show>
+    </div>
+  );
+}
+
+interface Picker {
+  eventId: number;
+  draft: string;
+  onChange: (text: string) => void;
+  onBack: () => void;
+}
+
+export default function VocabularyLists(props: { picker?: Picker }) {
   let back: HTMLButtonElement | undefined;
   onMount(() => {
     back?.focus();
     void load();
+    if (!props.picker) return;
+    const refresh = () => {
+      if (!busy()) void load();
+    };
+    window.addEventListener("focus", refresh);
+    onCleanup(() => window.removeEventListener("focus", refresh));
   });
   const [lists, setLists] = createSignal<VocabularyList[]>([]);
-  const [contacts, setContacts] = createSignal<VocabularyContact[]>([]);
   const [contactId, setContactId] = createSignal<number | null>(null);
   const [editor, setEditor] = createSignal<VocabularyList | "new">();
   const [title, setTitle] = createSignal("");
@@ -30,10 +65,9 @@ export default function VocabularyLists(props: { eventId: number; draft: string;
     setBusy(true);
     setError("");
     try {
-      const result = await scribeVocabulary(props.eventId, signal, change);
+      const result = await scribeVocabulary(props.picker?.eventId, signal, change);
       if (signal.aborted) return;
       setLists(result.lists);
-      setContacts(result.contacts);
       setEditor(undefined);
       return result.lists;
     } catch (e) {
@@ -49,7 +83,7 @@ export default function VocabularyLists(props: { eventId: number; draft: string;
     setDeleting(false);
     setContactId(list?.contactId ?? null);
     setTitle(list?.title ?? "");
-    setText(list ? list.terms.join("\n") : props.draft);
+    setText(list ? list.terms.join("\n") : "");
     setEditor(list ?? "new");
     queueMicrotask(() => nameField?.focus());
   }
@@ -59,49 +93,59 @@ export default function VocabularyLists(props: { eventId: number; draft: string;
     return load(list === "new" ? { action: "create", ...fields } : { action: "update", id: list.id, revision: list.revision, ...fields });
   }
 
-  async function add(list: VocabularyList) {
+  async function add(list: VocabularyList, picker: Picker) {
     const latest = await load();
     if (!latest) return;
     if (!latest.some(item => item.id === list.id && item.revision === list.revision && item.suggested === list.suggested)) {
       setError("This list or its contact changed. Review the updated lists before adding terms.");
       return;
     }
-    const terms = [...new Set([...splitTerms(props.draft), ...list.terms])];
+    const terms = [...new Set([...splitTerms(picker.draft), ...list.terms])];
     if (!validKeyterms(terms)) {
       setError(KEYTERM_ERROR);
       return;
     }
-    props.onChange(terms.join("\n"));
-    props.onBack();
+    picker.onChange(terms.join("\n"));
+    picker.onBack();
   }
 
   const terms = () => splitTerms(text());
   return (
     <div class="space-y-3 text-sm">
-      <button type="button" ref={back} class={action} onClick={props.onBack}>← Back to terms</button>
+      <Show when={props.picker}>{picker =>
+        <div class="flex flex-wrap justify-between gap-2">
+          <button type="button" ref={back} class={action} onClick={() => picker().onBack()}>← Back to terms</button>
+          <a class={action} href={`${ROUTES.RECORDINGS}?tab=vocabulary`} target="_blank" rel="noopener noreferrer">Manage lists ↗</a>
+        </div>
+      }</Show>
       <fieldset disabled={busy()} class="min-w-0 space-y-3 text-sm">
         <Show when={editor()} keyed fallback={
           <>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs text-muted-foreground">Saved in Timeline</span>
-              <button type="button" class={action} onClick={() => edit()}>+ New list</button>
-            </div>
-            <For each={lists()} fallback={<p class="text-muted-foreground">{busy() ? "Loading…" : "Create a list for a recurring call or topic."}</p>}>
+            <Show when={!props.picker}>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-sm text-muted-foreground">Save names and phrases to reuse when transcribing with Scribe.</span>
+                <button type="button" class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground" onClick={() => edit()}>+ New list</button>
+              </div>
+            </Show>
+            <For each={lists()} fallback={<p class="text-muted-foreground">{busy() ? "Loading…" : props.picker ? "Use Manage lists to create your first list." : "Create a list for a recurring call or topic."}</p>}>
               {list => (
                 <div class="rounded-md border border-border p-3 space-y-2">
-                  <Show when={list.suggested && list.contact}>
-                    {contact => <p class="text-xs text-primary wrap-anywhere">Suggested for {contact().name}</p>}
-                  </Show>
                   <div class="flex items-start justify-between gap-2">
                     <span class="font-medium wrap-anywhere">{list.title}</span>
-                    <button type="button" class={action} onClick={() => edit(list)}>Edit</button>
+                    <Show when={props.picker} fallback={<button type="button" class={action} onClick={() => edit(list)}>Edit</button>}>
+                      {picker => <button type="button" class={`${action} shrink-0`} onClick={() => add(list, picker())}>Add terms</button>}
+                    </Show>
                   </div>
-                  <p class="text-xs text-muted-foreground wrap-anywhere">{list.terms.join(" · ")}</p>
-                  <button type="button" class={action} onClick={() => add(list)}>Add terms</button>
+                  <Show when={(!props.picker || list.suggested) && list.contact}>
+                    {contact => <p class="text-xs text-primary wrap-anywhere">Suggested for {contact().name}</p>}
+                  </Show>
+                  <div class="flex flex-wrap gap-1.5">
+                    <For each={list.terms}>{term => <span class="rounded-md bg-muted px-2 py-1 text-xs wrap-anywhere">{term}</span>}</For>
+                  </div>
                 </div>
               )}
             </For>
-            <p class="text-xs text-muted-foreground">Review the terms before sending. List names stay in Timeline.</p>
+            <p class="text-xs text-muted-foreground">Only the terms you confirm go to Scribe. List names and contact links stay in Timeline.</p>
           </>
         }>
           {list => (
@@ -113,15 +157,7 @@ export default function VocabularyLists(props: { eventId: number; draft: string;
               <label class="block">Terms, one per line
                 <textarea class={field} rows={5} spellcheck={false} value={text()} onInput={e => setText(e.currentTarget.value)} />
               </label>
-              <Show when={contacts().length || list !== "new" && list.contact}>
-                <label class="block">Suggest for
-                  <select class={field} onChange={e => setContactId(Number(e.currentTarget.value) || null)}>
-                    <option value="" selected={contactId() === null}>No one</option>
-                    {list !== "new" && !list.suggested && list.contact && <option value={list.contact.id} selected={contactId() === list.contact.id}>{list.contact.name}</option>}
-                    <For each={contacts()}>{contact => <option value={contact.id} selected={contact.id === contactId()}>{contact.name}</option>}</For>
-                  </select>
-                </label>
-              </Show>
+              <SuggestFor id={contactId()} onChange={setContactId} />
               <Show when={!validKeyterms(terms())}><p class="text-xs text-destructive">{KEYTERM_ERROR}</p></Show>
               <Show when={list !== "new" && deleting() && list} keyed>
                 {saved => <div class="rounded-md border border-border p-3">

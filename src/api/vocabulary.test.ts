@@ -1,3 +1,4 @@
+import { getDb } from "../db/schema";
 import { expect, test } from "bun:test";
 import { getAppStateDb, initAppStateDb } from "../db/app-state";
 import { Database } from "../db/sqlite";
@@ -45,6 +46,23 @@ test("existing lists keep their terms and start with no associated person", () =
       { id: 1, revision: 1, title: "Baking", terms: '["Rye"]', contact_id: null },
     ]);
   } finally {
+    db.close();
+  }
+});
+
+test("the library can suggest a list for a visible contact before a recording exists", async () => {
+  const db = getDb();
+  const contactId = Number(db.run("INSERT INTO contacts (display_name, hidden) VALUES ('Robin', 1)").lastInsertRowid);
+  const input = { action: "create", title: "Workshop", terms: ["Cosmos"], contactId };
+  try {
+    expect((await change(input)).status).toBe(409);
+    db.run("UPDATE contacts SET hidden = 0 WHERE id = ?", [contactId]);
+    const created = await change(input);
+    expect(created.status).toBe(200);
+    expect((await created.json()).lists).toContainEqual(expect.objectContaining({ contactId, contact: { id: contactId, name: "Robin" }, suggested: false }));
+  } finally {
+    getAppStateDb().run("DELETE FROM scribe_vocabulary WHERE contact_id = ?", [contactId]);
+    db.run("DELETE FROM contacts WHERE id = ?", [contactId]);
     db.close();
   }
 });
