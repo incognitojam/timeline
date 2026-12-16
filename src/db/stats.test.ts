@@ -7,7 +7,7 @@
  * 5. onImportComplete invalidates cache so next getStats recomputes
  * 6. Hidden contacts are excluded from stats
  * 7. Concurrent invalidation prevents stale write-through
- * 8. Stats aggregation uses one snapshot and hidden-first primary-key lookups
+ * 8. Stats aggregation uses one snapshot and indexed hidden-event lookups
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
@@ -80,6 +80,34 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 describe("stats cache", () => {
   beforeEach(setup);
   afterEach(teardown);
+
+  test("backfills existing events once and tracks moves, replacements and deletions", async () => {
+    insertEvent("spotify", "listen:track");
+    insertEvent("spotify", "listen:track");
+    db.exec(`
+      DROP TRIGGER event_type_counts_ai;
+      DROP TRIGGER event_type_counts_ad;
+      DROP TRIGGER event_type_counts_au;
+      DROP TABLE event_type_counts;
+    `);
+    initDb(db);
+    initDb(db);
+    const read = () => getStats(wrapDatabase(db));
+    expect((await read()).sources).toEqual([{ source: "spotify", type: "listen:track", count: 2 }]);
+
+    db.exec(`
+      UPDATE events SET source = 'manual', type = 'note', timestamp = NULL WHERE id = 1;
+      INSERT OR REPLACE INTO events (id, source, type, raw_data) VALUES (2, 'manual', 'note', '{}');
+    `);
+    expect(await read()).toEqual({
+      total_events: 2,
+      sources: [{ source: "manual", type: "note", count: 2 }],
+      date_range: { earliest: null, latest: null },
+    });
+    db.exec("DELETE FROM events");
+    expect((await read()).sources).toEqual([]);
+    expect(db.prepare("SELECT * FROM event_type_counts").all()).toEqual([]);
+  });
 
   test("write-through populates cache on miss when writeDb provided", async () => {
     insertEvent("spotify", "listen:track");
@@ -237,10 +265,10 @@ describe("stats cache", () => {
 
     const plan = db.prepare(`EXPLAIN QUERY PLAN ${computationSql}`).all() as { detail: string }[];
     const details = plan.map((row) => row.detail);
-    expect(details.filter((detail) => detail.includes("USING COVERING INDEX idx_events_source_type")))
-      .toHaveLength(1);
+    expect(details).toContain("SCAN totals");
+    expect(details.some(detail => detail.includes("idx_events_source_type"))).toBe(false);
     expect(details).toContain("SCAN hidden");
-    expect(details).toContain("SEARCH e USING INTEGER PRIMARY KEY (rowid=?)");
+    expect(details).toContain("SEARCH e USING COVERING INDEX idx_events_contact (id=?)");
   });
 
   test("invalidation during a fill prevents stale persistent write-through", async () => {

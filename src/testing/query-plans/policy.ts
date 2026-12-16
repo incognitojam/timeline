@@ -17,6 +17,7 @@ export const LARGE_TABLES = new Set([
 ]);
 
 export const SMALL_TABLES: Record<string, string> = {
+  event_type_counts: "One row per source and event type.",
   render_sweep_state: "One row per render-sweep source.",
   file_import_epochs: "One row per importing source/account.",
   sync_sources: "One row per registered sync source.",

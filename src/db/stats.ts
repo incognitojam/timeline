@@ -42,7 +42,7 @@ async function computeStats(db: QueryExecutor): Promise<StatsResult> {
       hidden_sources AS MATERIALIZED (
         SELECT e.source, e.type, COUNT(*) AS count
         FROM hidden_events hidden
-        CROSS JOIN events e
+        CROSS JOIN events e INDEXED BY idx_events_contact
         WHERE e.id = hidden.event_id
         GROUP BY e.source, e.type
       ),
@@ -50,12 +50,11 @@ async function computeStats(db: QueryExecutor): Promise<StatsResult> {
         SELECT
           totals.source,
           totals.type,
-          COUNT(*) - COALESCE(MAX(hidden.count), 0) AS count
-        FROM events totals
+          totals.event_count - COALESCE(hidden.count, 0) AS count
+        FROM event_type_counts totals
         LEFT JOIN hidden_sources hidden
           ON hidden.source = totals.source AND hidden.type = totals.type
-        GROUP BY totals.source, totals.type
-        HAVING COUNT(*) - COALESCE(MAX(hidden.count), 0) > 0
+        WHERE totals.event_count > COALESCE(hidden.count, 0)
       )
     SELECT
       0 AS row_kind,
