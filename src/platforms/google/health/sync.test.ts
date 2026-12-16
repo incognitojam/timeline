@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:te
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getAppStateDb } from "../../../db/app-state";
 import { getDb, initDb } from "../../../db/schema";
 import { createTokenManager } from "../../../lib/oauth-tokens";
 import { googleHealthSyncSource } from "./sync";
@@ -208,6 +209,8 @@ describe("google-health sync writes", () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     tokens.clear();
+    getAppStateDb().run("DELETE FROM google_health_routes WHERE account='alice'");
+    getAppStateDb().run("DELETE FROM sync_state WHERE source='google-health:route-retry:alice'");
     rmSync(configPath, { force: true });
   });
 
@@ -221,6 +224,94 @@ describe("google-health sync writes", () => {
     expect(second).toMatchObject({ eventsAdded: 0, eventsUpdated: 0, metadata: { unchanged: 16 } });
     expect(snapshot()).toEqual(before);
     assertFtsConsistent();
+  });
+
+  test("route opt-in backfills old GPS workouts, skips other accounts and retries a changed track", async () => {
+    const exercise = {
+      exerciseType: "WALKING", exerciseMetadata: { hasGps: true },
+      interval: { startTime: "2020-01-01T00:00:00Z", endTime: "2020-01-01T00:30:00Z", startUtcOffset: "0s", endUtcOffset: "0s" },
+    };
+    const walk = { name: "users/me/dataTypes/exercise/dataPoints/old", exercise };
+    data.exercise = [walk, { ...walk, name: "users/me/dataTypes/exercise/dataPoints/auto",
+      exercise: { ...exercise, exerciseMetadata: { hasGps: false } } }];
+    const regular = globalThis.fetch;
+    const requests: string[] = [];
+    let status = 200;
+    globalThis.fetch = (async (input, init) => {
+      if (String(input) === "https://oauth2.googleapis.com/token") {
+        return Response.json({ access_token: "renewed", expires_in: 3600 });
+      }
+      if (!String(input).includes(":exportExerciseTcx")) return regular(input, init);
+      requests.push(String(input));
+      if (!status) throw new Error("offline");
+      const segment = [1, 2].map(n => `<Trackpoint><Position><LatitudeDegrees>${n}</LatitudeDegrees>
+        <LongitudeDegrees>3</LongitudeDegrees></Position></Trackpoint>`).join("");
+      return new Response(`<TrainingCenterDatabase><Lap><Track>${segment}</Track></Lap></TrainingCenterDatabase>`, { status });
+    }) as typeof fetch;
+    const scope = [...SCOPES, "https://www.googleapis.com/auth/googlehealth.location.readonly"].join(" ");
+    const grant = (routes: boolean, scopes: string) => tokens.save({
+      ...tokens.load()!, routes, scope: scopes,
+    } as Parameters<typeof tokens.save>[0]);
+    grant(false, scope);
+    await sync();
+    grant(true, SCOPES.join(" "));
+    await sync();
+    expect(requests).toEqual([]);
+    const db = getDb();
+    db.prepare(`INSERT INTO events(source,source_account,source_id,type,timestamp,raw_data)
+      VALUES ('google-health','bob','exercise:other','exercise','2020-01-01T00:00:00Z',?)`).run(JSON.stringify(walk));
+    db.close();
+    data.exercise = [];
+    grant(true, scope);
+    tokens.save({ ...tokens.load()!, expires_at: 0 });
+    const before = snapshot();
+    expect(await sync()).toMatchObject({ metadata: { routes: { saved: 1, failed: 0 } } });
+    await sync();
+    expect(snapshot()).toEqual(before);
+    expect(requests).toEqual(["https://health.googleapis.com/v4/users/me/dataTypes/exercise/dataPoints/old:exportExerciseTcx?alt=media"]);
+    const read = () => getAppStateDb().query("SELECT tracks FROM google_health_routes WHERE account='alice' AND source_id='exercise:old'").get();
+    expect(read()).toEqual({ tracks: "[[[3,1],[3,2]]]" });
+    data.exercise = [{ ...walk, exercise: { ...exercise, updateTime: "2020-01-01T01:00:00Z" } }];
+    status = 0;
+    expect(await sync()).toMatchObject({ eventsUpdated: 1, metadata: { routes: { failed: 1 } } });
+    expect(read()).toEqual({ tracks: "[[[3,1],[3,2]]]" });
+    status = 429;
+    expect(await sync()).toMatchObject({ eventsUpdated: 0, metadata: { routes: { failed: 1 } } });
+    status = 200;
+    expect(await sync()).toMatchObject({ eventsUpdated: 0, metadata: { routes: { saved: 1 } } });
+  });
+
+  test("missing routes yield to older workouts and retry-after pauses new requests", async () => {
+    data.exercise = Array.from({ length: 11 }, (_, i) => ({
+      name: `users/me/dataTypes/exercise/dataPoints/batch${i}`,
+      exercise: { exerciseType: "WALKING", exerciseMetadata: { hasGps: true }, interval: {
+        startTime: `2020-01-01T00:${String(i).padStart(2, "0")}:00Z`, endTime: "2020-01-01T01:00:00Z",
+      } },
+    }));
+    tokens.save({ ...tokens.load()!, routes: true,
+      scope: [...SCOPES, "https://www.googleapis.com/auth/googlehealth.location.readonly"].join(" "),
+    } as Parameters<typeof tokens.save>[0]);
+    const requests: string[] = [];
+    const regular = globalThis.fetch;
+    globalThis.fetch = (async (input, init) => {
+      if (!String(input).includes(":exportExerciseTcx")) return regular(input, init);
+      requests.push(String(input));
+      return new Response("", requests.length > 10 ? { status: 429, headers: { "Retry-After": "600" } } : { status: 404 });
+    }) as typeof fetch;
+    expect(await sync()).toMatchObject({ metadata: { routes: { saved: 0, failed: 10 } } });
+    expect(requests[0]).toContain("/batch10:");
+    expect(await sync()).toMatchObject({ eventsAdded: 0, metadata: { routes: { failed: 1 } } });
+    expect(requests).toHaveLength(11);
+    expect(requests[10]).toContain("/batch0:");
+    await sync();
+    expect(requests).toHaveLength(11);
+    getAppStateDb().run("DELETE FROM sync_state WHERE source='google-health:route-retry:alice'");
+    data.exercise = [];
+    const db = getDb();
+    db.run("DELETE FROM events WHERE source='google-health' AND source_id='exercise:batch0'");
+    db.close();
+    await sync();
+    expect(requests).toHaveLength(11);
   });
 
   test("pages through sessions, preserving local times, raw metrics and ids across revisions", async () => {

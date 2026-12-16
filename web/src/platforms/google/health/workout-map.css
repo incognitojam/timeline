@@ -1,0 +1,36 @@
+.workout-expanded:has(.workout-scene) {
+  padding-bottom: 8.5rem;
+}
+
+.workout-scene {
+  --route-top: 60px;
+  --route-left: 0px;
+  position: absolute;
+  inset: auto 0 0;
+  height: calc(8.5rem + var(--route-top));
+  z-index: -1;
+  background: radial-gradient(ellipse at center, color-mix(in srgb, #00b0b9 12%, transparent), transparent 80%);
+  mask-image: linear-gradient(to bottom, transparent, #0002 32px, black var(--route-top));
+}
+
+@container (min-width: 32rem) {
+  .workout-expanded:has(.workout-scene) {
+    width: 19rem;
+    min-height: 10rem;
+    padding-bottom: 0;
+  }
+
+  .workout-scene {
+    --route-top: 0px;
+    --route-left: 280px;
+    inset: 0;
+    height: auto;
+    mask-image: linear-gradient(to right, transparent, #0002 215px, black 320px);
+  }
+}
+
+.workout-scene > svg {
+  margin: var(--route-top) 0 0 var(--route-left);
+  width: calc(100% - var(--route-left));
+  height: calc(100% - var(--route-top));
+}

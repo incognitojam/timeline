@@ -9,6 +9,7 @@ interface Props {
   center?: [number, number];
   zoom?: number;
   style: string | StyleSpecification;
+  onMapError?: () => void;
   onMapReady?: (map: MapLibreMap) => void;
 }
 
@@ -28,6 +29,8 @@ export default function Map(props: Props) {
     };
 
     map = new maplibregl.Map(options);
+
+    if (props.onMapError) map.on("error", props.onMapError);
 
     // Wait for map to load before notifying parent
     map.on("load", () => {

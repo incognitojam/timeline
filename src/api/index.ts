@@ -19,6 +19,8 @@ import {
   withoutQueryAbortSignal,
   wrapDatabase,
 } from "../db/pool";
+import { hiddenEventExclusionClause } from "../db/events";
+import { routeRevision } from "../platforms/google/health/routes";
 import { getTimelineDbPath } from "../db/paths";
 import {
   getAppStateDb,
@@ -632,6 +634,21 @@ app.get("/api/events/:id", async (c) => {
       content: convertLegacyEmoji(event.content),
     },
   });
+});
+
+app.get("/api/events/:id/workout-route", async c => {
+  c.header("Cache-Control", "private, no-store");
+  const id = parseIntStrict(c.req.param("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: "Invalid event" }, 400);
+  const event = await readDb.get<{ source_account: string; source_id: string; raw_data: string }>(`
+    SELECT source_account, source_id, raw_data FROM events e WHERE id = ?
+      AND e.source = 'google-health' AND e.type = 'exercise' AND source_deleted_observed_at IS NULL
+      AND ${hiddenEventExclusionClause("e")}`, id);
+  if (!event) return c.json({ error: "Workout not found" }, 404);
+  const cached = getAppStateDb().query<{ tracks: string | null }, [string, string, string]>(
+    "SELECT tracks FROM google_health_routes WHERE account = ? AND source_id = ? AND revision = ?",
+  ).get(event.source_account, event.source_id, routeRevision(event.raw_data));
+  return c.json({ tracks: cached?.tracks ? JSON.parse(cached.tracks) : null });
 });
 
 app.get("/api/events/:id/context", async (c) => {

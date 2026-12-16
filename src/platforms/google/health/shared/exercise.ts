@@ -1,5 +1,7 @@
 import { isRecord } from "../../../../shared/guards";
 
+export type WorkoutRoute = [longitude: number, latitude: number][][];
+
 function positive(value: unknown): number | undefined {
   const n = typeof value === "string" ? Number(value) : value;
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : undefined;
@@ -15,6 +17,7 @@ export function exerciseDetails(point: unknown) {
   const seconds = typeof duration === "string" && /^\d+(?:\.\d+)?s$/.test(duration)
     ? positive(duration.slice(0, -1)) : undefined;
   return {
+    hasGps: isRecord(exercise.exerciseMetadata) && exercise.exerciseMetadata.hasGps === true,
     walking: exercise.exerciseType === "WALKING",
     autoDetected: isRecord(raw.dataSource) && raw.dataSource.recordingMethod === "PASSIVELY_MEASURED",
     activeMs: seconds && Math.round(seconds * 1000),
