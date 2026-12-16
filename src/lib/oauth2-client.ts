@@ -48,6 +48,8 @@ export interface OAuth2ClientOptions<T extends OAuthTokens> {
   credentials: { clientId: string; clientSecret?: string };
   stateKey: OAuthTokenKey;
   tokenExtractor?: TokenExtractor<T>;
+  /** A concurrent web reconnect must take precedence over a pending refresh. */
+  guardRefresh?: boolean;
   /** Buffer before expiry to trigger refresh (default: 5 min) */
   expiryBufferMs?: number;
   /** Override the default redirect URI (default: http://127.0.0.1:8742/callback) */
@@ -55,8 +57,9 @@ export interface OAuth2ClientOptions<T extends OAuthTokens> {
 }
 
 export interface OAuth2Client<T extends OAuthTokens> {
+  beginAuthorization(): { url: string; exchange(code: string): Promise<T> };
   authorize(): Promise<T>;
-  refresh(currentTokens: T, options?: { silent?: boolean }): Promise<T | null>;
+  refresh(currentTokens: T, options?: { silent?: boolean; persist?: boolean }): Promise<T | null>;
   ensureValidToken(options?: { headless?: boolean }): Promise<T>;
   clearTokens(): void;
   getTokens(): T | null;
@@ -162,23 +165,26 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
   const redirectUri = options.redirectUri ?? OAUTH_REDIRECT_URI;
   const tokenManager = createTokenManager<T>(stateKey);
 
+  function beginAuthorization() {
+    const verifier = provider.pkce ? createCodeVerifier() : undefined;
+    return {
+      url: buildAuthUrl(provider, credentials, redirectUri, verifier && createCodeChallenge(verifier)),
+      exchange: (code: string) => exchangeCode(code, verifier),
+    };
+  }
+
   async function authorize(): Promise<T> {
-    // Generate PKCE code verifier/challenge if enabled
-    let codeVerifier: string | undefined;
-    let codeChallenge: string | undefined;
-    if (provider.pkce) {
-      codeVerifier = createCodeVerifier();
-      codeChallenge = createCodeChallenge(codeVerifier);
-    }
-
-    const authUrl = buildAuthUrl(provider, credentials, redirectUri, codeChallenge);
-
-    const { code } = await waitForOAuthCallback(authUrl, {
+    const flow = beginAuthorization();
+    const { code } = await waitForOAuthCallback(flow.url, {
       successMessage: `${provider.name} authentication successful! Return to terminal.`,
     });
+    const tokens = await flow.exchange(code);
+    tokenManager.save(tokens);
+    console.log(`${provider.name} authenticated\n`);
+    return tokens;
+  }
 
-    console.log("Exchanging code for tokens...");
-
+  async function exchangeCode(code: string, codeVerifier?: string): Promise<T> {
     const tokenParams: Record<string, string> = {
       grant_type: "authorization_code",
       code,
@@ -189,6 +195,8 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
 
     const response = await fetch(provider.tokenUrl, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
       ...buildTokenRequest(provider, credentials, tokenParams, redirectUri),
     });
 
@@ -197,16 +205,12 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
     }
 
     const tokenResponse: OAuth2TokenResponse = await response.json();
-    const tokens = tokenExtractor(tokenResponse);
-    tokenManager.save(tokens);
-    console.log(`${provider.name} authenticated\n`);
-
-    return tokens;
+    return tokenExtractor(tokenResponse);
   }
 
   async function refresh(
     currentTokens: T,
-    opts: { silent?: boolean } = {}
+    opts: { silent?: boolean; persist?: boolean } = {}
   ): Promise<T | null> {
     if (!currentTokens.refresh_token) {
       if (opts.silent) return null;
@@ -218,6 +222,8 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
     try {
       const response = await fetch(provider.tokenUrl, {
         method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
         ...buildTokenRequest(provider, credentials, { grant_type: "refresh_token", refresh_token: currentTokens.refresh_token }, redirectUri),
       });
 
@@ -229,15 +235,16 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
 
       const tokenResponse: OAuth2TokenResponse = await response.json();
       const newTokens = tokenExtractor(tokenResponse, currentTokens);
-      tokenManager.save(newTokens);
+      if (opts.persist !== false) tokenManager.save(newTokens, options.guardRefresh ? currentTokens : undefined);
       console.log("Token refreshed\n");
 
       return newTokens;
     } catch (e) {
-      if (opts.silent) {
-        console.log(`Token refresh failed: ${e instanceof Error ? e.message : e}`);
-        return null;
+      if (options.guardRefresh) {
+        const current = tokenManager.load();
+        if (current && current.access_token !== currentTokens.access_token && !tokenManager.isExpired(current, 0)) return current;
       }
+      if (opts.silent) return null;
       throw e;
     }
   }
@@ -260,6 +267,7 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
         if (!refreshed) throw new Error("Token refresh returned null");
         tokens = refreshed;
       } catch (e) {
+        if (options.guardRefresh) throw new Error(`${provider.name} refresh failed. Reconnect in Sync.`);
         const errorMsg = e instanceof Error ? e.message : String(e);
         console.error("Token refresh failed:", errorMsg);
 
@@ -278,6 +286,7 @@ export function createOAuth2Client<T extends OAuthTokens = OAuthTokens>(
   }
 
   return {
+    beginAuthorization,
     authorize,
     refresh,
     ensureValidToken,

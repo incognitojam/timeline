@@ -253,6 +253,50 @@ describe("SyncSourceDetailView configuration form", () => {
     expect(queryByText("Connected")).not.toBeInTheDocument();
   });
 
+  it("offers new permissions on a connected account and keeps location optional", async () => {
+    testState.setRouteSource("google-health");
+    const source = backupSource({
+      name: "google-health", authStatus: "connected", settings: {}, settingsSchema: [],
+      connection: { webConnected: false, newPermissions: true, workoutRoutes: false },
+    });
+    const { getByText, getByRole, queryByText } = renderWith(source);
+    expect(getByText("New permissions available")).toBeInTheDocument();
+    expect(getByText(/sync workout summaries only/)).toBeInTheDocument();
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("", { status: 400 }));
+    await fireEvent.click(getByRole("button", { name: "Reauthorize" }));
+    await waitFor(() => expect(getByText(/Check the redirect URI/)).toBeInTheDocument());
+    expect(request).toHaveBeenCalledWith("/api/sync/sources/google-health/connect",
+      expect.objectContaining({ method: "POST", body: "{}" }));
+    testState.setSyncSourcesData({ sources: [{ ...source, connection: { webConnected: false, newPermissions: false, workoutRoutes: true } }] });
+    expect(queryByText("New permissions available")).not.toBeInTheDocument();
+    expect(getByText(/Location granted/)).toBeInTheDocument();
+    expect(getByRole("button", { name: "Reconnect" })).toBeEnabled();
+  });
+
+  it("does not continue with an unverifiable legacy account without confirmation", async () => {
+    testState.setRouteSource("google-health");
+    const { getByText, getByRole } = renderWith(backupSource({
+      name: "google-health", authStatus: "connected", settings: {}, settingsSchema: [],
+      connection: { webConnected: false, newPermissions: true, workoutRoutes: false },
+    }));
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("", { status: 409 }));
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    await fireEvent.click(getByRole("button", { name: "Reauthorize" }));
+    await waitFor(() => expect(getByText(/Sign-in cancelled/)).toBeInTheDocument());
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(getByRole("button", { name: "Reauthorize" })).toBeEnabled();
+  });
+
+  it("shows the exact redirect URI and requires a client for first setup", () => {
+    testState.setRouteSource("google-health");
+    const { getByText, getByRole } = renderWith(backupSource({
+      name: "google-health", authStatus: "not-configured", settings: {}, settingsSchema: [],
+      connection: { webConnected: false, newPermissions: false, workoutRoutes: false },
+    }));
+    expect(getByText(window.location.origin + "/oauth/callback")).toBeVisible();
+    expect(getByRole("button", { name: "Connect with Google" })).toBeDisabled();
+  });
+
   it("stages Use default as override removal on every kind of setting row", async () => {
     const { getByLabelText, getByRole, getByText } = renderWith(backupSource());
     const row = (label: string) => {

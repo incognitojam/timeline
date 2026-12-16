@@ -28,6 +28,7 @@ import { getSourceColorStyle } from "../lib/source-styles";
 import { summarizeSyncJob } from "../lib/sync-jobs";
 import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-status";
 import { IconChevronLeft } from "../ui/icons";
+import GoogleHealthConnection from "../platforms/google/health/GoogleHealthConnection";
 import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
 import RemoteAgentsSshPanel from "./RemoteAgentsSshPanel";
@@ -425,6 +426,10 @@ export default function SyncSourceDetailView() {
                     )}
                   </Show>
                 </div>
+
+                <Show when={sourceName() === "google-health" && sourceInfo()?.connection}>
+                  {connection => <GoogleHealthConnection connection={connection()} status={sourceInfo()?.authStatus} />}
+                </Show>
 
                 {/* Configuration */}
                 <div class="mb-6">

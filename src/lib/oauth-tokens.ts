@@ -71,9 +71,15 @@ export function createTokenManager<T extends OAuthTokens>(stateKey: OAuthTokenKe
     /**
      * Save tokens to app-state database.
      */
-    save(tokens: T): void {
+    save(tokens: T, expected?: T | null): void {
       const appDb = getAppStateDb();
-      setSyncState(appDb, stateKey, tokens);
+      if (expected === undefined) return setSyncState(appDb, stateKey, tokens);
+      appDb.transaction(() => {
+        if (JSON.stringify(getSyncState(appDb, stateKey)) !== JSON.stringify(expected)) {
+          throw new Error("Connection changed. Try again.");
+        }
+        setSyncState(appDb, stateKey, tokens);
+      }).immediate();
     },
 
     /**
