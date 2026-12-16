@@ -1,3 +1,4 @@
+import { GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
 import type { WorkoutRoute } from "@platforms/google/health/shared/exercise";
 import { canonicalPart, type ClaudePart } from "@platforms/claude/shared/parts";
 import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
@@ -2076,6 +2077,39 @@ export interface SyncSourceInfo {
   settingsSchema: SyncSourceConfigField[];
   secrets: SyncSourceSecretInfo[];
   authStatus?: "connected" | "needs-reauth" | "not-configured";
+  connection?: import("@shared/oauth").GoogleHealthConnectionInfo;
+}
+
+export async function connectGoogleHealth(file: File | undefined, signal: AbortSignal): Promise<string> {
+  let client: { web: { client_id: string; client_secret: string } } | undefined;
+  if (file) {
+    try {
+      if (file.size > MAX_OAUTH_CLIENT_BYTES) throw new Error();
+      const { web } = JSON.parse(await file.text());
+      if (!web?.client_id || !web.client_secret) throw new Error();
+      client = { web: { client_id: web.client_id, client_secret: web.client_secret } };
+    } catch {
+      throw new Error("Select a Google Web application client JSON file.");
+    }
+  }
+  const start = (sameAccount?: boolean) => apiFetch(`${API_BASE}${GOOGLE_HEALTH_CONNECT}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client, sameAccount }),
+    signal, redirect: "error",
+  });
+  let response = await start();
+  if (response.status === 409 && !signal.aborted) {
+    if (!window.confirm("Timeline couldn’t verify your previous Google account. Only continue if you’ll sign in with the same account. Using another account would mix its health data with your history.")) {
+      throw new Error("Sign-in cancelled. Your connection is unchanged.");
+    }
+    response = await start(true);
+  }
+  if (response.status === 400) throw new Error("Check the redirect URI in Google Cloud setup and select the matching web client JSON.");
+  if (response.status === 401 || response.status === 403) throw new Error("Sign in to Timeline over HTTPS and try again.");
+  if (response.ok) {
+    const result = await response.json().catch(() => null);
+    if (typeof result?.url === "string" && URL.canParse(result.url) && new URL(result.url).origin === "https://accounts.google.com") return result.url;
+  }
+  throw new Error("Couldn’t start Google sign-in. Try again.");
 }
 
 export interface SyncSourcesResponse {

@@ -214,6 +214,37 @@ describe("google-health sync writes", () => {
     rmSync(configPath, { force: true });
   });
 
+  test("an existing connection keeps working until Google grants workout locations", async () => {
+    expect(googleHealthSyncSource.authStatus?.()).toBe("connected");
+    expect(googleHealthSyncSource.connection?.()).toEqual({ webConnected: false, newPermissions: true, workoutRoutes: false });
+    expect(await googleHealthSyncSource.canSync()).toBeNull();
+    await sync();
+    expect(googleHealthSyncSource.connection?.()?.newPermissions).toBe(true);
+  });
+
+  test("the web client refreshes without a config file and cannot overwrite a concurrent reconnect", async () => {
+    rmSync(configPath);
+    const webClient = { client_id: "test-web", client_secret: "test-secret" };
+    const grant = { ...tokens.load()!, webClient, requested: [...SCOPES, "https://www.googleapis.com/auth/googlehealth.location.readonly"], expires_at: 0 };
+    tokens.save(grant);
+    const regular = globalThis.fetch;
+    let replace = false;
+    globalThis.fetch = (async (input, init) => {
+      if (String(input) !== "https://oauth2.googleapis.com/token") return regular(input, init);
+      expect(new URLSearchParams(String(init?.body)).get("client_id")).toBe("test-web");
+      if (replace) tokens.save({ ...grant, access_token: "reconnected", expires_at: Date.now() + 3600000 });
+      return Response.json({ access_token: "renewed", expires_in: 3600 });
+    }) as typeof fetch;
+    await sync();
+    expect(tokens.load()).toMatchObject({ access_token: "renewed", webClient, requested: grant.requested });
+    expect(googleHealthSyncSource.connection?.()).toEqual({ webConnected: false, newPermissions: false, workoutRoutes: false });
+    tokens.save(grant);
+    replace = true;
+    const result = await googleHealthSyncSource.sync({ verbose: false, config: { sources: {} } });
+    expect(result.success).toBe(true);
+    expect(tokens.load()?.access_token).toBe("reconnected");
+  });
+
   test("a second sync over unchanged data writes nothing", async () => {
     const first = await sync();
     // 3 sleep + 6 daily summaries + 3 activity + 3 AZM + 1 weight

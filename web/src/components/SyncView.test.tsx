@@ -327,6 +327,16 @@ describe("SyncView source actions", () => {
     expect(within(getByRole("list", { name: "Recent activity" })).getByText("Google Takeout")).toBeInTheDocument();
   });
 
+  it("distinguishes optional new permissions from a broken connection", () => {
+    testState.syncSources = [syncSource({
+      name: "google-health", authStatus: "connected",
+      connection: { webConnected: false, newPermissions: true, workoutRoutes: false },
+    })];
+    const { getByText, queryByText } = renderWith(source({ source: "google-health" }));
+    expect(getByText("New permissions available")).toBeInTheDocument();
+    expect(queryByText("Re-auth required")).not.toBeInTheDocument();
+  });
+
   it("shows a live source's connection on its row", () => {
     const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
     testState.syncSources = [syncSource({ name: "google-messages" })];

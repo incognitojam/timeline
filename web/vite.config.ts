@@ -3,6 +3,7 @@ import solid from "vite-plugin-solid";
 import tailwindcss from "@tailwindcss/vite";
 import Icons from "unplugin-icons/vite";
 import { resolve } from "node:path";
+import { GOOGLE_HEALTH_CONNECT, OAUTH_WEB_CALLBACK } from "../src/shared/oauth.ts";
 import {
   MANUAL_ATTACHMENT_DESCRIPTION_PATH_PATTERN,
   MANUAL_ATTACHMENT_DESCRIPTION_TIMEOUT_MS,
@@ -60,6 +61,9 @@ export default defineConfig({
         timeout: MANUAL_ATTACHMENT_DESCRIPTION_TIMEOUT_MS,
         proxyTimeout: MANUAL_ATTACHMENT_DESCRIPTION_TIMEOUT_MS,
       },
+      // The callback must use the same browser-facing origin as the start request.
+      [GOOGLE_HEALTH_CONNECT]: { target: apiTarget, changeOrigin: false },
+      [OAUTH_WEB_CALLBACK]: { target: apiTarget, changeOrigin: false },
       "/api": {
         target: apiTarget,
         changeOrigin: true,

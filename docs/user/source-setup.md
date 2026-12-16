@@ -116,7 +116,7 @@ After the first **Upload now**, the app also runs the same pass in the backgroun
 
 ## Credentials and settings
 
-Most API source credentials live in `~/.config/timeline/`. Exceptions: WakaTime uses `~/.wakatime.cfg`, Trakt supports env vars. All OAuth2 sources use redirect URI `http://127.0.0.1:8742/callback`.
+Most API source credentials live in `~/.config/timeline/`. Exceptions: WakaTime uses `~/.wakatime.cfg`, Trakt supports env vars. Command-line OAuth2 sign-ins use redirect URI `http://127.0.0.1:8742/callback`.
 
 Sync schedules and per-source settings live in `app-state.db` and, where the
 source exposes editable fields, are managed from the web app's **Sync** page.
@@ -251,14 +251,13 @@ Orders are stored as `thriva:order` events with order total and date.
 
 Google Health replaces the Fitbit Web API sync for current health metrics. Existing Fitbit history remains readable, and Fitbit Google Takeout imports still work. VO2 max is not available from Google Health.
 
-1. Enable the Google Health API and create an OAuth client at https://console.cloud.google.com/apis/library/health.googleapis.com with redirect URI `http://127.0.0.1:8742/callback`.
-2. Save the client credentials to `~/.config/timeline/google-health.json`:
-   ```json
-   { "client_id": "YOUR_ID", "client_secret": "YOUR_SECRET" }
-   ```
-3. Run `TIMELINE_DB_PATH=~/.local/share/timeline/timeline.db bun run src/platforms/google/health/parser.ts auth` to authorize access, then enable Google Health on the Sync page. Point to the service database so the token is stored in its `app-state.db`, rather than the checkout's.
+1. Open **Sync → Google Health → Google Cloud setup** in your signed-in HTTPS browser. Copy the redirect URI shown there.
+2. Enable the [Google Health API](https://console.cloud.google.com/apis/library/health.googleapis.com). In [Google Cloud](https://console.cloud.google.com/auth/clients), add the exact URI to your Web application client's authorized redirect URIs. If you only have a Desktop client, create a Web application client in the same project.
+3. Select the downloaded web client JSON in Timeline if this is a new client. An existing web client in `~/.config/timeline/google-health.json` works without uploading it again. Choose **Connect with Google** or **Reconnect**, sign in and return to Sync. Enable automatic sync separately if needed.
 
-For optional GPS routes, repeat step 3 with `auth --routes` and grant Google Health read-only location access. The next scheduled sync starts with recent GPS workouts and fills in up to ten missing routes per run, including workouts already in Timeline. Repeating plain `auth` turns off new route downloads. Previously synced coordinates remain in `app-state.db` and its backups.
+**New permissions available** means the current connection can keep syncing. Choose **Reauthorize** to review the added permission with Google. Grant profile, sleep, activity and health metrics for normal sync. Location is optional. Cancelling or missing a required permission keeps the previous connection. Timeline stores an uploaded client with its tokens in the local OAuth record, excluded from app-state backups. Keep your client JSON for recovery. For older connections, Timeline checks the Google Health account ID before switching clients. If the old grant has been revoked, confirm only if you will use the same Google account. Choosing a different one would mix its history into the existing account.
+
+With location access the next scheduled sync starts with recent GPS workouts and fills in up to ten missing routes per run, including workouts already in Timeline. To stop new downloads, remove access in your Google account and reconnect without location. Previously synced coordinates remain in `app-state.db` and its backups even if you later withdraw access.
 
 **Show route** draws the outline locally. **Show streets** requests tiles for the area from MapTiler, which can infer the area viewed. The route line is drawn in the browser.
 

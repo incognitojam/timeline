@@ -32,6 +32,7 @@ function credentialStatus(registered: SyncSource, settings: Record<string, unkno
   try {
     return {
       secrets: sourceSecrets(registered, settings),
+      ...(registered.connection ? { connection: registered.connection() } : {}),
       ...(registered.authStatus ? { authStatus: registered.authStatus() } : {}),
     };
   } catch (error) {

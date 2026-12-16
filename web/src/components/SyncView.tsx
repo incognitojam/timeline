@@ -416,7 +416,11 @@ export default function SyncView() {
     const id = "parser" in item ? inboxIcon(item.parser) : item.source;
     const href = "parser" in item ? `/sync/inbox/${encodeURIComponent(item.name)}` : `/sync/${encodeURIComponent(item.source)}`;
     const authBadge = () => {
-      const auth = syncSourcesQuery.data?.sources.find(entry => entry.name === id)?.authStatus;
+      const info = syncSourcesQuery.data?.sources.find(entry => entry.name === id);
+      const auth = info?.authStatus;
+      if (sync && auth === "connected" && info?.connection?.newPermissions) {
+        return { label: "New permissions available", tone: "text-primary" };
+      }
       return sync && auth !== "connected" ? syncAuthStatusBadge(auth) : null;
     };
     const subtitle = () => {

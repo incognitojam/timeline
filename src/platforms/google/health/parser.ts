@@ -12,9 +12,7 @@
  * pipelines. The new `/users/me/identity` endpoint returns `legacyUserId` (the old
  * Fitbit user id), so the two sources are joinable when we validate.
  *
- * Auth is standard Google OAuth 2.0 via the shared
- * createOAuth2Client + loopback callback (creds in
- * ~/.config/timeline/google-health.json).
+ * Google OAuth setup is documented in docs/user/source-setup.md.
  *
  * CLI:
  *   bun run src/platforms/google/health/parser.ts auth            # interactive consent
@@ -28,6 +26,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { getAppStateDb } from "../../../db/app-state";
 import { syncRoutes } from "./routes";
 import { getDb, initDb } from "../../../db/schema";
@@ -35,10 +34,11 @@ import { sanitizeAccountName } from "../../../lib/account";
 import { formatDuration } from "../../../lib/format";
 import {
   createOAuth2Client,
+  OAuth2HttpError,
   type OAuth2ProviderConfig,
   type OAuth2TokenResponse,
 } from "../../../lib/oauth2-client";
-import { createTokenManager, type OAuthTokens } from "../../../lib/oauth-tokens";
+import { createTokenManager, deriveOAuthAuthStatus, type OAuthTokens } from "../../../lib/oauth-tokens";
 import { exerciseDetails } from "./shared/exercise";
 
 const SOURCE = "google-health";
@@ -73,14 +73,18 @@ const SCOPES = [
   ACTIVITY_AND_FITNESS_SCOPE,
 ];
 
-interface GoogleHealthConfig {
-  client_id: string;
-  client_secret: string;
-}
+const clientConfig = z.object({
+  client_id: z.string().trim().min(1),
+  client_secret: z.string().trim().min(1),
+});
+type GoogleHealthConfig = z.infer<typeof clientConfig>;
 
 interface GoogleHealthTokens extends OAuthTokens {
   scope?: string;
-  routes?: boolean;
+  routes?: boolean; // Legacy grants explicitly opted in or out.
+  requested?: string[];
+  webClient?: GoogleHealthConfig;
+  identity?: string;
   account_name?: string;
 }
 
@@ -88,22 +92,40 @@ interface GoogleHealthTokens extends OAuthTokens {
 // Config + OAuth
 // ============================================================================
 
-function loadConfig(): GoogleHealthConfig {
-  if (!existsSync(CONFIG_PATH)) {
-    throw new Error(
-      `Google Health credentials not found. Create ${CONFIG_PATH} with:\n` +
-        `{\n  "client_id": "YOUR_CLIENT_ID",\n  "client_secret": "YOUR_CLIENT_SECRET"\n}\n\n` +
-        `Enable the API + create an OAuth client at ` +
-        `https://console.cloud.google.com/apis/library/health.googleapis.com`,
-    );
+const stored = createTokenManager<GoogleHealthTokens>(STATE_KEY);
+
+function loadConfig(tokens = stored.load()): GoogleHealthConfig {
+  if (tokens?.webClient) return tokens.webClient;
+  if (existsSync(CONFIG_PATH)) {
+    const config = clientConfig.safeParse(JSON.parse(readFileSync(CONFIG_PATH, "utf8")));
+    if (config.success) return config.data;
   }
-  const saved = JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
-  if (!saved.client_id || !saved.client_secret) {
-    throw new Error(
-      `Google Health credentials incomplete. Ensure ${CONFIG_PATH} contains both client_id and client_secret`,
-    );
+  throw new Error("Set up Google Health in Sync.");
+}
+
+export function healthAuthStatus() {
+  const tokens = stored.load();
+  try {
+    loadConfig(tokens);
+  } catch {
+    return "not-configured";
   }
-  return { client_id: saved.client_id, client_secret: saved.client_secret };
+  if (tokens && !SCOPES.every(scope => tokenHasScope(tokens, scope))) return "needs-reauth";
+  return deriveOAuthAuthStatus(true, tokens);
+}
+
+function hasRoutes(tokens: GoogleHealthTokens) {
+  return (tokens.requested?.includes(LOCATION_SCOPE) ?? tokens.routes === true) && tokenHasScope(tokens, LOCATION_SCOPE);
+}
+
+export function healthConnection() {
+  const tokens = stored.load();
+  const workoutRoutes = !!tokens && hasRoutes(tokens);
+  return {
+    workoutRoutes,
+    webConnected: !!tokens?.identity,
+    newPermissions: !!tokens?.refresh_token && !workoutRoutes && !tokens.requested?.includes(LOCATION_SCOPE),
+  };
 }
 
 // Google only returns refresh_token on first consent; preserve it (and the cached
@@ -117,6 +139,9 @@ function googleTokenExtractor(
     refresh_token: response.refresh_token ?? previous?.refresh_token,
     expires_at: Date.now() + response.expires_in * 1000,
     routes: previous?.routes,
+    requested: previous?.requested,
+    webClient: previous?.webClient,
+    identity: previous?.identity,
     scope: response.scope ?? previous?.scope,
     account_name: previous?.account_name,
   };
@@ -129,23 +154,33 @@ const GOOGLE_HEALTH_OAUTH: OAuth2ProviderConfig = {
   authMethod: "body",
   contentType: "form",
   pkce: true,
-  scopes: SCOPES,
+  scopes: [...SCOPES, LOCATION_SCOPE],
   // Required to receive a refresh_token from Google.
   extraAuthParams: { access_type: "offline", prompt: "consent" },
 };
 
-function createGoogleHealthOAuthClient(config: GoogleHealthConfig, routes = false) {
+class IncompleteGrant extends Error {}
+
+function createGoogleHealthOAuthClient(config: GoogleHealthConfig, redirectUri?: string) {
   return createOAuth2Client<GoogleHealthTokens>({
-    provider: routes ? { ...GOOGLE_HEALTH_OAUTH, scopes: [...SCOPES, LOCATION_SCOPE] } : GOOGLE_HEALTH_OAUTH,
+    provider: GOOGLE_HEALTH_OAUTH,
+    redirectUri,
+    guardRefresh: true,
     credentials: { clientId: config.client_id, clientSecret: config.client_secret },
     stateKey: STATE_KEY,
     tokenExtractor(response, previous) {
+      if (!response.access_token || typeof response.access_token !== "string" ||
+        (response.scope !== undefined && typeof response.scope !== "string") ||
+        !Number.isFinite(response.expires_in) || response.expires_in <= 0 ||
+        (response.refresh_token !== undefined && typeof response.refresh_token !== "string")) {
+        throw new Error("Invalid Google Health token response.");
+      }
       const tokens = googleTokenExtractor(response, previous);
       if (!previous) {
         if (!tokens.refresh_token || !SCOPES.every(scope => tokenHasScope(tokens, scope))) {
-          throw new Error("Incomplete Google Health authorization. Existing access was kept.");
+          throw new IncompleteGrant("Incomplete Google Health authorization. Existing access was kept.");
         }
-        tokens.routes = routes && tokenHasScope(tokens, LOCATION_SCOPE);
+        tokens.requested = GOOGLE_HEALTH_OAUTH.scopes;
       }
       return tokens;
     },
@@ -159,7 +194,7 @@ function createGoogleHealthOAuthClient(config: GoogleHealthConfig, routes = fals
 async function parseGhResponse(response: Response, path: string): Promise<unknown> {
   const body = await response.text();
   if (!response.ok) {
-    throw new Error(`Google Health API ${response.status} on ${path}:\n${body}`);
+    throw new OAuth2HttpError(response.status, `Google Health API ${response.status} on ${path}:\n${body}`);
   }
   return body ? JSON.parse(body) : null;
 }
@@ -174,6 +209,8 @@ async function ghGet(
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
   }
   const response = await fetch(url, {
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
     headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
   });
   return parseGhResponse(response, path);
@@ -192,14 +229,13 @@ async function ghPost(tokens: GoogleHealthTokens, path: string, body: unknown): 
   return parseGhResponse(response, path);
 }
 
-interface Identity {
-  name?: string;
-  legacyUserId?: string;
-  healthUserId?: string;
-}
+const identitySchema = z.object({
+  healthUserId: z.string().min(1),
+  legacyUserId: z.string().min(1).optional(),
+});
 
-async function getIdentity(tokens: GoogleHealthTokens): Promise<Identity> {
-  return (await ghGet(tokens, "/users/me/identity")) as Identity;
+async function getIdentity(tokens: GoogleHealthTokens) {
+  return identitySchema.parse(await ghGet(tokens, "/users/me/identity"));
 }
 
 /**
@@ -207,9 +243,7 @@ async function getIdentity(tokens: GoogleHealthTokens): Promise<Identity> {
  * existing Fitbit account label); fall back to the Fitbit legacy user id from the
  * identity endpoint. Cached on the token so we only resolve it once.
  */
-async function ensureAccountName(tokens: GoogleHealthTokens): Promise<string> {
-  if (tokens.account_name) return tokens.account_name;
-
+async function resolveAccountName(tokens: GoogleHealthTokens, knownIdentity?: z.infer<typeof identitySchema>): Promise<string> {
   let name: string | undefined;
   try {
     const profile = (await ghGet(tokens, "/users/me/profile")) as Record<string, unknown>;
@@ -221,12 +255,74 @@ async function ensureAccountName(tokens: GoogleHealthTokens): Promise<string> {
   }
 
   if (!name) {
-    const identity = await getIdentity(tokens);
+    const identity = knownIdentity ?? await getIdentity(tokens);
     name = identity.legacyUserId ?? identity.healthUserId;
   }
   if (!name) throw new Error("Could not derive a Google Health account name");
 
-  createTokenManager<GoogleHealthTokens>(STATE_KEY).save({ ...tokens, account_name: name });
+  return name;
+}
+
+// A legacy grant has only a display name. Resolve its stable ID before consent,
+// without saving a refresh or guessing account ownership from that name.
+async function legacyIdentity(previous: GoogleHealthTokens) {
+  if (previous.expires_at <= Date.now() && (!previous.refresh_token || healthAuthStatus() === "not-configured")) return;
+  try {
+    const current = previous.expires_at > Date.now() ? previous :
+      await createGoogleHealthOAuthClient(loadConfig(previous)).refresh(previous, { persist: false });
+    if (current) return (await getIdentity(current)).healthUserId;
+  } catch (error) {
+    if (!(error instanceof OAuth2HttpError && [400, 401, 403].includes(error.status))) throw error;
+    // A revoked client can't identify the old account. Require explicit confirmation.
+  }
+  return undefined;
+}
+
+const webClientFile = z.object({
+  web: clientConfig.extend({ client_id: z.string().trim().regex(/^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/) }),
+});
+
+// Keep the web client and grant together in the backup-excluded OAuth row.
+export async function beginHealthConnection(redirectUri: string, clientFile: unknown, sameAccount: boolean) {
+  const initial = stored.load();
+  const webClient = clientFile === undefined ? initial?.webClient : webClientFile.parse(clientFile).web;
+  const config = webClient ?? loadConfig(initial);
+  let expected = initial?.identity;
+  if (!expected && initial?.account_name) {
+    expected = await legacyIdentity(initial);
+    if (!expected && !sameAccount) return null;
+  }
+  const flow = createGoogleHealthOAuthClient(config, redirectUri).beginAuthorization();
+  return {
+    url: flow.url,
+    async complete(code: string, signal: AbortSignal) {
+      let tokens: GoogleHealthTokens;
+      try {
+        tokens = await flow.exchange(code);
+      } catch (error) {
+        if (error instanceof IncompleteGrant) return "incomplete";
+        throw error;
+      }
+      const identity = await getIdentity(tokens);
+      const { healthUserId } = identity;
+      if (expected && expected !== healthUserId) return "account";
+      const name = initial?.account_name || await resolveAccountName(tokens, identity);
+      signal.throwIfAborted();
+      const current = stored.load();
+      // A normal access-token refresh during consent is fine. Never overwrite a
+      // different grant, or silently move a previously named account.
+      if (current?.refresh_token !== initial?.refresh_token || current?.identity !== initial?.identity ||
+        (current?.account_name && current.account_name !== name)) return "failed";
+      stored.save({ ...tokens, identity: healthUserId, account_name: name, webClient }, current);
+      return "connected";
+    },
+  };
+}
+
+async function ensureAccountName(tokens: GoogleHealthTokens) {
+  if (tokens.account_name) return tokens.account_name;
+  const name = await resolveAccountName(tokens);
+  stored.save({ ...tokens, account_name: name }, tokens);
   return name;
 }
 
@@ -1188,12 +1284,12 @@ export async function syncGoogleHealth(
   const tokens = await client.ensureValidToken({ headless: options.headless });
   if (!tokenHasScope(tokens, HEALTH_METRICS_SCOPE)) {
     throw new Error(
-      `Google Health token lacks ${HEALTH_METRICS_SCOPE}. Re-run: bun run src/platforms/google/health/parser.ts auth`,
+      `Google Health token lacks ${HEALTH_METRICS_SCOPE}. Reconnect Google Health in Sync.`,
     );
   }
   if (!tokenHasScope(tokens, ACTIVITY_AND_FITNESS_SCOPE)) {
     throw new Error(
-      `Google Health token lacks ${ACTIVITY_AND_FITNESS_SCOPE}. Re-run: bun run src/platforms/google/health/parser.ts auth`,
+      `Google Health token lacks ${ACTIVITY_AND_FITNESS_SCOPE}. Reconnect Google Health in Sync.`,
     );
   }
   const account = await ensureAccountName(tokens);
@@ -1284,7 +1380,7 @@ export async function syncGoogleHealth(
     }
     writeAndCount(db, account, workouts, importBatch, stats);
     stats.exercise += workouts.length;
-    if (tokens.routes && tokenHasScope(tokens, LOCATION_SCOPE)) {
+    if (hasRoutes(tokens)) {
       stats.routes = await syncRoutes(db, getAppStateDb(), account, id =>
         fetch(`${API_BASE}/users/me/dataTypes/exercise/dataPoints/${id}:exportExerciseTcx?alt=media`, {
           headers: { Authorization: `Bearer ${tokens.access_token}` },
@@ -1308,10 +1404,9 @@ if (import.meta.main) {
   const command = process.argv[2] ?? "sync";
 
   if (command === "auth") {
-    const routes = process.argv.includes("--routes");
-    const client = createGoogleHealthOAuthClient(loadConfig(), routes);
+    const client = createGoogleHealthOAuthClient(loadConfig(null));
     const tokens = await client.authorize();
-    if (routes) console.log(tokens.routes ? "Workout route sync enabled." : "Location access declined. Workout summaries only.");
+    console.log(hasRoutes(tokens) ? "Workout route sync enabled." : "Location access declined. Workout summaries only.");
   } else if (command === "probe") {
     const client = createGoogleHealthOAuthClient(loadConfig());
     const tokens = await client.ensureValidToken();
@@ -1336,7 +1431,7 @@ if (import.meta.main) {
     const hasHealthMetricsScope = tokenHasScope(tokens, HEALTH_METRICS_SCOPE);
     if (!hasHealthMetricsScope) {
       console.log(
-        `stored token does not list ${HEALTH_METRICS_SCOPE}; run "bun run src/platforms/google/health/parser.ts auth" before probing daily summaries.`,
+        `stored token does not list ${HEALTH_METRICS_SCOPE}; reconnect in Sync before probing daily summaries.`,
       );
       if (dataType) process.exit(1);
     }

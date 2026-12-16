@@ -102,6 +102,7 @@ export interface SyncSource {
 
   /** Local-only OAuth credential status for the sync dashboard, when applicable. */
   authStatus?: () => import("../lib/oauth-tokens").OAuthAuthStatus;
+  connection?: () => import("../shared/oauth").GoogleHealthConnectionInfo;
 
   /** The connection of a source that stores what is pushed to it; null while it is not connected. */
   liveStatus?: (appDb: import("bun:sqlite").Database) => import("../shared/live-status").LiveStatus | null;

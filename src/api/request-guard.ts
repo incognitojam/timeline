@@ -58,7 +58,7 @@ export const originGuard: MiddlewareHandler = async (c, next) => {
 };
 
 /** The origin the browser addressed: Tailscale Serve terminates TLS and says so in X-Forwarded-Proto. */
-function ownOrigin(requestUrl: string, forwardedProto: string | undefined): string {
+export function ownOrigin(requestUrl: string, forwardedProto: string | undefined): string {
   const url = new URL(requestUrl);
   const scheme = forwardedProto?.split(",")[0].trim().toLowerCase() || url.protocol.slice(0, -1);
   return `${scheme}://${url.host}`.toLowerCase();
