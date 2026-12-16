@@ -3,6 +3,7 @@ export const BACKFILL_PATH = "/api/sync/sources/discord/reaction-backfill";
 
 export type BackfillCommand =
   | { action: "status" }
+  | { action: "access"; guild: string }
   | { action: "preview"; guild: string; channel: string }
   | { action: "start"; id: string }
   | { action: "stop"; id: string };
@@ -31,6 +32,7 @@ export interface BackfillRun {
 
 export interface BackfillResponse {
   bot?: "store" | "environment" | null;
+  access?: { joined: true } | { joined: false; applicationId: string };
   preview?: { id: string; stats: BackfillStats };
   run?: BackfillRun;
 }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { initDb } from "../../db/schema";
 import { Database } from "../../db/sqlite";
-import { plan, executeBackfill } from "./reaction-backfill";
+import { checkBotAccess, plan, executeBackfill } from "./reaction-backfill";
 
 const scope = { account: "11", guild: "22", channel: "33", before: "2026-01-01" };
 async function backfill(db: Database, selection: Omit<typeof scope, "channel"> & { channel?: string }, token?: string,
@@ -115,7 +115,7 @@ test("malformed users, bot rejection and persistent throttling leave the stored 
   expect(await backfill(db, scope, "synthetic", async url =>
     Response.json(url.includes("/messages/") ? [{ username: "missing-id" }] : info))).toMatchObject({ invalid: 1 });
   await expect(backfill(db, scope, "synthetic", async () =>
-    new Response(null, { status: 401 }))).rejects.toThrow("HTTP 401");
+    new Response(null, { status: 401 }))).rejects.toThrow("rejected the bot token");
   let retries = 0;
   await expect(backfill(db, scope, "synthetic", async () =>
     Response.json({ retry_after: 0.5 }, { status: 429 }), async () => { retries++; })).rejects.toThrow("HTTP 429");
@@ -203,4 +203,30 @@ test("a missing proactive reset header paces the next request without dropping v
   }, async ms => { delays.push(ms); });
   expect(delays).toEqual([1000]);
   expect(result.saved).toBe(1);
+});
+
+test("server access checks only ask Discord for the application ID when an invite is needed", async () => {
+  for (const status of [200, 403, 404]) {
+    const paths: string[] = [];
+    const result = await checkBotAccess("22", "synthetic", async (url, init) => {
+      expect(init.headers).toMatchObject({ Authorization: "Bot synthetic" });
+      expect(init.redirect).toBe("error");
+      paths.push(url);
+      if (paths.length === 2) return Response.json({ id: "77", name: "Example app" });
+      return Response.json({ id: "22", name: "Example server" }, { status });
+    });
+    expect(result).toEqual(status === 200 ? { joined: true } : { joined: false, applicationId: "77" });
+    expect(paths).toEqual(["https://discord.com/api/v10/guilds/22",
+      ...(status === 200 ? [] : ["https://discord.com/api/v10/applications/@me"])]);
+  }
+});
+
+test("invalid tokens, mismatched servers and invalid application IDs never yield install details", async () => {
+  for (const status of [401, 503]) {
+    await expect(checkBotAccess("22", "synthetic", async () => new Response(null, { status })))
+      .rejects.toThrow(status === 401 ? "rejected the bot token" : "HTTP 503");
+  }
+  await expect(checkBotAccess("22", "synthetic", async () => Response.json({ id: "23" }))).rejects.toThrow();
+  await expect(checkBotAccess("22", "synthetic", async url => url.endsWith("@me")
+    ? Response.json({ id: "77&permissions=8" }) : new Response(null, { status: 403 }))).rejects.toThrow();
 });

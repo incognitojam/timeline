@@ -286,7 +286,7 @@ if (parentPort) {
         await initialized;
         if (Date.now() >= message.deadline) throw new BackfillError("Request expired. Try again.");
         if (isShuttingDown || !startedConfig) throw new BackfillError("The sync worker is unavailable.");
-        port.postMessage(backfill.command(cmd));
+        port.postMessage(cmd.action === "access" ? await backfill.access(cmd.guild) : backfill.command(cmd));
       } catch (error) {
         port.postMessage({ error: error instanceof BackfillError ? error.message : "Could not process the backfill request." });
       } finally {

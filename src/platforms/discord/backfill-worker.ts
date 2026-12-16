@@ -5,7 +5,7 @@ import { openReadonlyTimelineDb } from "../../db/readonly";
 import { getDb } from "../../db/schema";
 import type { Database } from "../../db/sqlite";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
-import { backfillCutoff, BackfillError, executeBackfill, plan, snowflake } from "./reaction-backfill";
+import { backfillCutoff, BackfillError, checkBotAccess, executeBackfill, plan, snowflake } from "./reaction-backfill";
 import { BOT_SECRET, type BackfillCommand, type BackfillResponse, type BackfillRun } from "./shared/backfill";
 import { parseGuildConfigs } from "./sync";
 
@@ -59,7 +59,16 @@ export function createReactionBackfill(
     return settled;
   }
 
-  function command(cmd: BackfillCommand): BackfillResponse {
+  async function access(guild: string, check = checkBotAccess): Promise<BackfillResponse> {
+    selection(appDb(), guild);
+    const token = getSecret(BOT_SECRET.name);
+    if (!token) throw new BackfillError("Save a Discord bot token first.");
+    const result = await check(guild, token);
+    if (token !== getSecret(BOT_SECRET.name)) throw new BackfillError("Bot token changed. Check again.");
+    return { access: result };
+  }
+
+  function command(cmd: Exclude<BackfillCommand, { action: "access" }>): BackfillResponse {
     if (cmd.action === "status") return { run, bot: getSecretStatus(BOT_SECRET.name).source };
     if (cmd.action === "stop") {
       if (run?.id !== cmd.id) throw new BackfillError("This run is no longer active.");
@@ -120,5 +129,5 @@ export function createReactionBackfill(
       db.close();
     }
   }
-  return { command, stop, settingsChanged };
+  return { command, access, stop, settingsChanged };
 }

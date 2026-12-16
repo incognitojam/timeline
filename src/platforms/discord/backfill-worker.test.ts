@@ -114,3 +114,20 @@ test("removing the bot cancels a queued save without waiting for another importe
     await importer;
   }
 });
+
+test("server checks use the saved bot for enabled servers only and discard stale results", async () => {
+  const service = createReactionBackfill(new LocalWorkGate(), () => state, read, read);
+  const check = async (guild: string, token: string) => {
+    expect(guild).toBe("22");
+    expect(token).toBe("synthetic");
+    return { joined: true } as const;
+  };
+  await expect(service.access("22", check)).rejects.toThrow("Save a Discord bot token");
+  setSecret(BOT_SECRET.name, "synthetic");
+  await expect(service.access("23", check)).rejects.toThrow("enabled server");
+  expect(await service.access("22", check)).toEqual({ access: { joined: true } });
+  await expect(service.access("22", async () => {
+    deleteSecret(BOT_SECRET.name);
+    return { joined: true };
+  })).rejects.toThrow("token changed");
+});

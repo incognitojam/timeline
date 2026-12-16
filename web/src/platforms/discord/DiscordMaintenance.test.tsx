@@ -8,7 +8,7 @@ import DiscordMaintenance from "./DiscordMaintenance";
 const source: SyncSourceInfo = {
   name: "discord", description: "Discord", enabled: true, configured: true, interval: null,
   effectiveInterval: "30m", effectiveIntervalMs: 1800000, defaultInterval: "30m", secrets: [], settingsSchema: [],
-  settings: { guilds: { "22": { name: "Board Games" }, "23": { name: "Disabled", sync: "off" } } },
+  settings: { guilds: { "22": { name: "Board Games" }, "23": { name: "Disabled", sync: "off" }, "24": { name: "Art" } } },
 };
 const stats = { candidates: 4, messages: 3, channels: 1, saved: 2, changed: 0, denied: 0, unavailable: 0, invalid: 0, raced: 0 };
 
@@ -58,10 +58,12 @@ test("HTTPS discovers a running backfill on Overview and stops polling on unmoun
 });
 
 test("a blank ID never broadens scope, and the only request carrying the token is Save", async () => {
+  let joined = false;
   const calls: [string, Record<string, string>][] = [];
   vi.stubGlobal("fetch", async (path: string, options: RequestInit) => {
     const body = JSON.parse(String(options.body));
     calls.push([path, body]);
+    if (body.action === "access") return Response.json({ access: joined ? { joined: true } : { joined: false, applicationId: "77" } });
     if (body.action === "preview") return Response.json({ preview: { id: "trial", stats } });
     if (body.action === "start") return Response.json({ run: { id: "trial", guild: "22", channel: "33", stats, state: "running" } });
     if (body.action === "stop") return Response.json({ run: { id: "trial", guild: "22", channel: "33", stats, state: "stopped" } });
@@ -71,18 +73,32 @@ test("a blank ID never broadens scope, and the only request carrying the token i
   const view = render(() => <DiscordMaintenance source={source} visible onProgress={progress} />);
   await waitFor(() => expect(calls[0]?.[1]).toEqual({ action: "status" }));
   expect(view.queryByText("Disabled")).toBeNull();
-  fireEvent.change(view.getByLabelText("Server"), { target: { value: "22" } });
-  expect(view.getByText("Preview")).toBeDisabled();
-  fireEvent.input(view.getByPlaceholderText("Paste ID from Discord"), { target: { value: "33" } });
-  await waitFor(() => expect(view.getByText("Preview")).toBeEnabled());
-  fireEvent.click(view.getByText("Preview"));
-  expect(await view.findByText("Backfill 4 lists")).toBeDisabled();
-  expect(calls.at(-1)?.[1]).toEqual({ action: "preview", guild: "22", channel: "33" });
-  fireEvent.click(view.getByText("Set bot token"));
+  expect(view.queryByLabelText("Server")).toBeNull();
+  fireEvent.click(await view.findByText("Set bot token"));
   fireEvent.input(view.getByLabelText("Bot token"), { target: { value: "synthetic" } });
   fireEvent.click(view.getByText("Save bot token"));
   await view.findByText("Remove");
   expect(calls.at(-1)).toEqual(["/api/secrets/DISCORD_BOT_TOKEN", { value: "synthetic", origin: null }]);
+  fireEvent.change(view.getByLabelText("Server"), { target: { value: "22" } });
+  const link = await view.findByRole("link", { name: /Add bot to server/ });
+  expect(calls.at(-1)?.[1]).toEqual({ action: "access", guild: "22" });
+  const url = new URL(link.getAttribute("href")!);
+  expect(url.origin + url.pathname).toBe("https://discord.com/oauth2/authorize");
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    client_id: "77", scope: "bot", permissions: "66560", guild_id: "22", disable_guild_select: "true", integration_type: "0",
+  });
+  expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  expect(view.queryByText("Preview")).toBeNull();
+  joined = true;
+  fireEvent.click(view.getByText("Check again"));
+  await view.findByText("Bot is in this server");
+  expect(view.queryByRole("link")).toBeNull();
+  expect(view.getByText("Preview")).toBeDisabled();
+  fireEvent.input(view.getByPlaceholderText("Paste ID from Discord"), { target: { value: "33" } });
+  fireEvent.click(view.getByText("Preview"));
+  expect(await view.findByText("Backfill 4 lists")).toBeEnabled();
+  expect(calls.at(-1)?.[1]).toEqual({ action: "preview", guild: "22", channel: "33" });
+  expect(JSON.stringify(calls.slice(2))).not.toContain("synthetic");
   fireEvent.click(view.getByText("Backfill 4 lists"));
   const stop = await view.findByText("Stop");
   expect(progress).toHaveBeenLastCalledWith("50%");
@@ -98,4 +114,37 @@ test("a blank ID never broadens scope, and the only request carrying the token i
   fireEvent.click(view.getByLabelText("All channels and threads"));
   expect(view.queryByText("Backfill 4 lists")).toBeNull();
   expect(view.getByText("Preview")).toBeDisabled();
+});
+
+test("changing server or replacing the token clears the previous access and preview", async () => {
+  vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
+    if (options.method === "DELETE") return Response.json({ source: null });
+    const cmd = JSON.parse(String(options.body));
+    if (cmd.action === "access") return cmd.guild === "22" ? Response.json({ access: { joined: true } })
+      : Response.json({ error: "Discord rejected the bot token." }, { status: 409 });
+    if (cmd.action === "preview") return Response.json({ preview: { id: "trial", stats } });
+    return Response.json({ bot: "store" });
+  });
+  const view = render(() => <DiscordMaintenance source={source} visible onProgress={() => {}} />);
+  const server = await view.findByLabelText("Server");
+  fireEvent.change(server, { target: { value: "22" } });
+  fireEvent.click(await view.findByLabelText("All channels and threads"));
+  fireEvent.click(view.getByText("Preview"));
+  await view.findByText("Backfill 4 lists");
+  fireEvent.change(server, { target: { value: "24" } });
+  expect(await view.findByRole("alert")).toHaveTextContent("Discord rejected the bot token.");
+  expect(view.queryByText("Backfill 4 lists")).toBeNull();
+  expect(view.queryByText("Bot is in this server")).toBeNull();
+  expect(view.queryByRole("link")).toBeNull();
+  fireEvent.change(server, { target: { value: "22" } });
+  expect(await view.findByLabelText("All channels and threads")).not.toBeChecked();
+  fireEvent.click(view.getByText("Replace"));
+  fireEvent.input(view.getByLabelText("Bot token"), { target: { value: "other" } });
+  fireEvent.click(view.getByText("Save bot token"));
+  await view.findByText("Remove");
+  expect(server).toHaveValue("");
+  expect(view.queryByText("Bot is in this server")).toBeNull();
+  fireEvent.click(view.getByText("Remove"));
+  await view.findByText("Set bot token");
+  expect(view.queryByLabelText("Server")).toBeNull();
 });

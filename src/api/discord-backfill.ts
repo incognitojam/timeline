@@ -9,6 +9,7 @@ import { ownOrigin } from "./request-guard";
 
 const command = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("status") }),
+  z.strictObject({ action: z.literal("access"), guild: snowflake }),
   z.strictObject({ action: z.literal("preview"), guild: snowflake, channel: z.union([snowflake, z.literal("all")]) }),
   z.strictObject({ action: z.literal("start"), id: z.uuid() }),
   z.strictObject({ action: z.literal("stop"), id: z.uuid() }),
