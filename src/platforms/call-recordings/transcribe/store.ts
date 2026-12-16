@@ -149,7 +149,7 @@ export function partiesFor(db: Database, recording: Recording): { self: string |
   const others: string[] = [];
   for (const person of recording.people) {
     const identity = parseIdentifier(person);
-    if (!identity) continue;
+    if (!identity || identity.platform === "contact") continue;
     const row = db
       .prepare(
         `SELECT COALESCE(c.display_name, i.display_name) AS name, COALESCE(c.is_self, 0) AS is_self

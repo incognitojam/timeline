@@ -1,9 +1,10 @@
+import { recordingPerson } from "../shared/recording-contacts";
 import { Database } from "./sqlite";
 import type { QueryExecutor } from "./pool";
 import type { TimelineEvent, Contact, ContactAlias, Platform } from "./schema";
 import { isValidPlatform } from "./schema";
 import { conversationTypeClause } from "./conversations";
-import { addCursorCondition, addTextSearch, buildHiddenEventClause, groupEvents, transformEvents, parseCursor, createCursor } from "./events";
+import { addCursorCondition, addTextSearch, buildHiddenEventClause, hasHiddenContacts, hiddenEventExclusionClause, groupEvents, transformEvents, parseCursor, createCursor } from "./events";
 import type { EventGroup, SearchOptions } from "./events";
 import { parseIdentifier, formatIdentifier, getIdentitiesForContact } from "./identities";
 import { notSupersededClause } from "./superseded-conversations";
@@ -80,6 +81,10 @@ export function updateContact(
  */
 export function deleteContact(db: Database, id: number): void {
   db.transaction(() => {
+    db.prepare(`UPDATE events SET people = (
+      SELECT json_group_array(value) FROM json_each(events.people) WHERE value != ?
+    ) WHERE id IN (SELECT event_id FROM event_people WHERE person = ? AND source = 'call-recordings')`)
+      .run(recordingPerson(id), recordingPerson(id));
     db.prepare("DELETE FROM contact_memories WHERE contact_id = ?").run(id);
     db.prepare("UPDATE identities SET contact_id = NULL WHERE contact_id = ?").run(id);
     db.prepare("DELETE FROM contacts WHERE id = ?").run(id);
@@ -288,7 +293,7 @@ async function contactEventFilter(
 
   // Build list of all identifiers for this contact: platform identities + "contact:N"
   const allIdentifiers: string[] = identities.map(i => formatIdentifier(i.platform, i.platform_id));
-  allIdentifiers.push(`contact:${contactId}`);
+  allIdentifiers.push(`contact:${contactId}`, recordingPerson(contactId));
 
   const { query, source, type, startDate, endDate, chat, cursor, sort, excludeSources } = options;
   // Use explicit sort if provided, otherwise: ASC for date range (chronological), DESC otherwise (recent first)
@@ -311,9 +316,13 @@ async function contactEventFilter(
 
   addContactEventFilters(conditions, params, { query, source, type, chat, excludeSources });
   const hiddenClause = options.excludeHidden ? await buildHiddenEventClause(db, "e") : "";
+  if (!options.excludeHidden && await hasHiddenContacts(db)) {
+    conditions.push(`(e.source != 'call-recordings' OR (${hiddenEventExclusionClause("e", true)}))`);
+    params.push(JSON.stringify([contactId]), JSON.stringify([contactId]));
+  }
   const filterClause = (conditions.length > 0 ? ` AND ${conditions.join(" AND ")}` : "") + hiddenClause;
 
-  const match = `(ep.is_sender = 1 OR e.type LIKE 'message:dm%' OR e.source IN ('phone', 'manual'))`;
+  const match = `(ep.is_sender = 1 OR e.type LIKE 'message:dm%' OR e.source IN ('phone', 'manual') OR ep.person GLOB 'contact:*:recording')`;
   return { allIdentifiers, filter: match + filterClause, params, sortOrder };
 }
 

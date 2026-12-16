@@ -91,7 +91,10 @@ export async function hasHiddenContacts(db: QueryExecutor): Promise<boolean> {
 const filedContacts = `
   SELECT ep.event_id, c.id AS contact_id
   FROM contacts c CROSS JOIN identities i CROSS JOIN event_people ep
-  WHERE c.hidden = 1 AND i.contact_id = c.id AND ep.person = i.platform || ':' || i.platform_id`;
+  WHERE c.hidden = 1 AND i.contact_id = c.id AND ep.person = i.platform || ':' || i.platform_id
+  UNION ALL
+  SELECT ep.event_id, c.id FROM contacts c CROSS JOIN event_people ep
+  WHERE c.hidden = 1 AND ep.person = 'contact:' || c.id || ':recording'`;
 
 /** All hidden ids for aggregate queries, counting each event only once. */
 export function hiddenEventIdsSubquery(): string {

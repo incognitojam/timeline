@@ -1,6 +1,7 @@
 import { GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
 import type { WorkoutRoute } from "@platforms/google/health/shared/exercise";
 import { canonicalPart, type ClaudePart } from "@platforms/claude/shared/parts";
+import type { RecordingContactEdit } from "@shared/recording-contacts";
 import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
 import type { JudgementInput, JudgementSummary } from "@shared/judging";
 import type { LiveStatus } from "@shared/live-status";
@@ -640,6 +641,16 @@ export async function fetchContact(id: number, signal: AbortSignal): Promise<{
   const data = await res.json();
   if (data.error) return null;
   return data;
+}
+
+export async function editRecordingContacts(id: number, edit: RecordingContactEdit): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/recordings/${id}/contacts`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(edit),
+  });
+  if (!res.headers.get("content-type")?.includes("application/json")) throw new Error("Could not update recording contacts");
+  await parseApiJson(res, "Could not update recording contacts");
 }
 
 export async function createContact(displayName: string, notes?: string): Promise<Contact> {
