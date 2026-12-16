@@ -1,5 +1,5 @@
 import { BOT_SECRET, type BackfillCommand, type BackfillResponse, type BackfillRun } from "@platforms/discord/shared/backfill";
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { SecretField } from "../../components/SyncSourceConfigurationForm";
 import { discordBackfill, saveSecret, type SyncSourceInfo } from "../../lib/api";
 import { discordServerSettings } from "../../lib/sync-source-draft";
@@ -8,7 +8,11 @@ const input = "mt-1 w-full rounded-md border border-border bg-background px-3 py
 const button = "rounded-md border border-border px-3 py-2 font-medium disabled:opacity-50";
 const label = { running: "Running", stopping: "Stopping…", stopped: "Stopped", complete: "Finished", failed: "Failed" };
 
-export default function DiscordMaintenance(props: { source: SyncSourceInfo }) {
+export default function DiscordMaintenance(props: {
+  source: SyncSourceInfo;
+  visible: boolean;
+  onProgress: (progress: string | undefined) => void;
+}) {
   const servers = () => discordServerSettings(props.source).filter(server => server.sync !== "off");
   const [guild, setGuild] = createSignal("");
   const [channel, setChannel] = createSignal("");
@@ -18,18 +22,38 @@ export default function DiscordMaintenance(props: { source: SyncSourceInfo }) {
   const [bot, setBot] = createSignal<BackfillResponse["bot"]>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [interrupted, setInterrupted] = createSignal(false);
   const active = () => run()?.state === "running" || run()?.state === "stopping";
   const ready = () => props.source.enabled && servers().some(s => s.id === guild()) && (all() || /^[1-9]\d{0,19}$/.test(channel()));
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let open = false;
   let request: AbortController | undefined;
   onCleanup(() => {
     request?.abort();
     clearTimeout(timer);
+    props.onProgress(undefined);
+  });
+
+  // A run can outlive this page. Check once on entry over HTTPS, then poll
+  // only while a run is active, including on the other two tabs.
+  createEffect(on(() => props.visible, (visible, previous) => {
+    if (visible || (previous === undefined && window.location.protocol === "https:")) {
+      void send({ action: "status" });
+    }
+  }));
+
+  const skipped = () => {
+    const stats = run()?.stats;
+    return stats ? stats.changed + stats.denied + stats.unavailable + stats.invalid + stats.raced : 0;
+  };
+  const checked = () => (run()?.stats.saved ?? 0) + skipped();
+  createEffect(() => {
+    const total = run()?.stats.candidates;
+    props.onProgress(active() && total ? Math.floor(100 * checked() / total) + "%" : undefined);
   });
 
   function reset() {
     setPreview(undefined);
+    setInterrupted(false);
     setError("");
   }
 
@@ -49,7 +73,7 @@ export default function DiscordMaintenance(props: { source: SyncSourceInfo }) {
         setPreview(result.preview);
         setRun(undefined);
       } else {
-        if (active() && !result.run) setError("Worker restarted. Preview again to resume.");
+        if (result.run || active()) setInterrupted(!result.run);
         setRun(result.run);
         if (active() || command.action === "start") setPreview(undefined);
       }
@@ -58,7 +82,7 @@ export default function DiscordMaintenance(props: { source: SyncSourceInfo }) {
       setError(err instanceof Error ? err.message : "Could not check progress.");
     } finally {
       if (request === controller) setBusy(false);
-      if (!controller.signal.aborted && open && active()) timer = setTimeout(() => send({ action: "status" }), 3000);
+      if (!controller.signal.aborted && active()) timer = setTimeout(() => send({ action: "status" }), 3000);
     }
   }
 
@@ -72,13 +96,8 @@ export default function DiscordMaintenance(props: { source: SyncSourceInfo }) {
   }
 
   return (
-    <details class="mb-6 rounded-lg border border-border bg-card text-sm" onToggle={e => {
-      open = e.currentTarget.open;
-      if (open) void send({ action: "status" });
-      else { clearTimeout(timer); reset(); }
-    }}>
-      <summary class="cursor-pointer p-4 font-medium">Maintenance</summary>
-      <section class="space-y-4 border-t border-border p-4">
+    <Show when={props.visible}>
+      <section class="space-y-4 rounded-lg border border-border bg-card p-4 text-sm">
         <div>
           <h3 class="font-medium">Backfill reaction authors</h3>
           <p class="mt-1 text-muted-foreground">Find who reacted to messages older than a week. Existing lists stay untouched.</p>
@@ -86,8 +105,6 @@ export default function DiscordMaintenance(props: { source: SyncSourceInfo }) {
         <Show when={run()}>
           {current => {
             const stats = () => current().stats;
-            const skipped = () => stats().changed + stats().denied + stats().unavailable + stats().invalid + stats().raced;
-            const checked = () => stats().saved + skipped();
             return (
               <div class="space-y-2 rounded-md bg-muted p-3" role="status">
                 <p class="break-words font-medium">{label[current().state]} · {servers().find(s => s.id === current().guild)?.name || current().guild} · {current().channel === "all" ? "All channels" : current().channel}</p>
@@ -104,6 +121,9 @@ export default function DiscordMaintenance(props: { source: SyncSourceInfo }) {
           }}
         </Show>
         <Show when={!active()}>
+          <Show when={interrupted()}>
+            <p role="status">Worker restarted. Preview again to resume.</p>
+          </Show>
           <Show when={!props.source.enabled || !servers().length}>
             <p>Enable Discord sync and a server first.</p>
           </Show>
@@ -164,6 +184,6 @@ export default function DiscordMaintenance(props: { source: SyncSourceInfo }) {
           <p role="alert" class="text-destructive">{error()} <button type="button" class="underline" onClick={() => send({ action: "status" })}>Check progress</button></p>
         </Show>
       </section>
-    </details>
+    </Show>
   );
 }

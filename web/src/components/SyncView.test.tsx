@@ -422,7 +422,7 @@ describe("SyncView sources not set up", () => {
     fireEvent.click(getByRole("button", { name: "Add source" }));
     const notSetUp = getByRole("list", { name: /Not set up/ });
     const link = within(notSetUp).getByRole("link", { name: /Discord DMs/ });
-    expect(link).toHaveAttribute("href", "/sync/discord-dms");
+    expect(link).toHaveAttribute("href", "/sync/discord-dms?tab=settings");
     expect(link).toHaveTextContent("Sync new Discord DMs between full syncs");
     expect(within(notSetUp).queryByText("Backup")).not.toBeInTheDocument();
     expect(within(notSetUp).queryByText("No runs yet")).not.toBeInTheDocument();

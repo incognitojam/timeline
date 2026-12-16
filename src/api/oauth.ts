@@ -61,7 +61,7 @@ export function createOAuthRoutes() {
     .get(OAUTH_WEB_CALLBACK, async c => {
       c.header("Cache-Control", "no-store");
       c.header("Referrer-Policy", "no-referrer");
-      const finish = (result: string) => c.redirect(`/sync/google-health?connection=${result}`, 303);
+      const finish = (result: string) => c.redirect(`/sync/google-health?tab=settings&connection=${result}`, 303);
       if (c.req.method !== "GET" || !isAuthEnabled() || c.get("uploadSources") || !await checkAuth(c)) return finish("expired");
       const attempt = pending;
       if (!attempt || attempt.origin !== origin(c) ||

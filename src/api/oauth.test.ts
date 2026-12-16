@@ -90,7 +90,7 @@ test("browser-bound single use sign-in, optional location, reauthorization and r
   expect(first.calls).toHaveLength(0);
   const result = await first.finish();
   expect(result.status).toBe(303);
-  expect(result.headers.get("Location")).toBe("/sync/google-health?connection=connected");
+  expect(result.headers.get("Location")).toBe("/sync/google-health?tab=settings&connection=connected");
   expect(result.headers.get("Referrer-Policy")).toBe("no-referrer");
   expect((await first.finish()).headers.get("Location")).toContain("expired");
   expect(first.calls).toHaveLength(3);
