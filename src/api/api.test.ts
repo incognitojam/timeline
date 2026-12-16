@@ -174,6 +174,28 @@ describe("API Smoke Tests", () => {
       expect(json.summary).toHaveProperty("bySource");
     });
 
+    test("the timeline day view skips only coding agents' raw payloads", async () => {
+      using db = getDb();
+      const path = "/api/day?date=2099-02-04";
+      const raw = '{"cwd":"/example/project"}';
+      try {
+        db.prepare(`
+          INSERT INTO events (source, source_account, conversation_id, type, timestamp, content, raw_data, import_batch)
+          VALUES ('codex', 'test', 'session', 'codex:message:user', '2099-02-04T10:00:00Z', 'Hello', ?, 'day-view'),
+                 ('manual', NULL, NULL, 'note', '2099-02-04T11:00:00Z', 'Note', '{"tags":["test"]}', 'day-view')
+        `).run(raw);
+        const timeline = await (await app.request(`${path}&view=timeline`)).json();
+        const full = await (await app.request(path)).json();
+        expect(full.events[0].raw_data).toBe(raw);
+        expect(timeline).toEqual({
+          ...full,
+          events: [{ ...full.events[0], raw_data: "{}" }, full.events[1]],
+        });
+      } finally {
+        db.run("DELETE FROM events WHERE import_batch = 'day-view'");
+      }
+    });
+
     test("GET /api/day/:date/summary streams summary + metadata", async () => {
       const res = await app.request("/api/day/2099-01-01/summary");
       expect(res.status).toBe(200);

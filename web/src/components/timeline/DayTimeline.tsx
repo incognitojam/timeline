@@ -455,8 +455,9 @@ export default function DayTimeline(props: Props) {
 
         <Show when={periods()}>
           {(p) => (<>
-            {/* Health Stats Panel */}
-            <DayHealthPanel date={props.date} />
+            <Suspense fallback={null}>
+              <DayHealthPanel date={props.date} />
+            </Suspense>
 
             <div class={staleContentClass(dayEventsAreStale())} aria-busy={dayEventsAreStale()}>
               {/* Night Section (12am-6am) */}

@@ -238,8 +238,10 @@ describe("hidden contacts", () => {
         expect(await response.text()).not.toContain(MARKER);
       }
 
-      const visibleDay = await app.request(`/api/day?date=${DATE}`);
-      expect(await visibleDay.text()).toContain("Visible control");
+      const visibleDay = await app.request(`/api/day?date=${DATE}&view=timeline`);
+      const dayBody = await visibleDay.text();
+      expect(dayBody).toContain("Visible control");
+      expect(dayBody).not.toContain(MARKER);
 
       const visibleFriends = await app.request("/api/music/friends/latest");
       expect(await visibleFriends.text()).toContain("Visible control track");

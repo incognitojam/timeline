@@ -1243,6 +1243,7 @@ app.get("/api/day", async (c) => {
   const query = c.req.query();
   timingStart(c, "db", "Day Context");
   const result = await getDayContext(readDb, {
+    timelineView: query.view === "timeline",
     eventId: query.eventId ? parseInt(query.eventId) : undefined,
     timestamp: query.timestamp,
     date: query.date,

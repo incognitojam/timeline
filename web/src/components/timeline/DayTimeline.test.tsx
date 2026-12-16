@@ -71,6 +71,29 @@ describe("DayTimeline", () => {
     expect(await findByText("Loading events...")).toBeInTheDocument();
   });
 
+  it("shows the day while vitals are loading and adds them when ready", async () => {
+    const date = "2026-07-07";
+    vi.mocked(fetchDayEvents).mockResolvedValueOnce({
+      date, centerTimestamp: `${date}T12:00:00Z`, events: [],
+      summary: { totalEvents: 0, bySource: [], byType: [], timeRange: { earliest: null, latest: null } },
+    });
+    const health = Promise.withResolvers<Awaited<ReturnType<typeof fetchDayHealth>>>();
+    vi.mocked(fetchDayHealth).mockReturnValueOnce(health.promise);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { findByText, queryByText } = render(() => (
+      <QueryClientProvider client={client}>
+        <DayTimeline date={date} onOpenDatePicker={() => {}} />
+      </QueryClientProvider>
+    ));
+    expect(await findByText("No events for this day")).toBeInTheDocument();
+    expect(queryByText("Vitals")).not.toBeInTheDocument();
+    health.resolve({
+      date, hasData: true, healthMetrics: {}, outOfRangeCount: 0, totalMetricCount: 0,
+      activity: { steps: 123, caloriesOut: 45, activeMinutes: 6 },
+    });
+    expect(await findByText("Vitals")).toBeInTheDocument();
+  });
+
   it.each([
     ["phone", "call:outgoing", "Outgoing call • 45m"],
     ["whatsapp", "message:dm:call", "Call • 45m"],
