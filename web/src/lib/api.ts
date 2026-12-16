@@ -1,3 +1,4 @@
+import type { RecordingsPage } from "@shared/recordings";
 import type { VocabularyChange, Vocabulary } from "@shared/keyterms";
 import { BACKFILL_PATH, type BackfillCommand, type BackfillResponse } from "@platforms/discord/shared/backfill";
 import { GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
@@ -2294,6 +2295,13 @@ export async function chooseTranscript(
     body: JSON.stringify({ runId, currentRunId, newVersion, ...names }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to choose the transcript");
+}
+
+export async function fetchRecordings(cursor: string | undefined, signal: AbortSignal) {
+  const params = new URLSearchParams();
+  if (cursor) params.set("cursor", cursor);
+  const res = await apiFetch(`${API_BASE}/api/recordings?${params}`, { signal });
+  return parseApiJson<RecordingsPage>(res, "Could not load recordings");
 }
 
 export async function scribeVocabulary(eventId: number, signal: AbortSignal, change?: VocabularyChange) {

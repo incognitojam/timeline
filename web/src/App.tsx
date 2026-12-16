@@ -1,6 +1,7 @@
 import { Route, type RoutePreloadFunc, Router } from "@solidjs/router";
 import { type Component, Suspense } from "solid-js";
 import AgentAccessView from "./components/AgentAccessView";
+import RecordingsView from "./components/RecordingsView";
 import AttachmentsView from "./components/AttachmentsView";
 import ContactsView from "./components/ContactsView";
 import ConversationsListView, {
@@ -222,6 +223,7 @@ export default function App() {
       <Route path={ROUTES.SETTINGS} component={suspenseRoute(SettingsView, "settings")} preload={preloadSettings} />
       <Route path={ROUTES.SYNC_SOURCE} component={suspenseRoute(SyncSourceDetailView, "sync source")} preload={preloadSyncSource} />
       <Route path={ROUTES.INBOX_SOURCE} component={suspenseRoute(InboxSourceView, "inbox source")} preload={preloadInboxSource} />
+      <Route path={ROUTES.RECORDINGS} component={suspenseRoute(RecordingsView, "recordings")} />
       <Route path={ROUTES.ATTACHMENTS} component={suspenseRoute(AttachmentsView, "attachments")} preload={preloadAttachments} />
       <Route path={ROUTES.EVAL} component={suspenseRoute(EvalView, "eval")} preload={preloadEval} />
       <Route path={ROUTES.EVAL_JUDGE} component={suspenseRoute(JudgeView, "judge")} />

@@ -78,6 +78,7 @@ describe("navigation hierarchy", () => {
     ["/sync", "Sync"],
     ["/sync/discord", "Sync"],
     ["/settings", "Settings"],
+    ["/recordings", "Recordings"],
     ["/attachments", "Attachments"],
     ["/agent-access", "Agent access"],
     ["/mcp-sessions", "Agent activity"],
