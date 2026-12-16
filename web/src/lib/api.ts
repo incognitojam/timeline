@@ -2297,8 +2297,8 @@ export async function chooseTranscript(
   return parseApiJson<RecordingTranscript>(res, "Failed to choose the transcript");
 }
 
-export async function fetchRecordings(cursor: string | undefined, signal: AbortSignal) {
-  const params = new URLSearchParams();
+export async function fetchRecordings(filters: Record<string, string>, cursor: string | undefined, signal: AbortSignal) {
+  const params = new URLSearchParams(filters);
   if (cursor) params.set("cursor", cursor);
   const res = await apiFetch(`${API_BASE}/api/recordings?${params}`, { signal });
   return parseApiJson<RecordingsPage>(res, "Could not load recordings");
