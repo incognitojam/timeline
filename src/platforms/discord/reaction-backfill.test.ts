@@ -208,13 +208,13 @@ test("a missing proactive reset header paces the next request without dropping v
 test("server access checks only ask Discord for the application ID when an invite is needed", async () => {
   for (const status of [200, 403, 404]) {
     const paths: string[] = [];
-    const result = await checkBotAccess("22", "synthetic", async (url, init) => {
+    const result = await checkBotAccess("22", "synthetic", { request: async (url, init) => {
       expect(init.headers).toMatchObject({ Authorization: "Bot synthetic" });
       expect(init.redirect).toBe("error");
       paths.push(url);
       if (paths.length === 2) return Response.json({ id: "77", name: "Example app" });
       return Response.json({ id: "22", name: "Example server" }, { status });
-    });
+    } });
     expect(result).toEqual(status === 200 ? { joined: true } : { joined: false, applicationId: "77" });
     expect(paths).toEqual(["https://discord.com/api/v10/guilds/22",
       ...(status === 200 ? [] : ["https://discord.com/api/v10/applications/@me"])]);
@@ -223,10 +223,28 @@ test("server access checks only ask Discord for the application ID when an invit
 
 test("invalid tokens, mismatched servers and invalid application IDs never yield install details", async () => {
   for (const status of [401, 503]) {
-    await expect(checkBotAccess("22", "synthetic", async () => new Response(null, { status })))
+    await expect(checkBotAccess("22", "synthetic", { request: async () => new Response(null, { status }) }))
       .rejects.toThrow(status === 401 ? "rejected the bot token" : "HTTP 503");
   }
-  await expect(checkBotAccess("22", "synthetic", async () => Response.json({ id: "23" }))).rejects.toThrow();
-  await expect(checkBotAccess("22", "synthetic", async url => url.endsWith("@me")
-    ? Response.json({ id: "77&permissions=8" }) : new Response(null, { status: 403 }))).rejects.toThrow();
+  await expect(checkBotAccess("22", "synthetic", { request: async () => Response.json({ id: "23" }) })).rejects.toThrow();
+  await expect(checkBotAccess("22", "synthetic", { request: async url => url.endsWith("@me")
+    ? Response.json({ id: "77&permissions=8" }) : new Response(null, { status: 403 }) })).rejects.toThrow();
+});
+
+test("access checks stop on shutdown, expired deadlines and rate limits longer than the remaining time", async () => {
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    return Response.json({ retry_after: 120 }, { status: 429 });
+  };
+  await expect(checkBotAccess("22", "synthetic", { request, deadline: Date.now() })).rejects.toThrow("timed out");
+  await expect(checkBotAccess("22", "synthetic", { request, signal: AbortSignal.abort() })).rejects.toThrow();
+  expect(calls).toBe(0);
+  await expect(checkBotAccess("22", "synthetic", { request })).rejects.toThrow("120 seconds");
+  expect(calls).toBe(1);
+  for (const status of [401, 403, 404]) {
+    await expect(checkBotAccess("22", "synthetic", {
+      request: async url => new Response(null, { status: url.endsWith("@me") ? status : 403 }),
+    })).rejects.toThrow(status === 401 ? "rejected the bot token" : "Could not verify");
+  }
 });

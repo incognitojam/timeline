@@ -110,16 +110,30 @@ function botApi(token: string, request: Request, sleep: (ms: number) => Promise<
   };
 }
 
-export async function checkBotAccess(guild: string, token: string, request: Request = fetch) {
-  const signal = AbortSignal.timeout(15_000);
-  const get = botApi(token, request, ms => wait(ms, undefined, { signal }), signal);
-  const server = await get(`guilds/${snowflake.parse(guild)}`);
-  if (server === 403 || server === 404) {
-    const app = z.object({ id: snowflake }).parse(await get("applications/@me"));
-    return { joined: false, applicationId: app.id } as const;
+export async function checkBotAccess(
+  guild: string, token: string, options: { deadline?: number; signal?: AbortSignal; request?: Request } = {},
+) {
+  const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 15_000);
+  const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const get = botApi(token, options.request ?? fetch, ms => {
+    if (Date.now() + ms >= deadline) throw new BackfillError(`Discord rate limited. Check again in ${Math.ceil(ms / 1000)} seconds.`);
+    return wait(ms, undefined, { signal });
+  }, signal);
+  try {
+    if (deadline <= Date.now()) throw new BackfillError("Bot access check timed out. Check again.");
+    const server = await get(`guilds/${snowflake.parse(guild)}`);
+    if (server === 403 || server === 404) {
+      const app = z.object({ id: snowflake }).parse(await get("applications/@me"));
+      return { joined: false, applicationId: app.id } as const;
+    }
+    z.object({ id: z.literal(guild) }).parse(server);
+    return { joined: true } as const;
+  } catch (error) {
+    if (error instanceof BackfillError) throw error;
+    if (timeout.aborted) throw new BackfillError("Bot access check timed out. Check again.");
+    throw new BackfillError("Could not verify bot access with Discord. Check again.");
   }
-  z.object({ id: z.literal(guild) }).parse(server);
-  return { joined: true } as const;
 }
 
 async function checkChannel(get: ReturnType<typeof botApi>, channel: string, scope: Scope) {

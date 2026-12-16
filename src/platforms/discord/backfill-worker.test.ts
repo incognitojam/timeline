@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { deleteSecret, getSecretStatus, setSecret } from "../../config/secrets";
 import { initAppStateDb, setSyncState } from "../../db/app-state";
 import { initDb } from "../../db/schema";
@@ -32,6 +32,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setSystemTime();
   deleteSecret(BOT_SECRET.name);
   if (previous !== undefined) process.env[BOT_SECRET.name] = previous;
   state.close();
@@ -117,17 +118,26 @@ test("removing the bot cancels a queued save without waiting for another importe
 
 test("server checks use the saved bot for enabled servers only and discard stale results", async () => {
   const service = createReactionBackfill(new LocalWorkGate(), () => state, read, read);
-  const check = async (guild: string, token: string) => {
-    expect(guild).toBe("22");
-    expect(token).toBe("synthetic");
-    return { joined: true } as const;
+  const request = async (url: string, options: RequestInit) => {
+    expect(url).toEndWith("/guilds/22");
+    expect(options.headers).toMatchObject({ Authorization: "Bot synthetic" });
+    return Response.json({ id: "22" });
   };
-  await expect(service.access("22", check)).rejects.toThrow("Save a Discord bot token");
+  await expect(service.access("22", { request })).rejects.toThrow("Save a Discord bot token");
   setSecret(BOT_SECRET.name, "synthetic");
-  await expect(service.access("23", check)).rejects.toThrow("enabled server");
-  expect(await service.access("22", check)).toEqual({ access: { joined: true } });
-  await expect(service.access("22", async () => {
-    deleteSecret(BOT_SECRET.name);
-    return { joined: true };
-  })).rejects.toThrow("token changed");
+  await expect(service.access("23", { request })).rejects.toThrow("enabled server");
+  const result = await service.access("22", { request });
+  expect(result).toEqual({ access: { joined: true }, botRevision: getSecretStatus(BOT_SECRET.name).updatedAt });
+  expect(service.command({ action: "status" }).botRevision).toBe(result.botRevision);
+  const id = service.command(preview).preview!.id;
+  await expect(service.access("22", { request: async () => {
+    setSystemTime(new Date(Date.now() + 1000));
+    setSecret(BOT_SECRET.name, "other");
+    return Response.json({ id: "22" });
+  } })).rejects.toThrow("token changed");
+  expect(() => service.command({ action: "start", id })).toThrow("settings changed");
+  await expect(service.access("22", { request: async () => {
+    state.run("UPDATE sync_sources SET enabled = 0 WHERE source = 'discord'");
+    return Response.json({ id: "22" });
+  } })).rejects.toThrow("enabled server");
 });

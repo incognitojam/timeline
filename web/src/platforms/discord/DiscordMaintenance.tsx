@@ -35,15 +35,23 @@ export default function DiscordMaintenance(props: {
     return result && !result.joined ? result.applicationId : undefined;
   };
   const [saving, setSaving] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
+  const [pending, setPending] = createSignal<BackfillCommand["action"]>();
+  const busy = () => !!pending() || saving();
+  let checkedRevision: BackfillResponse["botRevision"];
   const [error, setError] = createSignal("");
+  const [accessError, setAccessError] = createSignal(false);
   const [interrupted, setInterrupted] = createSignal(false);
   const active = () => run()?.state === "running" || run()?.state === "stopping";
   const selected = () => bot() && props.source.enabled && servers().some(s => s.id === guild());
-  const ready = () => !saving() && selected() && access()?.joined && (all() || /^[1-9]\d{0,19}$/.test(channel()));
+  const ready = () => selected() && access()?.joined && (all() || /^[1-9]\d{0,19}$/.test(channel()));
   let timer: ReturnType<typeof setTimeout> | undefined;
   let request: AbortController | undefined;
+  function refreshBot() {
+    if (props.visible && access() && !active()) void send({ action: "status" });
+  }
+  window.addEventListener("focus", refreshBot);
   onCleanup(() => {
+    window.removeEventListener("focus", refreshBot);
     request?.abort();
     clearTimeout(timer);
     props.onProgress(undefined);
@@ -73,51 +81,71 @@ export default function DiscordMaintenance(props: {
     setError("");
   }
 
+  function receive(action: BackfillCommand["action"], result: BackfillResponse) {
+    if (action === "access") {
+      if (!result.access) throw new Error("Could not check bot access.");
+      checkedRevision = result.botRevision;
+      setAccess(result.access);
+      return;
+    }
+    if (action === "preview") {
+      if (checkedRevision !== result.botRevision) {
+        selectServer("");
+        throw new Error("Bot token changed. Choose the server again.");
+      }
+      setPreview(result.preview);
+      setRun(undefined);
+      return;
+    }
+    if (action === "status") {
+      if (bot() !== result.bot || (access() && checkedRevision !== result.botRevision)) selectServer("");
+      setBot(result.bot);
+    }
+    const next = result.run;
+    const previous = run();
+    if (next || active()) setInterrupted(!next);
+    if (next?.state === "failed" && (previous?.state !== "failed" || previous.id !== next.id)) {
+      setAccess(undefined);
+      setPreview(undefined);
+    }
+    setRun(next);
+    if (active() || action === "start") setPreview(undefined);
+  }
+
   async function send(command: BackfillCommand) {
     if (busy() && command.action !== "stop") return;
     request?.abort();
     const controller = new AbortController();
     request = controller;
     clearTimeout(timer);
-    setBusy(true);
+    setPending(command.action);
     setError("");
     try {
       const result = await discordBackfill(command, controller.signal);
       if (controller.signal.aborted) return;
-      if (command.action === "access") {
-        if (!result.access) throw new Error("Could not check bot access.");
-        setAccess(result.access);
-        return;
-      }
-      if (command.action === "status") {
-        if (bot() !== result.bot) selectServer("");
-        setBot(result.bot);
-      }
-      if (command.action === "preview") {
-        setPreview(result.preview);
-        setRun(undefined);
-      } else {
-        if (result.run || active()) setInterrupted(!result.run);
-        setRun(result.run);
-        if (active() || command.action === "start") setPreview(undefined);
-      }
+      receive(command.action, result);
     } catch (err) {
       if (controller.signal.aborted) return;
+      if (command.action === "status" || command.action === "start") {
+        setAccess(undefined);
+        setPreview(undefined);
+      }
+      setAccessError(command.action === "access");
       setError(err instanceof Error ? err.message : "Could not check progress.");
     } finally {
-      if (request === controller) setBusy(false);
+      if (request === controller) setPending(undefined);
       if (!controller.signal.aborted && active()) timer = setTimeout(() => send({ action: "status" }), 3000);
     }
   }
 
   function selectServer(id: string) {
     reset();
+    setAccess(undefined);
     if (id !== guild()) {
       setGuild(id);
       setAll(false);
       setChannel("");
     }
-    setAccess(undefined);
     if (id) void send({ action: "access", guild: id });
   }
 
@@ -181,7 +209,7 @@ export default function DiscordMaintenance(props: {
             </div>
           </Show>
           <Show when={bot()}>
-            <fieldset disabled={busy() || saving() || !props.source.enabled} class="grid min-w-0 gap-3 sm:grid-cols-2">
+            <fieldset disabled={busy() || !props.source.enabled} class="grid min-w-0 gap-3 sm:grid-cols-2">
               <label class="min-w-0">Server
                 <select class={input} value={guild()} onChange={e => selectServer(e.currentTarget.value)}>
                   <option value="">Choose a server</option>
@@ -205,7 +233,7 @@ export default function DiscordMaintenance(props: {
                 <Show when={access()?.joined}>
                   <span class="text-green-400">Bot is in this server</span>
                 </Show>
-                <Show when={installId()}>{id => (
+                <Show when={!busy() && installId()}>{id => (
                   <>
                     <div class="w-full space-y-1">
                       <p>The bot can’t access this server.</p>
@@ -215,8 +243,8 @@ export default function DiscordMaintenance(props: {
                       href={invite(id(), guild())}>Add bot to server ↗</a>
                   </>
                 )}</Show>
-                <Show when={!access() && busy()} fallback={
-                  <button type="button" class="text-xs text-muted-foreground underline" disabled={busy() || saving()}
+                <Show when={pending() === "access"} fallback={
+                  <button type="button" class="text-xs text-muted-foreground underline" disabled={busy()}
                     onClick={() => selectServer(guild())}>Check again</button>
                 }>Checking bot access…</Show>
               </div>
@@ -249,7 +277,11 @@ export default function DiscordMaintenance(props: {
           </Show>
         </Show>
         <Show when={error()}>
-          <p role="alert" class="text-destructive">{error()} <Show when={!selected() || access() || active()}><button type="button" class="underline" onClick={() => send({ action: "status" })}>Check progress</button></Show></p>
+          <p role="alert" class="text-destructive">
+            {error()} <Show when={!accessError()}>
+              <button type="button" class="underline" disabled={busy()} onClick={() => send({ action: "status" })}>Check progress</button>
+            </Show>
+          </p>
         </Show>
       </section>
     </Show>

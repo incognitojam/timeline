@@ -19,7 +19,8 @@ test("background progress clears on worker restart and the notice survives reope
   const [visible, setVisible] = createSignal(true);
   const progress = vi.fn();
   let saved: number | undefined = 1;
-  const fetch = vi.fn(async () => Response.json({
+  const fetch = vi.fn(async (_path, options) => Response.json(JSON.parse(options.body).action === "access"
+    ? { access: { joined: true } } : {
     bot: "store",
     run: saved === undefined ? undefined : {
       id: "trial", guild: "22", channel: "33", state: "running", stats: { ...stats, saved },
@@ -40,6 +41,8 @@ test("background progress clears on worker restart and the notice survives reope
   await vi.advanceTimersByTimeAsync(0);
   expect(view.getByText(/Worker restarted/)).toBeVisible();
   fireEvent.change(view.getByLabelText("Server"), { target: { value: "22" } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.getByText("Bot is in this server")).toBeVisible();
   expect(view.queryByText(/Worker restarted/)).toBeNull();
 });
 
@@ -147,4 +150,70 @@ test("changing server or replacing the token clears the previous access and prev
   fireEvent.click(view.getByText("Remove"));
   await view.findByText("Set bot token");
   expect(view.queryByLabelText("Server")).toBeNull();
+});
+
+test("returning to the form after a token replacement in another tab clears the old invite and preview", async () => {
+  let botRevision = "first";
+  const [visible, setVisible] = createSignal(true);
+  vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
+    const cmd = JSON.parse(String(options.body));
+    if (cmd.action === "access") return Response.json({
+      botRevision, access: botRevision === "first" ? { joined: false, applicationId: "77" } : { joined: true },
+    });
+    if (cmd.action === "preview") return Response.json({ botRevision, preview: { id: "trial", stats } });
+    return Response.json({ bot: "store", botRevision });
+  });
+  const view = render(() => <DiscordMaintenance source={source} visible={visible()} onProgress={() => {}} />);
+  fireEvent.change(await view.findByLabelText("Server"), { target: { value: "22" } });
+  await view.findByRole("link", { name: /Add bot/ });
+  botRevision = "second";
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(view.getByLabelText("Server")).toHaveValue(""));
+  expect(view.queryByRole("link")).toBeNull();
+  fireEvent.change(view.getByLabelText("Server"), { target: { value: "22" } });
+  fireEvent.click(await view.findByLabelText("All channels and threads"));
+  fireEvent.click(view.getByText("Preview"));
+  await view.findByText("Backfill 4 lists");
+  setVisible(false);
+  botRevision = "third";
+  setVisible(true);
+  await waitFor(() => expect(view.getByLabelText("Server")).toHaveValue(""));
+  expect(view.queryByText("Backfill 4 lists")).toBeNull();
+});
+
+test("revealing Maintenance during a save cannot restore stale status", async () => {
+  const [visible, setVisible] = createSignal(true);
+  const saving = Promise.withResolvers<Response>();
+  const fetch = vi.fn(async (_path, options) =>
+    options.method === "DELETE" ? saving.promise : Response.json({ bot: "store" }));
+  vi.stubGlobal("fetch", fetch);
+  const view = render(() => <DiscordMaintenance source={source} visible={visible()} onProgress={() => {}} />);
+  fireEvent.click(await view.findByText("Remove"));
+  setVisible(false);
+  setVisible(true);
+  saving.resolve(Response.json({ source: null }));
+  await view.findByText("Set bot token");
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(view.queryByLabelText("Server")).toBeNull();
+});
+
+test("a failed run clears the access confirmation until rechecked", async () => {
+  vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
+    const cmd = JSON.parse(String(options.body));
+    if (cmd.action === "access") return Response.json({ access: { joined: true } });
+    if (cmd.action === "preview") return Response.json({ preview: { id: "trial", stats } });
+    if (cmd.action === "start") return Response.json({ run: {
+      id: "trial", guild: "22", channel: "all", stats, state: "failed", failure: "Discord rejected the bot token.",
+    } });
+    return Response.json({ bot: "store" });
+  });
+  const view = render(() => <DiscordMaintenance source={source} visible onProgress={() => {}} />);
+  fireEvent.change(await view.findByLabelText("Server"), { target: { value: "22" } });
+  fireEvent.click(await view.findByLabelText("All channels and threads"));
+  fireEvent.click(view.getByText("Preview"));
+  fireEvent.click(await view.findByText("Backfill 4 lists"));
+  await view.findByText("Discord rejected the bot token.");
+  expect(view.queryByText("Bot is in this server")).toBeNull();
+  expect(view.queryByText("Preview")).toBeNull();
+  expect(view.getByText("Check again")).toBeEnabled();
 });

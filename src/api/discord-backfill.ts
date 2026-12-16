@@ -49,6 +49,7 @@ export const backfillRoutes = new Hono().post(BACKFILL_PATH, bodyLimit({ maxSize
     const result = await send(worker, parsed.data);
     return c.json(result, "error" in result ? 409 : 200);
   } catch {
+    if (parsed.data.action === "access") return c.json({ error: "Bot access check timed out. Check again." }, 503);
     return c.json({ error: "The worker did not respond. Check progress before retrying." }, 503);
   }
 });

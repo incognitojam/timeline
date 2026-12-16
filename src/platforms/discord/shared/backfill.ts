@@ -32,6 +32,7 @@ export interface BackfillRun {
 
 export interface BackfillResponse {
   bot?: "store" | "environment" | null;
+  botRevision?: string | null;
   access?: { joined: true } | { joined: false; applicationId: string };
   preview?: { id: string; stats: BackfillStats };
   run?: BackfillRun;

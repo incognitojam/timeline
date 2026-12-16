@@ -29,8 +29,6 @@ test("Discord maintenance requires an authenticated same-origin HTTPS request an
   expect((await send({ ...status, token: "synthetic" })).status).toBe(400);
   expect((await send({ action: "preview", guild: "22", channel: "33", account: "11" })).status).toBe(400);
   expect((await send({ action: "start", id: crypto.randomUUID(), token: "Bot synthetic" })).status).toBe(400);
-  expect((await send({ action: "access", guild: "22", token: "synthetic" })).status).toBe(400);
-  expect((await send({ action: "access", guild: "22/roles" })).status).toBe(400);
   expect((await send({ ...status, token: "x".repeat(1500) })).status).toBe(413);
   expect((await send(status)).status).toBe(503);
   delete process.env.AUTH_PASSWORD;

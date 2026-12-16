@@ -277,6 +277,7 @@ async function initializeWorker(config: ServiceConfig, options: { verbose?: bool
 
 const localWork = new LocalWorkGate();
 const backfill = createReactionBackfill(localWork);
+const shutdownController = new AbortController();
 
 if (parentPort) {
   parentPort.on("message", async (message: WorkerMessage | { type: "discord-backfill"; cmd: BackfillCommand; port: MessagePort; deadline: number }) => {
@@ -286,7 +287,9 @@ if (parentPort) {
         await initialized;
         if (Date.now() >= message.deadline) throw new BackfillError("Request expired. Try again.");
         if (isShuttingDown || !startedConfig) throw new BackfillError("The sync worker is unavailable.");
-        port.postMessage(cmd.action === "access" ? await backfill.access(cmd.guild) : backfill.command(cmd));
+        port.postMessage(cmd.action === "access"
+          ? await backfill.access(cmd.guild, { deadline: message.deadline, signal: shutdownController.signal })
+          : backfill.command(cmd));
       } catch (error) {
         port.postMessage({ error: error instanceof BackfillError ? error.message : "Could not process the backfill request." });
       } finally {
@@ -364,6 +367,7 @@ if (parentPort) {
 async function shutdown(reason: string): Promise<void> {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  shutdownController.abort();
   const stopped = backfill.stop();
 
   console.log(`[Worker] Shutting down (${reason})`);
