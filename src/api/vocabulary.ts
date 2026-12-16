@@ -63,8 +63,12 @@ export function vocabularyRoutes(timeline: Database) {
       const previous = input.action === "create" ? null : lists.find(item => item.id === input.id && item.revision === input.revision);
       const stale = () => c.json({ error: "This list or its contact changed. Reopen Vocabulary lists to review it." }, 409);
       if (previous === undefined) return stale();
-      if (input.action !== "delete" && input.contactId !== null && previous?.contactId !== input.contactId &&
-        !contacts.some(contact => contact.id === input.contactId)) return stale();
+      if (input.action !== "delete" && input.contactId !== null && previous?.contactId !== input.contactId) {
+        const allowed = recording === undefined
+          ? timeline.query("SELECT 1 FROM contacts WHERE id = ? AND hidden = 0 AND is_self = 0").get(input.contactId)
+          : contacts.some(contact => contact.id === input.contactId);
+        if (!allowed) return stale();
+      }
       const db = getAppStateDb();
       if (input.action === "create") {
         db.run("INSERT INTO scribe_vocabulary (title, terms, contact_id) VALUES (?, ?, ?)", [input.title, JSON.stringify(input.terms), input.contactId]);

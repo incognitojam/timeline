@@ -2304,8 +2304,8 @@ export async function fetchRecordings(filters: Record<string, string>, cursor: s
   return parseApiJson<RecordingsPage>(res, "Could not load recordings");
 }
 
-export async function scribeVocabulary(eventId: number, signal: AbortSignal, change?: VocabularyChange) {
-  const res = await apiFetch(`${API_BASE}/api/transcription/vocabulary?recording=${eventId}`, {
+export async function scribeVocabulary(eventId: number | undefined, signal: AbortSignal, change?: VocabularyChange) {
+  const res = await apiFetch(`${API_BASE}/api/transcription/vocabulary${eventId === undefined ? "" : `?recording=${eventId}`}`, {
     signal,
     ...(change && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }),
   });

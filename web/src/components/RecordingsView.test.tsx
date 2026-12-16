@@ -1,13 +1,16 @@
 import type { RecordingSummary } from "@shared/recordings";
+import { MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { afterEach, expect, it, vi } from "vitest";
-import { fetchRecordings, fetchRecordingTranscript } from "../lib/api";
+import { fetchRecordings, fetchRecordingTranscript, scribeVocabulary } from "../lib/api";
 import RecordingsView from "./RecordingsView";
 
 vi.mock("../lib/api", async original => ({
   ...(await original<typeof import("../lib/api")>()),
   editRecordingContacts: vi.fn(async () => ({})),
+  scribeVocabulary: vi.fn(),
+  fetchContacts: vi.fn(async () => [{ id: 8, display_name: "Morgan" }, { id: 9, display_name: "Self", is_self: 1 }]),
   fetchRecordings: vi.fn(),
   fetchRecordingTranscript: vi.fn(async () => null),
 }));
@@ -21,7 +24,7 @@ const pixel: RecordingSummary = { ...call, id: 8, source: "pixel-recorder", titl
 
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(() => <QueryClientProvider client={client}><RecordingsView /></QueryClientProvider>);
+  render(() => <QueryClientProvider client={client}><MemoryRouter><Route path="/" component={RecordingsView} /></MemoryRouter></QueryClientProvider>);
 }
 
 afterEach(() => vi.clearAllMocks());
@@ -71,4 +74,42 @@ it("starts at the first page when filtering by source, transcript and name", asy
   await screen.findByText("No recordings match these filters.");
   expect(fetchRecordings).toHaveBeenLastCalledWith({ source: "pixel-recorder", status: "transcribed", q: "flower" }, undefined, expect.anything());
   expect(screen.queryByText("Load more")).toBeNull();
+});
+
+it("creates a list without a recording, links a contact, removes the link and confirms deletion inline", async () => {
+  const fields = { title: "Garden", terms: ["Alex"], contactId: 8 };
+  const list = { ...fields, id: 1, revision: 1, contact: { id: 8, name: "Morgan" }, suggested: false };
+  vi.mocked(fetchRecordings).mockResolvedValue({ recordings: [], nextCursor: null });
+  vi.mocked(scribeVocabulary)
+    .mockResolvedValueOnce({ contacts: [], lists: [] })
+    .mockResolvedValueOnce({ contacts: [], lists: [list] })
+    .mockResolvedValueOnce({ contacts: [], lists: [{ ...fields, id: 1, revision: 2, contactId: null, suggested: false }] })
+    .mockResolvedValueOnce({ contacts: [], lists: [] });
+  mount();
+  fireEvent.click(await screen.findByText("Vocabulary lists"));
+  await screen.findByText(/Create a list for a recurring/);
+  fireEvent.click(screen.getByText("+ New list"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.input(screen.getByLabelText("List name"), { target: { value: fields.title } });
+  fireEvent.input(screen.getByLabelText("Terms, one per line"), { target: { value: "Alex" } });
+  fireEvent.focus(await screen.findByLabelText("Suggest for"));
+  const morgan = await screen.findByRole("option", { name: "Morgan" });
+  expect(screen.queryByRole("option", { name: "Self" })).toBeNull();
+  fireEvent.click(morgan);
+  fireEvent.click(screen.getByText("Save list"));
+  await screen.findByText("Suggested for Morgan");
+  expect(scribeVocabulary).toHaveBeenLastCalledWith(undefined, expect.anything(), { action: "create", ...fields });
+  fireEvent.click(screen.getByText("Edit"));
+  fireEvent.click(screen.getByText("Remove contact"));
+  fireEvent.click(screen.getByText("Save list"));
+  await screen.findByText("Garden");
+  expect(scribeVocabulary).toHaveBeenLastCalledWith(undefined, expect.anything(), {
+    action: "update", id: 1, revision: 1, ...fields, contactId: null,
+  });
+  expect(screen.queryByText("Suggested for Morgan")).toBeNull();
+  fireEvent.click(screen.getByText("Edit"));
+  fireEvent.click(screen.getByText("Delete"));
+  fireEvent.click(screen.getByText("Delete list"));
+  await screen.findByText(/Create a list for a recurring/);
+  expect(scribeVocabulary).toHaveBeenLastCalledWith(undefined, expect.anything(), { action: "delete", id: 1, revision: 2 });
 });
