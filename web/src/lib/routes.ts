@@ -11,7 +11,7 @@ export { ROUTES };
  * pages; every other route keeps a locked one-screen shell. A page listed here
  * must not set its own height or overflow.
  */
-export const DOCUMENT_SCROLL_ROUTES: readonly string[] = [ROUTES.MEMORY, ROUTES.MEMORY_PROJECT, ROUTES.MEMORY_NOTE];
+export const DOCUMENT_SCROLL_ROUTES: readonly string[] = [ROUTES.RECORDINGS, ROUTES.MEMORY, ROUTES.MEMORY_PROJECT, ROUTES.MEMORY_NOTE];
 
 export type NavigationIcon =
   | "timeline"
@@ -21,6 +21,7 @@ export type NavigationIcon =
   | "health"
   | "coding"
   | "assistants"
+  | "recordings"
   | "music"
   | "sync"
   | "settings"
@@ -162,6 +163,15 @@ export const NAV_ITEMS = [
     mobile: false,
     rail: true,
     activePaths: [ROUTES.SETTINGS],
+  },
+  {
+    path: ROUTES.RECORDINGS,
+    label: "Recordings",
+    icon: "recordings",
+    section: "utility",
+    mobile: false,
+    rail: false,
+    activePaths: [ROUTES.RECORDINGS],
   },
   {
     path: ROUTES.ATTACHMENTS,

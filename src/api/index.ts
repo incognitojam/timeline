@@ -1,3 +1,4 @@
+import { recordingsRoutes } from "./recordings";
 import { recordingContacts, recordingContactId, recordingPerson } from "../shared/recording-contacts";
 import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
 import { z } from "zod";
@@ -486,6 +487,7 @@ app.route("/", statusRoutes);
 app.route("/", jobsRoutes);
 app.route("/", backfillRoutes);
 app.route("/", createMcpRoutes({ db: readDb, publicUrl: apiConfig.server.public_url }));
+app.route("/", recordingsRoutes(readDb));
 app.route("/", createMemoryRoutes(readDb));
 app.route("/", createConversationRefreshRoutes(readDb));
 app.route("/", createEvalRoutes({

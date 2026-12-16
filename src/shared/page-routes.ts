@@ -5,6 +5,7 @@ export const ROUTES = {
   CODING: "/coding",
   CODING_PROJECT: "/coding/project/:name",
   CODING_CONVERSATIONS: "/coding/conversations",
+  RECORDINGS: "/recordings",
   MUSIC: "/music",
   MUSIC_PLAYLIST: "/music/playlist/:id",
   MUSIC_EXCLUDED: "/music/excluded",

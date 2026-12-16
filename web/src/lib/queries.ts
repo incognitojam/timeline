@@ -263,6 +263,7 @@ export const queryKeys = {
   serviceStatus: () => ["serviceStatus"] as const,
   releaseStatus: () => ["releaseStatus"] as const,
   networkSettings: () => ["networkSettings"] as const,
+  recordings: () => ["recordings"] as const,
   transcriptionStatus: () => ["transcriptionStatus"] as const,
   recordingTranscript: (eventId: number) => ["recordingTranscript", eventId] as const,
   transcriptComparison: (eventId: number, currentRunId: number, runId: number) => ["recordingTranscript", eventId, "compare", currentRunId, runId] as const,
@@ -838,6 +839,7 @@ export const queryOptions = {
 };
 
 export function invalidateTimelineEventQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  queryClient.invalidateQueries({ queryKey: queryKeys.recordings() });
   queryClient.invalidateQueries({ queryKey: queryKeys.dayEventsRoot() });
   queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
   queryClient.invalidateQueries({ queryKey: queryKeys.mapEventsRoot() });
@@ -848,6 +850,7 @@ export function invalidateTimelineEventQueries(queryClient: ReturnType<typeof us
 }
 
 const contactMembershipQueryRoots = [
+  queryKeys.recordings(),
   queryKeys.contactsRoot(),
   queryKeys.contactRoot(),
   queryKeys.contactEventsRoot(),
@@ -2534,9 +2537,17 @@ export function useTranscriptionKeySaver() {
 const TRANSCRIBING_REFETCH_MS = 3_000;
 
 export function useRecordingTranscript(eventId: () => number) {
+  const client = useQueryClient();
   return createQuery(() => ({
     queryKey: queryKeys.recordingTranscript(eventId()),
-    queryFn: ({ signal }) => fetchRecordingTranscript(eventId(), signal),
+    queryFn: async ({ signal, queryKey }) => {
+      const previous = client.getQueryData<Awaited<ReturnType<typeof fetchRecordingTranscript>>>(queryKey);
+      const result = await fetchRecordingTranscript(eventId(), signal);
+      if (previous?.run?.status === "sending" && result.run?.status === "done") {
+        client.invalidateQueries({ queryKey: queryKeys.recordings() });
+      }
+      return result;
+    },
     staleTime: 5 * 60_000,
     refetchInterval: (query) =>
       query.state.data?.run?.status === "sending" || query.state.data?.newVersion?.status === "sending" ? TRANSCRIBING_REFETCH_MS : false,
@@ -2550,6 +2561,7 @@ export function useRequestTranscription() {
       requestTranscription(request.eventId, request.quote, request.keyterms, request.acceptPossibleCharge, request.preparation, request.engine),
     onSuccess: (transcript, request) => {
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
+      queryClient.invalidateQueries({ queryKey: queryKeys.recordings() });
     },
     onSettled: (_data, _error, request) => {
       // A refusal can carry a new estimate, and a run spends credits.
@@ -2569,6 +2581,7 @@ export function useNameTranscriptSpeakers() {
       await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
       // Search results hold the event's text, which now carries the new names.
+      queryClient.invalidateQueries({ queryKey: queryKeys.recordings() });
       queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
     },
     onError: (_error, request) => {
@@ -2595,6 +2608,7 @@ export function useChooseTranscript() {
       await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId), exact: true });
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
       // Search results hold the event's text, which is now the chosen version's.
+      queryClient.invalidateQueries({ queryKey: queryKeys.recordings() });
       queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
     },
     onError: (_error, request) => {

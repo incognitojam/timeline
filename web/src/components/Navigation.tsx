@@ -13,6 +13,7 @@ import {
   isNavigationItemActive,
 } from "../lib/routes";
 import {
+  IconMic,
   IconAttachFile,
   IconChat,
   IconClose,
@@ -43,6 +44,7 @@ const NAVIGATION_ICONS: Record<NavigationIcon, NavigationIconComponent> = {
   health: IconFavorite,
   coding: IconCode,
   assistants: IconSmartToy,
+  recordings: IconMic,
   music: IconMusicNote,
   sync: IconSync,
   settings: IconSettings,

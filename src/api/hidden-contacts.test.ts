@@ -214,6 +214,7 @@ describe("hidden contacts", () => {
         "/api/day": `/api/day?date=${DATE}`,
         "/api/events": `/api/events?date=${DATE}&source=${SOURCE}`,
         "/api/music/friends/latest": "/api/music/friends/latest",
+        "/api/recordings": "/api/recordings",
         "/api/recent": `/api/recent?source=${SOURCE}`,
         "/api/search": `/api/search?q=${MARKER}&source=${SOURCE}&exclude_sources=`,
         "/api/transcription/vocabulary": "/api/transcription/vocabulary",

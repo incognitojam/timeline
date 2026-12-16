@@ -8,12 +8,12 @@ import { invalidateTimelineEventQueries } from "../../lib/queries";
 import { buildContactsUrl } from "../../lib/routes";
 import type { TimelineEvent } from "../../lib/types";
 
-export default function RecordingContacts(props: { event: TimelineEvent; children?: JSX.Element }) {
+export default function RecordingContacts(props: { event: Pick<TimelineEvent, "id" | "source" | "people">; contacts?: { id: number; name: string }[]; children?: JSX.Element }) {
   const client = useQueryClient();
   const ids = createMemo(() => recordingContacts(props.event.people));
   const multiple = () => props.event.source === "pixel-recorder";
   const retained = () => multiple() ? ids() : [];
-  const label = (id: number) => getResolvedNameOr(recordingPerson(id), "Linked contact");
+  const label = (id: number) => props.contacts?.find(person => person.id === id)?.name ?? getResolvedNameOr(recordingPerson(id), "Linked contact");
   const [editing, setEditing] = createSignal(false);
   const [name, setName] = createSignal<string>();
   const [pending, setPending] = createSignal(false);
