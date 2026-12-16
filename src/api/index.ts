@@ -47,6 +47,7 @@ import type { MusicExclusionRequest, MusicExclusionsResponse } from "../platform
 import { streamJournalQuestions, streamJournalReflection } from "../journal/questions";
 import { clampLimit, clampOffset } from "./query-params";
 import { statusRoutes } from "./status";
+import { backfillRoutes } from "./discord-backfill";
 import { jobsRoutes } from "./jobs";
 import { createEvalRoutes } from "./eval";
 import { createSettingsRoutes } from "./settings";
@@ -483,6 +484,7 @@ app.use("*", cors());
 app.route("/", authRoutes);
 app.route("/", statusRoutes);
 app.route("/", jobsRoutes);
+app.route("/", backfillRoutes);
 app.route("/", createMcpRoutes({ db: readDb, publicUrl: apiConfig.server.public_url }));
 app.route("/", createMemoryRoutes(readDb));
 app.route("/", createConversationRefreshRoutes(readDb));

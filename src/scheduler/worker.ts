@@ -25,7 +25,10 @@
  * ```
  */
 
-import { parentPort } from "worker_threads";
+import { createReactionBackfill } from "../platforms/discord/backfill-worker";
+import { BackfillError } from "../platforms/discord/reaction-backfill";
+import type { BackfillCommand } from "../platforms/discord/shared/backfill";
+import { parentPort, type MessagePort } from "worker_threads";
 import type { ServiceConfig } from "../config";
 import { Scheduler } from "./index";
 import { InboxWatcher } from "../inbox/watcher";
@@ -156,7 +159,6 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
       console.log("[Worker] Inbox watcher started");
     }
 
-    const localWork = new LocalWorkGate();
     if (exportWorkspaces) workspaces = startWorkspaces(config.database.path, getAppStateDb(), localWork);
 
     // Start the job runner whenever we have anything that produces or consumes jobs.
@@ -273,8 +275,25 @@ async function initializeWorker(config: ServiceConfig, options: { verbose?: bool
   }
 }
 
+const localWork = new LocalWorkGate();
+const backfill = createReactionBackfill(localWork);
+
 if (parentPort) {
-  parentPort.on("message", async (message: WorkerMessage) => {
+  parentPort.on("message", async (message: WorkerMessage | { type: "discord-backfill"; cmd: BackfillCommand; port: MessagePort; deadline: number }) => {
+    if (message.type === "discord-backfill") {
+      const { cmd, port } = message;
+      try {
+        await initialized;
+        if (Date.now() >= message.deadline) throw new BackfillError("Request expired. Try again.");
+        if (isShuttingDown || !startedConfig) throw new BackfillError("The sync worker is unavailable.");
+        port.postMessage(backfill.command(cmd));
+      } catch (error) {
+        port.postMessage({ error: error instanceof BackfillError ? error.message : "Could not process the backfill request." });
+      } finally {
+        port.close();
+      }
+      return;
+    }
     console.log("[Worker] Received message:", message.type);
 
     switch (message.type) {
@@ -287,6 +306,7 @@ if (parentPort) {
       }
 
       case "sync-config-changed": {
+        backfill.settingsChanged();
         if (!scheduler) break;
         try {
           await scheduler.reloadSyncConfig();
@@ -344,10 +364,11 @@ if (parentPort) {
 async function shutdown(reason: string): Promise<void> {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  const stopped = backfill.stop();
 
   console.log(`[Worker] Shutting down (${reason})`);
 
-  await stopComponents(STOP_TIMEOUT_MS);
+  await Promise.all([stopped, stopComponents(STOP_TIMEOUT_MS)]);
 
   sendMessage({ type: "status", details: { status: "shutdown" } });
 }

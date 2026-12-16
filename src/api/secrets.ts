@@ -11,11 +11,12 @@ import { getAppStateDb } from "../db/app-state";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../sync/config";
 import { SYNC_SOURCES } from "../sync/sources";
 import type { SyncSource, SyncSourceSecret } from "../sync/types";
+import { BOT_SECRET } from "../platforms/discord/shared/backfill";
 import { TRANSCRIPTION_SECRET } from "./transcription";
 import { notifySyncConfigChanged } from "./service-control";
 
 /** Secrets a feature reads rather than a sync source: never bound to a URL setting. */
-const FEATURE_SECRETS: readonly SyncSourceSecret[] = [TRANSCRIPTION_SECRET];
+const FEATURE_SECRETS: readonly SyncSourceSecret[] = [TRANSCRIPTION_SECRET, BOT_SECRET];
 
 const DECLARED = new Map<string, { source: SyncSource | null; secret: SyncSourceSecret }>();
 function declare(secret: SyncSourceSecret, source: SyncSource | null): void {

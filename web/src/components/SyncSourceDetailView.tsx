@@ -28,6 +28,7 @@ import { getSourceColorStyle } from "../lib/source-styles";
 import { summarizeSyncJob } from "../lib/sync-jobs";
 import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-status";
 import { IconChevronLeft } from "../ui/icons";
+import DiscordMaintenance from "../platforms/discord/DiscordMaintenance";
 import GoogleHealthConnection from "../platforms/google/health/GoogleHealthConnection";
 import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
@@ -432,11 +433,18 @@ export default function SyncSourceDetailView() {
                 </Show>
 
                 {/* Configuration */}
-                <div class="mb-6">
-                  <Show when={sourceInfo()}>
-                    {(source) => <SyncSourceConfigurationForm source={source()} />}
-                  </Show>
-                </div>
+                <Show when={sourceInfo()}>
+                  {(source) => (
+                    <>
+                      <div class="mb-6">
+                        <SyncSourceConfigurationForm source={source()} />
+                      </div>
+                      <Show when={source().name === "discord"}>
+                        <DiscordMaintenance source={source()} />
+                      </Show>
+                    </>
+                  )}
+                </Show>
 
                 <Show when={sourceName() === "remote-agents"}>
                   <div class="mb-6">

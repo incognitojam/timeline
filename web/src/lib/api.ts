@@ -1,3 +1,4 @@
+import { BACKFILL_PATH, type BackfillCommand, type BackfillResponse } from "@platforms/discord/shared/backfill";
 import { GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
 import type { WorkoutRoute } from "@platforms/google/health/shared/exercise";
 import { canonicalPart, type ClaudePart } from "@platforms/claude/shared/parts";
@@ -529,6 +530,13 @@ function getBrowserTimeZone(): string | undefined {
 // ============================================================================
 // Discord Servers API
 // ============================================================================
+
+export async function discordBackfill(command: BackfillCommand, signal: AbortSignal): Promise<BackfillResponse> {
+  const response = await apiFetch(API_BASE + BACKFILL_PATH, {
+    method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(command),
+  });
+  return parseApiJson(response, "Could not reach Discord maintenance.");
+}
 
 export interface DiscordServerSummary {
   guildId: string;
