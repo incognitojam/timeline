@@ -665,7 +665,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
             title={dialogTitle()}
           >
             <Show when={showLists()}>
-              <VocabularyLists draft={draft()} onChange={setDraft} onBack={backToTerms} />
+              <VocabularyLists eventId={props.eventId} draft={draft()} onChange={setDraft} onBack={backToTerms} />
             </Show>
             <div class="space-y-3 text-sm" hidden={showLists()}>
               <Show when={chargedBefore()}>

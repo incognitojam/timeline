@@ -143,8 +143,8 @@ describe("CallRecordingCard", () => {
   });
 
   it("copies list terms once, keeping private labels and later edits out of the saved copy", async () => {
-    const list = { id: 1, revision: 1, title: "Garden club", terms: ["Alex", "Cosmos"] };
-    vi.mocked(scribeVocabulary).mockResolvedValue([list]);
+    const list = { id: 1, revision: 1, contactId: null, suggested: false, title: "Garden club", terms: ["Alex", "Cosmos"] };
+    vi.mocked(scribeVocabulary).mockResolvedValue({ lists: [list], contacts: [] });
     vi.mocked(estimateTranscription).mockResolvedValue({ credits: 58, keyterms: list.terms, quote: "garden" });
     render(() => <CallRecordingCard event={recordingEvent()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
@@ -155,7 +155,56 @@ describe("CallRecordingCard", () => {
     await waitFor(() => expect(estimateTranscription).toHaveBeenCalledWith(1, ["Alex", "Cosmos"], expect.anything()));
     fireEvent.input(terms, { target: { value: "Alex" } });
     expect(list.terms).toEqual(["Alex", "Cosmos"]);
-    expect(vi.mocked(scribeVocabulary).mock.calls.every(([, change]) => !change)).toBe(true);
+    expect(vi.mocked(scribeVocabulary).mock.calls.every(([, , change]) => !change)).toBe(true);
+  });
+
+  it("opts into contact suggestions locally and can remove the association", async () => {
+    const contact = { id: 8, name: "Morgan" };
+    const fields = { title: "Garden", terms: ["Alex"], contactId: contact.id };
+    const list = { ...fields, id: 1, revision: 1, contact, suggested: true };
+    vi.mocked(scribeVocabulary)
+      .mockResolvedValueOnce({ contacts: [contact], lists: [] })
+      .mockResolvedValueOnce({ contacts: [contact], lists: [list] })
+      .mockResolvedValueOnce({ contacts: [contact], lists: [{ ...fields, id: 1, revision: 2, contactId: null, suggested: false }] });
+    render(() => <CallRecordingCard event={recordingEvent()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    fireEvent.click(await screen.findByText("Vocabulary lists"));
+    await screen.findByText(/Create a list for a recurring/);
+    fireEvent.click(screen.getByText("+ New list"));
+    const select = await screen.findByLabelText("Suggest for");
+    expect(select).toHaveValue("");
+    fireEvent.input(screen.getByLabelText("List name"), { target: { value: fields.title } });
+    fireEvent.change(select, { target: { value: String(contact.id) } });
+    fireEvent.click(screen.getByText("Save list"));
+    await screen.findByText("Suggested for Morgan");
+    expect(scribeVocabulary).toHaveBeenLastCalledWith(1, expect.anything(), { action: "create", ...fields });
+    fireEvent.click(screen.getByText("Edit"));
+    expect(screen.getByLabelText("Suggest for")).toHaveValue("8");
+    fireEvent.change(screen.getByLabelText("Suggest for"), { target: { value: "" } });
+    fireEvent.click(screen.getByText("Save list"));
+    await screen.findByText("Garden");
+    expect(scribeVocabulary).toHaveBeenLastCalledWith(1, expect.anything(), {
+      action: "update", id: 1, revision: 1, ...fields, contactId: null,
+    });
+    expect(screen.queryByText("Suggested for Morgan")).toBeNull();
+    expect(requestTranscription).not.toHaveBeenCalled();
+  });
+
+  it("leaves terms alone if a suggested participant is unlinked while choosing a list", async () => {
+    const contact = { id: 8, name: "Morgan" };
+    const list = { id: 1, revision: 1, title: "Garden club", terms: ["Yarrow"], contactId: contact.id, contact, suggested: true };
+    vi.mocked(scribeVocabulary)
+      .mockResolvedValueOnce({ contacts: [contact], lists: [list] })
+      .mockResolvedValueOnce({ contacts: [], lists: [{ ...list, suggested: false }] });
+    render(() => <CallRecordingCard event={recordingEvent()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    fireEvent.click(await screen.findByText("Vocabulary lists"));
+    expect(await screen.findByText("Suggested for Morgan")).toBeTruthy();
+    fireEvent.click(screen.getByText("Add terms"));
+    await screen.findByText(/This list or its contact changed/);
+    expect(screen.queryByText("Suggested for Morgan")).toBeNull();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Vocabulary lists" })).getByLabelText("Close"));
+    expect(await screen.findByRole("textbox")).toHaveValue("Alex");
   });
 
   it("waits for a new quote after clearing the proposed name", async () => {
