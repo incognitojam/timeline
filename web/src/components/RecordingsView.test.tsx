@@ -58,3 +58,17 @@ it("loads transcripts and players only for the expanded recording and pages acro
   expect(document.querySelector("audio")?.getAttribute("src")).toBe("/api/call-recordings/8/audio");
   expect(first.getAttribute("aria-expanded")).toBe("false");
 });
+
+it("starts at the first page when filtering by source, transcript and name", async () => {
+  vi.mocked(fetchRecordings).mockImplementation(async filters => ({
+    recordings: filters.q ? [] : [pixel], nextCursor: filters.q ? null : "after",
+  }));
+  mount();
+  await screen.findByText("The garden");
+  fireEvent.change(screen.getByLabelText("Recording source"), { target: { value: "pixel-recorder" } });
+  fireEvent.change(screen.getByLabelText("Transcript status"), { target: { value: "transcribed" } });
+  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "  flower  " } });
+  await screen.findByText("No recordings match these filters.");
+  expect(fetchRecordings).toHaveBeenLastCalledWith({ source: "pixel-recorder", status: "transcribed", q: "flower" }, undefined, expect.anything());
+  expect(screen.queryByText("Load more")).toBeNull();
+});

@@ -36,8 +36,17 @@ test("the library merges calls and Pixel recordings with stable paging and exclu
     expect(page.nextCursor).toBeTruthy();
     const next = await read("cursor=" + encodeURIComponent(String(page.nextCursor)));
     expect(next.recordings[0]?.title).toBe("Call 0");
+    for (const query of ["q=rObIn", "q=Bluebells", "source=pixel-recorder&status=transcribed"]) {
+      expect((await read(query)).recordings[0]?.id).toBe(pixel?.id);
+    }
+    expect((await read("source=call-recordings&status=missing&q=call%2040")).recordings[0]?.title).toBe("Call 40");
+    for (const query of ["q=Robin&source=call-recordings", "q=bluebells&status=missing", "q=%25"]) {
+      expect((await read(query)).recordings.some(row => row.id === pixel?.id)).toBe(false);
+    }
+    expect((await app.request("/api/recordings?source=discord")).status).toBe(400);
     db.run("UPDATE contacts SET hidden = 1 WHERE id = ?", [person]);
     expect((await read()).recordings[0]?.title).toBe("Call 40");
+    expect((await read("q=Bluebells")).recordings.some(row => row.id === pixel?.id)).toBe(false);
     expect((await app.request("/api/recordings?cursor=bad")).status).toBe(400);
   } finally {
     db.run("DELETE FROM call_transcripts WHERE event_id IN (SELECT id FROM events WHERE import_batch = ?)", [marker]);

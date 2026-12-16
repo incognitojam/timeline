@@ -1,7 +1,7 @@
 import { recordingAppLabel } from "@platforms/call-recordings/shared/recording";
 import type { RecordingSummary } from "@shared/recordings";
-import { createInfiniteQuery } from "@tanstack/solid-query";
-import { createMemo, createSignal, ErrorBoundary, For, Show, Suspense } from "solid-js";
+import { createInfiniteQuery, keepPreviousData } from "@tanstack/solid-query";
+import { createMemo, createSignal, ErrorBoundary, For, onCleanup, Show, Suspense } from "solid-js";
 import { fetchRecordings } from "../lib/api";
 import { formatDateSeparator, formatTime } from "../lib/format";
 import { queryKeys } from "../lib/queries";
@@ -9,7 +9,7 @@ import { getSourceColorValue } from "../lib/source-styles";
 import RecordingContacts from "../platforms/call-recordings/RecordingContacts";
 import RecordingPlayer, { clock } from "../platforms/call-recordings/RecordingPlayer";
 import RecordingTranscript from "../platforms/call-recordings/RecordingTranscript";
-import { IconChevronDown } from "../ui/icons";
+import { IconChevronDown, IconSearch } from "../ui/icons";
 import SourceIcon from "./SourceIcon";
 
 function Details(props: { row: RecordingSummary }) {
@@ -30,18 +30,53 @@ function Details(props: { row: RecordingSummary }) {
 
 function Library() {
   const [expanded, setExpanded] = createSignal<number>();
+  const [search, setSearch] = createSignal("");
+  const [source, setSource] = createSignal("");
+  const [status, setStatus] = createSignal("");
+  let debounce: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(debounce));
+  const filters = createMemo(() => {
+    const values: Record<string, string> = {};
+    if (source()) values.source = source();
+    if (status()) values.status = status();
+    if (search()) values.q = search();
+    return values;
+  });
+  const field = "h-9 min-w-0 rounded-md border border-border bg-background px-2 text-sm focus-visible:outline-primary";
   const query = createInfiniteQuery(() => ({
-    queryKey: queryKeys.recordings(),
+    queryKey: [...queryKeys.recordings(), filters()] as const,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) => fetchRecordings(pageParam, signal),
+    placeholderData: keepPreviousData,
+    queryFn: ({ queryKey, pageParam, signal }) => fetchRecordings(queryKey[1], pageParam, signal),
     getNextPageParam: page => page.nextCursor,
     refetchInterval: query => query.state.data?.pages.some(page => page.recordings.some(row => row.transcribing)) ? 10_000 : false,
   }));
   const rows = createMemo(() => query.data?.pages.flatMap(page => page.recordings) ?? []);
   return (
     <>
+      <div class="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-[1fr_auto_auto]">
+        <label class="relative col-span-2 sm:col-span-1">
+          <IconSearch class="absolute left-2.5 top-2 size-5 text-muted-foreground" aria-hidden />
+          <input class={`${field} w-full pl-9`} type="search" maxLength={200} aria-label="Search names and transcripts" placeholder="Search names and transcripts"
+            onInput={event => {
+              const value = event.currentTarget.value.trim();
+              clearTimeout(debounce);
+              debounce = setTimeout(() => setSearch(value), 250);
+            }} />
+        </label>
+        <select class={field} aria-label="Recording source" onChange={event => setSource(event.currentTarget.value)}>
+          <option value="">All sources</option>
+          <option value="call-recordings">Calls</option>
+          <option value="pixel-recorder">Pixel Recorder</option>
+        </select>
+        <select class={field} aria-label="Transcript status" onChange={event => setStatus(event.currentTarget.value)}>
+          <option value="">All statuses</option>
+          <option value="transcribed">Transcribed</option>
+          <option value="missing">No transcript</option>
+        </select>
+      </div>
       <Show when={query.isPending}><p role="status">Loading recordings…</p></Show>
-      <Show when={query.isSuccess && !rows().length}><p class="text-sm text-muted-foreground">No recordings yet.</p></Show>
+      <Show when={query.isSuccess && !query.isPlaceholderData && !rows().length}><p class="text-sm text-muted-foreground">{Object.keys(filters()).length ? "No recordings match these filters." : "No recordings yet."}</p></Show>
       <For each={rows().map(row => row.id)}>{(id, index) => {
         const row = () => rows()[index()];
         const day = () => formatDateSeparator(row().timestamp);
@@ -84,7 +119,7 @@ function Library() {
       <Show when={query.isError}>
         <p role="alert" class="mt-3 text-sm">Could not load recordings. <button type="button" class="text-primary" onClick={() => query.isFetchNextPageError ? query.fetchNextPage() : query.refetch()}>Retry</button></p>
       </Show>
-      <Show when={query.hasNextPage && !query.isError}>
+      <Show when={query.hasNextPage && !query.isPlaceholderData && !query.isError}>
         <button type="button" class="mt-4 w-full rounded-sm border border-border py-2 text-sm hover:bg-accent" disabled={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>
           {query.isFetchingNextPage ? "Loading…" : "Load more"}
         </button>
