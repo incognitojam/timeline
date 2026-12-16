@@ -81,9 +81,10 @@ export function updateContact(
  */
 export function deleteContact(db: Database, id: number): void {
   db.transaction(() => {
-    db.prepare(`UPDATE events SET people = (
-      SELECT json_group_array(value) FROM json_each(events.people) WHERE value != ?
-    ) WHERE id IN (SELECT event_id FROM event_people WHERE person = ? AND source = 'call-recordings')`)
+    db.prepare(`UPDATE events SET people = CASE
+      WHEN source = 'pixel-recorder' AND json_array_length(people) = 1 THEN NULL
+      ELSE (SELECT json_group_array(value) FROM json_each(events.people) WHERE value != ?)
+    END WHERE id IN (SELECT event_id FROM event_people WHERE person = ? AND source IN ('call-recordings', 'pixel-recorder'))`)
       .run(recordingPerson(id), recordingPerson(id));
     db.prepare("DELETE FROM contact_memories WHERE contact_id = ?").run(id);
     db.prepare("UPDATE identities SET contact_id = NULL WHERE contact_id = ?").run(id);
@@ -317,7 +318,7 @@ async function contactEventFilter(
   addContactEventFilters(conditions, params, { query, source, type, chat, excludeSources });
   const hiddenClause = options.excludeHidden ? await buildHiddenEventClause(db, "e") : "";
   if (!options.excludeHidden && await hasHiddenContacts(db)) {
-    conditions.push(`(e.source != 'call-recordings' OR (${hiddenEventExclusionClause("e", true)}))`);
+    conditions.push(`(e.source NOT IN ('call-recordings', 'pixel-recorder') OR (${hiddenEventExclusionClause("e", true)}))`);
     params.push(JSON.stringify([contactId]), JSON.stringify([contactId]));
   }
   const filterClause = (conditions.length > 0 ? ` AND ${conditions.join(" AND ")}` : "") + hiddenClause;
