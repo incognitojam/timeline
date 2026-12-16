@@ -1,3 +1,4 @@
+import type { WorkoutRoute } from "@platforms/google/health/shared/exercise";
 import { canonicalPart, type ClaudePart } from "@platforms/claude/shared/parts";
 import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
 import type { JudgementInput, JudgementSummary } from "@shared/judging";
@@ -164,6 +165,11 @@ export interface DayContextData {
     byType: { type: string; count: number }[];
     timeRange: { earliest: string | null; latest: string | null };
   };
+}
+
+export async function fetchWorkoutRoute(id: number, signal: AbortSignal) {
+  const res = await apiFetch(`${API_BASE}/api/events/${id}/workout-route`, { signal });
+  return parseApiJson<{ tracks: WorkoutRoute | null }>(res, "Could not load route");
 }
 
 export async function fetchDayEvents(options: {

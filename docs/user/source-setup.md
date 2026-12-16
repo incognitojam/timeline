@@ -258,6 +258,10 @@ Google Health replaces the Fitbit Web API sync for current health metrics. Exist
    ```
 3. Run `TIMELINE_DB_PATH=~/.local/share/timeline/timeline.db bun run src/platforms/google/health/parser.ts auth` to authorize access, then enable Google Health on the Sync page. Point to the service database so the token is stored in its `app-state.db`, rather than the checkout's.
 
+For optional GPS routes, repeat step 3 with `auth --routes` and grant Google Health read-only location access. The next scheduled sync starts with recent GPS workouts and fills in up to ten missing routes per run, including workouts already in Timeline. Repeating plain `auth` turns off new route downloads. Previously synced coordinates remain in `app-state.db` and its backups.
+
+**Show route** draws the outline locally. **Show streets** requests tiles for the area from MapTiler, which can infer the area viewed. The route line is drawn in the browser.
+
 ## Jellyfin Setup
 
 Install Playback Reporting on Jellyfin and create a dedicated dashboard API key. In sync settings, enable Jellyfin, enter the reachable server URL (including its base path), the Jellyfin server’s IANA time zone, and the IDs of the users to import, and save. Then choose **Set server token** and paste the key. The key has administrator privileges. Timeline sends it only to the server it was entered for: saving a URL on another scheme, host or port removes it. Timeline requests sessions only for the selected users. `JELLYFIN_TOKEN` in the env file still works and takes precedence (see [Secrets](macos-host.md#secrets)).

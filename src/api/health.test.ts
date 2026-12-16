@@ -11,9 +11,37 @@ process.env.NODE_ENV = "test";
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { app } from "./index";
+import { getAppStateDb } from "../db/app-state";
+import { routeRevision } from "../platforms/google/health/routes";
 import { getDb } from "../db/schema";
 
 describe("Health API Tests", () => {
+  test("workout route is private to the account and current workout revision", async () => {
+    const db = getDb();
+    const id = db.prepare(`INSERT INTO events (source,source_account,source_id,type,timestamp,raw_data)
+      VALUES ('google-health','test','exercise:gps','exercise','2024-01-15T00:00:00Z','{}')`).run().lastInsertRowid;
+    const load = () => app.request(`/api/events/${id}/workout-route`);
+    try {
+      const save = getAppStateDb().prepare("INSERT INTO google_health_routes VALUES (?, 'exercise:gps', ?, '[[[1,2],[3,4]]]', 1)");
+      save.run("other", routeRevision("{}"));
+      expect(await (await load()).json()).toEqual({ tracks: null });
+      save.run("test", routeRevision("{}"));
+      const res = await load();
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      expect(await res.json()).toEqual({ tracks: [[[1, 2], [3, 4]]] });
+      db.prepare("UPDATE events SET source_deleted_observed_at = datetime('now') WHERE id = ?").run(id);
+      expect((await load()).status).toBe(404);
+      db.prepare("UPDATE events SET source_deleted_observed_at = NULL WHERE id = ?").run(id);
+      db.prepare("UPDATE events SET raw_data = ? WHERE id = ?").run('{"changed":true}', id);
+      expect(await (await load()).json()).toEqual({ tracks: null });
+      db.prepare("DELETE FROM events WHERE id = ?").run(id);
+      expect((await load()).status).toBe(404);
+    } finally {
+      getAppStateDb().run("DELETE FROM google_health_routes WHERE source_id='exercise:gps' AND account IN ('test', 'other')");
+      db.close();
+    }
+  });
+
   describe("Health Stats", () => {
     beforeAll(() => {
       const db = getDb();

@@ -28,6 +28,8 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getAppStateDb } from "../../../db/app-state";
+import { syncRoutes } from "./routes";
 import { getDb, initDb } from "../../../db/schema";
 import { sanitizeAccountName } from "../../../lib/account";
 import { formatDuration } from "../../../lib/format";
@@ -63,6 +65,7 @@ const DEFAULT_DAILY_SUMMARY_DATA_TYPE: HealthMetricsDailySummaryDataType =
 const ACTIVITY_AND_FITNESS_SCOPE =
   "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly";
 
+const LOCATION_SCOPE = "https://www.googleapis.com/auth/googlehealth.location.readonly";
 const SCOPES = [
   "https://www.googleapis.com/auth/googlehealth.profile.readonly",
   "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
@@ -77,6 +80,7 @@ interface GoogleHealthConfig {
 
 interface GoogleHealthTokens extends OAuthTokens {
   scope?: string;
+  routes?: boolean;
   account_name?: string;
 }
 
@@ -112,6 +116,7 @@ function googleTokenExtractor(
     access_token: response.access_token,
     refresh_token: response.refresh_token ?? previous?.refresh_token,
     expires_at: Date.now() + response.expires_in * 1000,
+    routes: previous?.routes,
     scope: response.scope ?? previous?.scope,
     account_name: previous?.account_name,
   };
@@ -129,12 +134,21 @@ const GOOGLE_HEALTH_OAUTH: OAuth2ProviderConfig = {
   extraAuthParams: { access_type: "offline", prompt: "consent" },
 };
 
-function createGoogleHealthOAuthClient(config: GoogleHealthConfig) {
+function createGoogleHealthOAuthClient(config: GoogleHealthConfig, routes = false) {
   return createOAuth2Client<GoogleHealthTokens>({
-    provider: GOOGLE_HEALTH_OAUTH,
+    provider: routes ? { ...GOOGLE_HEALTH_OAUTH, scopes: [...SCOPES, LOCATION_SCOPE] } : GOOGLE_HEALTH_OAUTH,
     credentials: { clientId: config.client_id, clientSecret: config.client_secret },
     stateKey: STATE_KEY,
-    tokenExtractor: googleTokenExtractor,
+    tokenExtractor(response, previous) {
+      const tokens = googleTokenExtractor(response, previous);
+      if (!previous) {
+        if (!tokens.refresh_token || !SCOPES.every(scope => tokenHasScope(tokens, scope))) {
+          throw new Error("Incomplete Google Health authorization. Existing access was kept.");
+        }
+        tokens.routes = routes && tokenHasScope(tokens, LOCATION_SCOPE);
+      }
+      return tokens;
+    },
   });
 }
 
@@ -334,6 +348,7 @@ export interface GoogleHealthSyncStats {
   sleep: number;
   naps: number;
   exercise: number;
+  routes?: { saved: number; failed: number };
   dailyMetrics: number;
   activity: number;
   azm: number;
@@ -1269,6 +1284,14 @@ export async function syncGoogleHealth(
     }
     writeAndCount(db, account, workouts, importBatch, stats);
     stats.exercise += workouts.length;
+    if (tokens.routes && tokenHasScope(tokens, LOCATION_SCOPE)) {
+      stats.routes = await syncRoutes(db, getAppStateDb(), account, id =>
+        fetch(`${API_BASE}/users/me/dataTypes/exercise/dataPoints/${id}:exportExerciseTcx?alt=media`, {
+          headers: { Authorization: `Bearer ${tokens.access_token}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(30_000),
+        }));
+    }
   } finally {
     db.close();
   }
@@ -1285,9 +1308,10 @@ if (import.meta.main) {
   const command = process.argv[2] ?? "sync";
 
   if (command === "auth") {
-    const client = createGoogleHealthOAuthClient(loadConfig());
-    await client.authorize();
-    console.log("Authenticated.");
+    const routes = process.argv.includes("--routes");
+    const client = createGoogleHealthOAuthClient(loadConfig(), routes);
+    const tokens = await client.authorize();
+    if (routes) console.log(tokens.routes ? "Workout route sync enabled." : "Location access declined. Workout summaries only.");
   } else if (command === "probe") {
     const client = createGoogleHealthOAuthClient(loadConfig());
     const tokens = await client.ensureValidToken();

@@ -221,6 +221,18 @@ export function initAppStateDb(db: Database) {
     )
   `);
 
+  // Coordinates stay outside the database exposed to MCP and event exports.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS google_health_routes (
+      account TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      tracks TEXT,
+      attempted_at INTEGER NOT NULL,
+      PRIMARY KEY (account, source_id)
+    ) WITHOUT ROWID
+  `);
+
   // Spotify resources cache - URI → name mappings for playlists, albums, artists
   // Populated from spotify-friends (has names inline) and API lookups
   db.exec(`

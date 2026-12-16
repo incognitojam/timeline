@@ -147,8 +147,38 @@ describe("Google Health exercise cards", () => {
       },
     }) }]);
     const { container } = render(() => <EventGroup group={group} />);
+    expect(container).not.toHaveTextContent("Show route");
     for (const text of ["12:14 – 12:49", "Google Health", "Walk", "2.84 km", "30 min walking", "3,746 steps", "106 bpm avg", "Auto-detected"]) {
       expect(container).toHaveTextContent(text);
+    }
+  });
+
+  it("only loads a GPS route on expansion and recovers on reopen", async () => {
+    const [group] = groupEvents([{ ...workout, title: "Walk", raw_data: JSON.stringify({
+      exercise: { exerciseType: "WALKING", exerciseMetadata: { hasGps: true } },
+    }) }]);
+    const load = vi.fn().mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(Response.json({ tracks: null }))
+      .mockResolvedValueOnce(Response.json({ tracks: [[[179.99, 0], [-179.99, 0]], [[-179.99, 0.01], [-179.98, 0.01]]] }));
+    vi.stubGlobal("fetch", load);
+    try {
+      const view = render(() => <EventGroup group={group} />);
+      const toggle = view.getByRole("button", { name: "Show route" });
+      expect(load).not.toHaveBeenCalled();
+      fireEvent.click(toggle);
+      await view.findByText(/Could not load route/);
+      fireEvent.click(toggle);
+      fireEvent.click(toggle);
+      await view.findByText(/Route unavailable/);
+      fireEvent.click(toggle);
+      fireEvent.click(toggle);
+      const outline = await view.findByRole("img", { name: /GPS route/ });
+      expect(outline.querySelector("path")?.getAttribute("d")).toMatch(/^M[^M]+M[^M]+$/);
+      expect(load).toHaveBeenCalledTimes(3);
+      fireEvent.click(toggle);
+      expect(outline).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
