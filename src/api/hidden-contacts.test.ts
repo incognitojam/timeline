@@ -7,9 +7,8 @@
  * Two coverage kinds exist:
  * - `coveredSweep`: aggregate surfaces where MARKER must be absent from the
  *   entire response body (day view, search, recent, music).
- * - `coveredCustom`: container-model routes where MARKER may legitimately
- *   appear in a hidden-only container's title or in messages the caller
- *   asked for by id; each has an explicit assertion instead of the sweep.
+ * - `coveredCustom`: routes with explicit visibility assertions, such as a
+ *   hidden-only conversation title or a blocked workout route.
  */
 
 process.env.NODE_ENV = "test";
@@ -152,6 +151,9 @@ describe("hidden contacts", () => {
         people, conversation_id, raw_data
       ) VALUES (?, ?, 'test-account', ?, ?, ?, ?, ?, ?, ?)
     `);
+    const workout = insertEvent.run("google-health", "exercise:hidden-walk", "exercise", `${DATE}T08:00:00Z`,
+      "Walk", null, JSON.stringify(["discord:hidden-test-person"]), null, "{}");
+    const route = () => app.request(`/api/events/${workout.lastInsertRowid}/workout-route`);
     // Hidden 1:1 DM (hidden speaker only). Under the container model the row
     // stays listed (dim/badge is a later slice), so its title carrying the
     // marker is expected in /api/conversations.
@@ -192,12 +194,14 @@ describe("hidden contacts", () => {
       expect(await primedServer.text()).toContain("Hidden Test Contact");
       await app.request("/api/discord/servers");
 
+      expect((await route()).status).toBe(200);
       const hide = await app.request(`/api/contacts/${hiddenContact}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ hidden: true }),
       });
       expect(hide.status).toBe(200);
+      expect((await route()).status).toBe(404);
 
       // Aggregate surfaces — MARKER must not appear anywhere in the body.
       const coveredSweep: Record<string, string> = {
@@ -207,9 +211,8 @@ describe("hidden contacts", () => {
         "/api/recent": `/api/recent?source=${SOURCE}`,
         "/api/search": `/api/search?q=${MARKER}&source=${SOURCE}&exclude_sources=`,
       };
-      // Container-model routes — a MARKER in a hidden-only container title
-      // is legitimate, so each has its own assertion below.
       const coveredCustom = {
+        "/api/events/:id/workout-route": true,
         "/api/conversations": true,
         "/api/conversation/stats": true,
         "/api/discord/servers": true,
@@ -301,6 +304,7 @@ describe("hidden contacts", () => {
         body: JSON.stringify({ hidden: false }),
       });
       expect(unhide.status).toBe(200);
+      expect((await route()).status).toBe(200);
 
       const unhiddenDay = await app.request(`/api/day?date=${DATE}`);
       expect(await unhiddenDay.text()).toContain(MARKER);
@@ -319,6 +323,7 @@ describe("hidden contacts", () => {
         body: JSON.stringify({ hidden: false }),
       });
       const cleanup = getDb();
+      cleanup.prepare("DELETE FROM events WHERE id = ?").run(workout.lastInsertRowid);
       cleanup.prepare("DELETE FROM events WHERE source = ?").run(SOURCE);
       cleanup.prepare("DELETE FROM events WHERE source = 'spotify-friends' AND source_id IN ('hidden-friend-listen', 'visible-friend-listen')").run();
       cleanup.prepare("DELETE FROM events WHERE source = 'discord' AND source_id IN ('guild-hidden-msg', 'guild-visible-msg')").run();

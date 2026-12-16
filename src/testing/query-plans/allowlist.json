@@ -224,6 +224,14 @@
     },
     {
       "database": "app-state",
+      "sql": "SELECT * FROM \"google_health_routes\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "google_health_routes:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
       "sql": "SELECT * FROM \"spotify_resources\"",
       "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
       "findings": [
