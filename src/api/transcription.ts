@@ -339,7 +339,7 @@ function recordingFor(db: Database, id: string): Recording | null {
 
 export function createTranscriptionRoutes(db: Database) {
   return new Hono()
-    .route("/api/transcription/vocabulary", vocabularyRoutes)
+    .route("/api/transcription/vocabulary", vocabularyRoutes(db))
     .get("/api/transcription/status", async (c) => {
       const key = { ...TRANSCRIPTION_SECRET, ...getSecretStatus(ELEVENLABS_API_KEY) };
       const status: TranscriptionStatus = { key, balance: null, balanceError: null };

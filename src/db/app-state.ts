@@ -453,9 +453,16 @@ export function initAppStateDb(db: Database) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       revision INTEGER NOT NULL DEFAULT 1,
       title TEXT NOT NULL,
-      terms TEXT NOT NULL
+      terms TEXT NOT NULL,
+      contact_id INTEGER
     )
   `);
+  db.transaction(() => {
+    const columns = db.prepare("PRAGMA table_info(scribe_vocabulary)").all() as { name: string }[];
+    if (!columns.some(column => column.name === "contact_id")) {
+      db.exec("ALTER TABLE scribe_vocabulary ADD COLUMN contact_id INTEGER");
+    }
+  }).immediate();
 
   // Shared agent memory (src/db/memory-notes.ts). project '' is the account
   // scope. A row with replaced_at set is the previous version of an updated or

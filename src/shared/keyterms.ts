@@ -21,9 +21,22 @@ export interface VocabularyList {
   revision: number;
   title: string;
   terms: string[];
+  contactId: number | null;
+  contact?: VocabularyContact;
+  suggested: boolean;
+}
+
+export interface VocabularyContact {
+  id: number;
+  name: string;
+}
+
+export interface Vocabulary {
+  contacts: VocabularyContact[];
+  lists: VocabularyList[];
 }
 
 export type VocabularyChange =
-  | { action: "create"; title: string; terms: string[] }
-  | ({ action: "update" } & VocabularyList)
+  | { action: "create"; title: string; terms: string[]; contactId: number | null }
+  | ({ action: "update" } & Omit<VocabularyList, "contact" | "suggested">)
   | { action: "delete"; id: number; revision: number };

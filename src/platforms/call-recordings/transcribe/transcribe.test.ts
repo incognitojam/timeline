@@ -1895,3 +1895,74 @@ describe("choosing a model", () => {
     expect((await getTranscript(eventId)).run.olderInputs).toBe("levelling");
   });
 });
+
+test("only an explicit visible recording participant suggests a list, independently of Scribe defaults", async () => {
+  const first = await recording(90, "private");
+  const second = await recording(90, "private");
+  const person = db.prepare("INSERT INTO contacts (display_name) VALUES ('Rowan') RETURNING id").get() as { id: number };
+  const link = async (id: number, enabled: boolean) => {
+    const res = await app.request(`/api/recordings/${id}/contacts`, {
+      method: "PUT", headers: JSON_HEADERS,
+      body: JSON.stringify({ previous: enabled ? [] : [person.id], contacts: enabled ? [person.id] : [] }),
+    });
+    expect(res.status).toBe(200);
+  };
+  let listId: number | undefined;
+  const path = (id: number) => `/api/transcription/vocabulary?recording=${id}`;
+  const read = async (id: number) => (await app.request(path(id))).json();
+  const create = () => app.request(path(first), { method: "POST", headers: JSON_HEADERS,
+    body: JSON.stringify({ action: "create", title: "Local label", terms: ["Calendula"], contactId: person.id }) });
+  try {
+    expect((await create()).status).toBe(409);
+    await link(first, true);
+    expect((await create()).status).toBe(200);
+    listId = (await read(first)).lists[0].id;
+    expect((await read(first)).lists[0].suggested).toBe(true);
+    expect((await read(second)).lists[0].suggested).toBe(false);
+    await link(second, true);
+    expect((await read(second)).lists[0].suggested).toBe(true);
+    expect((await getTranscript(second)).estimate.keyterms).toEqual([OWNER]);
+    await link(second, false);
+    expect((await read(second)).lists[0].suggested).toBe(false);
+    const { bytes, file } = sample(new Date(2026, 3, 10, 14, 15, 55));
+    const source = join(dir, file);
+    writeFileSync(source, bytes);
+    await importPixelRecording(db, source);
+    const pixel = db.query<{ id: number }, []>("SELECT id FROM events WHERE source = 'pixel-recorder' ORDER BY id DESC LIMIT 1").get()!.id;
+    await link(pixel, true);
+    const suggested = (await read(pixel)).lists[0];
+    expect(suggested.suggested).toBe(true);
+    expect((await getTranscript(pixel)).estimate.keyterms).toEqual([]);
+    const submit = (suffix: string, body: unknown) => app.request(`/api/call-recordings/${pixel}/transcribe${suffix}`, {
+      method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body),
+    });
+    const { quote } = await (await submit("/estimate", suggested.terms)).json();
+    expect((await submit("", { quote, keyterms: suggested.terms })).status).toBe(202);
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    const job = jobsFor(pixel).find(job => job.status === "queued")!;
+    const { runId } = JSON.parse(job.payload);
+    await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch });
+    const fields = scribe.sent[0]!.fields;
+    expect(fields.keyterms).toEqual(["Calendula"]);
+    expect(fields.num_speakers).toBeUndefined();
+    expect(JSON.stringify(fields)).not.toMatch(/Local label|Rowan/);
+    finishJobs(pixel);
+
+    db.run("UPDATE contacts SET hidden = 1 WHERE id = ?", [person.id]);
+    expect(await read(first)).toEqual({ lists: [], contacts: [] });
+    db.run("UPDATE contacts SET is_self = 0 WHERE display_name = ?", [OWNER]);
+    db.run("UPDATE contacts SET hidden = 0, is_self = 1 WHERE id = ?", [person.id]);
+    expect((await read(first)).lists[0]).toMatchObject({ contactId: null, suggested: false, terms: ["Calendula"] });
+    db.run("UPDATE contacts SET is_self = 0 WHERE id = ?", [person.id]);
+    expect((await app.request(`/api/contacts/${person.id}`, { method: "DELETE" })).status).toBe(200);
+    const detached = (await read(first)).lists[0];
+    expect(detached).toEqual({ id: listId, revision: 2, title: "Local label", terms: ["Calendula"], contactId: null, suggested: false });
+    const edit = await app.request(path(first), { method: "POST", headers: JSON_HEADERS,
+      body: JSON.stringify({ action: "update", id: listId, revision: detached.revision, title: "New label", terms: detached.terms }) });
+    expect(edit.status).toBe(200);
+  } finally {
+    if (listId) getAppStateDb().run("DELETE FROM scribe_vocabulary WHERE id = ?", [listId]);
+    db.run("DELETE FROM contacts WHERE id = ?", [person.id]);
+    db.run("UPDATE contacts SET is_self = 1 WHERE display_name = ?", [OWNER]);
+  }
+});

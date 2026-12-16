@@ -2195,6 +2195,7 @@ app.delete("/api/contacts/:id", async (c) => {
   }
   // Also takes a note linked while the contact was being deleted.
   releaseContactMemoryNotes(getAppStateDb(), id, deleteNotes);
+  getAppStateDb().run("UPDATE scribe_vocabulary SET contact_id = NULL, revision = revision + 1 WHERE contact_id = ?", [id]);
   return c.json({ success: true });
 });
 

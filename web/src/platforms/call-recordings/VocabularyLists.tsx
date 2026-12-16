@@ -1,17 +1,19 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { KEYTERM_ERROR, splitTerms, validKeyterms, type VocabularyChange, type VocabularyList } from "@shared/keyterms";
+import { KEYTERM_ERROR, splitTerms, validKeyterms, type VocabularyChange, type VocabularyContact, type VocabularyList } from "@shared/keyterms";
 import { scribeVocabulary } from "../../lib/api";
 
 const action = "text-xs font-medium text-primary hover:underline disabled:opacity-50";
 const field = "block mt-1 w-full rounded-md border border-border bg-background px-3 py-2 focus-visible:outline-primary";
 
-export default function VocabularyLists(props: { draft: string; onChange: (text: string) => void; onBack: () => void }) {
+export default function VocabularyLists(props: { eventId: number; draft: string; onChange: (text: string) => void; onBack: () => void }) {
   let back: HTMLButtonElement | undefined;
   onMount(() => {
     back?.focus();
     void load();
   });
   const [lists, setLists] = createSignal<VocabularyList[]>([]);
+  const [contacts, setContacts] = createSignal<VocabularyContact[]>([]);
+  const [contactId, setContactId] = createSignal<number | null>(null);
   const [editor, setEditor] = createSignal<VocabularyList | "new">();
   const [title, setTitle] = createSignal("");
   const [text, setText] = createSignal("");
@@ -28,11 +30,12 @@ export default function VocabularyLists(props: { draft: string; onChange: (text:
     setBusy(true);
     setError("");
     try {
-      const result = await scribeVocabulary(signal, change);
+      const result = await scribeVocabulary(props.eventId, signal, change);
       if (signal.aborted) return;
-      setLists(result);
+      setLists(result.lists);
+      setContacts(result.contacts);
       setEditor(undefined);
-      return result;
+      return result.lists;
     } catch (e) {
       if (!signal.aborted) setError(e instanceof Error ? e.message : "Could not load vocabulary lists.");
     } finally {
@@ -44,6 +47,7 @@ export default function VocabularyLists(props: { draft: string; onChange: (text:
   function edit(list?: VocabularyList) {
     setError("");
     setDeleting(false);
+    setContactId(list?.contactId ?? null);
     setTitle(list?.title ?? "");
     setText(list ? list.terms.join("\n") : props.draft);
     setEditor(list ?? "new");
@@ -51,15 +55,15 @@ export default function VocabularyLists(props: { draft: string; onChange: (text:
   }
 
   function save(list: VocabularyList | "new") {
-    const fields = { title: title().trim(), terms: splitTerms(text()) };
-    return load(list === "new" ? { action: "create", ...fields } : { action: "update", ...list, ...fields });
+    const fields = { title: title().trim(), terms: splitTerms(text()), contactId: contactId() };
+    return load(list === "new" ? { action: "create", ...fields } : { action: "update", id: list.id, revision: list.revision, ...fields });
   }
 
   async function add(list: VocabularyList) {
     const latest = await load();
     if (!latest) return;
-    if (!latest.some(item => item.id === list.id && item.revision === list.revision)) {
-      setError("This list changed. Review the updated lists before adding terms.");
+    if (!latest.some(item => item.id === list.id && item.revision === list.revision && item.suggested === list.suggested)) {
+      setError("This list or its contact changed. Review the updated lists before adding terms.");
       return;
     }
     const terms = [...new Set([...splitTerms(props.draft), ...list.terms])];
@@ -85,6 +89,9 @@ export default function VocabularyLists(props: { draft: string; onChange: (text:
             <For each={lists()} fallback={<p class="text-muted-foreground">{busy() ? "Loading…" : "Create a list for a recurring call or topic."}</p>}>
               {list => (
                 <div class="rounded-md border border-border p-3 space-y-2">
+                  <Show when={list.suggested && list.contact}>
+                    {contact => <p class="text-xs text-primary wrap-anywhere">Suggested for {contact().name}</p>}
+                  </Show>
                   <div class="flex items-start justify-between gap-2">
                     <span class="font-medium wrap-anywhere">{list.title}</span>
                     <button type="button" class={action} onClick={() => edit(list)}>Edit</button>
@@ -106,6 +113,15 @@ export default function VocabularyLists(props: { draft: string; onChange: (text:
               <label class="block">Terms, one per line
                 <textarea class={field} rows={5} spellcheck={false} value={text()} onInput={e => setText(e.currentTarget.value)} />
               </label>
+              <Show when={contacts().length || list !== "new" && list.contact}>
+                <label class="block">Suggest for
+                  <select class={field} onChange={e => setContactId(Number(e.currentTarget.value) || null)}>
+                    <option value="" selected={contactId() === null}>No one</option>
+                    {list !== "new" && !list.suggested && list.contact && <option value={list.contact.id} selected={contactId() === list.contact.id}>{list.contact.name}</option>}
+                    <For each={contacts()}>{contact => <option value={contact.id} selected={contact.id === contactId()}>{contact.name}</option>}</For>
+                  </select>
+                </label>
+              </Show>
               <Show when={!validKeyterms(terms())}><p class="text-xs text-destructive">{KEYTERM_ERROR}</p></Show>
               <Show when={list !== "new" && deleting() && list} keyed>
                 {saved => <div class="rounded-md border border-border p-3">
