@@ -334,6 +334,7 @@ function createSchema(db: Database) {
   );
 
   ensureEventDaySources(db);
+  ensureEventTypeCounts(db);
 
   migrateConversationSummariesToConversationIds(db);
 
@@ -1087,6 +1088,37 @@ function ensureEventTextChanges(db: Database): void {
       DELETE FROM event_text_changes WHERE event_id = OLD.id;
     END`
   );
+}
+
+function ensureEventTypeCounts(db: Database): void {
+  // Keep only unfiltered totals here. Visibility depends on contact mappings
+  // and overlapping calls, either of which can change without an event write.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS event_type_counts (
+      source TEXT NOT NULL,
+      type TEXT NOT NULL,
+      event_count INTEGER NOT NULL CHECK (event_count > 0),
+      PRIMARY KEY (source, type)
+    ) WITHOUT ROWID
+  `);
+  if (!db.prepare("SELECT 1 FROM event_type_counts LIMIT 1").get()) {
+    db.exec(`
+      INSERT INTO event_type_counts (source, type, event_count)
+      SELECT source, type, COUNT(*) FROM events GROUP BY source, type
+    `);
+  }
+
+  const add = `
+    INSERT INTO event_type_counts (source, type, event_count) VALUES (NEW.source, NEW.type, 1)
+    ON CONFLICT(source, type) DO UPDATE SET event_count = event_count + 1;`;
+  const remove = `
+    DELETE FROM event_type_counts WHERE source = OLD.source AND type = OLD.type AND event_count = 1;
+    UPDATE event_type_counts SET event_count = event_count - 1 WHERE source = OLD.source AND type = OLD.type;`;
+  ensureTrigger(db, "event_type_counts_ai", `CREATE TRIGGER event_type_counts_ai AFTER INSERT ON events BEGIN ${add} END`);
+  ensureTrigger(db, "event_type_counts_ad", `CREATE TRIGGER event_type_counts_ad AFTER DELETE ON events BEGIN ${remove} END`);
+  ensureTrigger(db, "event_type_counts_au", `CREATE TRIGGER event_type_counts_au AFTER UPDATE OF source, type ON events
+    WHEN OLD.source IS NOT NEW.source OR OLD.type IS NOT NEW.type
+    BEGIN ${remove} ${add} END`);
 }
 
 function ensureEventDaySources(db: Database): void {
