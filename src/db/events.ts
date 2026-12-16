@@ -1,3 +1,4 @@
+import { CODING_AGENT_SOURCES_SQL } from "./coding-agent-conversations";
 import { conversationTypeClause } from "./conversation-types";
 import { convertLegacyEmoji } from "./emoji";
 import type { QueryExecutor } from "./pool";
@@ -671,7 +672,7 @@ export interface DayContextResult {
  */
 export async function getDayContext(
   db: QueryExecutor,
-  options: { eventId?: number; timestamp?: string; date?: string }
+  options: { eventId?: number; timestamp?: string; date?: string; timelineView?: boolean }
 ): Promise<DayContextResult | null> {
   const { eventId, timestamp, date } = options;
 
@@ -698,9 +699,16 @@ export async function getDayContext(
   const dayEnd = targetDate + "T24:00:00";
   const hiddenClause = await buildHiddenEventClause(db, "e");
 
-  // Get all events for the day
+  // Coding sessions open their full messages separately. Skip the large raw
+  // transcripts here, before they cross the worker boundary or the network.
+  const columns = options.timelineView ? `
+    id, source, source_id, source_account, type, timestamp, end_timestamp, duration_ms,
+    title, content, latitude, longitude, location_name, people, tags,
+    CASE WHEN source IN (${CODING_AGENT_SOURCES_SQL}) THEN '{}' ELSE raw_data END AS raw_data,
+    imported_at, import_batch, conversation_id, source_deleted_observed_at
+  ` : "*";
   const events = transformEvents(await db.query<TimelineEvent>(`
-    SELECT * FROM events e
+    SELECT ${columns} FROM events e
     WHERE e.timestamp >= ? AND e.timestamp < ?
     ${hiddenClause}
     ORDER BY e.timestamp ASC

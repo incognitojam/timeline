@@ -181,7 +181,7 @@ export async function fetchDayEvents(options: {
   timestamp?: string;
   signal: AbortSignal;
 }): Promise<DayContextData> {
-  const params = new URLSearchParams();
+  const params = new URLSearchParams({ view: "timeline" });
   if (options.date) params.set("date", options.date);
   if (options.eventId) params.set("eventId", String(options.eventId));
   if (options.timestamp) params.set("timestamp", options.timestamp);
