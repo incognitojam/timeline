@@ -8,6 +8,7 @@
  */
 
 import { Worker } from "worker_threads";
+import { setBackfillWorker } from "./api/discord-backfill";
 import { assertApiAuthConfigured } from "./api/auth";
 import {
   markDatabaseInitializedByService,
@@ -319,6 +320,7 @@ export async function runService(
     watchedDirectories: inboxDirs,
   });
 
+  setBackfillWorker(() => worker);
   setSyncConfigChangedNotifier(() => {
     if (worker) {
       worker.postMessage({ type: "sync-config-changed" });

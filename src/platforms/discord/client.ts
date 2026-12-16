@@ -337,6 +337,16 @@ export interface DiscordChannel {
   recipients?: DiscordChannelRecipient[];
 }
 
+export function unicodeEmojiVariants(original: string) {
+  const stripped = original.replace(/[\ufe0e\ufe0f]/g, "");
+  const withSelector = stripped + "\ufe0f";
+
+  const variants = [original];
+  if (stripped !== original) variants.push(stripped);
+  if (withSelector !== original && withSelector !== stripped) variants.push(withSelector);
+  return variants;
+}
+
 // Normalized types
 export interface ReactionUser {
   id: string;
@@ -347,6 +357,7 @@ export interface NormalizedReaction {
   emoji: { id: string | null; name: string; animated?: boolean };
   count: number;
   users?: ReactionUser[];
+  users_observed_at?: string;
 }
 
 export interface NormalizedThread {
@@ -1147,15 +1158,7 @@ export class DiscordClient {
       return this.tryFetchReactionUsers(channelId, messageId, `${emoji.name}:${emoji.id}`);
     }
 
-    const original = emoji.name;
-    const stripped = emoji.name.replace(/[\ufe0e\ufe0f]/g, "");
-    const withSelector = stripped + "\ufe0f";
-
-    const variants = [original];
-    if (stripped !== original) variants.push(stripped);
-    if (withSelector !== original && withSelector !== stripped) variants.push(withSelector);
-
-    for (const variant of variants) {
+    for (const variant of unicodeEmojiVariants(emoji.name)) {
       const users = await this.tryFetchReactionUsers(channelId, messageId, encodeURIComponent(variant));
       if (users.length > 0) return users;
     }
