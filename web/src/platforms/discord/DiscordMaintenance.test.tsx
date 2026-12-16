@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"https://example.com/sync/discord"}
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SyncSourceInfo } from "../../lib/api";
@@ -10,6 +10,10 @@ const source: SyncSourceInfo = {
   effectiveInterval: "30m", effectiveIntervalMs: 1800000, defaultInterval: "30m", secrets: [], settingsSchema: [],
   settings: { guilds: { "22": { name: "Board Games" }, "23": { name: "Disabled", sync: "off" }, "24": { name: "Art" } } },
 };
+const joinedAccess = { joined: true, channels: [
+  { id: "33", name: "general", thread: false },
+  { id: "34", name: "Game night", thread: true },
+] };
 const stats = { candidates: 4, messages: 3, channels: 1, saved: 2, changed: 0, denied: 0, unavailable: 0, invalid: 0, raced: 0 };
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -20,7 +24,7 @@ test("background progress clears on worker restart and the notice survives reope
   const progress = vi.fn();
   let saved: number | undefined = 1;
   const fetch = vi.fn(async (_path, options) => Response.json(JSON.parse(options.body).action === "access"
-    ? { access: { joined: true } } : {
+    ? { access: joinedAccess } : {
     bot: "store",
     run: saved === undefined ? undefined : {
       id: "trial", guild: "22", channel: "33", state: "running", stats: { ...stats, saved },
@@ -66,7 +70,7 @@ test("a blank ID never broadens scope, and the only request carrying the token i
   vi.stubGlobal("fetch", async (path: string, options: RequestInit) => {
     const body = JSON.parse(String(options.body));
     calls.push([path, body]);
-    if (body.action === "access") return Response.json({ access: joined ? { joined: true } : { joined: false, applicationId: "77" } });
+    if (body.action === "access") return Response.json({ access: joined ? joinedAccess : { joined: false, applicationId: "77" } });
     if (body.action === "preview") return Response.json({ preview: { id: "trial", stats } });
     if (body.action === "start") return Response.json({ run: { id: "trial", guild: "22", channel: "33", stats, state: "running" } });
     if (body.action === "stop") return Response.json({ run: { id: "trial", guild: "22", channel: "33", stats, state: "stopped" } });
@@ -97,7 +101,7 @@ test("a blank ID never broadens scope, and the only request carrying the token i
   await view.findByText("Bot is in this server");
   expect(view.queryByRole("link")).toBeNull();
   expect(view.getByText("Preview")).toBeDisabled();
-  fireEvent.input(view.getByPlaceholderText("Paste ID from Discord"), { target: { value: "33" } });
+  fireEvent.input(view.getByRole("combobox", { name: "Channel or thread" }), { target: { value: "33" } });
   fireEvent.click(view.getByText("Preview"));
   expect(await view.findByText("Backfill 4 lists")).toBeEnabled();
   expect(calls.at(-1)?.[1]).toEqual({ action: "preview", guild: "22", channel: "33" });
@@ -123,7 +127,7 @@ test("changing server or replacing the token clears the previous access and prev
   vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
     if (options.method === "DELETE") return Response.json({ source: null });
     const cmd = JSON.parse(String(options.body));
-    if (cmd.action === "access") return cmd.guild === "22" ? Response.json({ access: { joined: true } })
+    if (cmd.action === "access") return cmd.guild === "22" ? Response.json({ access: joinedAccess })
       : Response.json({ error: "Discord rejected the bot token." }, { status: 409 });
     if (cmd.action === "preview") return Response.json({ preview: { id: "trial", stats } });
     return Response.json({ bot: "store" });
@@ -158,7 +162,7 @@ test("returning to the form after a token replacement in another tab clears the 
   vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
     const cmd = JSON.parse(String(options.body));
     if (cmd.action === "access") return Response.json({
-      botRevision, access: botRevision === "first" ? { joined: false, applicationId: "77" } : { joined: true },
+      botRevision, access: botRevision === "first" ? { joined: false, applicationId: "77" } : joinedAccess,
     });
     if (cmd.action === "preview") return Response.json({ botRevision, preview: { id: "trial", stats } });
     return Response.json({ bot: "store", botRevision });
@@ -200,7 +204,7 @@ test("revealing Maintenance during a save cannot restore stale status", async ()
 test("a failed run clears the access confirmation until rechecked", async () => {
   vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
     const cmd = JSON.parse(String(options.body));
-    if (cmd.action === "access") return Response.json({ access: { joined: true } });
+    if (cmd.action === "access") return Response.json({ access: joinedAccess });
     if (cmd.action === "preview") return Response.json({ preview: { id: "trial", stats } });
     if (cmd.action === "start") return Response.json({ run: {
       id: "trial", guild: "22", channel: "all", stats, state: "failed", failure: "Discord rejected the bot token.",
@@ -216,4 +220,83 @@ test("a failed run clears the access confirmation until rechecked", async () => 
   expect(view.queryByText("Bot is in this server")).toBeNull();
   expect(view.queryByText("Preview")).toBeNull();
   expect(view.getByText("Check again")).toBeEnabled();
+});
+
+test("searching selects a synced thread by ID and editing clears the approved preview", async () => {
+  const calls: unknown[] = [];
+  vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
+    const cmd = JSON.parse(String(options.body));
+    calls.push(cmd);
+    if (cmd.action === "access") return Response.json({ access: cmd.guild === "22" ? joinedAccess : { joined: true, channels: [] } });
+    if (cmd.action === "preview") return Response.json({ preview: { id: "trial", stats } });
+    return Response.json({ bot: "store" });
+  });
+  const view = render(() => <DiscordMaintenance source={source} visible onProgress={() => {}} />);
+  const server = await view.findByLabelText("Server");
+  fireEvent.change(server, { target: { value: "22" } });
+  const input = await view.findByRole("combobox", { name: "Channel or thread" });
+  fireEvent.input(input, { target: { value: "NIGHT" } });
+  expect(await screen.findByRole("option", { name: /Game night/ })).toBeVisible();
+  expect(screen.queryByText("#general")).toBeNull();
+  expect(view.getByText("Preview")).toBeDisabled();
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(input).toHaveValue("Game night");
+  fireEvent.click(view.getByText("Preview"));
+  await view.findByText("Backfill 4 lists");
+  expect(calls).toEqual([{ action: "status" }, { action: "access", guild: "22" }, { action: "preview", guild: "22", channel: "34" }]);
+  fireEvent.input(input, { target: { value: "unknown" } });
+  expect(input).toHaveValue("unknown");
+  fireEvent.click(view.getByLabelText("All channels and threads"));
+  fireEvent.click(view.getByLabelText("All channels and threads"));
+  expect(view.getByRole("combobox", { name: "Channel or thread" })).toHaveValue("");
+  expect(view.queryByText("Backfill 4 lists")).toBeNull();
+  expect(view.getByText("Preview")).toBeDisabled();
+  fireEvent.change(server, { target: { value: "24" } });
+  await view.findByText("No synced channels or threads on this server.");
+  expect(view.queryByText("Preview")).toBeNull();
+  expect(view.queryByRole("combobox", { name: "Channel or thread" })).toBeNull();
+});
+
+test("identically named threads stay distinguishable and a partial ID never enables preview", async () => {
+  const channels = ["133", "134"].map(id => ({ id, name: "Weekly game", thread: true }));
+  vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
+    const cmd = JSON.parse(String(options.body));
+    return Response.json(cmd.action === "access" ? { access: { joined: true, channels } } : { bot: "store" });
+  });
+  const view = render(() => <DiscordMaintenance source={source} visible onProgress={() => {}} />);
+  fireEvent.change(await view.findByLabelText("Server"), { target: { value: "22" } });
+  const input = await view.findByRole("combobox", { name: "Channel or thread" });
+  fireEvent.input(input, { target: { value: "13" } });
+  expect(await screen.findByText("Weekly game · 133")).toBeVisible();
+  expect(screen.getByText("Weekly game · 134")).toBeVisible();
+  expect(view.getByText("Preview")).toBeDisabled();
+  fireEvent.input(input, { target: { value: "134" } });
+  expect(input).toHaveValue("Weekly game · 134");
+  expect(view.getByText("Preview")).toBeEnabled();
+});
+
+test("reopening shows every choice and Escape on the closed picker clears the preview", async () => {
+  vi.stubGlobal("fetch", async (_path: string, options: RequestInit) => {
+    const cmd = JSON.parse(String(options.body));
+    if (cmd.action === "access") return Response.json({ access: joinedAccess });
+    if (cmd.action === "preview") return Response.json({ preview: { id: "trial", stats } });
+    return Response.json({ bot: "store" });
+  });
+  const view = render(() => <DiscordMaintenance source={source} visible onProgress={() => {}} />);
+  fireEvent.change(await view.findByLabelText("Server"), { target: { value: "22" } });
+  const input = await view.findByRole("combobox", { name: "Channel or thread" });
+  fireEvent.input(input, { target: { value: "33" } });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(input).toHaveValue("#general");
+  fireEvent.click(view.getByText("Preview"));
+  await view.findByText("Backfill 4 lists");
+  fireEvent.click(input);
+  expect(await screen.findByRole("option", { name: "Game night" })).toBeVisible();
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(view.getByText("Backfill 4 lists")).toBeEnabled();
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(input).toHaveValue("");
+  expect(view.getByText("Preview")).toBeDisabled();
+  expect(view.queryByText("Backfill 4 lists")).toBeNull();
 });

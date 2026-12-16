@@ -25,7 +25,10 @@ beforeEach(() => {
   db = new Database(":memory:");
   initDb(db);
   for (const channel of ["33", "34", "35"]) {
-    const raw = { id: channel, _channel: { id: channel, guild_id: "22" }, reactions: [{ count: 1, emoji: { name: "⚡" } }] };
+    const raw = { id: channel, _channel: {
+      id: channel, guild_id: "22", name: channel === "34" ? "Game night" : "general",
+      type: channel === "34" ? "GuildPublicThread" : "GuildTextChat",
+    }, reactions: [{ count: 1, emoji: { name: "⚡" } }] };
     db.run(`INSERT INTO events(source, source_id, source_account, conversation_id, timestamp, title, type, raw_data)
       VALUES('discord', ?, '11', ?, '2024-03-01T00:00:00Z', 'Synthetic channel', 'message:guild', ?)`, [channel, channel, JSON.stringify(raw)]);
   }
@@ -80,7 +83,7 @@ test("a stopped request cannot save, duplicate starts are refused and status nev
   await service.stop();
   const result = service.command({ action: "status" });
   expect(JSON.stringify(result)).not.toContain("synthetic-bot");
-  expect(result.run).toMatchObject({ state: "stopped", stats: { saved: 0 } });
+  expect(result.run).toMatchObject({ state: "stopped", channel: "33", channelName: "general", stats: { saved: 0 } });
   expect(() => service.command(start)).toThrow("expired");
   expect(getSecretStatus(BOT_SECRET.name).source).toBe("store");
 });
@@ -127,7 +130,10 @@ test("server checks use the saved bot for enabled servers only and discard stale
   setSecret(BOT_SECRET.name, "synthetic");
   await expect(service.access("23", { request })).rejects.toThrow("enabled server");
   const result = await service.access("22", { request });
-  expect(result).toEqual({ access: { joined: true }, botRevision: getSecretStatus(BOT_SECRET.name).updatedAt });
+  expect(result).toEqual({ access: { joined: true, channels: [
+    { id: "33", name: "general", thread: false },
+    { id: "34", name: "Game night", thread: true },
+  ] }, botRevision: getSecretStatus(BOT_SECRET.name).updatedAt });
   expect(service.command({ action: "status" }).botRevision).toBe(result.botRevision);
   const id = service.command(preview).preview!.id;
   await expect(service.access("22", { request: async () => {
@@ -140,4 +146,49 @@ test("server checks use the saved bot for enabled servers only and discard stale
     state.run("UPDATE sync_sources SET enabled = 0 WHERE source = 'discord'");
     return Response.json({ id: "22" });
   } })).rejects.toThrow("enabled server");
+});
+
+test("the picker and preview share the local server, account and channel restrictions", async () => {
+  setSecret(BOT_SECRET.name, "synthetic");
+  const service = createReactionBackfill(new LocalWorkGate(), () => state, read);
+  const options = { request: async () => Response.json({ id: "22" }) };
+  for (const [id, account, guild] of [["37", "12", "22"], ["38", "11", "24"], ["39", "11", "22"]]) {
+    const raw = { _channel: { id, guild_id: guild, name: "Excluded" } };
+    db.run(`INSERT INTO events(source, source_id, source_account, conversation_id, timestamp, title, type, raw_data)
+      VALUES('discord', ?, ?, ?, '2024-04-01T00:00:00Z', 'Synthetic', 'message:guild', ?)`, [id, account, id, JSON.stringify(raw)]);
+  }
+  db.run("UPDATE events SET source_deleted_observed_at = '2024-05-01' WHERE source_id = '39'");
+  db.run("UPDATE events SET raw_data = json_remove(raw_data, '$._channel.name') WHERE source_id = '33'");
+  db.run("UPDATE events SET timestamp = '2024-04-02' WHERE source_id = '34'");
+  expect((await service.access("22", options)).access).toEqual({ joined: true, channels: [
+    { id: "34", name: "Game night", thread: true },
+    { id: "33", name: "33", thread: false },
+  ] });
+  for (const channel of ["35", "37", "38", "39"]) {
+    expect(() => service.command({ ...preview, channel })).toThrow("No synced channel");
+  }
+  state.run("UPDATE sync_sources SET settings = ?", [JSON.stringify({ guilds: { "22": { skip_discovery: true, exclude_channels: ["35"] } } })]);
+  expect((await service.access("22", options)).access).toEqual({ joined: true, channels: [
+    { id: "33", name: "33", thread: false },
+  ] });
+  expect(() => service.command({ ...preview, channel: "34" })).toThrow("No synced channel");
+  state.run("UPDATE sync_sources SET settings = ?", [JSON.stringify({ guilds: { "22": { skip_discovery: true, channels: ["34"] } } })]);
+  expect((await service.access("22", options)).access).toEqual({ joined: true, channels: [
+    { id: "34", name: "Game night", thread: true },
+  ] });
+  expect(() => service.command(preview)).toThrow("No synced channel");
+});
+
+test("a hidden latest message neither discloses its channel name nor hides older visible history", async () => {
+  setSecret(BOT_SECRET.name, "synthetic");
+  const service = createReactionBackfill(new LocalWorkGate(), () => state, read);
+  db.run("INSERT INTO contacts (id, display_name, hidden) VALUES (1, 'Hidden', 1)");
+  db.run("INSERT INTO identities (platform, platform_id, contact_id) VALUES ('discord', '99', 1)");
+  db.run("UPDATE events SET people = '[\"discord:99\"]' WHERE source_id = '34'");
+  db.run(`INSERT INTO events(source, source_id, source_account, conversation_id, timestamp, title, type, raw_data, people)
+    VALUES('discord', '44', '11', '33', '2024-05-01T00:00:00Z', 'Hidden', 'message:guild', ?, '["discord:99"]')`,
+    [JSON.stringify({ _channel: { id: "33", guild_id: "22", name: "Hidden" } })]);
+  const { access } = await service.access("22", { request: async () => Response.json({ id: "22" }) });
+  expect(access).toEqual({ joined: true, channels: [{ id: "33", name: "general", thread: false }] });
+  expect(service.command(preview).preview?.stats.candidates).toBe(1);
 });

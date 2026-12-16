@@ -62,7 +62,7 @@ test("Discord maintenance uses a private reply port to start only the selected p
   const worker = new Worker(new URL("data:text/javascript," + encodeURIComponent(`
     import { parentPort } from "node:worker_threads";
     parentPort.on("message", ({ type, cmd, port }) => {
-      if (type === "discord-backfill" && cmd.action === "access" && cmd.guild === "22") port.postMessage({ access: { joined: true } });
+      if (type === "discord-backfill" && cmd.action === "access" && cmd.guild === "22") port.postMessage({ access: { joined: true, channels: [{ id: "33", name: "general", thread: false }] } });
       if (type === "discord-backfill" && cmd.action === "start" && !("token" in cmd)) port.postMessage({ error: "Preview expired" });
       port.close();
     });
@@ -71,7 +71,7 @@ test("Discord maintenance uses a private reply port to start only the selected p
     setBackfillWorker(() => worker);
     const check = await send({ action: "access", guild: "22" });
     expect(check.headers.get("Cache-Control")).toBe("no-store");
-    expect(await check.json()).toEqual({ access: { joined: true } });
+    expect(await check.json()).toEqual({ access: { joined: true, channels: [{ id: "33", name: "general", thread: false }] } });
     const response = await send({ action: "start", id: crypto.randomUUID() });
     expect(response.status).toBe(409);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
