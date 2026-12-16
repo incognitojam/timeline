@@ -1,3 +1,4 @@
+import { recordingParticipants } from "../db/recording-contacts";
 import { Hono } from "hono";
 import { z } from "zod";
 import { createCursor, hiddenEventExclusionClause, parseCursor } from "../db/events";
@@ -12,12 +13,6 @@ const filters = z.object({
   q: z.string().trim().max(200).optional(),
 });
 const transcribed = "(e.content IS NOT NULL AND e.content != '')";
-const participants = `FROM event_people ep
-  LEFT JOIN identities i ON i.platform = substr(ep.person, 1, instr(ep.person, ':') - 1)
-    AND i.platform_id = substr(ep.person, instr(ep.person, ':') + 1)
-  JOIN contacts c ON c.id = CASE WHEN ep.person GLOB 'contact:*:recording'
-    THEN CAST(substr(ep.person, 9) AS INTEGER) ELSE i.contact_id END
-  WHERE ep.event_id = e.id AND c.is_self = 0 AND c.hidden = 0`;
 
 type Row = Omit<RecordingSummary, "contacts" | "transcribing" | "transcribed" | "playable"> & {
   contacts: string;
@@ -44,7 +39,7 @@ export function recordingsRoutes(db: QueryExecutor) {
         AND ${hiddenEventExclusionClause("e")}
         ${status ? `AND ${transcribed} = ${status === "transcribed" ? 1 : 0}` : ""}
         ${q ? `AND (instr(lower(e.title), lower(?)) OR instr(lower(e.content), lower(?))
-          OR EXISTS (SELECT 1 ${participants} AND instr(lower(c.display_name), lower(?))))` : ""}`;
+          OR EXISTS (SELECT 1 FROM ${recordingParticipants} AND instr(lower(c.display_name), lower(?))))` : ""}`;
     const bounds = cursor ? [cursor.timestamp, cursor.id] : [];
     const rows = await db.query<Row>(`WITH page AS MATERIALIZED (
       ${selected.map(() => select).join(" UNION ALL ")} ORDER BY timestamp DESC, id DESC LIMIT ?
@@ -57,7 +52,7 @@ export function recordingsRoutes(db: QueryExecutor) {
       CASE WHEN e.source = 'pixel-recorder' THEN 1 ELSE e.raw_data ->> '$.playable' END playable,
       CASE WHEN e.source = 'call-recordings' THEN e.raw_data ->> '$.unplayable_reason' END unplayable,
       (SELECT json_group_array(DISTINCT json_object('id', c.id, 'name', c.display_name))
-        ${participants}) contacts
+        FROM ${recordingParticipants}) contacts
     FROM page JOIN events e ON e.id = page.id ORDER BY page.timestamp DESC, page.id DESC`,
       ...selected.flatMap(id => [id, ...bounds, ...(q ? [q, q, q] : [])]), PAGE + 1);
     const last = rows[PAGE - 1];

@@ -139,7 +139,22 @@ describe("CallRecordingCard", () => {
     populateCache({ "phone:+447700900123": { name: "John Doe", username: null, contactId: 7, avatarUrl: null, isSelf: false } });
     const { getByText, container } = render(() => <CallRecordingCard event={recordingEvent()} />);
     expect(container.textContent).toContain("Phone call • 2m");
-    expect(getByText("John Doe", { selector: "button" })).toBeTruthy();
+    expect(getByText("John Doe", { selector: "a" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Change" })).toBeTruthy();
+    expect(screen.queryByText("Link to contact")).toBeNull();
+    expect(screen.queryByText("Unlink")).toBeNull();
+  });
+
+  it("requires a real contact match and updates when the identity resolves", () => {
+    const id = "phone:example";
+    const identity = { name: "Robin", username: null, contactId: null, avatarUrl: null, isSelf: false };
+    populateCache({ [id]: identity });
+    render(() => <CallRecordingCard event={recordingEvent({ people: JSON.stringify([id]) })} />);
+    expect(screen.getByText("Link to contact")).toBeTruthy();
+    populateCache({ [id]: { ...identity, contactId: 4 } });
+    expect(screen.getByRole("link", { name: "Robin" })).toBeTruthy();
+    expect(screen.getByText("Change")).toBeTruthy();
+    expect(screen.queryByText("Link to contact")).toBeNull();
   });
 
   it("copies list terms once, keeping private labels and later edits out of the saved copy", async () => {

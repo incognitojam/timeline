@@ -3,7 +3,8 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { getAppStateDb } from "../db/app-state";
-import { recordingContacts } from "../shared/recording-contacts";
+import { hiddenEventExclusionClause } from "../db/events";
+import { recordingParticipants } from "../db/recording-contacts";
 import { validKeyterms, type Vocabulary, type VocabularyContact } from "../shared/keyterms";
 
 const version = { id: z.int().positive(), revision: z.int().positive() };
@@ -20,11 +21,13 @@ const change = z.discriminatedUnion("action", [
 
 function linkedContacts(db: Database, recording?: string) {
   if (!recording || !/^\d{1,15}$/.test(recording)) return [];
-  const event = db.query<{ people: string | null }, [number]>(
-    `SELECT people FROM events WHERE id = ? AND source IN ('call-recordings', 'pixel-recorder')
-     AND source_deleted_observed_at IS NULL`
-  ).get(Number(recording));
-  return event ? recordingContacts(event.people) : [];
+  const matches = db.query<{ id: number; source: string }, [number]>(
+    `SELECT DISTINCT c.id, e.source FROM events e, ${recordingParticipants}
+     AND e.id = ? AND e.source IN ('call-recordings', 'pixel-recorder')
+     AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}`
+  ).all(Number(recording));
+  if (matches.length > 1 && matches[0]?.source === "call-recordings") return [];
+  return matches.map(match => match.id);
 }
 
 function vocabulary(db: Database, recording?: string): Vocabulary {

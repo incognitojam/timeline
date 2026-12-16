@@ -300,7 +300,7 @@ export const queryOptions = {
       queryKey: queryKeys.dayEvents(options),
       queryFn: async ({ signal }) => {
         const data = await fetchDayEvents({ ...options, signal });
-        await resolveEventsIdentities(data.events);
+        await resolveEventsIdentities([...data.events, ...Object.values(data.callRecordings ?? {}).flat()]);
         return data;
       },
       enabled: options.date !== undefined || options.eventId !== undefined || options.timestamp !== undefined,

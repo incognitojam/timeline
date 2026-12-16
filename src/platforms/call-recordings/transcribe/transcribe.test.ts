@@ -902,6 +902,54 @@ describe("naming the speakers", () => {
     }
   });
 
+  test("a local caller correction takes precedence for suggestions until removed", async () => {
+    const id = await transcribed();
+    const caller = db.query<{ id: number }, [string]>("SELECT id FROM contacts WHERE display_name = ?").get(CALLER)!;
+    const replacement = Number(db.run("INSERT INTO contacts (display_name) VALUES ('Robin Example')").lastInsertRowid);
+    const path = `/api/transcription/vocabulary?recording=${id}`;
+    const contacts = async () => (await (await app.request(path)).json()).contacts;
+    const edit = async (previous: number[], contacts: number[]) => {
+      const res = await app.request(`/api/recordings/${id}/contacts`, {
+        method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ previous, contacts }),
+      });
+      expect(res.status).toBe(200);
+    };
+    const original = content(id);
+    const list = getAppStateDb().run("INSERT INTO scribe_vocabulary (title, terms, contact_id) VALUES ('Workshop', '[]', ?)", [caller.id]).lastInsertRowid;
+    const suggested = async () => (await (await app.request(path)).json()).lists.find((row: { id: number }) => row.id === Number(list)).suggested;
+    try {
+      expect(await contacts()).toEqual([{ id: caller.id, name: CALLER }]);
+      expect(await suggested()).toBe(true);
+      await edit([], [replacement]);
+      expect(await contacts()).toEqual([{ id: replacement, name: "Robin Example" }]);
+      expect(await suggested()).toBe(false);
+      const transcript = await getTranscript(id);
+      expect(transcript.parties.others).toEqual(["Robin Example"]);
+      expect(transcript.estimate.keyterms).toEqual([OWNER]);
+      const library = await (await app.request("/api/recordings?q=Robin")).json();
+      expect(library.recordings).toContainEqual(expect.objectContaining({ id, contacts: await contacts() }));
+      expect(content(id)).toBe(original);
+      await edit([replacement], []);
+      expect(await suggested()).toBe(true);
+      expect((await getTranscript(id)).parties.others).toEqual([CALLER]);
+      db.run("UPDATE events SET people = json_insert(people, '$[#]', 'phone:owner-test') WHERE id = ?", [id]);
+      expect(await suggested()).toBe(true);
+      db.run("INSERT INTO identities (platform, platform_id, contact_id) VALUES ('phone', 'second-example', ?)", [replacement]);
+      db.run("UPDATE events SET people = json_insert(people, '$[#]', 'phone:second-example') WHERE id = ?", [id]);
+      expect(await suggested()).toBe(false);
+      await edit([], [caller.id]);
+      expect(await suggested()).toBe(true);
+      expect((await getTranscript(id)).parties.allOthers).toBe(true);
+      db.run("UPDATE contacts SET hidden = 1 WHERE id = ?", [replacement]);
+      expect(await suggested()).toBe(false);
+      expect((await getTranscript(id)).parties).toEqual({ self: OWNER, others: [CALLER], allOthers: false });
+    } finally {
+      getAppStateDb().run("DELETE FROM scribe_vocabulary WHERE id = ?", [list]);
+      db.run("DELETE FROM identities WHERE contact_id = ?", [replacement]);
+      db.run("DELETE FROM contacts WHERE id = ?", [replacement]);
+    }
+  });
+
   test("a hidden third party is neither proposed nor ruled out when naming speakers", async () => {
     const id = await transcribed();
     const hidden = db.prepare("INSERT INTO contacts (display_name, hidden) VALUES ('Hidden participant', 1) RETURNING id").get() as { id: number };
@@ -1896,7 +1944,7 @@ describe("choosing a model", () => {
   });
 });
 
-test("only an explicit visible recording participant suggests a list, independently of Scribe defaults", async () => {
+test("a visible recording participant suggests a list, independently of Scribe defaults", async () => {
   const first = await recording(90, "private");
   const second = await recording(90, "private");
   const person = db.prepare("INSERT INTO contacts (display_name) VALUES ('Rowan') RETURNING id").get() as { id: number };
