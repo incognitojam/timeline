@@ -210,6 +210,7 @@ describe("hidden contacts", () => {
         "/api/music/friends/latest": "/api/music/friends/latest",
         "/api/recent": `/api/recent?source=${SOURCE}`,
         "/api/search": `/api/search?q=${MARKER}&source=${SOURCE}&exclude_sources=`,
+        "/api/transcription/vocabulary": "/api/transcription/vocabulary",
       };
       const coveredCustom = {
         "/api/events/:id/workout-route": true,
