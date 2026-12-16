@@ -1,3 +1,4 @@
+import { vocabularyRoutes } from "./vocabulary";
 import { validKeyterms } from "../shared/keyterms";
 import type { Database } from "bun:sqlite";
 import { createHmac, randomBytes } from "node:crypto";
@@ -338,6 +339,7 @@ function recordingFor(db: Database, id: string): Recording | null {
 
 export function createTranscriptionRoutes(db: Database) {
   return new Hono()
+    .route("/api/transcription/vocabulary", vocabularyRoutes)
     .get("/api/transcription/status", async (c) => {
       const key = { ...TRANSCRIPTION_SECRET, ...getSecretStatus(ELEVENLABS_API_KEY) };
       const status: TranscriptionStatus = { key, balance: null, balanceError: null };

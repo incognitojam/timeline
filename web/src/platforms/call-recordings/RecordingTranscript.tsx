@@ -1,4 +1,5 @@
-import { KEYTERM_ERROR, validKeyterms } from "@shared/keyterms";
+import VocabularyLists from "./VocabularyLists";
+import { KEYTERM_ERROR, splitTerms, validKeyterms } from "@shared/keyterms";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
 import { estimateTranscription, fetchLevellingSuggestion } from "../../lib/api";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
@@ -447,7 +448,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
       setOpenedFor(undefined);
       return;
     }
-    const terms = draft().split("\n").map(line => line.trim()).filter(Boolean);
+    const terms = splitTerms(draft());
     setTermError("");
     setEstimate(undefined);
     if (!validKeyterms(terms)) {
@@ -491,7 +492,16 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   const hintEventId = () => confirming() && canAsk() && !run() && transcript()?.levellingUnavailable === null && props.eventId;
   const hintId = () => `levelling-hint-${props.eventId}`;
 
+  const [showLists, setShowLists] = createSignal(false);
+  let listsButton: HTMLButtonElement | undefined;
+
+  function backToTerms() {
+    setShowLists(false);
+    listsButton?.focus();
+  }
+
   function open() {
+    setShowLists(false);
     request.reset();
     setPreparation(regenerating() ? "levelled" : "original");
     setEngine(null);
@@ -499,8 +509,9 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
     setOpenedFor(props.eventId);
   }
 
+  const dialogTitle = () => showLists() ? "Vocabulary lists" : chargedBefore() ? "Pay to transcribe again?" : regenerating() ? "Make a new version of this transcript?" : "Transcribe this recording?";
   const submitLabel = () => request.isPending ? "Sending…" : chargedBefore() ? "Pay again" : regenerating() ? "Generate" : "Transcribe";
-  const canSubmit = () => confirming() && !!estimate() && !request.isPending && !short();
+  const canSubmit = () => confirming() && !showLists() && !!estimate() && !request.isPending && !short();
 
   async function confirm(current: Transcript) {
     const confirmed = estimate();
@@ -650,10 +661,13 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
           <Dialog
             class="max-w-[440px] max-sm:p-4"
             open={confirming()}
-            onClose={() => setOpenedFor(undefined)}
-            title={chargedBefore() ? "Pay to transcribe again?" : regenerating() ? "Make a new version of this transcript?" : "Transcribe this recording?"}
+            onClose={() => showLists() ? backToTerms() : setOpenedFor(undefined)}
+            title={dialogTitle()}
           >
-            <div class="space-y-3 text-sm">
+            <Show when={showLists()}>
+              <VocabularyLists draft={draft()} onChange={setDraft} onBack={backToTerms} />
+            </Show>
+            <div class="space-y-3 text-sm" hidden={showLists()}>
               <Show when={chargedBefore()}>
                 <p role="alert" class="text-destructive">
                   An earlier attempt stopped while sending, so ElevenLabs may already have charged for it. Sending it again can charge a second time.
@@ -674,6 +688,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                 <textarea id={`terms-${props.eventId}`} rows={3} placeholder="Names, topics or short phrases" class="block w-full rounded-md border border-border bg-background px-3 py-2 focus-visible:outline-primary"
                   spellcheck={false} disabled={request.isPending} value={draft()} onInput={e => setDraft(e.currentTarget.value)} />
                 <p class="text-xs text-muted-foreground">One per line. Terms add 20% to the price.</p>
+                <button type="button" ref={listsButton} class="text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                  disabled={request.isPending} onClick={() => setShowLists(true)}>Vocabulary lists</button>
                 <Show when={termError()}><p role="alert" class="text-xs text-destructive">{termError()}</p></Show>
               </div>
               <fieldset class="space-y-2">

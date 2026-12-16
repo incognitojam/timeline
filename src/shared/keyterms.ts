@@ -11,3 +11,19 @@ export function validKeyterms(value: unknown): value is string[] {
     value.every(term => typeof term === "string" && term === term.trim() && isKeyterm(term)) &&
     new Set(value).size === value.length;
 }
+
+export function splitTerms(text: string): string[] {
+  return text.split("\n").map(line => line.trim()).filter(Boolean);
+}
+
+export interface VocabularyList {
+  id: number;
+  revision: number;
+  title: string;
+  terms: string[];
+}
+
+export type VocabularyChange =
+  | { action: "create"; title: string; terms: string[] }
+  | ({ action: "update" } & VocabularyList)
+  | { action: "delete"; id: number; revision: number };
