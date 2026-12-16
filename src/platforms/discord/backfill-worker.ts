@@ -5,9 +5,14 @@ import { openReadonlyTimelineDb } from "../../db/readonly";
 import { getDb } from "../../db/schema";
 import type { Database } from "../../db/sqlite";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
-import { backfillCutoff, BackfillError, executeBackfill, plan, snowflake } from "./reaction-backfill";
+import { backfillCutoff, BackfillError, checkBotAccess, executeBackfill, plan, snowflake } from "./reaction-backfill";
 import { BOT_SECRET, type BackfillCommand, type BackfillResponse, type BackfillRun } from "./shared/backfill";
 import { parseGuildConfigs } from "./sync";
+
+function botStatus() {
+  const { source: bot, updatedAt } = getSecretStatus(BOT_SECRET.name);
+  return { bot, botRevision: updatedAt ?? bot };
+}
 
 function selection(app: Database, guild: string) {
   const source = getSyncSourceRow("discord", app);
@@ -16,7 +21,7 @@ function selection(app: Database, guild: string) {
   if (!config || config.sync === "off" || !account || !snowflake.safeParse(account).success) {
     throw new BackfillError("Choose an enabled server after a successful Discord sync.");
   }
-  return { account, config };
+  return { account, config, ...botStatus() };
 }
 
 function availableChannels(db: Database, guild: string, { account, config }: ReturnType<typeof selection>) {
@@ -59,8 +64,20 @@ export function createReactionBackfill(
     return settled;
   }
 
-  function command(cmd: BackfillCommand): BackfillResponse {
-    if (cmd.action === "status") return { run, bot: getSecretStatus(BOT_SECRET.name).source };
+  async function access(guild: string, options?: Parameters<typeof checkBotAccess>[2]): Promise<BackfillResponse> {
+    const target = selection(appDb(), guild);
+    const token = getSecret(BOT_SECRET.name);
+    if (!token) throw new BackfillError("Save a Discord bot token first.");
+    const result = await checkBotAccess(guild, token, options);
+    if (token !== getSecret(BOT_SECRET.name)) throw new BackfillError("Bot token changed. Check again.");
+    if (JSON.stringify(target) !== JSON.stringify(selection(appDb(), guild))) {
+      throw new BackfillError("Discord settings changed. Check again.");
+    }
+    return { access: result, botRevision: target.botRevision };
+  }
+
+  function command(cmd: Exclude<BackfillCommand, { action: "access" }>): BackfillResponse {
+    if (cmd.action === "status") return { run, ...botStatus() };
     if (cmd.action === "stop") {
       if (run?.id !== cmd.id) throw new BackfillError("This run is no longer active.");
       stop();
@@ -115,10 +132,10 @@ export function createReactionBackfill(
       const lifetime = 600_000;
       pending = { id, selection: JSON.stringify(target), channel: cmd.channel, batch, expires: Date.now() + lifetime };
       setTimeout(() => { if (pending?.id === id) pending = undefined; }, lifetime).unref();
-      return { preview: { id, stats: batch.stats } };
+      return { preview: { id, stats: batch.stats }, botRevision: target.botRevision };
     } finally {
       db.close();
     }
   }
-  return { command, stop, settingsChanged };
+  return { command, access, stop, settingsChanged };
 }

@@ -82,7 +82,7 @@ function botApi(token: string, request: Request, sleep: (ms: number) => Promise<
     for (let retry = 0; ; retry++) {
       if (delay) await sleep(delay);
       signal.throwIfAborted();
-      const response = await request(`https://discord.com/api/v10/channels/${path}`, {
+      const response = await request(`https://discord.com/api/v10/${path}`, {
         headers: { Authorization: `Bot ${token}`, "User-Agent": "DiscordBot (https://github.com/incognitojam/timeline, 1.0)" },
         redirect: "error",
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
@@ -94,6 +94,7 @@ function botApi(token: string, request: Request, sleep: (ms: number) => Promise<
       // An emoji can disappear while the historical message remains accessible.
       if (!response.ok) {
         if (!response.bodyUsed) await response.body?.cancel();
+        if (response.status === 401) throw new BackfillError("Discord rejected the bot token. Check or replace it.");
         if (response.status === 403 || response.status === 404 || (response.status === 400 && path.includes("/reactions/"))) return response.status;
         throw new BackfillError(`Discord returned HTTP ${response.status}`);
       }
@@ -109,8 +110,34 @@ function botApi(token: string, request: Request, sleep: (ms: number) => Promise<
   };
 }
 
+export async function checkBotAccess(
+  guild: string, token: string, options: { deadline?: number; signal?: AbortSignal; request?: Request } = {},
+) {
+  const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 15_000);
+  const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const get = botApi(token, options.request ?? fetch, ms => {
+    if (Date.now() + ms >= deadline) throw new BackfillError(`Discord rate limited. Check again in ${Math.ceil(ms / 1000)} seconds.`);
+    return wait(ms, undefined, { signal });
+  }, signal);
+  try {
+    if (deadline <= Date.now()) throw new BackfillError("Bot access check timed out. Check again.");
+    const server = await get(`guilds/${snowflake.parse(guild)}`);
+    if (server === 403 || server === 404) {
+      const app = z.object({ id: snowflake }).parse(await get("applications/@me"));
+      return { joined: false, applicationId: app.id } as const;
+    }
+    z.object({ id: z.literal(guild) }).parse(server);
+    return { joined: true } as const;
+  } catch (error) {
+    if (error instanceof BackfillError) throw error;
+    if (timeout.aborted) throw new BackfillError("Bot access check timed out. Check again.");
+    throw new BackfillError("Could not verify bot access with Discord. Check again.");
+  }
+}
+
 async function checkChannel(get: ReturnType<typeof botApi>, channel: string, scope: Scope) {
-  const info = await get(channel);
+  const info = await get(`channels/${channel}`);
   if (info === 403) return "denied";
   if (info === 404) return "unavailable";
   const actual = z.object({
@@ -132,7 +159,7 @@ async function authors(get: ReturnType<typeof botApi>, row: Candidate, item: z.i
 
 async function lookupEmoji(get: ReturnType<typeof botApi>, row: Candidate, emoji: string, expected: number) {
   if (emoji === "." || emoji === "..") return "invalid";
-  const path = `${row.channel}/messages/${row.message}/reactions/${encodeURIComponent(emoji)}`;
+  const path = `channels/${row.channel}/messages/${row.message}/reactions/${encodeURIComponent(emoji)}`;
   const users = new Map<string, ReactionUser>();
   let count = 0;
   // Discord has separate lists for normal and burst reactions. One person can appear in both.

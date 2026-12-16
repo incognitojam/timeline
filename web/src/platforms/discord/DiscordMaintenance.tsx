@@ -8,6 +8,15 @@ const input = "mt-1 w-full rounded-md border border-border bg-background px-3 py
 const button = "rounded-md border border-border px-3 py-2 font-medium disabled:opacity-50";
 const label = { running: "Running", stopping: "Stopping…", stopped: "Stopped", complete: "Finished", failed: "Failed" };
 
+function invite(applicationId: string, guild: string) {
+  const permissions = (1 << 10) | (1 << 16); // View Channel and Read Message History
+  const query = new URLSearchParams({
+    client_id: applicationId, scope: "bot", permissions: String(permissions),
+    guild_id: guild, disable_guild_select: "true", integration_type: "0",
+  });
+  return `https://discord.com/oauth2/authorize?${query}`;
+}
+
 export default function DiscordMaintenance(props: {
   source: SyncSourceInfo;
   visible: boolean;
@@ -20,14 +29,29 @@ export default function DiscordMaintenance(props: {
   const [preview, setPreview] = createSignal<BackfillResponse["preview"]>();
   const [run, setRun] = createSignal<BackfillRun>();
   const [bot, setBot] = createSignal<BackfillResponse["bot"]>();
-  const [busy, setBusy] = createSignal(false);
+  const [access, setAccess] = createSignal<BackfillResponse["access"]>();
+  const installId = () => {
+    const result = access();
+    return result && !result.joined ? result.applicationId : undefined;
+  };
+  const [saving, setSaving] = createSignal(false);
+  const [pending, setPending] = createSignal<BackfillCommand["action"]>();
+  const busy = () => !!pending() || saving();
+  let checkedRevision: BackfillResponse["botRevision"];
   const [error, setError] = createSignal("");
+  const [accessError, setAccessError] = createSignal(false);
   const [interrupted, setInterrupted] = createSignal(false);
   const active = () => run()?.state === "running" || run()?.state === "stopping";
-  const ready = () => props.source.enabled && servers().some(s => s.id === guild()) && (all() || /^[1-9]\d{0,19}$/.test(channel()));
+  const selected = () => bot() && props.source.enabled && servers().some(s => s.id === guild());
+  const ready = () => selected() && access()?.joined && (all() || /^[1-9]\d{0,19}$/.test(channel()));
   let timer: ReturnType<typeof setTimeout> | undefined;
   let request: AbortController | undefined;
+  function refreshBot() {
+    if (props.visible && access() && !active()) void send({ action: "status" });
+  }
+  window.addEventListener("focus", refreshBot);
   onCleanup(() => {
+    window.removeEventListener("focus", refreshBot);
     request?.abort();
     clearTimeout(timer);
     props.onProgress(undefined);
@@ -57,33 +81,72 @@ export default function DiscordMaintenance(props: {
     setError("");
   }
 
+  function receive(action: BackfillCommand["action"], result: BackfillResponse) {
+    if (action === "access") {
+      if (!result.access) throw new Error("Could not check bot access.");
+      checkedRevision = result.botRevision;
+      setAccess(result.access);
+      return;
+    }
+    if (action === "preview") {
+      if (checkedRevision !== result.botRevision) {
+        selectServer("");
+        throw new Error("Bot token changed. Choose the server again.");
+      }
+      setPreview(result.preview);
+      setRun(undefined);
+      return;
+    }
+    if (action === "status") {
+      if (bot() !== result.bot || (access() && checkedRevision !== result.botRevision)) selectServer("");
+      setBot(result.bot);
+    }
+    const next = result.run;
+    const previous = run();
+    if (next || active()) setInterrupted(!next);
+    if (next?.state === "failed" && (previous?.state !== "failed" || previous.id !== next.id)) {
+      setAccess(undefined);
+      setPreview(undefined);
+    }
+    setRun(next);
+    if (active() || action === "start") setPreview(undefined);
+  }
+
   async function send(command: BackfillCommand) {
     if (busy() && command.action !== "stop") return;
     request?.abort();
     const controller = new AbortController();
     request = controller;
     clearTimeout(timer);
-    setBusy(true);
+    setPending(command.action);
     setError("");
     try {
       const result = await discordBackfill(command, controller.signal);
       if (controller.signal.aborted) return;
-      if (command.action === "status") setBot(result.bot);
-      if (command.action === "preview") {
-        setPreview(result.preview);
-        setRun(undefined);
-      } else {
-        if (result.run || active()) setInterrupted(!result.run);
-        setRun(result.run);
-        if (active() || command.action === "start") setPreview(undefined);
-      }
+      receive(command.action, result);
     } catch (err) {
       if (controller.signal.aborted) return;
+      if (command.action === "status" || command.action === "start") {
+        setAccess(undefined);
+        setPreview(undefined);
+      }
+      setAccessError(command.action === "access");
       setError(err instanceof Error ? err.message : "Could not check progress.");
     } finally {
-      if (request === controller) setBusy(false);
+      if (request === controller) setPending(undefined);
       if (!controller.signal.aborted && active()) timer = setTimeout(() => send({ action: "status" }), 3000);
     }
+  }
+
+  function selectServer(id: string) {
+    reset();
+    setAccess(undefined);
+    if (id !== guild()) {
+      setGuild(id);
+      setAll(false);
+      setChannel("");
+    }
+    if (id) void send({ action: "access", guild: id });
   }
 
   function check() {
@@ -127,61 +190,98 @@ export default function DiscordMaintenance(props: {
           <Show when={!props.source.enabled || !servers().length}>
             <p>Enable Discord sync and a server first.</p>
           </Show>
-          <fieldset disabled={busy() || !props.source.enabled} class="grid min-w-0 gap-3 sm:grid-cols-2">
-            <label class="min-w-0">Server
-              <select class={input} value={guild()} onChange={e => { reset(); setAll(false); setChannel(""); setGuild(e.currentTarget.value); }}>
-                <option value="">Choose a server</option>
-                <For each={servers()}>{s => <option value={s.id} selected={guild() === s.id}>{s.name || s.id}</option>}</For>
-              </select>
-            </label>
-            <div>
-              <label>Channel or thread ID
-                <input class={input} disabled={all()} inputmode="numeric" placeholder="Paste ID from Discord" value={channel()}
-                  onInput={e => { reset(); setChannel(e.currentTarget.value.trim()); }} />
-              </label>
-              <label class="mt-2 flex items-center gap-2">
-                <input type="checkbox" checked={all()} onChange={e => { reset(); setChannel(""); setAll(e.currentTarget.checked); }} />All channels and threads
-              </label>
-            </div>
-          </fieldset>
-          <Show when={preview()}>
-            {p => {
-              const stats = () => p().stats;
-              return (
-                <div class="rounded-md bg-muted p-3" role="status">
-                  <p class="font-medium">{stats().candidates.toLocaleString()} missing {stats().candidates === 1 ? "list" : "lists"} across {stats().messages.toLocaleString()} {stats().messages === 1 ? "message" : "messages"}</p>
-                  <p class="text-xs text-muted-foreground">About {(stats().channels + 2 * stats().candidates).toLocaleString()} Discord requests · Local preview only</p>
-                </div>
-              );
-            }}
-          </Show>
-          <Show when={bot() !== undefined && (bot() || preview()?.stats.candidates)}>
+          <Show when={bot() !== undefined}>
             <div class="grid items-center gap-2 sm:grid-cols-[1fr_auto]">
               <SecretField id="discord-backfill-bot" label={BOT_SECRET.label} canSet={true} disabled={busy()}
                 source={bot() ?? null}
                 description={bot() === "environment" ? "Set in the environment file." :
                   "Saved on this host for future runs, outside Timeline backups. Remove it when finished."}
                 onSave={async value => {
-                  await saveSecret(BOT_SECRET.name, value, null);
-                  setBot(value === null ? null : "store");
+                  setSaving(true);
+                  try {
+                    await saveSecret(BOT_SECRET.name, value, null);
+                    selectServer("");
+                    setBot(value === null ? null : "store");
+                  } finally {
+                    setSaving(false);
+                  }
                 }} />
             </div>
           </Show>
-          <Show when={preview()?.stats.candidates}>
-            <p class="text-xs text-muted-foreground">Only current reactions can be recovered. Give the bot View Channel and Read Message History where authorized, then remove it afterwards.</p>
-          </Show>
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <button type="button" class={button} disabled={busy() || !ready()} onClick={check}>{preview() ? "Preview again" : "Preview"}</button>
-            <Show when={preview()?.stats.candidates ? preview() : undefined}>
-              {p => (
-                <button type="button" class="rounded-md bg-primary px-3 py-2 font-medium text-primary-foreground disabled:opacity-50"
-                  disabled={busy() || !ready() || !bot()} onClick={() => start(p().id)}>Backfill {p().stats.candidates.toLocaleString()} {p().stats.candidates === 1 ? "list" : "lists"}</button>
-              )}
+          <Show when={bot()}>
+            <fieldset disabled={busy() || !props.source.enabled} class="grid min-w-0 gap-3 sm:grid-cols-2">
+              <label class="min-w-0">Server
+                <select class={input} value={guild()} onChange={e => selectServer(e.currentTarget.value)}>
+                  <option value="">Choose a server</option>
+                  <For each={servers()}>{s => <option value={s.id} selected={guild() === s.id}>{s.name || s.id}</option>}</For>
+                </select>
+              </label>
+              <Show when={selected() && access()?.joined}>
+                <div>
+                  <label>Channel or thread ID
+                    <input class={input} disabled={all()} inputmode="numeric" placeholder="Paste ID from Discord" value={channel()}
+                      onInput={e => { reset(); setChannel(e.currentTarget.value.trim()); }} />
+                  </label>
+                  <label class="mt-2 flex items-center gap-2">
+                    <input type="checkbox" checked={all()} onChange={e => { reset(); setChannel(""); setAll(e.currentTarget.checked); }} />All channels and threads
+                  </label>
+                </div>
+              </Show>
+            </fieldset>
+            <Show when={selected()}>
+              <div role="status" class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <Show when={access()?.joined}>
+                  <span class="text-green-400">Bot is in this server</span>
+                </Show>
+                <Show when={!busy() && installId()}>{id => (
+                  <>
+                    <div class="w-full space-y-1">
+                      <p>The bot can’t access this server.</p>
+                      <p class="text-xs text-muted-foreground">Discord will ask for View Channel and Read Message History.</p>
+                    </div>
+                    <a class="rounded-md bg-primary px-3 py-2 font-medium text-primary-foreground" target="_blank" rel="noopener noreferrer"
+                      href={invite(id(), guild())}>Add bot to server ↗</a>
+                  </>
+                )}</Show>
+                <Show when={pending() === "access"} fallback={
+                  <button type="button" class="text-xs text-muted-foreground underline" disabled={busy()}
+                    onClick={() => selectServer(guild())}>Check again</button>
+                }>Checking bot access…</Show>
+              </div>
             </Show>
-          </div>
+          </Show>
+          <Show when={selected() && access()?.joined}>
+            <Show when={preview()}>
+              {p => {
+                const stats = () => p().stats;
+                return (
+                  <div class="rounded-md bg-muted p-3" role="status">
+                    <p class="font-medium">{stats().candidates.toLocaleString()} missing {stats().candidates === 1 ? "list" : "lists"} across {stats().messages.toLocaleString()} {stats().messages === 1 ? "message" : "messages"}</p>
+                    <p class="text-xs text-muted-foreground">About {(stats().channels + 2 * stats().candidates).toLocaleString()} Discord requests · Local preview only</p>
+                  </div>
+                );
+              }}
+            </Show>
+            <Show when={preview()?.stats.candidates}>
+              <p class="text-xs text-muted-foreground">Channel permissions are checked during the run. Private threads may need a separate invite.</p>
+            </Show>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <button type="button" class={button} disabled={busy() || !ready()} onClick={check}>{preview() ? "Preview again" : "Preview"}</button>
+              <Show when={preview()?.stats.candidates ? preview() : undefined}>
+                {p => (
+                  <button type="button" class="rounded-md bg-primary px-3 py-2 font-medium text-primary-foreground disabled:opacity-50"
+                    disabled={busy() || !ready()} onClick={() => start(p().id)}>Backfill {p().stats.candidates.toLocaleString()} {p().stats.candidates === 1 ? "list" : "lists"}</button>
+                )}
+              </Show>
+            </div>
+          </Show>
         </Show>
         <Show when={error()}>
-          <p role="alert" class="text-destructive">{error()} <button type="button" class="underline" onClick={() => send({ action: "status" })}>Check progress</button></p>
+          <p role="alert" class="text-destructive">
+            {error()} <Show when={!accessError()}>
+              <button type="button" class="underline" disabled={busy()} onClick={() => send({ action: "status" })}>Check progress</button>
+            </Show>
+          </p>
         </Show>
       </section>
     </Show>
