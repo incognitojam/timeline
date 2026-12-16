@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chooseTranscript,
   estimateTranscription,
+  scribeVocabulary,
   fetchLevellingSuggestion,
   fetchRecordingTranscript,
   fetchTranscriptComparison,
@@ -31,6 +32,7 @@ vi.mock("../../lib/api", async (importOriginal) => ({
   fetchTranscriptComparison: vi.fn(),
   chooseTranscript: vi.fn(),
   estimateTranscription: vi.fn(),
+  scribeVocabulary: vi.fn(),
 }));
 
 function render(ui: () => JSX.Element) {
@@ -138,6 +140,22 @@ describe("CallRecordingCard", () => {
     const { getByText, container } = render(() => <CallRecordingCard event={recordingEvent()} />);
     expect(container.textContent).toContain("Phone call • 2m");
     expect(getByText("John Doe", { selector: "button" })).toBeTruthy();
+  });
+
+  it("copies list terms once, keeping private labels and later edits out of the saved copy", async () => {
+    const list = { id: 1, revision: 1, title: "Garden club", terms: ["Alex", "Cosmos"] };
+    vi.mocked(scribeVocabulary).mockResolvedValue([list]);
+    vi.mocked(estimateTranscription).mockResolvedValue({ credits: 58, keyterms: list.terms, quote: "garden" });
+    render(() => <CallRecordingCard event={recordingEvent()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    fireEvent.click(await screen.findByText("Vocabulary lists"));
+    fireEvent.click(await screen.findByText("Add terms"));
+    const terms = await screen.findByRole("textbox");
+    await waitFor(() => expect(terms).toHaveValue("Alex\nCosmos"));
+    await waitFor(() => expect(estimateTranscription).toHaveBeenCalledWith(1, ["Alex", "Cosmos"], expect.anything()));
+    fireEvent.input(terms, { target: { value: "Alex" } });
+    expect(list.terms).toEqual(["Alex", "Cosmos"]);
+    expect(vi.mocked(scribeVocabulary).mock.calls.every(([, change]) => !change)).toBe(true);
   });
 
   it("waits for a new quote after clearing the proposed name", async () => {

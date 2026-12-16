@@ -448,6 +448,15 @@ export function initAppStateDb(db: Database) {
     )
   `);
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS scribe_vocabulary (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      revision INTEGER NOT NULL DEFAULT 1,
+      title TEXT NOT NULL,
+      terms TEXT NOT NULL
+    )
+  `);
+
   // Shared agent memory (src/db/memory-notes.ts). project '' is the account
   // scope. A row with replaced_at set is the previous version of an updated or
   // deleted note, kept so it can be restored.

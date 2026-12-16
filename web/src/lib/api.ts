@@ -1,3 +1,4 @@
+import type { VocabularyChange, VocabularyList } from "@shared/keyterms";
 import { BACKFILL_PATH, type BackfillCommand, type BackfillResponse } from "@platforms/discord/shared/backfill";
 import { GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
 import type { WorkoutRoute } from "@platforms/google/health/shared/exercise";
@@ -2293,6 +2294,14 @@ export async function chooseTranscript(
     body: JSON.stringify({ runId, currentRunId, newVersion, ...names }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to choose the transcript");
+}
+
+export async function scribeVocabulary(signal: AbortSignal, change?: VocabularyChange) {
+  const res = await apiFetch(`${API_BASE}/api/transcription/vocabulary`, {
+    signal,
+    ...(change && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) }),
+  });
+  return parseApiJson<VocabularyList[]>(res, "Could not load vocabulary lists");
 }
 
 export async function estimateTranscription(eventId: number, terms: string[], signal: AbortSignal) {
