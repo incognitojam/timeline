@@ -65,16 +65,35 @@ export async function runSyncSource(input: SyncRunInput): Promise<SyncRunOutcome
   }
 
   const logId = startSyncLog(appDb, source.name, jobId);
-  const result = await source.sync({
-    verbose: input.verbose ?? false,
-    config,
-    signal: input.signal,
-    localWork: input.localWork,
-    intervalMs: input.intervalMs,
-  });
-  // A run that found nothing to do records like a guard skip, so a source
-  // polled every few minutes collapses into one row an hour.
-  if (result.skipped) {
+  const started = Date.now();
+  let result: SyncResult;
+  try {
+    result = await source.sync({
+      verbose: input.verbose ?? false,
+      config,
+      signal: input.signal,
+      localWork: input.localWork,
+      intervalMs: input.intervalMs,
+    });
+  } catch (error) {
+    completeSyncLog(appDb, logId, {
+      source: source.name,
+      success: false,
+      eventsAdded: 0,
+      eventsUpdated: 0,
+      durationMs: Date.now() - started,
+      error: "Sync source threw an exception",
+      metadata: input.signal?.aborted ? { cancelled: true } : undefined,
+    });
+    throw error;
+  }
+  if (input.signal?.aborted) {
+    // Some sources return partial progress on shutdown. Keep that progress
+    // without folding a cancellation into a previous quiet run.
+    completeSyncLog(appDb, logId, { ...result, metadata: { ...result.metadata, cancelled: true } });
+  } else if (result.skipped) {
+    // A run that found nothing to do records like a guard skip, so a source
+    // polled every few minutes collapses into one row an hour.
     discardSyncLog(appDb, logId);
     recordSkippedSync(appDb, jobId, result, input.scheduled);
   } else {

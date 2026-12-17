@@ -4,6 +4,8 @@ import type { AttachmentDescriptionHistoryPoint } from "../shared/attachments";
 import { foundNothingNew } from "../shared/sync-outcome";
 import type { SyncLogEntry, SyncResult } from "./types";
 
+export const SYNC_INTERRUPTED = "Interrupted by service restart";
+
 /**
  * Clean up orphaned sync log entries from previous runs.
  * Marks any entries with finished_at = NULL as failed (interrupted by restart).
@@ -16,11 +18,11 @@ export function cleanupOrphanedSyncLogs(db: Database): number {
     UPDATE sync_log
     SET finished_at = datetime('now'),
         success = 0,
-        error = 'Interrupted by service restart'
+        error = ?
     WHERE finished_at IS NULL
   `
     )
-    .run();
+    .run(SYNC_INTERRUPTED);
 
   return result.changes;
 }
