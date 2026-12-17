@@ -254,7 +254,7 @@ export default function DayTimeline(props: Props) {
     const attached = new Set(visible.flatMap(e => recordings?.[e.id]?.map(r => r.id) ?? []));
     const events = visible.filter(e => !attached.has(e.id));
     const standaloneLinks = (id: number) => d.callLinks?.[id]?.filter(call => !hidden.has(call.source));
-    return { ...groupByPeriod(groupEvents(events, { separateCalls: true })), recordings, standaloneLinks };
+    return { ...groupByPeriod(groupEvents(events, { dayTimeline: true })), recordings, standaloneLinks };
   };
 
   // Navigate to previous/next day

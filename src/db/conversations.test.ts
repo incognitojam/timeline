@@ -19,13 +19,14 @@ import {
   getConversationAround,
   getConversationMetadata,
   getConversationStats,
+  withDayConversationTitles,
   exportConversationRange,
 } from "./conversations";
 import { createContact, getContactConversations, updateContact } from "./contacts";
 import { buildMsgstore } from "../platforms/whatsapp/msgstore-fixture";
 import { importMsgstore } from "../platforms/whatsapp/parser";
 import { linkIdentityToContact, upsertIdentity } from "./identities";
-import { isConversationEventType } from "../shared/grouping";
+import { groupEvents, isConversationEventType } from "../shared/grouping";
 
 let db: Database;
 
@@ -219,8 +220,22 @@ describe("conversation linking by conversation_id", () => {
     expect(events.every(event => event.title === conversationId)).toBe(true);
     expect((await getConversationAround(reader, { ...key, sourceAccount: other, eventId: events[0].id })).events).toEqual([]);
 
+    const otherEvents = await getConversation(reader, { ...key, sourceAccount: other });
+    const dayReader = createRecordingExecutor(db);
+    // Only the two self messages are in this slice of the first account's history.
+    const day = await withDayConversationTitles(dayReader, [...events.slice(-2), ...otherEvents]);
+    expect(dayReader.queries).toHaveLength(1);
+    const lookup = dayReader.queries[0];
+    expect(JSON.parse(String(lookup.params[0]))).toHaveLength(2);
+    expect(explainPlan(lookup.sql, lookup.params)).toContain("idx_events_conversation_id (source=? AND source_account=? AND conversation_id=?)");
+    expect(groupEvents(day, { dayTimeline: true }).map(group => group.label)).toEqual([
+      "Group messages from Ally", "Group messages from Carol",
+    ]);
+    expect(day.every(event => event.title === conversationId)).toBe(true);
+
     db.prepare("UPDATE events SET title = 'Book club' WHERE id = ?").run(events[events.length - 1].id);
     expect((await getConversationMetadata(reader, key)).title).toBe("Book club");
+    expect((await withDayConversationTitles(reader, events))[0].conversation_title).toBe("Book club");
     expect((await list("Book club")).conversations[0].title).toBe("Book club");
   });
 

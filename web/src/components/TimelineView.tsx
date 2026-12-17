@@ -195,10 +195,11 @@ export default function TimelineView() {
 
   // Handle opening a conversation - adds it as a pane
   const handleOpenInPane = (event: TimelineEvent) => {
-    if (!event.conversation_id || !event.title) return;
+    const title = event.conversation_title ?? event.title;
+    if (!event.conversation_id || !title) return;
     addConversationPane(
       event.conversation_id,
-      event.title,
+      title,
       event.source,
       event.source_account || undefined,
       event.id

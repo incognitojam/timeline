@@ -84,6 +84,39 @@ export function conversationTitleSql(alias: string): string {
     ELSE ${alias}.title END`;
 }
 
+type DayEvent = TimelineEvent & { conversation_title?: string };
+
+/** Resolve a day's placeholder titles once per account and group, including senders outside that day. */
+export async function withDayConversationTitles(
+  db: QueryExecutor,
+  events: TimelineEvent[],
+): Promise<DayEvent[]> {
+  const groups = new Map<string, number[]>();
+  for (const [index, event] of events.entries()) {
+    if (event.source !== "whatsapp" || !event.conversation_id?.endsWith("@g.us")) continue;
+    if (event.title?.trim() && event.title !== event.conversation_id) continue;
+    const key = JSON.stringify([conversationSourceAccountKey(event.source_account), event.conversation_id]);
+    const group = groups.get(key);
+    if (group) group.push(index);
+    else groups.set(key, [index]);
+  }
+  if (!groups.size) return events;
+
+  const titles = await db.query<{ key: string; title: string }>(`
+    SELECT wanted.value AS key, ${conversationTitleSql("cs")} AS title
+    FROM json_each(?) wanted CROSS JOIN conversation_summaries cs
+    WHERE cs.source = 'whatsapp' AND cs.source_account_key = wanted.value ->> 0
+      AND cs.conversation_id = wanted.value ->> 1
+  `, JSON.stringify([...groups.keys()]));
+  const result: DayEvent[] = events.slice();
+  for (const { key, title } of titles) {
+    const indexes = groups.get(key);
+    if (!indexes) throw new Error("Unexpected group in day title lookup");
+    for (const index of indexes) result[index] = { ...events[index], conversation_title: title };
+  }
+  return result;
+}
+
 async function getConversationKey(
   db: QueryExecutor,
   source: string,

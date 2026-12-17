@@ -1,4 +1,5 @@
 import { A, useNavigate } from "@solidjs/router";
+import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
 import { createMemo, createSignal, Show } from "solid-js";
 import { type Attachment, type ConversationServerBreadcrumb, createTimelineEventCursor } from "../../lib/api";
@@ -11,7 +12,7 @@ import {
 import { createMessageScroller } from "../../lib/createMessageScroller";
 import { navigateToIdentity, populateCacheFromParticipants } from "../../lib/identities";
 import { queryOptions } from "../../lib/queries";
-import { buildConversationUrl, buildDiscordServerUrl } from "../../lib/routes";
+import { buildConversationUrl, buildDiscordServerUrl, isWhatsAppGroup } from "../../lib/routes";
 import type { TimelineConversationPane, TimelineEvent } from "../../lib/types";
 import { IconArrowDownward, IconClose, IconOpenInNew } from "../../ui/icons";
 import { ConversationMessage } from "../conversation/ConversationMessage";
@@ -27,7 +28,16 @@ export default function ConversationPane(props: Props) {
   const queryClient = useQueryClient();
   const [attachments, setAttachments] = createSignal<Record<string, Attachment[]>>({});
   const [server, setServer] = createSignal<ConversationServerBreadcrumb | null>(null);
+  const [focusedTitle, setFocusedTitle] = createSignal<string>();
   const [highlightedEventId, setHighlightedEventId] = createSignal<number | null>(null);
+
+  // A pane auto-opened from an event link starts with the stored title.
+  const title = () => {
+    const pane = props.pane;
+    return isWhatsAppGroup(pane.conversationSource, pane.conversationId) && pane.conversationTitle === pane.conversationId
+      ? focusedTitle() ?? sourceLabel(pane.conversationSource)
+      : pane.conversationTitle;
+  };
 
   // Handle clicking on a person's name
   const handlePersonClick = async (identifier: string, e: MouseEvent) => {
@@ -70,6 +80,7 @@ export default function ConversationPane(props: Props) {
       const key = paneKey();
       setAttachments({});
       setServer(null);
+      setFocusedTitle(undefined);
 
       // With a focus event, load a window centered on it; otherwise the
       // conversation opens at its start (oldest messages first).
@@ -83,6 +94,7 @@ export default function ConversationPane(props: Props) {
           after: 50,
         }));
         if (key === paneKey()) {
+          setFocusedTitle(data.title);
           populateCacheFromParticipants(data.participants);
           setAttachments((data.attachments as Record<string, Attachment[]>) || {});
           setServer(data.server ?? null);
@@ -176,7 +188,7 @@ export default function ConversationPane(props: Props) {
       {/* Header */}
       <div class="border-b border-border bg-card px-3 py-2 flex items-center justify-between shrink-0">
         <div class="min-w-0 flex-1">
-          <h3 class="text-sm font-medium truncate">{props.pane.conversationTitle}</h3>
+          <h3 class="text-sm font-medium truncate">{title()}</h3>
           <p class="text-xs text-muted-foreground truncate">
             <span>{props.pane.conversationSource}</span>
             <Show when={server()}>

@@ -18,6 +18,7 @@ export interface TimelineEvent {
   imported_at: string;
   import_batch: string | null;
   conversation_id: string | null;
+  conversation_title?: string;
   source_deleted_observed_at?: string | null;
   // Count of captured earlier versions (edits observed by sync); only
   // populated on conversation endpoints.

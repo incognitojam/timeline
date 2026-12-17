@@ -136,6 +136,7 @@ import {
   getEvents,
   getEventContext,
   getDayContext,
+  withDayConversationTitles,
   getRecentEvents,
   listSources,
   getStats,
@@ -1292,9 +1293,10 @@ const DAY_ATTACHMENT_SOURCES = new Set(["recall"]);
 
 app.get("/api/day", async (c) => {
   const query = c.req.query();
+  const timelineView = query.view === "timeline";
   timingStart(c, "db", "Day Context");
   const result = await getDayContext(readDb, {
-    timelineView: query.view === "timeline",
+    timelineView,
     eventId: query.eventId ? parseInt(query.eventId) : undefined,
     timestamp: query.timestamp,
     date: query.date,
@@ -1321,7 +1323,8 @@ app.get("/api/day", async (c) => {
   }
 
   const links = await withServerTiming(c, "db-calls", "Call Links", () => findDayCallLinks(readDb, result.events));
-  return c.json({ ...result, attachments, ...links });
+  const events = timelineView ? await withDayConversationTitles(readDb, result.events) : result.events;
+  return c.json({ ...result, events, attachments, ...links });
 });
 
 app.get("/api/summary/models", async (c) => {

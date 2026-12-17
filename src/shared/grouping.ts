@@ -88,8 +88,8 @@ export const IDLE_MINUTES_ENDING_CONVERSATION_CARD = 60;
 export interface GroupEventsOptions {
   // Transcript exports pass false to render a thread as one continuous section.
   splitConversations?: boolean;
-  /** Give each call its own card between nearby messages in the day view. */
-  separateCalls?: boolean;
+  /** Day cards separate calls and WhatsApp accounts. Journal citations depend on the default grouping and IDs. */
+  dayTimeline?: boolean;
 }
 
 export interface EventGroupData<T extends GroupableEvent = GroupableEvent> {
@@ -198,12 +198,16 @@ function formatArtistLabel(artists: Set<string>): string {
 function groupMessagesByConversation<T extends GroupableEvent>(
   events: T[],
   gapMinutes: number | null,
-  separateCalls: boolean,
+  dayTimeline: boolean,
 ): EventGroupData<T>[] {
   const conversations = new Map<string, T[]>();
+  const isWhatsAppCard = (event: T) =>
+    dayTimeline && event.source === "whatsapp" && event.conversation_id?.endsWith("@g.us");
 
   for (const event of events) {
-    const key = event.conversation_id ?? (event.title || "(no title)");
+    const key = isWhatsAppCard(event)
+      ? JSON.stringify([event.source_account, event.conversation_id])
+      : event.conversation_id ?? (event.title || "(no title)");
     let group = conversations.get(key);
     if (!group) {
       group = [];
@@ -221,16 +225,17 @@ function groupMessagesByConversation<T extends GroupableEvent>(
     }
     // Windows share the conversation key; makeGroupId folds in the start time,
     // which is what keeps their ids distinct.
-    const canChain = separateCalls ? (a: T, b: T) => !isCallEventType(a.type) && !isCallEventType(b.type) : undefined;
+    const canChain = dayTimeline ? (a: T, b: T) => !isCallEventType(a.type) && !isCallEventType(b.type) : undefined;
     for (const window of splitByGap(conversationEvents, gapMinutes, canChain)) {
       windows.push([key, window]);
     }
   }
 
   return windows.map(([key, groupEvents]) => {
-    const source = groupEvents[0].source;
+    const first = groupEvents[0];
+    const source = first.source;
     const participants = extractParticipants(groupEvents);
-    const startTs = toISOString(groupEvents[0].timestamp);
+    const startTs = toISOString(first.timestamp);
     const endTs = toISOString(groupEvents[groupEvents.length - 1].timestamp);
 
     // Count by type for AI chats
@@ -245,11 +250,12 @@ function groupMessagesByConversation<T extends GroupableEvent>(
       summary = `${groupEvents.length} message${groupEvents.length !== 1 ? "s" : ""}`;
     }
 
-    // The key may be an opaque conversation id — display always uses the title
-    const label = groupEvents[0].title || "(no title)";
+    const whatsappCard = isWhatsAppCard(first);
+    const label = (whatsappCard && first.conversation_title) || first.title || "(no title)";
 
     return {
-      id: makeGroupId(source, key, startTs),
+      // The internal WhatsApp key includes the owner's number. Keep it out of card IDs.
+      id: makeGroupId(source, whatsappCard ? String(first.id) : key, startTs),
       type: "conversation" as const,
       source,
       label,
@@ -579,7 +585,7 @@ export function groupEvents<T extends GroupableEvent>(
 
   // Group messages by conversation
   for (const [, sourceEvents] of messageEvents) {
-    const groups = groupMessagesByConversation(sourceEvents, conversationGap, options.separateCalls === true);
+    const groups = groupMessagesByConversation(sourceEvents, conversationGap, options.dayTimeline === true);
     results.push(...groups);
   }
 
