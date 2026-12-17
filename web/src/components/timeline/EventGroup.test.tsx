@@ -190,3 +190,81 @@ describe("Google Health exercise cards", () => {
     expect(container).not.toHaveTextContent(/walking|Auto-detected|steps|bpm|km/);
   });
 });
+
+describe("comma.ai drives", () => {
+  const event = makeMessage({
+    source: "comma", type: "drive", title: "12.4 mi", people: null, content: null, conversation_id: null,
+    end_timestamp: "2026-07-10T10:44:00.000Z", duration_ms: 24 * 60_000,
+  });
+  const [group] = groupEvents([event]);
+  const connectUrl = "https://connect.comma.ai/syntheticDemo001/example_trip-2";
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("shows a local outline across the date line without joining track gaps", async () => {
+    const load = vi.fn().mockResolvedValue(Response.json({
+      startPlace: "Riverside", endPlace: "Old Town", connectUrl,
+      tracks: [[[179.9, 0], [-179.99, 0]], [], [[-179.95, 0], [-179.9, 0]]],
+    }));
+    vi.stubGlobal("fetch", load);
+    const view = render(() => <EventGroup group={group} />);
+    const outline = await view.findByRole("img", { name: /Drive route/ });
+    expect(outline.querySelector("path")?.getAttribute("d")).toBe("M20,102L218,102M290,102L380,102");
+    expect(view.getByRole("heading")).toHaveTextContent("Riverside → Old Town");
+    expect(view.getByText("12.4 mi · 24 min")).toBeInTheDocument();
+    expect(view.getByText(`${fmt(String(event.timestamp))} – ${fmt(String(event.end_timestamp))}`)).toBeInTheDocument();
+    const link = view.getByRole("link", { name: "Open in Connect" });
+    expect(link).toHaveAttribute("href", connectUrl);
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(load).toHaveBeenCalledExactlyOnceWith("/api/events/1/drive-route", expect.objectContaining({ credentials: "include" }));
+    view.unmount();
+    expect(load.mock.calls[0][1].signal.aborted).toBe(true);
+  });
+
+  it("keeps adjacent drives separate, individually linkable and highlighted by id", async () => {
+    const groups = groupEvents([event, {
+      ...event, id: 2, timestamp: "2026-07-10T10:45:00.000Z", end_timestamp: "2026-07-10T11:09:00.000Z",
+    }]);
+    expect(groups.map(item => item.type)).toEqual(["single", "single"]);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      tracks: null, startPlace: null, endPlace: null, connectUrl: null,
+    })));
+    const setEventRef = vi.fn();
+    const view = render(() => <>{groups.map(item => (
+      <EventGroup group={item} highlightEventId={2} setEventRef={setEventRef} />
+    ))}</>);
+    expect(await view.findAllByRole("heading", { name: "Drive" })).toHaveLength(2);
+    for (const id of [1, 2]) {
+      const node = view.container.querySelector(`#event-${id}`);
+      expect(node).toBeInTheDocument();
+      expect(setEventRef).toHaveBeenCalledWith(id, node);
+      expect(node?.firstElementChild?.classList.contains("ring-2")).toBe(id === 2);
+    }
+    expect(view.queryByRole("status")).toBeNull();
+  });
+
+  it.each([
+    ["Riverside", null, "From Riverside", connectUrl + "?q=1"],
+    [null, "Old Town", "To Old Town", connectUrl.replace("comma.ai", "comma.ai.example")],
+    [null, "Old Town", "To Old Town", connectUrl.replace("Demo001", "")],
+    [null, "Old Town", "To Old Town", connectUrl + "/extra"],
+  ] as const)("uses partial place information and omits invalid links", async (startPlace, endPlace, label, url) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ startPlace, endPlace, connectUrl: url, tracks: null })));
+    const view = render(() => <EventGroup group={group} />);
+    await view.findByRole("heading", { name: label });
+    expect(view.queryByRole("img")).toBeNull();
+    expect(view.queryByRole("link")).toBeNull();
+  });
+
+  it("retains time and mileage when the private route is unavailable", async () => {
+    const load = vi.fn().mockResolvedValue(Response.json({ error: "Unavailable" }, { status: 404 }));
+    vi.stubGlobal("fetch", load);
+    const view = render(() => <EventGroup group={group} />);
+    expect(await view.findByRole("status")).toHaveTextContent("Route unavailable");
+    expect(view.getByRole("heading", { name: "Drive" })).toBeInTheDocument();
+    expect(view.getByText("12.4 mi · 24 min")).toBeInTheDocument();
+    expect(view.queryByRole("img")).toBeNull();
+    expect(view.queryByRole("link")).toBeNull();
+  });
+});

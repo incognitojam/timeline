@@ -60,6 +60,7 @@ const EXPECTED_SYNC_ORDER = [
   "codex",
   "steam",
   "recall",
+  "comma",
   "remote-agents",
   "inbox-rclone",
   "thumbhash",
@@ -115,6 +116,7 @@ const EXPECTED_SEED_ORDER = [
   "amex",
   "call-recordings",
   "whatsapp",
+  "comma",
 ];
 
 const EXPECTED_IDENTITY_PLATFORMS = [
@@ -158,6 +160,7 @@ const EXPECTED_SOURCES = [
   ["claude", "Claude", "#D97757"],
   ["claude-code", "Claude Code", "#D97757"],
   ["codex", "Codex", "#74c69d"],
+  ["comma", "comma.ai", "#0d9488"],
   ["conductor", "Conductor", "#a4847f"],
   ["discord", "Discord", "#5865F2"],
   ["discord-dms", "Discord DMs", "#5865F2"],

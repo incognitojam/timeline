@@ -22,6 +22,7 @@ import {
   wrapDatabase,
 } from "../db/pool";
 import { hiddenEventExclusionClause } from "../db/events";
+import { driveRevision, routeNamePattern } from "../platforms/comma/parser";
 import { routeRevision } from "../platforms/google/health/routes";
 import { getTimelineDbPath } from "../db/paths";
 import {
@@ -656,6 +657,54 @@ app.get("/api/events/:id/workout-route", async c => {
     "SELECT tracks FROM google_health_routes WHERE account = ? AND source_id = ? AND revision = ?",
   ).get(event.source_account, event.source_id, routeRevision(event.raw_data));
   return c.json({ tracks: cached?.tracks ? JSON.parse(cached.tracks) : null });
+});
+
+async function drivePlace(lat: number | null, lng: number | null) {
+  if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  const radians = Math.PI / 180;
+  const radius = 100 / 6_371_000; // 100 m as an angle on the Earth's surface
+  const candidates = await readDb.query<{ name: string; lat: number; lng: number }>(`
+    SELECT name, lat, lng FROM places
+    WHERE lat BETWEEN ? AND ? AND lng BETWEEN -180 AND 180
+      AND name IS NOT NULL AND trim(name) IS NOT trim(address) COLLATE NOCASE`,
+    Math.max(-90, lat - radius / radians), Math.min(90, lat + radius / radians));
+  let match: string | null = null;
+  for (const place of candidates) {
+    const name = place.name.trim();
+    if (!name || name.toLowerCase() === "unknown") continue;
+    const h = Math.sin((place.lat - lat) * radians / 2) ** 2 +
+      Math.cos(lat * radians) * Math.cos(place.lat * radians) * Math.sin((place.lng - lng) * radians / 2) ** 2;
+    if (h > Math.sin(radius / 2) ** 2) continue;
+    if (match) return null;
+    match = name;
+  }
+  return match;
+}
+
+app.get("/api/events/:id/drive-route", async c => {
+  c.header("Cache-Control", "private, no-store");
+  const id = parseIntStrict(c.req.param("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: "Drive not found" }, 404);
+  const event = await readDb.get<Pick<TimelineEvent, "source_account" | "source_id" | "timestamp" | "end_timestamp">>(`
+    SELECT source_account, source_id, timestamp, end_timestamp FROM events e WHERE id = ?
+      AND e.source = 'comma' AND e.type = 'drive' AND source_deleted_observed_at IS NULL
+      AND ${hiddenEventExclusionClause("e")}`, id);
+  if (!event?.source_account || !event.source_id) return c.json({ error: "Drive not found" }, 404);
+  const cached = event.timestamp && event.end_timestamp && getAppStateDb().query<{
+    device: string; log_id: string; tracks: string | null;
+    start_lat: number | null; start_lng: number | null; end_lat: number | null; end_lng: number | null;
+  }, [string, string, string]>(`
+    SELECT device, log_id, tracks, start_lat, start_lng, end_lat, end_lng FROM comma_drive_routes
+    WHERE account = ? AND source_id = ? AND revision = ?`
+  ).get(event.source_account, event.source_id, driveRevision(event.timestamp, event.end_timestamp));
+  if (!cached) return c.json({ tracks: null, startPlace: null, endPlace: null, connectUrl: null });
+  const [startPlace, endPlace] = await Promise.all([
+    drivePlace(cached.start_lat, cached.start_lng),
+    drivePlace(cached.end_lat, cached.end_lng),
+  ]);
+  const connectUrl = routeNamePattern.test(`${cached.device}|${cached.log_id}`)
+    ? `https://connect.comma.ai/${cached.device}/${cached.log_id}` : null;
+  return c.json({ tracks: cached.tracks ? JSON.parse(cached.tracks) : null, startPlace, endPlace, connectUrl });
 });
 
 app.get("/api/events/:id/context", async (c) => {

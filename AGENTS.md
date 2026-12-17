@@ -408,6 +408,7 @@ Generated from each platform's `meta.ts` by `bun run docs:sources`; a test fails
 | claude | `claude` | `claude:message:user`, `claude:message:assistant`, `claude:memory`, `claude:project` |
 | claude-code | `claude-code` | `claude-code:message:user`, `claude-code:message:assistant` |
 | codex | `codex` | `codex:message:user`, `codex:message:assistant` |
+| comma | `comma` | `drive` |
 | conductor | `conductor` | `conductor:message:user`, `conductor:message:assistant` |
 | discord | `discord` | `message:dm`, `message:dm:attachment`, `message:dm:call`, `message:dm:forward`, `message:dm:poll`, `message:dm:sticker`, `message:group`, `message:group:attachment`, `message:group:call`, `message:group:forward`, `message:group:poll`, `message:group:sticker`, `message:guild`, `message:guild:attachment`, `message:guild:call`, `message:guild:forward`, `message:guild:poll`, `message:guild:sticker` |
 | facebook | `facebook` | `message`, `message:audio`, `message:call`, `message:gif`, `message:photo`, `message:poll`, `message:share`, `message:sticker`, `message:unsent`, `message:video`, `post`, `post:page`, `comment`, `reaction:*`, `group:post`, `group:comment`, `group:join`, `event:invitation`, `event:response`, `friend:added`, `friend:removed`, `poke` |

@@ -232,6 +232,14 @@
     },
     {
       "database": "app-state",
+      "sql": "SELECT * FROM \"comma_drive_routes\"",
+      "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
+      "findings": [
+        "comma_drive_routes:table-scan"
+      ]
+    },
+    {
+      "database": "app-state",
       "sql": "SELECT * FROM \"spotify_resources\"",
       "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
       "findings": [

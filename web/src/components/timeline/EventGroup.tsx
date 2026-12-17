@@ -14,6 +14,7 @@ import RecordingContacts from "../../platforms/call-recordings/RecordingContacts
 import CallRecordingCard from "../../platforms/call-recordings/CallRecordingCard";
 import PixelRecordingCard from "../../platforms/pixel-recorder/PixelRecordingCard";
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
+import DriveCard from "../../platforms/comma/DriveCard";
 import ExerciseCard from "../../platforms/google/health/ExerciseCard";
 import SleepCard from "../../platforms/google/health/SleepCard";
 import CheckinCard from "../../platforms/swarm/CheckinCard";
@@ -115,6 +116,9 @@ function SingleEventCard(props: Props & { event: TimelineEvent }) {
           />
         }
       >
+        <Match when={props.event.source === "comma" && props.event.type === "drive"}>
+          <DriveCard event={props.event} isHighlighted={isHighlighted()} />
+        </Match>
         <Match when={props.event.source === "google-health" && props.event.type === "exercise"}>
           <ExerciseCard event={props.event} isHighlighted={isHighlighted()} />
         </Match>

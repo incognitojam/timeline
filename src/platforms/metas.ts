@@ -5,6 +5,7 @@ import { chatgptMeta } from "./chatgpt/meta";
 import { claudeMeta } from "./claude/meta";
 import { claudeCodeMeta } from "./claude-code/meta";
 import { codexMeta } from "./codex/meta";
+import { commaMeta } from "./comma/meta";
 import { conductorMeta } from "./conductor/meta";
 import { discordMeta } from "./discord/meta";
 import { facebookMeta } from "./facebook/meta";
@@ -69,4 +70,5 @@ export const PLATFORM_METAS = [
   recallMeta,
   callRecordingsMeta,
   whatsappMeta,
+  commaMeta,
 ] as const satisfies readonly PlatformMeta[];
