@@ -496,9 +496,9 @@ describe("groupEvents", () => {
       const timestamp = "2024-01-15T12:00:00Z";
       const first = makeEvent({
         id: 41, source: "whatsapp", type: "message:group", source_account: "+447700900000",
-        conversation_id: jid, title: jid, conversation_title: "Group messages from Alice", timestamp,
+        conversation_id: jid, title: jid, conversation_title: "Alice", timestamp,
       });
-      const second = { ...first, id: 42, source_account: "+447700900009", conversation_title: "Group messages from Bob" };
+      const second = { ...first, id: 42, source_account: "+447700900009", conversation_title: "Bob" };
       const events = [first, second, { ...first, id: 43 }];
 
       for (const groups of [groupEvents(events), groupEvents(events, { splitConversations: false })]) {
@@ -508,8 +508,8 @@ describe("groupEvents", () => {
 
       const cards = groupEvents(events, { dayTimeline: true });
       expect(cards.map(card => [card.id, card.label, card.events.map(event => event.id)])).toEqual([
-        [`whatsapp:41:${timestamp}`, "Group messages from Alice", [41, 43]],
-        [`whatsapp:42:${timestamp}`, "Group messages from Bob", [42]],
+        [`whatsapp:41:${timestamp}`, "Alice", [41, 43]],
+        [`whatsapp:42:${timestamp}`, "Bob", [42]],
       ]);
     });
 
