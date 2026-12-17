@@ -132,6 +132,29 @@ Sync-source settings are the exception: they live in `app-state.db` (see
 UI reach the scheduler worker over a lightweight `sync-config-changed` nudge with
 no restart or file reload involved.
 
+### Sync alerts
+
+To receive alerts, set `TIMELINE_SYNC_ALERT_WEBHOOK` in the [env file](#secrets)
+to a private HTTPS webhook URL. Keep the URL secret. Leave it unset to disable alerts.
+If the URL is invalid, Timeline logs a configuration error and keeps syncing
+with alerts disabled.
+
+At startup and every minute afterward, the scheduler checks enabled sources for
+three consecutive failures. Both scheduled and manually triggered sync jobs
+count. Timeline sends one alert per streak, including a streak already in
+progress at startup, and one when that source succeeds again. A request that
+finds nothing new counts as a success. Deferred and cancelled runs do not break
+the streak. A source that stops running entirely needs a separate host check.
+
+The endpoint receives a JSON POST with the source name, state and failure count.
+Timeline leaves out error messages and account details.
+
+```json
+{"event":"timeline.sync_health","changes":[{"source":"spotify","state":"failing","failures":3}]}
+```
+
+On recovery, `state` is `recovered` and `failures` is zero.
+
 ### Local media cache limit
 
 Set `[media].cache_limit_gib` in `config.toml` and enable the `media-evict` sync source to bound local media storage; eviction requires R2 to be enabled. Leaving the limit unset keeps the cache unbounded.

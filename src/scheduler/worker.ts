@@ -37,6 +37,7 @@ import { LocalWorkGate } from "../jobs/local-work";
 import { GoogleMessagesLive } from "../platforms/google-messages/live";
 import type { Job, JobKind } from "../jobs/types";
 import { syncJobResult } from "./job-result";
+import { startSyncAlerts } from "./sync-alerts";
 import { attachmentDescriptionsSyncSource } from "../sync/sources/attachment-descriptions";
 import { discordDmsSyncSource } from "../platforms/discord/dm-pass";
 import { discordServersSyncSource } from "../platforms/discord/server-pass";
@@ -61,6 +62,7 @@ interface WorkerMessage {
 }
 
 let workspaces: ReturnType<typeof startWorkspaces> | undefined;
+let stopSyncAlerts: ReturnType<typeof startSyncAlerts>;
 let scheduler: Scheduler | null = null;
 let watcher: InboxWatcher | null = null;
 let runner: JobRunner | null = null;
@@ -176,6 +178,7 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
       runner.start();
       console.log("[Worker] Job runner started");
       if (scheduler) {
+        stopSyncAlerts = startSyncAlerts(getAppStateDb(), process.env.TIMELINE_SYNC_ALERT_WEBHOOK);
         // Its pushes are sync work, and its catch-up passes are sync jobs.
         googleMessagesLive = new GoogleMessagesLive({ localWork });
         googleMessagesLive.start();
@@ -222,6 +225,7 @@ async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boo
   // Together, within one budget: the runner's jobs are interrupted (and
   // requeued) while the listener stops serve, which ends any pass they run.
   await Promise.all([
+    stopSyncAlerts?.(),
     runner?.stop(stopTimeoutMs).catch((error) => {
       console.error("[Worker] Job runner stop error:", error);
     }),
@@ -230,6 +234,7 @@ async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boo
     }),
   ]);
   runner = null;
+  stopSyncAlerts = undefined;
   googleMessagesLive = null;
 
   let schedulerOk = true;
