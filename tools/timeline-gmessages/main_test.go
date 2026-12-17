@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
@@ -45,6 +46,62 @@ func TestParseCookieInput(t *testing.T) {
 func TestParseCookieInputRejectsGarbage(t *testing.T) {
 	if _, err := parseCookieInput("not cookies at all"); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+type fakePairing struct {
+	pairing             libgm.PairingSession
+	sess                *libgm.AuthData
+	startErr, finishErr error
+}
+
+func (f *fakePairing) StartGaiaPairing(context.Context, context.Context, *libgm.BotGuardToken) (string, *libgm.PairingSession, error) {
+	return "🍎", &f.pairing, f.startErr
+}
+
+func (f *fakePairing) FinishGaiaPairing(_ context.Context, pairing *libgm.PairingSession) (string, error) {
+	if pairing != &f.pairing {
+		return "", errors.New("wrong pairing session")
+	}
+	if f.finishErr != nil {
+		return "", f.finishErr
+	}
+	f.sess.DestPhoneID = 42
+	f.sess.DestPairedAt = time.Unix(1700000000, 0)
+	return "phone", nil
+}
+
+func TestPairWritesSessionOnlyAfterConfirmation(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cli := &fakePairing{sess: libgm.NewAuthData(), startErr: libgm.ErrNoDevicesFound}
+	if err := pair(t.Context(), zerolog.Nop(), cli, cli.sess); !errors.Is(err, libgm.ErrNoDevicesFound) {
+		t.Fatalf("expected missing device, got %v", err)
+	}
+	if _, err := os.Stat(sessionFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no session after failed start, got %v", err)
+	}
+	cli.startErr = nil
+	cli.finishErr = libgm.ErrIncorrectEmoji
+	if err := pair(t.Context(), zerolog.Nop(), cli, cli.sess); !errors.Is(err, libgm.ErrIncorrectEmoji) {
+		t.Fatalf("expected incorrect emoji, got %v", err)
+	}
+	if _, err := os.Stat(sessionFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no session after failed pairing, got %v", err)
+	}
+
+	cli.finishErr = nil
+	if err := pair(t.Context(), zerolog.Nop(), cli, cli.sess); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := readSession(sessionFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.DestPhoneID != 42 {
+		t.Fatalf("saved phone ID = %d, want 42", sess.DestPhoneID)
+	}
+	if !sess.DestPairedAt.Equal(cli.sess.DestPairedAt) {
+		t.Fatal("missing pairing timestamp")
 	}
 }
 
