@@ -4,9 +4,12 @@ import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryNote } from "@shared/memory";
 import type { ConversationStats } from "./api";
+import { avatarSrc } from "./contact-photos";
+import { getAvatarUrl, populateCacheFromParticipants } from "./identities";
 import type { Contact, ContactWithStats } from "./types";
 import {
   queryKeys,
+  queryOptions,
   useBatchLinkIdentities,
   useContact,
   useConversationStats,
@@ -43,12 +46,15 @@ const membershipQueryKeys = [
   queryKeys.dayEvents({ date: "2026-01-01" }),
   queryKeys.contacts(),
   queryKeys.contact(1),
+  queryKeys.contactPhotos(1, 0),
   queryKeys.contactEvents(1, { limit: 20 }),
   queryKeys.contactSpotifySummary(1),
   queryKeys.contactConversations(1),
   queryKeys.conversations({ scope: "messages" }),
   queryKeys.conversationPage({ source: "whatsapp", conversationId: "120363000000000001@g.us" }),
   queryKeys.conversationAround({ source: "whatsapp", conversationId: "120363000000000001@g.us", eventId: 1 }),
+  queryKeys.personConversationPage({ key: "contact:1", limit: 30, order: "asc" }),
+  queryKeys.conversationStats({ source: "discord", conversationId: "1" }),
   queryKeys.contactSuggestions(1),
   queryKeys.suggestedContactsForIdentity("discord:alice"),
   queryKeys.linkSuggestions(),
@@ -134,10 +140,39 @@ describe("contact membership mutations", () => {
     ["unlink", () => mutations.unlink.mutateAsync({ identifier: "discord:alice", contactId: 1 })],
   ])("invalidates every membership-derived query after %s succeeds", async (_name, mutate) => {
     seedMembershipQueries();
+    const url = "/api/contacts/1/photo";
+    const original = avatarSrc(url);
+    populateCacheFromParticipants({
+      "phone:alice": { name: "Alice", contactId: 1, avatarUrl: url, isSelf: false },
+    });
 
     await mutate();
 
     expectMembershipQueriesInvalidated();
+    expect(getAvatarUrl("phone:alice")).toBeNull();
+    expect(avatarSrc(url)).not.toBe(original);
+    expect(avatarSrc("/api/contacts/2/photo")).toBe("/api/contacts/2/photo");
+  });
+
+  it("drops a participant's cached photo when hiding the contact", async () => {
+    populateCacheFromParticipants({
+      "phone:alice": { name: "Alice", contactId: 1, avatarUrl: "/api/contacts/1/photo", isSelf: false },
+    });
+    await mutations.updateContact.mutateAsync({ id: 1, updates: { hidden: true } });
+    expect(getAvatarUrl("phone:alice")).toBeNull();
+  });
+
+  it("cancels an in-flight conversation page before it can repopulate an unlinked photo", async () => {
+    const response = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(response.promise);
+    const pending = queryClient.fetchQuery(queryOptions.conversationPage({ source: "discord", conversationId: "1" }))
+      .then(page => populateCacheFromParticipants(page.participants), () => undefined);
+    await mutations.unlink.mutateAsync({ identifier: "discord:alice", contactId: 1 });
+    response.resolve(Response.json({ participants: {
+      "discord:alice": { name: "Alice", contactId: 1, avatarUrl: "/api/contacts/1/photo", isSelf: false },
+    } }));
+    await pending;
+    expect(getAvatarUrl("discord:alice")).toBeNull();
   });
 
   it.each([

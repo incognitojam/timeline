@@ -23,7 +23,7 @@ import type { MemoryImportLinks, MemoryImportResult, MemoryIndexWithContacts, Me
 import type { ReleaseStatus } from "@shared/releases";
 import type { SourceFreshness } from "@shared/source-freshness";
 import type { TimelineServiceStatus, VersionInfo } from "@shared/version";
-import type { EventParticipant } from "@shared/types";
+import type { ContactPhotoSummary, EventParticipant } from "@shared/types";
 import type {
   AttachmentDescriptionHistoryPoint,
   AttachmentDescriptionHistoryResponse,
@@ -666,6 +666,11 @@ export async function fetchContact(id: number, signal: AbortSignal): Promise<{
   const data = await res.json();
   if (data.error) return null;
   return data;
+}
+
+export async function fetchContactPhotos(id: number, signal: AbortSignal) {
+  const res = await apiFetch(`${API_BASE}/api/contacts/${id}/photos`, { signal });
+  return parseApiJson<{ photos: ContactPhotoSummary[] }>(res, "Could not load photo history");
 }
 
 export async function editRecordingContacts(id: number, edit: RecordingContactEdit): Promise<void> {

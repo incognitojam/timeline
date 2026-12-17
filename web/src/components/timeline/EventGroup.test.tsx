@@ -88,6 +88,24 @@ describe("EventGroup conversation cards", () => {
     expect(card.innerHTML).not.toMatch(/@g.us|\+4|👍/);
   });
 
+  it("uses the same Timeline photo across linked accounts without loading an unlinked remote avatar", () => {
+    const alice = { name: "Alice", contactId: 7, avatarUrl: "/api/contacts/7/photo", isSelf: false };
+    populateCacheFromParticipants({
+      "phone:alice": alice,
+      "discord:alice": alice,
+      "discord:bob": { name: "Bob", contactId: null, avatarUrl: "https://example.com/bob.jpg", isSelf: false },
+    });
+    const groups = groupEvents([
+      makeMessage({ source: "whatsapp", type: "message:dm", people: '["phone:alice"]' }),
+      makeMessage({ id: 2, people: '["discord:alice"]' }),
+      makeMessage({ id: 3, people: '["discord:bob"]' }),
+    ], { dayTimeline: true });
+    const { container, getByText } = render(() => <>{groups.map(group => <EventGroup group={group} />)}</>);
+    expect(Array.from(container.querySelectorAll("img"), img => img.getAttribute("src"))).toEqual([alice.avatarUrl, alice.avatarUrl]);
+    expect(getByText("BO")).toBeInTheDocument();
+    expect(container.innerHTML).not.toMatch(/example.com|are we still/);
+  });
+
   it("shows the cached peer name on an outgoing WhatsApp DM", () => {
     const peer = "+447700900001";
     populateCacheFromParticipants({

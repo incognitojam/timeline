@@ -1,6 +1,7 @@
 import { A, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { avatarSrc } from "../lib/contact-photos";
 import { clearCache, formatIdentifier, getAvatarUrl, getDisplayName, invalidateCache, isQualifiedIdentifier, resolveIdentifiers } from "../lib/identities";
 import {
   useBatchLinkIdentities,
@@ -36,6 +37,7 @@ import { sharedElementName, sharedTextStyle, useSharedElementTransition } from "
 import type { Contact, ContactIdentity, ContactMemory as ContactMemoryType, ContactWithStats, UnlinkedIdentity } from "../lib/types";
 import Avatar from "./Avatar";
 import ContactConversations from "./ContactConversations";
+import ContactPhotoHistory from "./ContactPhotoHistory";
 import ContactSpotifySummary from "../platforms/spotify/ContactSpotifySummary";
 import Dialog from "../ui/Dialog";
 import { IconBolt, IconCheck, IconChevronLeft, IconChevronRight, IconClose, IconEdit, IconForum, IconProgress, IconRefresh } from "../ui/icons";
@@ -283,6 +285,8 @@ export default function ContactsView() {
     selectedContactQuery.isPlaceholderData && selectedContact()?.contact.id === selectedContactId();
   // Another contact's detail, kept while the selected one loads.
   const selectedContactIsStale = () => selectedContactQuery.isPlaceholderData && !showsListedRow();
+  const [photoLoads, setPhotoLoads] = createSignal(0);
+  const onPhotoLoad = () => setPhotoLoads(count => count + 1);
   // Placeholder events are another contact's.
   const contactEventsLoading = () => contactEventsQuery.isPending || contactEventsQuery.isPlaceholderData;
   const identityEventsAreStale = () => identityEventsQuery.isPlaceholderData;
@@ -511,7 +515,6 @@ export default function ContactsView() {
     if (selected) {
       const identifier = formatIdentifier(identity.platform, identity.platform_id);
       await unlinkIdentityMutation.mutateAsync({ identifier, contactId: selected.contact.id });
-      invalidateIdentityCacheForIdentifier(identifier);
     }
   }
 
@@ -658,7 +661,6 @@ export default function ContactsView() {
       contactId: contact.id,
       identifier: identity.identifier,
     });
-    invalidateIdentityCacheForIdentifier(identity.identifier);
 
     // Navigate to the new contact
     setSearchParams({
@@ -679,7 +681,6 @@ export default function ContactsView() {
       contactId,
       identifier: identity.identifier,
     });
-    invalidateIdentityCacheForIdentifier(identity.identifier);
   }
 
   async function handleBatchLinkToContact(contactId: number, identifiers: string[]) {
@@ -687,10 +688,6 @@ export default function ContactsView() {
     try {
       const links = identifiers.map((identifier) => ({ identifier, contactId }));
       await batchLinkMutation.mutateAsync(links);
-      // Invalidate identity cache for all linked identifiers
-      for (const identifier of identifiers) {
-        invalidateIdentityCacheForIdentifier(identifier);
-      }
     } finally {
       setBatchLinkingContact(null);
     }
@@ -1259,9 +1256,10 @@ export default function ContactsView() {
               <div class="flex flex-wrap items-start justify-between gap-4 mb-6">
                 <div class="flex items-center gap-4">
                   <Avatar
-                    url={selected().avatarUrl}
+                    url={selected().contact.hidden ? null : selected().avatarUrl}
                     name={selected().contact.display_name}
                     size="lg"
+                    onLoad={onPhotoLoad}
                     // Not while another contact's detail is kept: that contact's row is unselected and named.
                     transitionName={selected().contact.id === selectedContactId() ? sharedElementName(contactKey(selected().contact.id), "contact-avatar") : undefined}
                   />
@@ -1368,6 +1366,10 @@ export default function ContactsView() {
               </Show>
 
               <Show when={!showsListedRow()} fallback={<ContactDetailSkeleton />}>
+              <Show when={!selectedContactIsStale() && !selected().contact.hidden && avatarSrc(selected().avatarUrl)} keyed>
+                <ContactPhotoHistory contactId={selected().contact.id} photoLoads={photoLoads()} />
+              </Show>
+
               {/* Texts and calls in one stream; nothing links to a hidden contact's. */}
               <Show when={!selected().contact.hidden && selected().identities.some((identity) => identity.platform === "phone")}>
                 <a
@@ -1417,7 +1419,7 @@ export default function ContactsView() {
                       const label = identity.display_name || identity.username || getDisplayName(identifier);
                       return (
                         <div class="flex items-center gap-2 p-2 rounded bg-card">
-                          <Avatar url={identity.avatar_url} name={label} size="sm" />
+                          <Avatar url={selected().contact.hidden ? null : identity.avatar_url} name={label} size="sm" onLoad={onPhotoLoad} />
                           <div class="min-w-0 flex-1">
                             <div class="font-medium truncate">{label}</div>
                             <div class="text-xs font-mono text-muted-foreground truncate">{identifier}</div>
@@ -1477,7 +1479,6 @@ export default function ContactsView() {
                                 contactId: selected().contact.id,
                                 identifier: suggestion.alias,
                               });
-                              invalidateIdentityCacheForIdentifier(suggestion.alias);
                             }}
                           >
                             Link

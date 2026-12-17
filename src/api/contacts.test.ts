@@ -327,10 +327,21 @@ describe("Contact API Tests", () => {
         const res = await app.request(`/api/contacts/${contactId}`);
         expect(res.status).toBe(200);
         const json = await res.json();
-        expect(json.avatarUrl).toBe("https://cdn.discordapp.com/avatars/123/abc.png?size=128");
-        expect(json.identities[0].avatar_url).toBe("https://cdn.discordapp.com/avatars/123/abc.png?size=128");
+        expect(json.avatarUrl).toBe(`/api/contacts/${contactId}/photo`);
+        expect(json.identities[0].avatar_url).toBe(`${json.avatarUrl}?identity=${json.identities[0].id}`);
+
+        upsertIdentity(db, {
+          platform: "discord",
+          platformId: "avatar-test-user",
+          avatarUrl: "https://example.com/unsupported.png",
+        });
+        const unsupported = await (await app.request(`/api/contacts/${contactId}`)).json();
+        expect(unsupported.avatarUrl).toBeNull();
+        expect(unsupported.identities[0].avatar_url).toBeNull();
       } finally {
+        db.query("DELETE FROM identities WHERE contact_id = ?").run(contactId);
         deleteContact(db, contactId);
+        db.close();
       }
     });
 

@@ -6,7 +6,7 @@ import { isValidPlatform } from "./schema";
 import { conversationTitleSql, conversationTypeClause } from "./conversations";
 import { addCursorCondition, addTextSearch, buildHiddenEventClause, hasHiddenContacts, hiddenEventExclusionClause, groupEvents, transformEvents, parseCursor, createCursor } from "./events";
 import type { EventGroup, SearchOptions } from "./events";
-import { parseIdentifier, formatIdentifier, getIdentitiesForContact } from "./identities";
+import { CONTACT_AVATAR_SQL, parseIdentifier, formatIdentifier, getIdentitiesForContact } from "./identities";
 import { notSupersededClause } from "./superseded-conversations";
 import { PHONE_IDENTITY_PLATFORM, PHONE_IDENTITY_SOURCES } from "../lib/phone";
 
@@ -657,7 +657,8 @@ export async function listContacts(
       (SELECT COUNT(*) FROM identities i WHERE i.contact_id = c.id) as identityCount,
       (SELECT COUNT(DISTINCT i.platform) FROM identities i WHERE i.contact_id = c.id) as platformCount,
       (SELECT COUNT(*) FROM identities i WHERE i.contact_id = c.id AND i.event_count > 0) as activeIdentityCount,
-      0 as eventCount
+      (SELECT COALESCE(SUM(i.event_count), 0) FROM identities i WHERE i.contact_id = c.id) as eventCount,
+      ${CONTACT_AVATAR_SQL} AS avatarUrl
     FROM contacts c
     ${whereClause}
     ORDER BY c.is_self DESC, c.display_name COLLATE NOCASE
@@ -666,61 +667,15 @@ export async function listContacts(
 
   if (contacts.length === 0) return contacts;
 
-  // Get all identities for these contacts
-  const contactIds = contacts.map(c => c.id);
-  const identitiesSql = `
-    SELECT contact_id, platform, platform_id, avatar_url, event_count
-    FROM identities
-    WHERE contact_id IN (${contactIds.map(() => '?').join(',')})
-  `;
-  const identities = await db.query<{
-    contact_id: number;
-    platform: string;
-    platform_id: string;
-    avatar_url: string | null;
-    event_count: number;
-  }>(identitiesSql, ...contactIds);
-
-  // Event counts for direct contact references (manual "contact:N" events).
-  // Platform identities already contribute via identities.event_count (Pass 1);
-  // only the small manual-contact alias subset needs a lookup here.
+  // Add direct "contact:N" events to the denormalized identity counts.
   const { counts: countMap } = await getContactAliasEventCounts(db);
-
-  // Sum event counts for each contact and collect avatars
-  const contactEventCounts = new Map<number, number>();
-  const contactAvatars = new Map<number, Array<{ platform: string; avatar_url: string | null }>>();
-
-  // Pass 1: Count events from platform identities
-  for (const identity of identities) {
-    const contactId = identity.contact_id;
-    contactEventCounts.set(contactId, (contactEventCounts.get(contactId) || 0) + identity.event_count);
-
-    let avatars = contactAvatars.get(contactId);
-    if (!avatars) {
-      avatars = [];
-      contactAvatars.set(contactId, avatars);
-    }
-    avatars.push({ platform: identity.platform, avatar_url: identity.avatar_url });
-  }
-
-  // Pass 2: Count events from direct contact references (manual events with "contact:N")
   for (const contact of contacts) {
     const contactPrefix = `contact:${contact.id}:`;
-    let count = 0;
     for (const [key, c] of Object.entries(countMap)) {
       if (key.startsWith(contactPrefix)) {
-        count += c;
+        contact.eventCount += c;
       }
     }
-    if (count > 0) {
-      contactEventCounts.set(contact.id, (contactEventCounts.get(contact.id) || 0) + count);
-    }
-  }
-
-  // Apply counts and avatars to contacts
-  for (const contact of contacts) {
-    contact.eventCount = contactEventCounts.get(contact.id) || 0;
-    (contact as ContactWithStats).avatarUrl = pickBestAvatar(contactAvatars.get(contact.id) || []);
   }
 
   return contacts;

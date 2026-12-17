@@ -9,9 +9,9 @@ import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { timing, setMetric, startTime as timingStart, endTime as timingEnd } from "hono/timing";
 import { existsSync, readFileSync } from "fs";
-import { join, extname } from "path";
+import { join, extname, normalize } from "path";
 import { DEFAULT_SERVER_PORT, loadConfig } from "../config";
-import { getDb, initDb, type TimelineEvent, type Attachment, type DiscordEmoji } from "../db/schema";
+import { getDb, initDb, type TimelineEvent, type Contact, type Identity, type Attachment, type DiscordEmoji } from "../db/schema";
 import { fetchEmojiOnDemand } from "../platforms/discord/emoji-downloader";
 import {
   DbPool,
@@ -50,6 +50,7 @@ import { streamJournalQuestions, streamJournalReflection } from "../journal/ques
 import { clampLimit, clampOffset } from "./query-params";
 import { statusRoutes } from "./status";
 import { backfillRoutes } from "./discord-backfill";
+import { contactPhotoRoutes } from "./contact-photos";
 import { jobsRoutes } from "./jobs";
 import { createEvalRoutes } from "./eval";
 import { createSettingsRoutes } from "./settings";
@@ -117,6 +118,7 @@ import {
   generateAttachmentDescription,
 } from "../media/describe-attachments";
 import { getMediaStore, readOrRestore } from "../media/storage";
+import { CONTACT_PHOTO_SOURCE } from "../media/contact-photos";
 import { eventsForDayContext, streamDaySummary } from "../summary/day-summary";
 import { waitForModels, initProviders, getDefaultModel, getVisionAvailability, resolveLanguageModel } from "../llm";
 import { recordingAudioResponse } from "../platforms/call-recordings/audio";
@@ -191,7 +193,7 @@ import {
   getIdentityLinkSuggestions,
   parseIdentifier,
   getIdentityByIdentifier,
-  pickBestAvatar,
+  CONTACT_AVATAR_SQL,
   // WakaTime / Coding Activity
   // Coding project AI conversations (cross-source)
   getCodingProjectConversations,
@@ -489,6 +491,7 @@ app.route("/", authRoutes);
 app.route("/", statusRoutes);
 app.route("/", jobsRoutes);
 app.route("/", backfillRoutes);
+app.route("/", contactPhotoRoutes(db));
 app.route("/", createMcpRoutes({ db: readDb, publicUrl: apiConfig.server.public_url }));
 app.route("/", recordingsRoutes(readDb));
 app.route("/", createMemoryRoutes(readDb));
@@ -909,6 +912,9 @@ app.get("/api/media/*", async (c) => {
   if (!path || path.includes("..") || path.startsWith("/")) {
     return c.json({ error: "Invalid path" }, 400);
   }
+  // Photo links and the content store's hardlink anchors bypass contact visibility checks.
+  const source = normalize(path).split("/", 1)[0].toLowerCase();
+  if (source === CONTACT_PHOTO_SOURCE || source === "by-hash") return c.notFound();
 
   try {
     const store = await getMediaStore();
@@ -1199,7 +1205,7 @@ app.get("/api/music/friends/latest", (c) => {
       c.id AS contactId,
       c.display_name AS contactName,
       i.display_name AS identityName,
-      i.avatar_url AS identityAvatarUrl,
+      CASE WHEN i.contact_id IS NULL THEN i.avatar_url ELSE ${CONTACT_AVATAR_SQL} END AS identityAvatarUrl,
       json_extract(ranked.raw_data, '$.user.name') AS rawUserName,
       ranked.timestamp AS timestamp,
       ranked.title AS trackName,
@@ -2127,14 +2133,24 @@ app.post("/api/cache/refresh", async (c) => {
   return c.json({ success: true, message: "Cache refreshed" });
 });
 
+function contactWithAvatar(id: number) {
+  return readDb.get<Contact & { avatarUrl: string | null }>(
+    `SELECT c.*, ${CONTACT_AVATAR_SQL} AS avatarUrl FROM contacts c WHERE c.id = ?`, id);
+}
+
+function setAccountPicture(identity: Identity, avatarUrl: string | null) {
+  if (identity.avatar_url) identity.avatar_url = avatarUrl && `${avatarUrl}?identity=${identity.id}`;
+}
+
 app.get("/api/contacts/:id", async (c) => {
   const id = c.req.param("id");
-  const contact = await getContact(readDb, parseInt(id));
-  if (!contact) {
+  const row = await contactWithAvatar(parseInt(id));
+  if (!row) {
     return c.json({ error: "Contact not found" }, 404);
   }
+  const { avatarUrl, ...contact } = row;
   const identities = await getIdentitiesForContact(readDb, contact.id);
-  const avatarUrl = pickBestAvatar(identities);
+  for (const identity of identities) setAccountPicture(identity, avatarUrl);
   const memories = await getContactMemories(readDb, contact.id);
   const memoryNoteCount = listContactMemoryNotes(getAppStateDb(), contact.id).length;
   return c.json({ contact, identities, avatarUrl, memories, memoryNoteCount });
@@ -2658,6 +2674,10 @@ app.get("/api/identities/:identifier", async (c) => {
   if (!identity) {
     return c.json({ error: "Identity not found" }, 404);
   }
+  if (identity.contact_id && identity.avatar_url) {
+    const contact = await contactWithAvatar(identity.contact_id);
+    setAccountPicture(identity, contact?.avatarUrl ?? null);
+  }
   return c.json({ identity });
 });
 
@@ -2729,11 +2749,12 @@ app.get("/api/identities/:identifier/suggested-contacts", async (c) => {
 
 app.get("/api/contacts/:id/identities", async (c) => {
   const contactId = parseInt(c.req.param("id"));
-  const contact = await getContact(readDb, contactId);
+  const contact = await contactWithAvatar(contactId);
   if (!contact) {
     return c.json({ error: "Contact not found" }, 404);
   }
   const identities = await getIdentitiesForContact(readDb, contactId);
+  for (const identity of identities) setAccountPicture(identity, contact.avatarUrl);
   return c.json({ identities });
 });
 

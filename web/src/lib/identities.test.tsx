@@ -124,6 +124,22 @@ describe("identities", () => {
     expect(getContactId(alice)).toBe(2);
   });
 
+  it("does not reinstate a participant after contact membership changed during resolution", async () => {
+    const response = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>()
+      .mockReturnValueOnce(response.promise)
+      .mockResolvedValueOnce(successfulResponse({ [alice]: identity("Alice") })));
+    const pending = resolveIdentifiers([alice]);
+    clearCache();
+    response.resolve(Response.json({ resolved: {
+      [alice]: { ...identity("Alice", 1), avatarUrl: "/api/contacts/1/photo" },
+    } }));
+    await pending;
+    expect(isResolved(alice)).toBe(true);
+    expect(getContactId(alice)).toBeNull();
+    expect(getAvatarUrl(alice)).toBeNull();
+  });
+
   it("does not cache failed batches so a later call retries", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const fetchMock = vi

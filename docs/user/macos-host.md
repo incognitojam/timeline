@@ -155,6 +155,16 @@ Timeline leaves out error messages and account details.
 
 On recovery, `state` is `recovered` and `failures` is zero.
 
+### Contact photos
+
+Contacts, conversations and day cards share a profile picture across a person's linked accounts. For example, linking a Discord account to a phone contact lets their picture appear on WhatsApp cards too.
+
+When a picture is needed, the Mac fetches it from a supported image host for Discord, GitHub, Spotify or Steam. That host sees the Mac's connection and the requested image. Timeline saves the picture with your other media, including in encrypted R2 storage if enabled. Linked contacts without a supported or saved picture show initials.
+
+Timeline shows saved pictures immediately. If the source URL has changed or a day has passed, it checks in the background so the new picture may appear on your next visit. It keeps the last saved picture if a check fails and waits at least an hour before retrying the same URL. An unchanged picture doesn't create another history entry.
+
+Open **Photo history** on a contact to see the versions Timeline saved. Dates show when Timeline observed each picture. Changes between visits can be missed, and older imports can't reconstruct a complete history. Unlinking an account removes its pictures from the contact's history but keeps them with the account.
+
 ### Local media cache limit
 
 Set `[media].cache_limit_gib` in `config.toml` and enable the `media-evict` sync source to bound local media storage; eviction requires R2 to be enabled. Leaving the limit unset keeps the cache unbounded.

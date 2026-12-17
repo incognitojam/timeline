@@ -11,6 +11,7 @@ import { Worker } from "worker_threads";
 import { dirname, join } from "node:path";
 import { t3Integration } from "./api/t3";
 import { setBackfillWorker } from "./api/discord-backfill";
+import { setContactPhotoWorker } from "./api/contact-photos";
 import { assertApiAuthConfigured } from "./api/auth";
 import {
   markDatabaseInitializedByService,
@@ -331,6 +332,7 @@ export async function runService(
   });
 
   setBackfillWorker(() => worker);
+  setContactPhotoWorker(() => worker);
   setSyncConfigChangedNotifier(() => {
     if (worker) {
       worker.postMessage({ type: "sync-config-changed" });

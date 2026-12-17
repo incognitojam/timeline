@@ -281,17 +281,27 @@ describe("ContactsView", () => {
 
   it("marks placeholder contact detail as stale and non-interactive while switching contacts", () => {
     testState.searchParams = { id: "2" };
-    testState.contactQuery = loadedQuery(contactDetail(makeContact(1, "Alice Example")), true);
+    testState.contactQuery = loadedQuery({ ...contactDetail(makeContact(1, "Alice Example")), avatarUrl: "/api/contacts/1/photo" }, true);
 
     const { container, getByRole } = render(() => <ContactsView />);
 
     const stalePanel = container.querySelector(".opacity-50.pointer-events-none[aria-busy='true']");
 
     expect(stalePanel).not.toBeNull();
+    expect(screen.queryByText("Photo history")).toBeNull();
     expect(stalePanel).toContainElement(getByRole("button", { name: "Delete" }));
     // Inert keeps keyboard users off every control of the previous contact, not just the header's.
     expect((stalePanel as HTMLElement).inert).toBe(true);
     expect(getByRole("button", { name: "Delete" })).toBeDisabled();
+  });
+
+  it("does not offer photo history for a hidden contact even if its previous URL is cached", () => {
+    testState.contactQuery = loadedQuery({
+      ...contactDetail({ ...makeContact(1, "Alice Example"), hidden: 1 }), avatarUrl: "/api/contacts/1/photo",
+    });
+    render(() => <ContactsView />);
+    expect(screen.getByRole("button", { name: "Unhide" })).toBeInTheDocument();
+    expect(screen.queryByText("Photo history")).toBeNull();
   });
 
   it("shows a listed contact's header at once and holds the rest as loading", () => {
