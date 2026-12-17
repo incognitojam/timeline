@@ -2,7 +2,8 @@
  * Discord Servers API Tests
  *
  * Seeds a couple of guilds' worth of Discord events (with conversation_id and
- * raw_data._channel metadata) and checks the server index + detail endpoints.
+ * raw_data._channel metadata) and checks the server index, detail, and
+ * leaderboard endpoints.
  * Run with: bun test src/platforms/discord/servers-api.test.ts
  */
 
@@ -10,9 +11,12 @@ process.env.NODE_ENV = "test";
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { app } from "../../api/index";
+import { seed } from "../../testing/seed";
 
 const GUILD_A = "950000000000000001";
 const GUILD_B = "950000000000000002";
+const GUILD_C = "950000000000000003";
+const GUILD_D = "950000000000000004";
 const GUILD_A_ICON = "abc123def4567890abc123def4567890";
 const EMOJI_PARTY = "940000000000000001";
 const EMOJI_WAVE = "940000000000000002";
@@ -26,7 +30,12 @@ interface SeedEvent {
   conversationId: string | null;
   channel: Record<string, unknown> | null;
   sender: string;
+  content?: string;
+  bot?: boolean;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString();
 
 function channel(
   id: string,
@@ -69,22 +78,39 @@ describe("Discord Servers API", () => {
       // apart so the detail endpoint's activityByMonth exercises the gap fill.
       { sourceId: "sv-b-1", type: "message:guild", timestamp: "2099-03-01T10:00:00.000Z", title: "Test Server Beta #beta-chat", conversationId: "920000000000000001", channel: channel("920000000000000001", "beta-chat", "GuildTextChat", GUILD_B, "Test Server Beta", "General"), sender: "discord:carol" },
       { sourceId: "sv-b-2", type: "message:guild", timestamp: "2099-05-02T10:00:00.000Z", title: "Test Server Beta #beta-chat", conversationId: "920000000000000001", channel: channel("920000000000000001", "beta-chat", "GuildTextChat", GUILD_B, "Test Server Beta", "General"), sender: "discord:carol" },
+      // Guild C — leaderboard periods and word counts. carol writes in 2001
+      // and ~400 days ago; erin opens 2002 on the stroke of midnight, forwards
+      // someone else's words, and writes again 30 days ago.
+      { sourceId: "sv-c-1", type: "message:guild", timestamp: "2001-06-01T10:00:00.000Z", title: "Test Server Gamma #chat", conversationId: "960000000000000001", channel: channel("960000000000000001", "chat", "GuildTextChat", GUILD_C, "Test Server Gamma", "Text"), sender: "discord:carol", content: "one two three" },
+      { sourceId: "sv-c-2", type: "message:guild", timestamp: "2001-12-31T23:59:59.000Z", title: "Test Server Gamma #chat", conversationId: "960000000000000001", channel: channel("960000000000000001", "chat", "GuildTextChat", GUILD_C, "Test Server Gamma", "Text"), sender: "discord:carol", content: " four  five\nsix " },
+      { sourceId: "sv-c-3", type: "message:guild", timestamp: "2002-01-01T00:00:00.000Z", title: "Test Server Gamma #chat", conversationId: "960000000000000001", channel: channel("960000000000000001", "chat", "GuildTextChat", GUILD_C, "Test Server Gamma", "Text"), sender: "discord:erin", content: "hi" },
+      { sourceId: "sv-c-4", type: "message:guild:forward", timestamp: "2002-02-01T10:00:00.000Z", title: "Test Server Gamma #chat", conversationId: "960000000000000001", channel: channel("960000000000000001", "chat", "GuildTextChat", GUILD_C, "Test Server Gamma", "Text"), sender: "discord:erin", content: "words written by someone else" },
+      { sourceId: "sv-c-5", type: "message:guild", timestamp: daysAgo(30), title: "Test Server Gamma #chat", conversationId: "960000000000000001", channel: channel("960000000000000001", "chat", "GuildTextChat", GUILD_C, "Test Server Gamma", "Text"), sender: "discord:erin", content: "recent message words" },
+      // A bot posting in 2001 never appears on the leaderboard.
+      { sourceId: "sv-c-bot", type: "message:guild", timestamp: "2001-07-01T10:00:00.000Z", title: "Test Server Gamma #chat", conversationId: "960000000000000001", channel: channel("960000000000000001", "chat", "GuildTextChat", GUILD_C, "Test Server Gamma", "Text"), sender: "discord:gamma-bot", content: "beep boop", bot: true },
+      { sourceId: "sv-c-6", type: "message:guild", timestamp: daysAgo(400), title: "Test Server Gamma #chat", conversationId: "960000000000000001", channel: channel("960000000000000001", "chat", "GuildTextChat", GUILD_C, "Test Server Gamma", "Text"), sender: "discord:carol", content: "old" },
       // A DM (no guild) — must NOT appear as a server
       { sourceId: "sv-dm-1", type: "message:dm", timestamp: "2099-03-01T10:00:00.000Z", title: "dave", conversationId: "930000000000000001", channel: channel("930000000000000001", "dave", "DM", null, null, null), sender: "discord:dave" },
     ];
-
-    for (const e of events) {
-      insert.run(
-        e.sourceId,
-        e.type,
-        e.timestamp,
-        e.title,
-        "hello",
-        JSON.stringify([e.sender]),
-        e.channel ? JSON.stringify({ _channel: e.channel }) : null,
-        e.conversationId,
-      );
+    // Guild D — one more sender than the old top-100 cut-off.
+    for (let i = 0; i < 101; i++) {
+      events.push({ sourceId: `sv-d-${i}`, type: "message:guild", timestamp: "2003-01-01T10:00:00.000Z", title: "Test Server Delta #chat", conversationId: "960000000000000002", channel: channel("960000000000000002", "chat", "GuildTextChat", GUILD_D, "Test Server Delta", "Text"), sender: `discord:crowd-${i}` });
     }
+
+    seed(db, () => {
+      for (const e of events) {
+        insert.run(
+          e.sourceId,
+          e.type,
+          e.timestamp,
+          e.title,
+          e.content ?? "hello",
+          JSON.stringify([e.sender]),
+          e.channel ? JSON.stringify({ _channel: e.channel, ...(e.bot ? { author: { bot: true } } : {}) }) : null,
+          e.conversationId,
+        );
+      }
+    });
 
     // Guild icons captured from fetchGuild: Guild A has an icon, Guild B has
     // none (null icon). Drives the iconUrl field on the index + detail views.
@@ -175,7 +201,7 @@ describe("Discord Servers API", () => {
     expect(dmAsServer).toBeUndefined();
   });
 
-  test("GET /api/discord/servers/:id returns categories, participants, activity", async () => {
+  test("GET /api/discord/servers/:id returns categories, activity, emoji", async () => {
     const res = await app.request(`/api/discord/servers/${GUILD_A}`);
     expect(res.status).toBe(200);
     const json = await res.json();
@@ -205,12 +231,6 @@ describe("Discord Servers API", () => {
     // Thread flagged from its channel type.
     const thread = textCat.channels.find((ch: { name: string }) => ch.name === "side-thread");
     expect(thread.isThread).toBe(true);
-
-    // Participant leaderboard from event_people senders: alice (4) > bob (2).
-    expect(json.participants[0].name).toBe("alice");
-    expect(json.participants[0].count).toBe(4);
-    expect(json.participants[1].name).toBe("bob");
-    expect(json.participants[1].count).toBe(2);
 
     // All seeded activity falls in 2099-03.
     const march = json.activityByMonth.find((m: { month: string }) => m.month === "2099-03");
@@ -251,6 +271,57 @@ describe("Discord Servers API", () => {
       { month: "2099-04", count: 0 },
       { month: "2099-05", count: 1 },
     ]);
+  });
+
+  test("GET /api/discord/servers/:id/leaderboard ranks senders by messages", async () => {
+    const res = await app.request(`/api/discord/servers/${GUILD_A}/leaderboard`);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+
+    // Senders from event_people: alice (4) > bob (2); each "hello" is one word.
+    expect(json.period).toBe("all");
+    expect(json.participants.map((p: { name: string; messages: number; words: number }) => [p.name, p.messages, p.words])).toEqual([
+      ["alice", 4, 4],
+      ["bob", 2, 2],
+    ]);
+  });
+
+  test("GET /api/discord/servers/:id/leaderboard counts words and filters by period", async () => {
+    const rows = async (period: string) => {
+      const res = await app.request(`/api/discord/servers/${GUILD_C}/leaderboard?period=${period}`);
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.period).toBe(period);
+      return json.participants.map((p: { identifier: string; messages: number; words: number }) => [p.identifier, p.messages, p.words]);
+    };
+
+    // Words split on any run of whitespace; the forward counts as erin's
+    // message but its words are someone else's.
+    expect(await rows("all")).toEqual([
+      ["discord:carol", 3, 7],
+      ["discord:erin", 3, 4],
+    ]);
+    // Calendar years are half-open: the midnight message opens 2002.
+    expect(await rows("2001")).toEqual([["discord:carol", 2, 6]]);
+    expect(await rows("2002")).toEqual([["discord:erin", 2, 1]]);
+    // The trailing 12 months keep the 30-day-old message, not the 400-day one.
+    expect(await rows("12m")).toEqual([["discord:erin", 1, 3]]);
+    expect(await rows("2000")).toEqual([]);
+    // Early years keep four digits in both bounds.
+    expect(await rows("0002")).toEqual([]);
+  });
+
+  test("GET /api/discord/servers/:id/leaderboard lists every sender", async () => {
+    const res = await app.request(`/api/discord/servers/${GUILD_D}/leaderboard`);
+    expect(res.status).toBe(200);
+    expect((await res.json()).participants).toHaveLength(101);
+  });
+
+  test("GET /api/discord/servers/:id/leaderboard rejects bad input", async () => {
+    expect((await app.request(`/api/discord/servers/${GUILD_C}/leaderboard?period=2002-01`)).status).toBe(400);
+    expect((await app.request(`/api/discord/servers/${GUILD_C}/leaderboard?period=6m`)).status).toBe(400);
+    expect((await app.request("/api/discord/servers/not-a-snowflake/leaderboard")).status).toBe(400);
+    expect((await app.request("/api/discord/servers/900000000000000099/leaderboard")).status).toBe(404);
   });
 
   test("GET /api/discord/servers/:id returns 404 for unknown guild", async () => {

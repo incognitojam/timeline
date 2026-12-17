@@ -204,6 +204,9 @@ describe("hidden contacts", () => {
       const primedServer = await app.request(`/api/discord/servers/${GUILD_ID}`);
       expect(primedServer.status).toBe(200);
       expect(await primedServer.text()).toContain("Hidden Test Contact");
+      const primedLeaderboard = await app.request(`/api/discord/servers/${GUILD_ID}/leaderboard`);
+      expect(primedLeaderboard.status).toBe(200);
+      expect(await primedLeaderboard.text()).toContain("Hidden Test Contact");
       await app.request("/api/discord/servers");
 
       await expectRoutes(200);
@@ -235,6 +238,7 @@ describe("hidden contacts", () => {
         "/api/conversation/stats": true,
         "/api/discord/servers": true,
         "/api/discord/servers/:id": true,
+        "/api/discord/servers/:id/leaderboard": true,
       } satisfies Record<string, true>;
 
       const getRoutes = new Set(
@@ -306,6 +310,12 @@ describe("hidden contacts", () => {
       const serversBody = await servers.text();
       expect(serversBody).toContain("Hidden Test Guild");
 
+      const leaderboard = await app.request(`/api/discord/servers/${GUILD_ID}/leaderboard`);
+      expect(leaderboard.status).toBe(200);
+      const leaderboardBody = await leaderboard.text();
+      expect(leaderboardBody).toContain("Visible Test Contact");
+      expect(leaderboardBody).not.toContain("Hidden Test Contact");
+
       const server = await app.request(`/api/discord/servers/${GUILD_ID}`);
       expect(server.status).toBe(200);
       const serverBody = await server.text();
@@ -330,10 +340,12 @@ describe("hidden contacts", () => {
       const unhiddenDay = await app.request(`/api/day?date=${DATE}`);
       expect(await unhiddenDay.text()).toContain(MARKER);
 
-      // After unhiding, the top participants show up again on the cached
-      // Discord server page, which the PATCH must have purged.
+      // After unhiding, the contact shows up again on the cached Discord
+      // server page and leaderboard, which the PATCH must have purged.
       const serverAfter = await app.request(`/api/discord/servers/${GUILD_ID}`);
       expect(await serverAfter.text()).toContain("Hidden Test Contact");
+      const leaderboardAfter = await app.request(`/api/discord/servers/${GUILD_ID}/leaderboard`);
+      expect(await leaderboardAfter.text()).toContain("Hidden Test Contact");
     } finally {
       getAppStateDb().run("DELETE FROM scribe_vocabulary WHERE id = ?", [vocabulary.lastInsertRowid]);
       // The last server-page fetch refilled the process-wide cache with the

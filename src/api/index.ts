@@ -73,7 +73,12 @@ import {
   addDiscordReplyTargets,
   resolveDiscordReplyTargets,
 } from "../platforms/discord/reply-references";
-import { discordTimelineSettings, getDiscordServer, listDiscordServers } from "../platforms/discord/servers";
+import {
+  discordTimelineSettings,
+  getDiscordServer,
+  getDiscordServerLeaderboard,
+  listDiscordServers,
+} from "../platforms/discord/servers";
 import { getWakaTimeProject, getWakaTimeProjectSessions, getWakaTimeStats } from "../platforms/wakatime/stats";
 import { createMcpRoutes } from "./mcp";
 import { listContactMemoryNotes, releaseContactMemoryNotes } from "../db/memory-notes";
@@ -130,6 +135,7 @@ import {
   HEALTH_WINDOW_ERROR,
   parseHealthWindow,
 } from "../shared/health-periods";
+import { isDiscordLeaderboardPeriod } from "../platforms/discord/shared/servers";
 import { runningVersionInfo } from "../version";
 import { createReleaseRoutes } from "./releases";
 import { findWebDistPath } from "../runtime-paths";
@@ -2066,7 +2072,7 @@ app.get("/api/conversation/media", async (c) => {
 });
 
 // Discord servers (guilds): a server-level view over synced channels.
-// Channel/guild metadata lives in raw_data; both endpoints derive it from one
+// Channel/guild metadata lives in raw_data; these endpoints derive it from one
 // representative row per channel, so they're cheap enough to cache briefly.
 app.get("/api/discord/servers", async (c) => {
   const servers = await getCached("discord-servers", () => listDiscordServers(readDb), c);
@@ -2083,6 +2089,26 @@ app.get("/api/discord/servers/:id", async (c) => {
     return c.json({ error: "Server not found" }, 404);
   }
   return c.json(server);
+});
+
+app.get("/api/discord/servers/:id/leaderboard", async (c) => {
+  const id = c.req.param("id");
+  if (!/^\d+$/.test(id)) {
+    return c.json({ error: "Invalid guild id" }, 400);
+  }
+  const period = c.req.query("period") ?? "all";
+  if (!isDiscordLeaderboardPeriod(period)) {
+    return c.json({ error: "Invalid period. Expected all, 12m, or a year such as 2025." }, 400);
+  }
+  const leaderboard = await getCached(
+    `discord-server-leaderboard:${id}:${period}`,
+    () => getDiscordServerLeaderboard(readDb, id, period),
+    c,
+  );
+  if (!leaderboard) {
+    return c.json({ error: "Server not found" }, 404);
+  }
+  return c.json(leaderboard);
 });
 
 // Contact management endpoints

@@ -55,6 +55,7 @@ const membershipQueryKeys = [
   queryKeys.conversationAround({ source: "whatsapp", conversationId: "120363000000000001@g.us", eventId: 1 }),
   queryKeys.personConversationPage({ key: "contact:1", limit: 30, order: "asc" }),
   queryKeys.conversationStats({ source: "discord", conversationId: "1" }),
+  queryKeys.discordServerLeaderboard("900000000000000001", "all"),
   queryKeys.contactSuggestions(1),
   queryKeys.suggestedContactsForIdentity("discord:alice"),
   queryKeys.linkSuggestions(),
