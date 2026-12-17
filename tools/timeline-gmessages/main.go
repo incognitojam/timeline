@@ -170,17 +170,9 @@ func runPair(log zerolog.Logger) error {
 	sess.SetCookies(cookies)
 
 	cli := libgm.NewClient(sess, nil, log, exhttp.SensibleClientSettings)
-
-	var once sync.Once
-	paired := make(chan struct{})
-	cli.SetEventHandler(func(rawEvt any) {
-		switch evt := rawEvt.(type) {
-		case *events.PairSuccessful:
-			log.Info().Msg("Pairing successful — writing session.json")
-			if err := writeSession(sess); err != nil {
-				log.Err(err).Msg("Failed to write session")
-			}
-			once.Do(func() { close(paired) })
+	defer cli.Disconnect()
+	cli.SetEventHandler(func(evt any) {
+		switch evt.(type) {
 		case *events.GaiaLoggedOut:
 			log.Error().Msg("Logged out during pairing — cookies rejected")
 		default:
@@ -190,24 +182,26 @@ func runPair(log zerolog.Logger) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	return pair(ctx, log, cli, sess)
+}
 
+type pairingClient interface {
+	StartGaiaPairing(context.Context, context.Context, *libgm.BotGuardToken) (string, *libgm.PairingSession, error)
+	FinishGaiaPairing(context.Context, *libgm.PairingSession) (string, error)
+}
+
+func pair(ctx context.Context, log zerolog.Logger, cli pairingClient, sess *libgm.AuthData) error {
 	log.Info().Msg("Starting pairing — confirm the matching emoji on your phone")
-	err = cli.DoGaiaPairing(ctx, func(emoji string) {
-		fmt.Fprintf(os.Stderr, "\n  Confirm this on your phone:  %s\n\n", emoji)
-	})
+	emoji, pairing, err := cli.StartGaiaPairing(ctx, ctx, nil)
 	if err != nil {
 		return fmt.Errorf("pairing failed: %w", err)
 	}
-
-	// DoGaiaPairing writes the session on PairSuccessful, then reconnects in the
-	// background. Give the write a moment to land before exiting.
-	select {
-	case <-paired:
-	case <-time.After(10 * time.Second):
-		log.Warn().Msg("Did not observe PairSuccessful; session may be incomplete")
+	fmt.Fprintf(os.Stderr, "\n  Confirm this on your phone:  %s\n\n", emoji)
+	if _, err := cli.FinishGaiaPairing(ctx, pairing); err != nil {
+		return fmt.Errorf("pairing failed: %w", err)
 	}
-	cli.Disconnect()
-	return nil
+	log.Info().Msg("Pairing successful — writing session.json")
+	return writeSession(sess)
 }
 
 // ---- dump -----------------------------------------------------------------
@@ -322,7 +316,7 @@ func runFolderPass(ctx context.Context, log zerolog.Logger, cli *libgm.Client, e
 	// Contacts first — cheap, and useful for mapping participant IDs to names.
 	if contacts == nil {
 		var err error
-		if contacts, err = cli.ListContacts(ctx); err != nil {
+		if contacts, err = cli.ListContacts(ctx, ""); err != nil {
 			log.Warn().Err(err).Msg("ListContacts failed")
 			contacts = nil
 		}
@@ -776,7 +770,7 @@ func connectFromSession(ctx context.Context, log zerolog.Logger, hooks sessionHo
 			return cli, sess, nil, nil
 		}
 		var contacts *gmproto.ListContactsResponse
-		if contacts, probeErr = cli.ListContacts(ctx); probeErr == nil {
+		if contacts, probeErr = cli.ListContacts(ctx, ""); probeErr == nil {
 			log.Info().Int("attempt", attempt).Msg("Session probe succeeded")
 			return cli, sess, contacts, nil
 		}
