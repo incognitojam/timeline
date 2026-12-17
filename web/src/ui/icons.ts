@@ -1,8 +1,8 @@
 /**
  * Central icon registry. UI chrome uses Material Symbols (rounded style,
- * outline variant where one exists); source brands use Simple Icons. Import
- * from here instead of writing inline <svg> markup, and add new re-exports as
- * call sites need them.
+ * outline variant where one exists); source brands use Simple Icons or local SVGs.
+ * Import from here instead of writing inline <svg> markup, and add new
+ * re-exports as call sites need them.
  */
 import type { Component, ComponentProps } from "solid-js";
 
@@ -19,7 +19,6 @@ export { default as IconAutoAwesome } from "~icons/material-symbols/auto-awesome
 export { default as IconBarChart } from "~icons/material-symbols/bar-chart-rounded";
 export { default as IconBedtime } from "~icons/material-symbols/bedtime-outline-rounded";
 export { default as IconBlock } from "~icons/material-symbols/block-outline";
-export { default as IconBloodtype } from "~icons/material-symbols/bloodtype-outline-rounded";
 export { default as IconBolt } from "~icons/material-symbols/bolt-rounded";
 export { default as IconBuild } from "~icons/material-symbols/build-outline-rounded";
 export { default as IconCalendarToday } from "~icons/material-symbols/calendar-today-outline-rounded";
@@ -111,6 +110,7 @@ export { default as IconWarning } from "~icons/material-symbols/warning-outline-
 
 // Source brand marks. They remain monochrome so source colour continues to
 // come from the shared --source-color styling rather than the SVG asset.
+export { IconAmp, IconConductor, IconGoogleHealth, IconT3Code, IconThriva } from "./brand-icons";
 export { default as IconAmericanExpress } from "~icons/simple-icons/americanexpress";
 export { default as IconClaude } from "~icons/simple-icons/claude";
 export { default as IconDiscord } from "~icons/simple-icons/discord";
