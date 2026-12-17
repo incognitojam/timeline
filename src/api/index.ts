@@ -72,7 +72,7 @@ import {
   addDiscordReplyTargets,
   resolveDiscordReplyTargets,
 } from "../platforms/discord/reply-references";
-import { getDiscordServer, listDiscordServers } from "../platforms/discord/servers";
+import { discordTimelineSettings, getDiscordServer, listDiscordServers } from "../platforms/discord/servers";
 import { getWakaTimeProject, getWakaTimeProjectSessions, getWakaTimeStats } from "../platforms/wakatime/stats";
 import { createMcpRoutes } from "./mcp";
 import { listContactMemoryNotes, releaseContactMemoryNotes } from "../db/memory-notes";
@@ -1326,7 +1326,8 @@ app.get("/api/day", async (c) => {
 
   const links = await withServerTiming(c, "db-calls", "Call Links", () => findDayCallLinks(readDb, result.events));
   const events = timelineView ? await withDayConversationTitles(readDb, result.events) : result.events;
-  return c.json({ ...result, events, attachments, ...links });
+  const discordTimeline = timelineView ? discordTimelineSettings() : undefined;
+  return c.json({ ...result, events, attachments, ...links, discordTimeline });
 });
 
 app.get("/api/summary/models", async (c) => {

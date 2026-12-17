@@ -43,7 +43,7 @@ import { upsertGuildEmojis } from "./guild-emojis";
 import { upsertGuild } from "./guilds";
 import { createMessageStore, finishMessageStore } from "./message-store";
 import { captureExpiredPollVoters, type PollVoterCaptureStats } from "./poll-voters";
-import { type GuildSyncMode, isGuildSyncMode } from "./shared/sync-mode";
+import { type GuildSyncMode, isGuildSyncMode, isGuildTimelineMode } from "./shared/sync-mode";
 import { fetchSessionContext, groupIntoSessions } from "./sparse";
 import {
   type RescanStats,
@@ -1625,7 +1625,7 @@ export function migrateRescanCursors(state: DiscordApiSyncState): TierCursors {
 
 /**
  * Validate a `PATCH /api/sync/sources/discord` settings payload and merge it
- * into the stored settings. Only a configured server's `sync` can change.
+ * into the stored settings for already configured servers.
  */
 export function mergeDiscordSettingsPatch(
   patch: unknown,
@@ -1633,21 +1633,28 @@ export function mergeDiscordSettingsPatch(
 ): { settings: Record<string, unknown> } | { error: string; field: string } {
   const guildsPatch = isPlainJsonObject(patch) ? patch.guilds : undefined;
   if (!isPlainJsonObject(patch) || Object.keys(patch).some((key) => key !== "guilds") || !isPlainJsonObject(guildsPatch)) {
-    return { error: 'settings must be {"guilds": {"<server id>": {"sync": ...}}}', field: "settings" };
+    return { error: "Expected guilds keyed by Discord server ID", field: "settings" };
   }
   const existing = isPlainJsonObject(existingSettings.guilds) ? existingSettings.guilds : {};
   const guilds: Record<string, unknown> = { ...existing };
   for (const [guildId, guildPatch] of Object.entries(guildsPatch)) {
     const field = `settings.guilds.${guildId}`;
     const guild = existing[guildId];
-    if (!isPlainJsonObject(guild)) return { error: `Unknown Discord server: ${guildId}`, field };
-    if (!isPlainJsonObject(guildPatch) || Object.keys(guildPatch).join() !== "sync" || !isGuildSyncMode(guildPatch.sync)) {
-      return { error: 'Expected {"sync": "frequent" | "normal" | "off"}', field };
+    if (!Object.hasOwn(existing, guildId) || !isPlainJsonObject(guild)) return { error: `Unknown Discord server: ${guildId}`, field };
+    if (!isPlainJsonObject(guildPatch) || !Object.keys(guildPatch).length ||
+        Object.keys(guildPatch).some(key => key !== "sync" && key !== "timeline")) {
+      return { error: "Expected sync, timeline or both", field };
+    }
+    if ("sync" in guildPatch && !isGuildSyncMode(guildPatch.sync)) {
+      return { error: "Choose a valid sync frequency", field: `${field}.sync` };
+    }
+    if ("timeline" in guildPatch && !isGuildTimelineMode(guildPatch.timeline)) {
+      return { error: "Choose a valid day timeline setting", field: `${field}.timeline` };
     }
     if (guild.mode === "sparse" && guildPatch.sync === "frequent") {
       return { error: "A sparse server can't be synced frequently", field: `${field}.sync` };
     }
-    guilds[guildId] = { ...guild, sync: guildPatch.sync };
+    guilds[guildId] = { ...guild, ...guildPatch };
   }
   return { settings: { guilds } };
 }

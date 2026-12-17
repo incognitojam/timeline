@@ -105,8 +105,8 @@ afterEach(() => {
 describe("Discord server pass", () => {
   test("lists each frequent server once and fetches only its moved, collected, included channels", async () => {
     setGuilds({
-      [FREQUENT]: { name: "Configured name", mode: "full", sync: "frequent", exclude_channels: [EXCLUDED] },
-      [LISTED]: { name: "Board Games", mode: "full", sync: "frequent", channels: [LISTED_BUSY] },
+      [FREQUENT]: { name: "Configured name", mode: "full", sync: "frequent", timeline: "never", exclude_channels: [EXCLUDED] },
+      [LISTED]: { name: "Board Games", mode: "full", sync: "frequent", timeline: "participating", channels: [LISTED_BUSY] },
       [NORMAL]: { name: "Climbing Club", mode: "full" },
       [SPARSE]: { name: "Open Source Commons", mode: "sparse", sync: "frequent" },
     });

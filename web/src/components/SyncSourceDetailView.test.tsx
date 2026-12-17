@@ -478,6 +478,54 @@ describe("SyncSourceDetailView configuration form", () => {
     });
   });
 
+  it("stages When I post only for Normal servers still showing all conversations", async () => {
+    testState.setRouteSource("discord");
+    const { getByRole } = renderWith({
+      ...backupSource(),
+      name: "discord",
+      settingsSchema: [],
+      settings: {
+        guilds: {
+          "1": { sync: "frequent" },
+          "2": { name: "Board Games" },
+          "3": { name: "Books", sync: "normal", timeline: "never" },
+          "4": { name: "Art", sync: "off" },
+          "5": { name: "Music", sync: "normal" },
+        },
+      },
+    });
+    const form = within(configurationForm());
+    const shortcut = getByRole("button", { name: "Set Normal servers to “When I post”" });
+    const timeline = (name: string) => getByRole("combobox", { name: `Day timeline for ${name}` });
+    fireEvent.click(shortcut);
+    expect(shortcut).toBeDisabled();
+    expect(timeline("Board Games")).toHaveValue("participating");
+    expect(timeline("Music")).toHaveValue("participating");
+    expect(timeline("Books")).toHaveValue("never");
+    expect(timeline("Trailhead Collective")).toHaveValue("all");
+    expect(timeline("Art")).toHaveValue("all");
+    expect(form.getByRole("status")).toHaveTextContent("2 unsaved changes");
+    fireEvent.click(form.getByRole("button", { name: "Discard changes" }));
+    expect(timeline("Music")).toHaveValue("all");
+    expect(testState.updateConfiguration).not.toHaveBeenCalled();
+
+    fireEvent.change(timeline("Music"), { target: { value: "never" } });
+    fireEvent.click(within(getByRole("radiogroup", { name: "Sync for Art" })).getByRole("radio", { name: "Normal" }));
+    fireEvent.click(shortcut);
+    expect(form.getByRole("status")).toHaveTextContent("3 unsaved changes");
+    fireEvent.click(form.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(testState.updateConfiguration).toHaveBeenCalledWith({
+        source: "discord",
+        patch: { settings: { guilds: {
+          "2": { timeline: "participating" },
+          "4": { sync: "normal", timeline: "participating" },
+          "5": { timeline: "never" },
+        } } },
+      });
+    });
+  });
+
   it("shows a server's save error on that server's row", async () => {
     testState.setRouteSource("discord");
     testState.updateConfiguration.mockRejectedValue(

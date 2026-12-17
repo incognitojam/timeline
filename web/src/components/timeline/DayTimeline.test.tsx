@@ -180,6 +180,83 @@ describe("DayTimeline", () => {
     }
   });
 
+  it("filters Discord by the authors of each exchange and can reveal a day of hidden cards", async () => {
+    const message = (id: number, title: string, guild = "10", author = "2"): TimelineEvent => ({
+      id, source: "discord", source_id: String(id), source_account: "1", type: "message:guild",
+      timestamp: `2026-07-07T10:${String(id).padStart(2, "0")}:00Z`, end_timestamp: null, duration_ms: null,
+      title, conversation_id: title, content: null, latitude: null, longitude: null, location_name: null,
+      people: JSON.stringify([`discord:${author}`, "discord:1"]), tags: null,
+      imported_at: "2026-07-07T23:00:00Z", import_batch: null,
+      raw_data: JSON.stringify({
+        _channel: { guild_id: guild }, mentions: [{ id: "1" }],
+        reactions: [{ emoji: { name: "👍" }, count: 1, me: true }],
+      }),
+    });
+    const events = [
+      message(1, "General"), message(2, "General", "10", "1"), message(3, "General"),
+      message(4, "Thread"), message(5, "Thread"), message(6, "Muted", "20", "1"),
+      message(7, "Unconfigured", "30"), { ...message(8, "Direct", "20"), type: "message:dm" },
+      { ...message(9, "Voice", "20"), type: "message:guild:call" },
+      { ...message(10, "Legacy"), source_account: "archive" },
+      { ...message(11, "General"), timestamp: "2026-07-07T17:00:00Z" },
+      { ...message(12, "General", "10", "1"), source_account: "2" },
+    ];
+    const [date, setDate] = createSignal("2026-07-07");
+    const [highlight, setHighlight] = createSignal<number>();
+    vi.mocked(fetchDayEvents).mockImplementation(async ({ date = "" }) => {
+      const rows = date === "2026-07-07" ? events : [{ ...message(13, "Next day"), timestamp: `${date}T10:00:00Z` }];
+      return {
+        date, centerTimestamp: `${date}T12:00:00Z`, events: rows, discordTimeline: { "10": "participating", "20": "never" },
+        summary: { totalEvents: rows.length, bySource: [], byType: [], timeRange: { earliest: null, latest: null } },
+      };
+    });
+    vi.mocked(fetchDayHealth).mockResolvedValue({
+      date: date(), hasData: false, healthMetrics: {}, outOfRangeCount: 0, totalMetricCount: 0,
+    });
+    populateCacheFromParticipants({
+      "discord:1": { name: "Alice", contactId: null, avatarUrl: null, isSelf: true },
+      "discord:2": { name: "Bob", contactId: null, avatarUrl: null, isSelf: false },
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { findByRole, getByRole, getAllByText, getByText, queryByText, container } = render(() => (
+      <QueryClientProvider client={queryClient}>
+        <Suspense fallback={null}>
+          <DayTimeline date={date()} onOpenDatePicker={() => {}} highlightEventId={highlight()} />
+        </Suspense>
+      </QueryClientProvider>
+    ));
+    try {
+      const general = await findByRole("button", { name: /General, 3 messages/ });
+      expect(getAllByText("General")).toHaveLength(1);
+      for (const label of ["Unconfigured", "Direct", "Legacy"]) expect(getByText(label)).toBeInTheDocument();
+      expect(container.querySelector("#event-9")).toBeInTheDocument();
+      expect(queryByText("Thread")).toBeNull();
+      expect(queryByText("Muted")).toBeNull();
+      fireEvent.click(getByRole("button", { name: "Show 4 hidden Discord conversations" }));
+      expect(getByText("Muted")).toBeInTheDocument();
+      expect(getAllByText("General")).toHaveLength(3);
+      expect(general).toBeInTheDocument();
+      fireEvent.click(getByRole("button", { name: "Hide extra Discord conversations" }));
+      expect(queryByText("Thread")).toBeNull();
+      setHighlight(5);
+      expect(getByRole("button", { name: /Thread, 2 messages/ })).toBeInTheDocument();
+      expect(fetchDayEvents).toHaveBeenCalledOnce();
+      fireEvent.click(getByRole("button", { name: "Show 3 hidden Discord conversations" }));
+      setDate("2026-07-08");
+      const reveal = await findByRole("button", { name: "Show 1 hidden Discord conversation" });
+      expect(queryByText("Next day")).toBeNull();
+      expect(queryByText("No events for this day")).toBeNull();
+      fireEvent.click(reveal);
+      expect(getByText("Next day")).toBeInTheDocument();
+      toggleHiddenSource("discord");
+      expect(queryByText("Next day")).toBeNull();
+      expect(getByText("No events for this day")).toBeInTheDocument();
+    } finally {
+      clearHiddenSources();
+      clearCache();
+    }
+  });
+
   it("shows Jellyfin plays one entry per item, without brief plays unless one was opened", async () => {
     const play = (id: number, item: string, time: string, seconds: number, open = seconds): TimelineEvent => ({
       id, source: "jellyfin", source_id: `session/${id}`, source_account: "owner", type: "jellyfin:episode",

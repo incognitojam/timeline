@@ -40,6 +40,23 @@ function edited(
 }
 
 describe("buildConfigurationPatch", () => {
+  it("sends changes to Discord sync and timeline visibility independently", () => {
+    const discord = source({
+      name: "discord",
+      settingsSchema: [],
+      settings: { guilds: { "1": {}, "2": { sync: "off", timeline: "never" }, "3": { timeline: "participating" } } },
+    });
+    const draft = draftFromSource(discord);
+    expect(draft.servers["1"]).toEqual({ sync: "normal", timeline: "all" });
+    expect(buildConfigurationPatch(discord, draft)).toEqual({});
+    draft.servers["1"].timeline = "never";
+    draft.servers["2"].sync = "normal";
+    draft.servers["3"] = { sync: "frequent", timeline: "all" };
+    expect(buildConfigurationPatch(discord, draft)).toEqual({
+      settings: { guilds: { "1": { timeline: "never" }, "2": { sync: "normal" }, "3": { sync: "frequent", timeline: "all" } } },
+    });
+  });
+
   it.each([
     { name: "an untouched draft", input: edited(source(), {}), patch: {} },
     {

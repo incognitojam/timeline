@@ -5,7 +5,7 @@ import { GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
 import type { WorkoutRoute } from "@platforms/google/health/shared/exercise";
 import { canonicalPart, type ClaudePart } from "@platforms/claude/shared/parts";
 import type { RecordingContactEdit } from "@shared/recording-contacts";
-import type { GuildSyncMode } from "@platforms/discord/shared/sync-mode";
+import type { GuildSyncMode, GuildTimelineMode } from "@platforms/discord/shared/sync-mode";
 import type { JudgementInput, JudgementSummary } from "@shared/judging";
 import type { LiveStatus } from "@shared/live-status";
 import type { ConversationRangeExportFormat } from "@shared/conversation-export";
@@ -160,6 +160,7 @@ export interface DayContextData {
   date: string;
   centerTimestamp: string;
   events: TimelineEvent[];
+  discordTimeline?: Record<string, GuildTimelineMode>;
   attachments?: Record<number, Attachment[]>;
   /** Call events each call recording recorded, keyed by recording event id. */
   callLinks?: Record<number, TimelineEvent[]>;
@@ -2064,10 +2065,15 @@ export type SyncSourceConfigField =
     })
   | (SyncSourceConfigFieldBase & { type: "select"; options: string[]; default?: string });
 
+export interface DiscordServerPreferences {
+  sync: GuildSyncMode;
+  timeline: GuildTimelineMode;
+}
+
 export type SyncSourceSettingsPatch = Record<
   string,
   // The object form is the Discord source's per-server `guilds` patch.
-  string | number | boolean | string[] | null | Record<string, { sync: GuildSyncMode }>
+  string | number | boolean | string[] | null | Record<string, Partial<DiscordServerPreferences>>
 >;
 
 export interface SyncSourceConfigurationPatch {
