@@ -88,7 +88,7 @@ export const IDLE_MINUTES_ENDING_CONVERSATION_CARD = 60;
 export interface GroupEventsOptions {
   // Transcript exports pass false to render a thread as one continuous section.
   splitConversations?: boolean;
-  /** Day cards separate calls and WhatsApp accounts. Journal citations depend on the default grouping and IDs. */
+  /** Day cards separate calls and social accounts. Journal citations depend on the default grouping and IDs. */
   dayTimeline?: boolean;
 }
 
@@ -201,13 +201,10 @@ function groupMessagesByConversation<T extends GroupableEvent>(
   dayTimeline: boolean,
 ): EventGroupData<T>[] {
   const conversations = new Map<string, T[]>();
-  const isWhatsAppCard = (event: T) =>
-    dayTimeline && event.source === "whatsapp" && event.conversation_id?.endsWith("@g.us");
-
+  const socialDay = dayTimeline && SOCIAL_SOURCES.includes(events[0].source);
   for (const event of events) {
-    const key = isWhatsAppCard(event)
-      ? JSON.stringify([event.source_account, event.conversation_id])
-      : event.conversation_id ?? (event.title || "(no title)");
+    const thread = event.conversation_id ?? (event.title || "(no title)");
+    const key = socialDay ? JSON.stringify([event.source_account, thread]) : thread;
     let group = conversations.get(key);
     if (!group) {
       group = [];
@@ -250,12 +247,11 @@ function groupMessagesByConversation<T extends GroupableEvent>(
       summary = `${groupEvents.length} message${groupEvents.length !== 1 ? "s" : ""}`;
     }
 
-    const whatsappCard = isWhatsAppCard(first);
-    const label = (whatsappCard && first.conversation_title) || first.title || "(no title)";
+    const label = (socialDay && first.conversation_title) || first.title || "(no title)";
 
     return {
-      // The internal WhatsApp key includes the owner's number. Keep it out of card IDs.
-      id: makeGroupId(source, whatsappCard ? String(first.id) : key, startTs),
+      // The internal key can include the owner's number. Keep it out of card IDs.
+      id: makeGroupId(source, socialDay ? String(first.id) : key, startTs),
       type: "conversation" as const,
       source,
       label,

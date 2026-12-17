@@ -55,6 +55,7 @@ export { default as IconFormatPaint } from "~icons/material-symbols/format-paint
 export { default as IconForum } from "~icons/material-symbols/forum-outline-rounded";
 export { default as IconForward } from "~icons/material-symbols/forward-rounded";
 export { default as IconGifBox } from "~icons/material-symbols/gif-box-outline-rounded";
+export { default as IconGraphicEq } from "~icons/material-symbols/graphic-eq-rounded";
 export { default as IconGridView } from "~icons/material-symbols/grid-view-outline-rounded";
 export { default as IconHistory } from "~icons/material-symbols/history-rounded";
 export { default as IconHourglass } from "~icons/material-symbols/hourglass-outline-rounded";

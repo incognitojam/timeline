@@ -57,7 +57,7 @@ describe("EventGroup conversation cards", () => {
     ));
     expect(container.textContent).not.toContain(jid);
     expect(getByText("WhatsApp group")).toBeInTheDocument();
-    expect(getByText("Alice")).toBeInTheDocument();
+    expect(getByText("AL")).toBeInTheDocument();
     fireEvent.click(getByText("Alice, Bob"));
     expect(open).toHaveBeenCalledWith(message);
   });
@@ -74,6 +74,31 @@ describe("EventGroup conversation cards", () => {
     })], { dayTimeline: true });
     const { getAllByText } = render(() => <EventGroup group={group} />);
     expect(getAllByText("Alice")).toHaveLength(1);
+  });
+
+  it("keeps owner and unresolved phone identifiers off WhatsApp groups while counting reactions", () => {
+    const jid = "120363000000000001@g.us";
+    const owner = "+447700900000";
+    const [group] = groupEvents([owner, "+447700900001"].map((number, id) => makeMessage({
+      id, source: "whatsapp", source_account: owner, title: jid, conversation_id: jid,
+      people: JSON.stringify([`phone:${number}`]), raw_data: JSON.stringify({ reactions: ["👍", "👍", ""] }),
+    })), { dayTimeline: true });
+    const { getByRole } = render(() => <EventGroup group={group} />);
+    const card = getByRole("button", { name: /WhatsApp group, 2 messages, 4 reactions/ });
+    expect(card.innerHTML).not.toMatch(/@g.us|\+4|👍/);
+  });
+
+  it("shows the cached peer name on an outgoing WhatsApp DM", () => {
+    const peer = "+447700900001";
+    populateCacheFromParticipants({
+      [`phone:${peer}`]: { name: "Alice", contactId: 1, avatarUrl: null, isSelf: false },
+    });
+    const [group] = groupEvents([makeMessage({
+      source: "whatsapp", type: "message:dm", title: peer, conversation_id: peer,
+      people: JSON.stringify(["phone:user", `phone:${peer}`]),
+    })], { dayTimeline: true });
+    const { getByRole } = render(() => <EventGroup group={group} />);
+    expect(getByRole("button", { name: /Alice, 1 message/ })).not.toHaveTextContent(peer);
   });
 
   it("heads a lone call with the call it was rather than as a conversation", () => {
@@ -108,62 +133,122 @@ describe("EventGroup conversation cards", () => {
     ));
 
     expect(getAllByText("Alice", { exact: true })).toHaveLength(1);
-    if (count > 1) {
-      expect(container.textContent).toContain("7 messages");
-      expect(container.textContent).toContain(`${fmt(groups[0].timeRange.start!)} - ${fmt(groups[0].timeRange.end!)}`);
-    } else {
-      expect(container.textContent).not.toContain("1 message");
-    }
+    expect(container.querySelector("time")).toHaveTextContent(fmt(groups[0].timeRange.start!));
+    expect(container).toHaveTextContent(count === 1 ? "1 message" : "7 messages");
+    expect(container).not.toHaveTextContent(" - ");
     fireEvent.click(getByRole("button"));
     expect(onOpenInWorkspace).toHaveBeenCalledWith(groups[0].events[0]);
   });
 
-  it("removes the duplicate participant row when an identity resolves after rendering", () => {
-    const groups = groupEvents([makeMessage({
-      type: "message:dm", title: "Alice", people: JSON.stringify(["discord:alice"]),
-    })]);
-    const { getAllByText, queryByText } = render(() => <EventGroup group={groups[0]} />);
-    expect(queryByText("alice")).toBeInTheDocument();
-
+  it("updates faces from the contact cache, keeping three distinct speakers and skipping self and silent members", () => {
+    const [group] = groupEvents(["owner", "a", "alias", "b", "c", "d"].map((sender, i) => makeMessage({
+      id: i + 1, people: JSON.stringify([`discord:${sender}`, "discord:roster"]),
+    })));
+    const { getByText, container } = render(() => <EventGroup group={group} />);
+    expect(getByText("OW")).toBeInTheDocument();
+    const alice = { name: "Alice", contactId: 2, avatarUrl: "/avatars/alice.png", isSelf: false };
     populateCacheFromParticipants({
-      "discord:alice": { name: "Alice", contactId: null, avatarUrl: null, isSelf: false },
+      "discord:owner": { name: "Owner", contactId: 1, avatarUrl: null, isSelf: true },
+      "discord:a": alice,
+      "discord:alias": alice,
+      "discord:b": { name: "Bob", contactId: 3, avatarUrl: "https://example.com/remote.png", isSelf: false },
+      "discord:c": { name: "Carol", contactId: null, avatarUrl: null, isSelf: false },
     });
-
-    expect(queryByText("alice")).not.toBeInTheDocument();
-    expect(getAllByText("Alice", { exact: true })).toHaveLength(1);
+    const images = container.querySelectorAll("img");
+    expect(images).toHaveLength(1);
+    expect(images[0]).toHaveAttribute("src", "/avatars/alice.png");
+    expect(images[0].parentElement).toHaveTextContent(/^BOCA$/);
+    fireEvent.error(images[0]);
+    expect(getByText("AL").parentElement).toHaveTextContent(/^ALBOCA$/);
   });
 
-  it("keeps the participant row when a DM has another sender", () => {
-    const groups = groupEvents([
-      makeMessage({ id: 1, type: "message:dm", title: "Alice" }),
-      makeMessage({ id: 2, source_id: "msg-2", type: "message:dm", title: "Alice", people: JSON.stringify(["Bob"]) }),
+  it.each([
+    ["facebook", { conversation: { thread_type: "Regular" } }],
+    ["google-chat", { dm_with_email: "alice@example.com" }],
+  ] as const)("shows the other participant in outgoing %s DMs without showing a silent group roster", (source, raw) => {
+    populateCacheFromParticipants({
+      [source + ":owner"]: { name: "Owner", contactId: 1, avatarUrl: null, isSelf: true },
+      [source + ":alice"]: { name: "Alice", contactId: 2, avatarUrl: "https://[", isSelf: false },
+    });
+    const message = makeMessage({
+      source, type: "message", title: "Alice", raw_data: JSON.stringify(raw),
+      people: JSON.stringify([source + ":owner", source + ":alice"]),
+    });
+    const groups = groupEvents([message, {
+      ...message, id: 2, conversation_id: "other", title: "Book club", raw_data: "{}",
+    }], { dayTimeline: true });
+    const { getByRole } = render(() => <>{groups.map(group => <EventGroup group={group} />)}</>);
+    expect(getByRole("button", { name: /Alice/ })).toHaveTextContent("AL");
+    expect(getByRole("button", { name: /Book club/ })).not.toHaveTextContent("AL");
+  });
+
+  it("uses a DM peer for outgoing messages and never puts a LinkedIn subject or message excerpt on the card", () => {
+    const [group] = groupEvents([makeMessage({
+      source: "linkedin", type: "message", title: "Private message excerpt", content: "Private message excerpt",
+      people: JSON.stringify(["linkedin:name:Owner", "linkedin:name:Alice Example"]),
+    })]);
+    populateCacheFromParticipants({
+      "linkedin:name:Owner": { name: "Owner", contactId: 1, avatarUrl: null, isSelf: true },
+    });
+    const { getByRole } = render(() => <EventGroup group={group} />);
+    const card = getByRole("button", { name: /Alice Example/ });
+    expect(card.innerHTML).not.toMatch(/Private message|Owner/);
+    expect(card).toHaveTextContent("AE");
+  });
+
+  it("counts forwarded photos once, voice messages and normalized reaction totals without exposing content", () => {
+    const file = { id: "1", filename: "private.jpg", size: 123, url: "https://example.com/photo", content_type: "image/jpeg" };
+    const [group] = groupEvents([
+      makeMessage({ raw_data: JSON.stringify({
+        attachments: [file, { ...file, id: "2", content_type: "audio/mpeg" }],
+        message_snapshots: [{ message: { content: "Hidden quote", attachments: [file, { ...file, id: "3" }] } }],
+        reactions: [{ emoji: { name: "private_emoji", id: "4" }, count: 3 }, { emoji: { name: "👍" }, count: 2 }],
+      }) }),
+      makeMessage({ id: 2, content: "Last secret", raw_data: JSON.stringify({ flags: 8192 }) }),
+      makeMessage({ id: 3, raw_data: "malformed" }),
     ]);
-    const { getByText } = render(() => <EventGroup group={groups[0]} />);
-    expect(getByText("Alice, Bob")).toBeInTheDocument();
+    const { getByRole } = render(() => <EventGroup group={group} />);
+    const card = getByRole("button");
+    expect(card).toHaveAccessibleName(/Example Server #general, 3 messages, 2 photos, 1 voice note, 5 reactions/);
+    fireEvent.mouseOver(card);
+    expect(card.innerHTML).not.toMatch(/are we still|Last secret|private|example.com|Hidden quote|👍/);
+    expect(card.querySelector("img, video, audio, a, [title]")).toBeNull();
   });
 
-  it("shows the thread and sender alone for a one-message conversation", () => {
-    const groups = groupEvents([makeMessage({})]);
-    expect(groups.length).toBe(1);
-
-    const { container } = render(() => <EventGroup group={groups[0]} />);
-
-    expect(container.textContent).toContain("Example Server #general");
-    expect(container.textContent).toContain("Alice");
-    expect(container.textContent).not.toContain("1 message");
+  it.each(["facebook", "instagram"])("counts each %s photo and voice note but skips videos and stickers", source => {
+    const [group] = groupEvents([makeMessage({ source, raw_data: JSON.stringify({
+      photos: [{ uri: "a.jpg" }, { uri: "b.png" }], videos: [{ uri: "movie.mp4" }], sticker: { uri: "fun.png" },
+      audio_files: [{ uri: "voice.mp4" }], reactions: [{ actor: "Alice", reaction: "👍" }],
+    }) })]);
+    const { getByRole } = render(() => <EventGroup group={group} />);
+    expect(getByRole("button")).toHaveAccessibleName(/1 message, 2 photos, 1 voice note, 1 reaction/);
   });
 
-  it("keeps the count and range for a multi-message conversation", () => {
-    const groups = groupEvents([
-      makeMessage({ id: 1 }),
-      makeMessage({ id: 2, source_id: "msg-2", timestamp: "2026-07-10T10:25:00.000Z" }),
+  it("keeps Google Messages accounts separate and avoids guessing voice notes from audio files", () => {
+    const first = makeMessage({
+      source: "google-messages", type: "rcs:sent", title: "Alice", people: JSON.stringify(["phone:sim", "phone:Alice"]),
+      raw_data: JSON.stringify({
+        media: [{ mime_type: "image/jpeg" }, { mime_type: "audio/mp4" }, { name: "unknown.png" }],
+        reactions: [{ emoji: "👍", participant_ids: ["1", "2"] }],
+      }),
+    });
+    const groups = groupEvents([first, { ...first, id: 2, source_account: "other", raw_data: "{}" }], { dayTimeline: true });
+    const { getAllByRole } = render(() => <>{groups.map(group => <EventGroup group={group} />)}</>);
+    const cards = getAllByRole("button");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveAccessibleName(/1 message, 1 photo, 2 reactions$/);
+    expect(cards[0]).not.toHaveTextContent("SI");
+    expect(cards[1]).toHaveAccessibleName(/1 message$/);
+  });
+
+  it("keeps AI chat summaries and time ranges on their existing cards", () => {
+    const [group] = groupEvents([
+      makeMessage({ source: "chatgpt", type: "chatgpt:message:user" }),
+      makeMessage({ id: 2, source: "chatgpt", type: "chatgpt:message:assistant", timestamp: "2026-07-10T10:25:00.000Z" }),
     ]);
-    expect(groups.length).toBe(1);
-
-    const { container } = render(() => <EventGroup group={groups[0]} />);
-
-    expect(container.textContent).toContain("2 messages");
-    expect(container.textContent).toContain(`${fmt("2026-07-10T10:20:00.000Z")} - ${fmt("2026-07-10T10:25:00.000Z")}`);
+    const { container } = render(() => <EventGroup group={group} />);
+    expect(container).toHaveTextContent("2 messages (1 user, 1 assistant)");
+    expect(container).toHaveTextContent(`${fmt(group.timeRange.start!)} - ${fmt(group.timeRange.end!)}`);
   });
 });
 
