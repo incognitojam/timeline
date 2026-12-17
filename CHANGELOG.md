@@ -1,5 +1,112 @@
 # Timeline
 
+## 0.23.0
+
+### Minor Changes
+
+- be625e9: Preview and upload Pixel Recorder files from Android. Choose whether to include recordings already in the folder.
+- fde8f2d: Link a single call recording to an existing or new contact, even without a phone number. Change or remove the link on the recording.
+- 01a2c92: Choose a Claude export JSON on Sync to see which downloads Timeline needs, then import the completed ZIPs together. Download links stay in your browser.
+- e4ac1cb: Find scheduled sources and file imports in one searchable Sync list, with activity and service status on separate tabs. Choose a Claude export JSON or its downloaded ZIPs in one place. Automatic downloads now ask macOS to keep the browser in the background.
+- f1e2b22: Measure page loads and API requests by route on the Timeline host. A local report highlights repeated slowdowns, server errors and regressions without including names or query values.
+- 0c549a8: Import connected one-to-one calls from WhatsApp backups and link matching Cube recordings, including recordings that started late.
+- 0aae002: Browse call recordings and Pixel Recorder audio together in More → Recordings. Expand a recording to listen, link people or review the transcript.
+- 801795b: Discord Maintenance now checks whether your bot can access the selected server and offers a direct install link before you preview a reaction backfill.
+- 6d307c5: Google Messages has a **Live updates** setting, off by default. With it on, Timeline stays connected to the phone and stores each message and reaction as the phone sends it, instead of waiting for the next sync. Syncs keep running on their interval over the same connection. If the phone rejects the pairing, the source shows **Re-auth required** until a sync succeeds after you pair again.
+- 6302a3e: Connect or reauthorize Google Health from Sync. Timeline shows when new permissions are available and imports GPS routes if you grant location access in Google.
+- 09237eb: Test whether the Mac hosting Timeline can download and recognise a sample ZIP from the Claude import screen. The check runs only when requested and uses no export links.
+- b297b3e: Add and edit inbox sources on the Sync page, with changes applied without a restart. Sources in `config.toml`'s `[inbox.sources.*]` are copied into Timeline's database on the first start after updating, keep working as before, and are edited on the Sync page from then on; the TOML sections are ignored after that.
+- 53dd536: In Sync, choose a Claude export JSON and select **Download and import** to fetch the listed conversations, projects and memories through the Mac’s default browser. You can still select ZIPs manually.
+- a0504dc: Add participants to a Pixel Recorder recording and remove them individually. The recording appears on each participant’s contact timeline.
+- 692b576: Suggest volume levelling before a first transcription when local analysis finds much quieter speech. Original audio stays selected.
+- db41268: Android can automatically sync Pixel recordings after you choose which files to include. It retries offline uploads and keeps Pixel sync status separate from call recordings and WhatsApp.
+- 1c1e590: Google Health now shows walks and other workouts in the day timeline, including automatically detected sessions from the last 30 days.
+- 9f7597e: Manage Scribe vocabulary lists in Recordings and associate a list with a contact before your first call. Add saved terms from the transcription dialog without leaving your draft.
+- f306141: A transcribed recording asks who Speaker 1 is, You, the person on the call or someone else, and names the other speaker by elimination. Names show on the card and in the event's text, so search and the MCP tools attribute each line to a person, and Rename speakers changes them later. A long transcript now scrolls within its card when expanded.
+- a435be1: Search Recordings by name or transcript text and narrow the results by source or transcript status.
+- 0330d43: In Discord Maintenance, choose a synced channel or thread by name or paste its ID to preview a reaction backfill.
+- 8c54ff6: A contact with a phone number has a Conversation entry at the top of their page. It opens their Google Messages texts and phone calls in one stream, oldest at the top, with each call's recording and transcript under it.
+- 3010deb: Choose a linked participant when saving a vocabulary list to suggest it on their other recordings. Suggested terms still need your approval.
+- db7280d: The menu bar app has a single **Public Access** switch in place of the duration picker and **Stop Public Access**. Turning it on makes the MCP endpoint public for 30 minutes, extended to 20 minutes after a client's last use and never past a day, and the line under it says until when.
+- 4fd46be: Preview and fill missing Discord reaction authors from Sync using a temporary bot. Stop and resume without losing completed lists.
+- 21b2a10: Open a personal or project folder in T3 Code on the Mac to search recent chats, project history, documents and shared memory. Timeline keeps the local Markdown files up to date.
+- 592fbb6: Connect a comma.ai device in Sync to see drive times, distances and route outlines in the day timeline. Timeline stores GPS routes privately in app state and its backups. Turning off sync keeps imported routes.
+- 78baad0: Save reusable vocabulary lists for calls and Pixel recordings. Add a list to a transcription and adjust individual terms without changing the saved list.
+- 60dffa5: Upload tokens can stream files of up to 100 MiB with `PUT /api/inbox/upload/<source>/<filename>`.
+- c8b075e: Import Pixel Recorder M4A files from the inbox, search their embedded Google transcripts and jump to a passage in the original audio.
+- 1c4b948: Regenerate a Pixel Recorder transcript with ElevenLabs Scribe, name speakers, compare versions and choose which one to search. The original Google transcript remains available.
+- c2461f5: Call recordings can be transcribed with ElevenLabs Scribe from their card on the macOS service. The card shows an estimate in credits and asks for confirmation with your plan's balance before sending anything; the transcript then appears under the player and in search and the MCP tools, but not in day summaries.
+- 39904a2: Transcribing a call recording, or making a new version of its transcript, can level the volume first, which lifts the quieter side of the call so ElevenLabs can hear it. It needs Homebrew's ffmpeg on the Timeline host (`brew install ffmpeg`), and only the copy sent is levelled; the stored recording is unchanged.
+- 5e49b65: Transcribing a call recording, or making a new version of its transcript, can use Scribe v2 as well as the default Scribe v3. A transcript made with a model that is no longer the default, or levelled with settings that have changed since, says so beside its model and date.
+- e0c06b4: A transcribed recording can be transcribed again with Regenerate…. The new version is made beside the current transcript, and the card offers to compare them: the stretches where they differ, side by side and playable, then keep the current one or use the new one. The replaced version is kept, so the choice can be undone.
+- 2371a59: Settings has a Transcription section where you can enter an ElevenLabs API key, which Timeline stores write-only, and see the credits left on your ElevenLabs plan.
+- 9dae84c: Send optional webhook alerts when a scheduled source fails three times in a row and when it recovers.
+- fa320c3: Review, edit or clear the terms sent to Scribe and see the updated credit estimate before transcribing or regenerating a recording.
+- 160b4ce: Show emoji counts on WhatsApp text messages, including earlier messages still present in the next Android backup.
+- e436bff: The Android companion app checks for a new WhatsApp backup about every hour on Wi-Fi and uploads it, sending nothing when the backup is unchanged. The screen shows when WhatsApp last wrote its backup and the times before that, when Timeline last received one, and the last check's outcome.
+- b4a8ae8: The Android companion app can send WhatsApp's encrypted backup to Timeline. Pick WhatsApp's backup folder once, then tap **Upload WhatsApp backup**. An upload token can now include a source with the **WhatsApp encrypted backup** parser, and such a source takes streamed uploads of up to 1 GiB. Streamed uploads are refused when they would leave less than 10 GiB free.
+- 6ca04ef: Import WhatsApp text messages from the encrypted Android backup (`msgstore.db.crypt15`) dropped into a `whatsapp-backup` inbox folder, decrypted in memory with `WHATSAPP_BACKUP_KEY`.
+- 7cfbce1: Import WhatsApp text messages from an Android `msgstore.db` with `bun run src/platforms/whatsapp/parser.ts`.
+
+### Patch Changes
+
+- ec2a80b: The MCP page is split in two under **More**. **Agent access** holds the tokens and one **Connect a client** section, which shows the steps for one client at a time. **Agent activity**, at the same address as before, holds the checkpoints and sessions. Tokens are created in a form on the page rather than in a dialog: the new token's row shows its text with Copy and Show until you leave the page, and the connect steps fill it in.
+- 3360811: A call's recording on a phone conversation page shows its transcript under the player, as the recording card on the day view does: the first turns, with Show all, Copy transcript and speaker naming.
+- 46ff5c2: Pixel Recorder now imports recordings whose calculated start falls up to two seconds past the filename minute when the start is unambiguous.
+- a996083: A recording's transcript has a Copy transcript button that copies the whole transcript as plain text, one line per turn with its time and speaker.
+- 03e20c9: Prevent a stale edit from overwriting inbox source settings when saves happen in the same millisecond.
+- 26dacb8: Pixel Recorder inbox sources now accept M4A uploads from a scoped upload token without requiring an account.
+- bb36d56: On wide windows the day keeps one width when a conversation, map, summary or journal opens beside it, so nothing in it reflows. The day sits centred until something opens, the date sidebar steps aside to make room, and the row you clicked stays where it was. On a phone, closing a conversation returns the day to the row you opened it from.
+- 96f0f67: Agents can check a source’s sync status without loading sample events. Timeline distinguishes retired sources and imports from scheduled syncs, so old event dates are less likely to trigger false warnings.
+- c7e2ed8: Transcribing Pixel Recorder and call recordings on macOS no longer fails with “not 16-bit PCM” when the decoder writes an extensible 16-bit PCM WAV.
+- c33ac1f: The Android companion skips Pixel Recorder files whose names start with `Copy of ` during preview and upload. The files stay on the phone.
+- b3e2a8a: WhatsApp groups without a subject now show recent senders’ names in conversation lists and headers, including for previously imported chats.
+- 3e273dc: Optionally sync GPS routes for Google Health workouts and expand a workout to see its route or a street map.
+- b879010: Large coding projects load their conversations faster and use the same project assignments as the coding overview. Links open the newest dated message even after out-of-order imports. Amp threads with the same title stay separate.
+- f1e45f0: Show brand icons for Amp, Conductor, Google Health, T3 Code, and Thriva in the timeline and sync views.
+- 6e7b3c8: Google Messages syncs start when the phone reports the session active instead of always waiting five seconds after connecting, and an interrupted sync can no longer leave the saved pairing half-written.
+- f58b49b: With Google Messages **Live updates** on, the Sync page, the status page and MCP freshness show the connection: live with its last push, reconnecting, phone not responding, restarting, or re-pair needed.
+- 66fa908: Only one Google Messages sidecar can use the pairing at a time. A second one, such as a hand-run `timeline-gmessages` command while a sync is running, now stops at once with an error instead of connecting beside the first and taking its replies.
+- 8ecb91b: Contacts with long histories load faster, so switching between them is less likely to leave the next contact waiting.
+- 8eacce3: Keep Sync settings buttons and error messages from overlapping on narrow screens.
+- 028abf7: A Judge page (`/eval/judge`, linked as Judge from search and as Judge a search from `/eval`) runs a question through semantic and keyword search, shows their top 10s as one unlabelled list to mark Right or Related, and saves it as an eval case in the `judged` category. After saving, each result shows which search found it and at what rank, and the page shows how often each search has found the marked answers across all judged searches.
+- 58c0b95: Two different judged searches saved in the same millisecond are both stored instead of the second failing, and saving a judgement again after its reply was lost returns the one already stored instead of counting the question twice.
+- 5f48311: Link Claude conversations to projects using newer memory document references. Mac chat workspaces pick up these links for existing imports without a new export.
+- 17f263b: A short phone call recording links to the outgoing call it recorded when nobody answered, instead of sitting apart from it.
+- f337151: Confirm each voice in a call transcript separately. Timeline suggests the remaining speaker and lets you label voicemail and automated systems.
+- 562ec68: **Connect a client** on the Agent access page offers Claude Code on a Mac: a command that saves the token in the Keychain and one that adds Timeline to Claude Code, which reads the token from the Keychain each time it connects instead of keeping it in its config.
+- 2f0f4ea: MCP clients are told which search fits a question: semantic search for a half-remembered topic (when embeddings are configured), keyword search for keywords and names, and SQL for counting, grouping and joins. `get_schema` shows a keyword search over a date range with the full-text index in place of a slow `LIKE` on title and content.
+- 4cd65fc: Problems in the menu bar menu, such as a failed service update, a paused app update, a recall error or a failed public access check, show as a short line. When there is an error message behind it, the line ends in "…" and choosing it shows the full message, which can be copied.
+- e6b514a: Sync accepts Claude export links with multiple path segments and identifies the affected ZIP when a link is invalid or repeated.
+- 00bae05: Recognize matched callers on recordings and suggest their saved vocabulary lists. Change the caller for one recording without editing the phone number or the transcript.
+- c31bf62: The Android companion and Timeline now accept Pixel Recorder exports named by English weekday and files with a “Copy of ” prefix.
+- 98ac333: Pixel Recorder now matches nearby timeline cards and shows the recording length before playback.
+- a80cbb5: Call recording players work in Chrome and other Chromium browsers on every day view, not only on some. When a recording's audio fails to load, for example while the service restarts, the card says so and offers to try again. Recordings under a minute show their length in seconds instead of "0m".
+- 44ae066: Import pending and new Cube ACR phone recordings as Unknown caller when there is no number or unique call match. Hide numberless phone recordings and their transcripts from default views when any overlapping call involves a hidden contact.
+- b9af295: A call recording no longer also lists the call just before or after it with the same person, such as a redial or a call back, while that call's own recording hasn't arrived.
+- 93b762e: A call recording's player shows how long the recording is before you press play, instead of 0:00.
+- 657ad27: A phone call's recording plays under the call in its conversation, as it does on the day timeline.
+- ec30473: Semantic search follows events whose text changes after they were indexed. The next background embeddings run re-embeds a call recording that gains a transcript, a transcript whose speakers are renamed, an edited message or a note, and an event whose text is removed stops matching. Call recordings that already have a transcript are checked once after updating.
+- 3ca7559: When refused MCP requests are dropped from the log during a flood, the line reporting how many were dropped now says which minute they were in, since it is written only when the next refusal arrives.
+- 2daa404: Retry waiting call recordings when an inbox import adds calls to the call log.
+- 584dc42: Service updates are now recorded in `~/Library/Logs/timeline/service-payloads.log`, with UTC timestamps: which build every service start runs, including the bundled one, and why it passed over others, and each install's outcome: how long the new build took to report health, nothing newer to install, or a wait, failure or rejection.
+- 206e417: **Install Service Update…** on a Mac whose service is already up to date says there is nothing to install, instead of reporting "Service update failed" in an alert and in the menu.
+- c185373: Show the day’s events sooner on busy coding days and while vitals load.
+- 8f14d7d: A phone call on its own in the timeline reads as a call, with its direction and its length or "no answer", instead of as a generic conversation. Calls shown on a recording's card say "no answer" the same way.
+- a2d2f5a: Sync imports Claude summaries and notes when exported in separate files, and preserves existing notes on summary-only imports. The Memory page previews individual notes from split ZIPs.
+- 5654415: The menu bar menu no longer rebuilds its items, shifts them under the pointer or closes an open submenu when a status changes while it is open. Status changes appear the next time the menu opens; the last capture time still counts up while it is open.
+- 85758b3: Keep Sync visible when choosing Claude export ZIPs on a long page.
+- 151f1e3: Show recordings and transcripts inside the original call on the day timeline, with the full call duration and a separate start time for late audio.
+- 16b0eb0: Sync source pages now separate Overview and Settings. Discord adds a Maintenance tab that shows reaction backfill progress while you browse either of the other tabs.
+- 0b4a328: Comparing two versions of a call's transcript suggests the current version's speaker names for the other one, by who was talking at the same time, and choosing it keeps them unless you untick them.
+- e9aaad1: Regenerating a transcript selects "Level the volume" when ffmpeg is available. You can still choose the original audio, which remains the default for first transcriptions. The transcription confirmation gives a recording under a minute in seconds ("40s") instead of "0m", and lists the older model as just "Scribe v2".
+- e53e308: A call transcript whose answer arrived after its upload was marked as stopped, and was saved but never written to the recording, is now written when the recording is next opened, or offered to compare when it was a new version, instead of the card asking to pay for it again.
+- 6f45155: A transcript no longer shows a third speaker for a few words that Scribe split off a two-person call: a speaker beyond the two who say most, with at most 10 words and at most 2% of the call's, is folded into the speaker talking around them, unless you have named them.
+- 7c5265a: When naming a transcript's speakers, the choice for your own voice reads "Me" instead of "You".
+- a54fffa: Settings → Transcription links to the ElevenLabs page for creating a key and names the two permissions a restricted key needs. A key without one of them now says which permission is missing, instead of saying ElevenLabs refused the key.
+- 9af78ef: Refresh event and source totals faster after imports, especially on large timelines.
+- c6ce0c8: Import and play Pixel Recorder audio even when the embedded Google transcript contains no words. You can request a first Scribe transcript after reviewing the estimated cost.
+
 ## 0.22.0
 
 ### Minor Changes
