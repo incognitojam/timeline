@@ -231,6 +231,8 @@ Monzo uses OAuth2 (not file exports) and requires special setup:
    checkout) — enter client ID/secret when prompted, approve in browser + Monzo app
 3. **Within 5 minutes**, run sync to get full transaction history (after 5 mins, only last 90 days)
 
+After that, each sync reads from a week before the newest transaction it has, or from an older transaction still pending in the last 30 days, and updates transactions Monzo has changed since, such as a payment that settled or was recategorised.
+
 Monzo Flex accounts appear as `uk_monzo_flex` type but individual Flex backing loans have restricted API access.
 
 ## Thriva Setup

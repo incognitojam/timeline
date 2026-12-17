@@ -281,27 +281,66 @@ async function fetchTransactionsFull(token: string, accountId: string): Promise<
   return allTransactions;
 }
 
-async function fetchTransactionsQuick(token: string, accountId: string): Promise<MonzoTransaction[]> {
+const PAGE_LIMIT = 100;
+
+async function fetchTransactionsSince(token: string, accountId: string, since: string): Promise<MonzoTransaction[]> {
   const allTransactions: MonzoTransaction[] = [];
-  const since = new Date(Date.now() - 89 * 24 * 60 * 60 * 1000).toISOString();
-  let url = `/transactions?account_id=${accountId}&expand[]=merchant&since=${since}`;
+  let cursor = since;
 
-  let hasMore = true;
-  while (hasMore) {
-    const paginatedUrl = allTransactions.length > 0
-      ? `/transactions?account_id=${accountId}&expand[]=merchant&since=${allTransactions[allTransactions.length - 1].id}`
-      : url;
+  while (true) {
+    const response = await monzoGet<{ transactions: MonzoTransaction[] }>(
+      token,
+      `/transactions?account_id=${accountId}&expand[]=merchant&limit=${PAGE_LIMIT}&since=${cursor}`
+    );
+    allTransactions.push(...response.transactions);
+    if (response.transactions.length < PAGE_LIMIT) return allTransactions;
 
-    const response = await monzoGet<{ transactions: MonzoTransaction[] }>(token, paginatedUrl);
-    if (response.transactions.length === 0) {
-      hasMore = false;
-    } else {
-      allTransactions.push(...response.transactions);
-      await new Promise((r) => setTimeout(r, 50));
-    }
+    const last = response.transactions[response.transactions.length - 1].id;
+    if (last === cursor) throw new Error(`Monzo pagination repeated cursor ${cursor}`);
+    cursor = last;
+    await new Promise((r) => setTimeout(r, 50));
   }
+}
 
-  return allTransactions;
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Monzo serves only the last 90 days without a fresh SCA approval.
+const QUICK_WINDOW_MS = 89 * DAY_MS;
+// Re-read this much before an account's newest stored transaction so recent
+// transactions pick up settlement and later edits.
+const OVERLAP_MS = 7 * DAY_MS;
+// Reach further back for a transaction still pending, up to this age. Some
+// never settle (£0 card checks, Flex purchases), so the reach is bounded.
+const PENDING_REACH_MS = 30 * DAY_MS;
+
+interface StoredAccount {
+  id: string;
+  type?: string;
+}
+
+function eventSourceAccount(account: StoredAccount): string {
+  return account.type || "unknown";
+}
+
+/**
+ * Start of the window to fetch for an account: its newest stored transaction
+ * minus the overlap, or earlier to reach a recent transaction that is still
+ * pending, clamped to the window Monzo still serves. Several accounts can share
+ * a type (the stored source_account), so match on account_id too.
+ */
+export function incrementalSince(db: Database, account: StoredAccount, now = Date.now()): string {
+  const windowStart = new Date(now - QUICK_WINDOW_MS).toISOString();
+  const pendingStart = new Date(now - PENDING_REACH_MS).toISOString();
+  const row = db.query<{ newest: string | null; oldest_pending: string | null }, [string, string, string]>(
+    `SELECT MAX(timestamp) AS newest,
+            MIN(CASE WHEN timestamp >= ?1 AND COALESCE(json_extract(raw_data, '$.settled'), '') = ''
+                THEN timestamp END) AS oldest_pending
+     FROM events
+     WHERE source = 'monzo' AND source_account = ?2 AND json_extract(raw_data, '$.account_id') = ?3`
+  ).get(pendingStart, eventSourceAccount(account), account.id);
+  if (!row?.newest) return windowStart;
+  let since = Date.parse(row.newest) - OVERLAP_MS;
+  if (row.oldest_pending) since = Math.min(since, Date.parse(row.oldest_pending) - 1);
+  return new Date(Math.max(since, Date.parse(windowStart))).toISOString();
 }
 
 // Check if we need full refresh.
@@ -321,7 +360,7 @@ function checkNeedsFullRefresh(_accounts: MonzoAccount[]): boolean {
 
     if (!latest?.newest) return true;
 
-    const ninetyDaysAgo = new Date(Date.now() - 89 * 24 * 60 * 60 * 1000).toISOString();
+    const ninetyDaysAgo = new Date(Date.now() - QUICK_WINDOW_MS).toISOString();
     return latest.newest < ninetyDaysAgo;
   } finally {
     db.close();
@@ -371,6 +410,92 @@ function getTransactionType(tx: MonzoTransaction): string {
   if (cat === "cash") return "transaction:cash";
 
   return "transaction";
+}
+
+export interface StoreResult {
+  inserted: number;
+  updated: number;
+  skipped: number;
+  identities: UpsertIdentityOptions[];
+}
+
+/**
+ * Store an account's transactions. A transaction seen again replaces the
+ * stored row when Monzo's copy changed (settlement, amount, category, notes),
+ * keeping its original import_batch.
+ */
+export function storeTransactions(
+  db: Database,
+  account: StoredAccount,
+  transactions: MonzoTransaction[],
+  potNames: Map<string, string>,
+  importBatch: string
+): StoreResult {
+  const upsert = db.prepare<{ import_batch: string }, (string | number | null)[]>(`
+    INSERT INTO events (
+      source, source_id, source_account, type, timestamp,
+      title, content, latitude, longitude, location_name,
+      people, tags, raw_data, import_batch
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(source, source_id, source_account) DO UPDATE SET
+      type = excluded.type,
+      timestamp = excluded.timestamp,
+      title = excluded.title,
+      content = excluded.content,
+      latitude = excluded.latitude,
+      longitude = excluded.longitude,
+      location_name = excluded.location_name,
+      people = excluded.people,
+      tags = excluded.tags,
+      raw_data = excluded.raw_data
+    WHERE events.raw_data IS NOT excluded.raw_data
+    RETURNING import_batch
+  `);
+  const result: StoreResult = { inserted: 0, updated: 0, skipped: 0, identities: [] };
+  const sourceAccount = eventSourceAccount(account);
+
+  db.transaction(() => {
+    for (const tx of transactions) {
+      if (!tx.id || Number.isNaN(Date.parse(tx.created))) {
+        throw new Error(`Monzo returned a transaction without an id or valid created time: ${JSON.stringify(tx).slice(0, 200)}`);
+      }
+      if (tx.decline_reason) {
+        result.skipped++;
+        continue;
+      }
+
+      const title = getTransactionTitle(tx, potNames);
+
+      let lat: number | null = null;
+      let lng: number | null = null;
+      let locName: string | null = null;
+      if (typeof tx.merchant === "object" && tx.merchant?.address) {
+        lat = tx.merchant.address.latitude || null;
+        lng = tx.merchant.address.longitude || null;
+        locName = tx.merchant.address.short_formatted || null;
+      }
+
+      const tags: string[] = [];
+      if (tx.category) tags.push(tx.category);
+      if (account.type) tags.push(account.type);
+
+      const counterpartyData = extractCounterpartyIdentity(tx);
+      if (counterpartyData) result.identities.push(counterpartyData.identity);
+
+      const row = upsert.get(
+        "monzo", tx.id, sourceAccount, getTransactionType(tx), tx.created,
+        title, title, lat, lng, locName,
+        counterpartyData ? JSON.stringify([counterpartyData.identifier]) : null,
+        JSON.stringify(tags), JSON.stringify({ ...tx, account_id: account.id }), importBatch
+      );
+      // An updated row keeps its original batch; an unchanged row returns nothing.
+      if (!row) continue;
+      if (row.import_batch === importBatch) result.inserted++;
+      else result.updated++;
+    }
+  })();
+
+  return result;
 }
 
 // Main sync function
@@ -489,8 +614,11 @@ export async function sync(opts: { headless?: boolean } = {}): Promise<void> {
     }
   }
 
+  const db = getDb();
+  initDb(db);
+
   // Fetch transactions
-  console.log(needsFullRefresh ? "Fetching full history..." : "Fetching last 90 days...");
+  console.log(needsFullRefresh ? "Fetching full history..." : "Fetching recent transactions...");
 
   const startTime = Date.now();
   const token = tokens.access_token;
@@ -499,7 +627,7 @@ export async function sync(opts: { headless?: boolean } = {}): Promise<void> {
       try {
         const txs = needsFullRefresh
           ? await fetchTransactionsFull(token, account.id)
-          : await fetchTransactionsQuick(token, account.id);
+          : await fetchTransactionsSince(token, account.id, incrementalSince(db, account));
         return { account, transactions: txs, error: null };
       } catch (e: any) {
         return { account, transactions: [], error: e.message };
@@ -509,76 +637,25 @@ export async function sync(opts: { headless?: boolean } = {}): Promise<void> {
 
   console.log(`Fetched in ${((Date.now() - startTime) / 1000).toFixed(1)}s\n`);
 
-  // Insert into database
-  const db = getDb();
-  initDb(db);
-
   const importBatch = `monzo-${Date.now()}`;
-  const insert = db.prepare(`
-    INSERT OR IGNORE INTO events (
-      source, source_id, source_account, type, timestamp,
-      title, content, latitude, longitude, location_name,
-      people, tags, raw_data, import_batch
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
   let totalImported = 0;
+  let totalUpdated = 0;
   let totalSkipped = 0;
   const allIdentities: UpsertIdentityOptions[] = [];
+  const failures: string[] = [];
 
   for (const { account, transactions, error } of results) {
     if (error) {
       console.log(`${account.description}: ✗ ${error}`);
+      failures.push(`${account.type ?? account.id}: ${error}`);
       continue;
     }
 
-    const insertMany = db.transaction((txs: MonzoTransaction[]) => {
-      for (const tx of txs) {
-        if (tx.decline_reason) {
-          totalSkipped++;
-          continue;
-        }
-
-        const title = getTransactionTitle(tx, allPotNames);
-        const type = getTransactionType(tx);
-
-        let lat: number | null = null;
-        let lng: number | null = null;
-        let locName: string | null = null;
-
-        if (typeof tx.merchant === "object" && tx.merchant?.address) {
-          lat = tx.merchant.address.latitude || null;
-          lng = tx.merchant.address.longitude || null;
-          locName = tx.merchant.address.short_formatted || null;
-        }
-
-        const tags: string[] = [];
-        if (tx.category) tags.push(tx.category);
-        if (account.type) tags.push(account.type);
-
-        // Extract counterparty for P2P transactions
-        const counterpartyData = extractCounterpartyIdentity(tx);
-        let people: string[] | null = null;
-        if (counterpartyData) {
-          people = [counterpartyData.identifier];
-          allIdentities.push(counterpartyData.identity);
-        }
-
-        try {
-          insert.run(
-            "monzo", tx.id, account.type || "unknown", type, tx.created,
-            title, title, lat, lng, locName,
-            people ? JSON.stringify(people) : null,
-            JSON.stringify(tags), JSON.stringify({ ...tx, account_id: account.id }), importBatch
-          );
-          totalImported++;
-        } catch {
-          totalSkipped++;
-        }
-      }
-    });
-
-    insertMany(transactions);
+    const stored = storeTransactions(db, account, transactions, allPotNames, importBatch);
+    totalImported += stored.inserted;
+    totalUpdated += stored.updated;
+    totalSkipped += stored.skipped;
+    allIdentities.push(...stored.identities);
     console.log(`${account.description} (${account.type}): ${transactions.length} transactions`);
   }
 
@@ -598,7 +675,9 @@ export async function sync(opts: { headless?: boolean } = {}): Promise<void> {
 
   db.close();
 
-  console.log(`\nImported: ${totalImported}, Skipped: ${totalSkipped}`);
+  console.log(`\nImported: ${totalImported}, Updated: ${totalUpdated}, Skipped: ${totalSkipped}`);
+  // Other accounts are stored above; each account's cursor comes from its own rows.
+  if (failures.length > 0) throw new Error(`Monzo sync failed for ${failures.join("; ")}`);
 }
 
 // Auth-only function

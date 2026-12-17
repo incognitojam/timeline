@@ -147,17 +147,15 @@ export const monzoSyncSource: SyncSource = {
       }
 
       // Parse stdout for stats in both quiet and verbose mode.
-      let eventsAdded = 0;
-      const match = stdout.match(/Imported:\s*(\d+)/);
-      if (match) {
-        eventsAdded = parseInt(match[1], 10);
-      }
+      const count = (label: string) => Number(stdout.match(new RegExp(`${label}:\\s*(\\d+)`))?.[1] ?? 0);
+      const eventsAdded = count("Imported");
+      const eventsUpdated = count("Updated");
 
       return {
         source: "monzo",
         success: true,
         eventsAdded,
-        eventsUpdated: 0,
+        eventsUpdated,
         durationMs: Date.now() - startTime,
       };
     } catch (error) {
