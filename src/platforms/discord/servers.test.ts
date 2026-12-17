@@ -1,6 +1,6 @@
 import { Database, type SQLQueryBindings } from "../../db/sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { getDiscordServer, listDiscordServers } from "./servers";
+import { getDiscordServer, getDiscordServerLeaderboard, listDiscordServers } from "./servers";
 import { type QueryExecutor, wrapDatabase } from "../../db/pool";
 import { initDb } from "../../db/schema";
 
@@ -123,11 +123,11 @@ describe("Discord server queries", () => {
              ('discord', '300', 'Bob', NULL, NULL)
     `).run();
 
-    const server = await getDiscordServer(wrapDatabase(db), "900000000000000001");
+    const leaderboard = await getDiscordServerLeaderboard(wrapDatabase(db), "900000000000000001", "all");
 
-    expect(server?.participants).toEqual([
-      { identifier: "discord:200", name: "Alice", contactId: 1, avatarUrl: "/api/contacts/1/photo", count: 3 },
-      { identifier: "discord:300", name: "Bob", contactId: null, avatarUrl: null, count: 2 },
+    expect(leaderboard?.participants).toEqual([
+      { identifier: "discord:200", name: "Alice", contactId: 1, avatarUrl: "/api/contacts/1/photo", messages: 3, words: 3 },
+      { identifier: "discord:300", name: "Bob", contactId: null, avatarUrl: null, messages: 2, words: 2 },
     ]);
   });
 
@@ -147,11 +147,14 @@ describe("Discord server queries", () => {
 
     const executor = createRecordingExecutor(db);
     await getDiscordServer(executor, "900000000000000001");
+    await getDiscordServerLeaderboard(executor, "900000000000000001", "all");
+    // A year bound must not tempt the planner onto the source/timestamp index.
+    await getDiscordServerLeaderboard(executor, "900000000000000001", "2026");
 
     const aggregateQueries = executor.queries.filter((query) =>
       query.sql.includes("JOIN event_people") || query.sql.includes("strftime('%Y-%m'"),
     );
-    expect(aggregateQueries).toHaveLength(2);
+    expect(aggregateQueries).toHaveLength(3);
 
     for (const query of aggregateQueries) {
       const rows = db

@@ -1,13 +1,14 @@
 import { A, useNavigate, useParams } from "@solidjs/router";
 import type { EChartsOption } from "echarts";
 import { EChartsAutoSize } from "../../ui/echarts";
-import { createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { createResource, createSignal, For, Show } from "solid-js";
 import { type DiscordServerDetail, type DiscordServerEmoji, fetchDiscordServer } from "../../lib/api";
 import { useChartTheme } from "../../lib/echarts-theme";
 import { formatRelativeDate, getInitials } from "../../lib/format";
 import { buildContactsUrl, buildConversationUrl } from "../../lib/routes";
 import { getSourceColorValue } from "../../lib/source-styles";
 import { IconChevronLeft, IconForum } from "../../ui/icons";
+import DiscordServerLeaderboard from "./DiscordServerLeaderboard";
 import ServerAvatar from "./ServerAvatar";
 
 const DISCORD = getSourceColorValue("discord");
@@ -64,7 +65,6 @@ export default function DiscordServerView() {
   });
 
   const detail = (): DiscordServerDetail | null => (detailRes.loading ? null : detailRes.latest ?? null);
-  const maxParticipant = createMemo(() => detail()?.participants[0]?.count ?? 0);
 
   const activityOption = (): EChartsOption | null => {
     const d = detail();
@@ -218,6 +218,8 @@ export default function DiscordServerView() {
                   )}
                 </Show>
 
+                <DiscordServerLeaderboard guildId={d().guildId} activityByMonth={d().activityByMonth} />
+
                 <Show when={d().emojiUploaders.length > 0}>
                   <div>
                     <h3 class="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-3">Custom emoji</h3>
@@ -267,59 +269,6 @@ export default function DiscordServerView() {
                           );
                           return (
                             <Show when={uploader.contactId} fallback={row}>
-                              {(cid) => (
-                                <A href={buildContactsUrl({ id: cid() })} class="block hover:opacity-80 transition-opacity">
-                                  {row}
-                                </A>
-                              )}
-                            </Show>
-                          );
-                        }}
-                      </For>
-                    </div>
-                  </div>
-                </Show>
-
-                <Show when={d().participants.length > 0}>
-                  <div>
-                    <h3 class="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-3">Top participants</h3>
-                    <div class="space-y-2">
-                      <For each={d().participants.slice(0, 15)}>
-                        {(p) => {
-                          const pct = () =>
-                            maxParticipant() > 0 ? Math.max(4, (p.count / maxParticipant()) * 100) : 0;
-                          const row = (
-                            <div class="flex items-center gap-2">
-                              <Show
-                                when={p.avatarUrl}
-                                fallback={
-                                  <div
-                                    class="w-6 h-6 rounded-full shrink-0 flex items-center justify-center text-[10px] font-semibold text-white"
-                                    style={{ "background-color": DISCORD }}
-                                  >
-                                    {getInitials(p.name)}
-                                  </div>
-                                }
-                              >
-                                {(url) => (
-                                  <img src={url()} alt="" class="w-6 h-6 rounded-full shrink-0 object-cover" />
-                                )}
-                              </Show>
-                              <div class="flex-1 min-w-0">
-                                <div class="flex items-baseline justify-between gap-2">
-                                  <span class="text-sm truncate">{p.name}</span>
-                                  <span class="text-xs text-muted-foreground font-mono tabular-nums shrink-0">
-                                    {p.count.toLocaleString()}
-                                  </span>
-                                </div>
-                                <div class="mt-1 h-1 rounded-full bg-accent overflow-hidden">
-                                  <div class="h-full rounded-full" style={{ width: `${pct()}%`, "background-color": DISCORD }} />
-                                </div>
-                              </div>
-                            </div>
-                          );
-                          return (
-                            <Show when={p.contactId} fallback={row}>
                               {(cid) => (
                                 <A href={buildContactsUrl({ id: cid() })} class="block hover:opacity-80 transition-opacity">
                                   {row}

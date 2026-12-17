@@ -1,3 +1,4 @@
+import type { DiscordLeaderboardPeriod } from "@platforms/discord/shared/servers";
 import type { JudgementInput } from "@shared/judging";
 import type { MemoryNote } from "@shared/memory";
 import type { HealthWindow } from "@shared/health-periods";
@@ -91,6 +92,7 @@ import {
   fetchConversationStats,
   fetchConversations,
   fetchDayEvents,
+  fetchDiscordServerLeaderboard,
   fetchDiscordServers,
   fetchEvalCase,
   fetchEvalCases,
@@ -267,6 +269,8 @@ export const queryKeys = {
   codingProjectConversations: (name: string) =>
     ["codingProject", "conversations", name] as const,
   discordServers: () => ["discordServers"] as const,
+  discordServerLeaderboard: (guildId: string, period: DiscordLeaderboardPeriod) =>
+    ["discordServer", guildId, "leaderboard", period] as const,
   mapEventsRoot: () => ["map-events"] as const,
   mapEventsForDay: (date: string, types?: string[]) => ["map-events", date, types] as const,
   serviceStatus: () => ["serviceStatus"] as const,
@@ -740,6 +744,17 @@ export const queryOptions = {
     defineQueryOptions({
       queryKey: queryKeys.discordServers(),
       queryFn: ({ signal }) => fetchDiscordServers(signal),
+      retry: false,
+    }),
+
+  discordServerLeaderboard: (guildId: string, period: DiscordLeaderboardPeriod) =>
+    defineQueryOptions({
+      queryKey: queryKeys.discordServerLeaderboard(guildId, period),
+      queryFn: ({ signal }) => fetchDiscordServerLeaderboard(guildId, period, signal),
+      // Keep the previous period's ranking on screen while the next loads, but
+      // never carry one server's ranking over to another.
+      placeholderData: (previous, previousQuery) =>
+        previousQuery?.queryKey[1] === guildId ? previous : undefined,
       retry: false,
     }),
 
@@ -1464,6 +1479,13 @@ export function useCodingProjectConversations(name: () => string) {
 
 export function useDiscordServers(enabled: () => boolean = () => true) {
   return createQuery(() => ({ ...queryOptions.discordServers(), enabled: enabled() }));
+}
+
+export function useDiscordServerLeaderboard(
+  guildId: () => string,
+  period: () => DiscordLeaderboardPeriod,
+) {
+  return createQuery(() => queryOptions.discordServerLeaderboard(guildId(), period()));
 }
 
 export function useMcpSessions(params: () => { limit?: number; offset?: number }) {

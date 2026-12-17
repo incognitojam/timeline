@@ -4,6 +4,7 @@ import type { QueryExecutor } from "../../db/pool";
 import { isPlainJsonObject } from "../../shared/guards";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
 import { UNKNOWN_SERVER_NAME } from "./shared/server-name";
+import type { DiscordLeaderboardPeriod, DiscordServerLeaderboard, DiscordServerParticipant } from "./shared/servers";
 import { type GuildTimelineMode, isGuildTimelineMode } from "./shared/sync-mode";
 
 export function discordTimelineSettings(): Record<string, GuildTimelineMode> | undefined {
@@ -82,14 +83,6 @@ export interface DiscordServerCategory {
   messageCount: number;
 }
 
-export interface DiscordServerParticipant {
-  identifier: string;
-  name: string;
-  contactId: number | null;
-  avatarUrl: string | null;
-  count: number;
-}
-
 export interface DiscordServerEmoji {
   emojiId: string;
   name: string;
@@ -117,7 +110,6 @@ export interface DiscordServerDetail {
   firstMessage: string | null;
   lastMessage: string | null;
   categories: DiscordServerCategory[];
-  participants: DiscordServerParticipant[];
   activityByMonth: { month: string; count: number }[];
   emojiCount: number;
   emojiUploaders: DiscordServerEmojiUploader[];
@@ -420,54 +412,21 @@ async function getGuildEmojiUploaders(
   return { uploaders, total: rows.length };
 }
 
-/**
- * Build the participant leaderboard from per-identity sender counts.
- * Identities linked to the same contact (e.g. two Discord accounts) merge
- * into one row, represented by their most active identity.
- */
-function buildParticipants(
-  senderRows: { person: string; count: number }[],
-  resolved: Record<string, ResolvedIdentity>,
-): DiscordServerParticipant[] {
-  const participantMap = new Map<string, DiscordServerParticipant>();
-  for (const r of senderRows) {
-    const identity = resolved[r.person];
-    const contactId = identity?.contactId ?? null;
-    const key = contactId !== null ? `contact:${contactId}` : r.person;
-    const existing = participantMap.get(key);
-    if (existing) {
-      existing.count += r.count;
-      existing.avatarUrl ??= identity?.avatarUrl ?? null;
-      continue;
-    }
-    let name = identity?.name || identity?.username;
-    if (!name) {
-      const parsed = parseIdentifier(r.person);
-      if (parsed?.platformId?.startsWith("name:")) name = parsed.platformId.slice("name:".length);
-      else name = parsed?.platformId || r.person;
-    }
-    participantMap.set(key, {
-      identifier: r.person,
-      name,
-      contactId,
-      avatarUrl: identity?.avatarUrl ?? null,
-      count: r.count,
-    });
-  }
-  return [...participantMap.values()].sort((a, b) => b.count - a.count);
+/** The synced channels of one guild, or an empty list for an unknown guild. */
+async function getGuildChannels(db: QueryExecutor, guildId: string): Promise<DiscordChannelMeta[]> {
+  const channels = await getDiscordChannelMeta(db);
+  return channels.filter((c) => c.guildId === guildId);
 }
 
 /**
- * Detailed view of one Discord server: channels grouped by category, the
- * top participants (by messages sent), and monthly activity. Returns null when
- * no synced channels belong to the guild.
+ * Detailed view of one Discord server: channels grouped by category and
+ * monthly activity. Returns null when no synced channels belong to the guild.
  */
 export async function getDiscordServer(
   db: QueryExecutor,
   guildId: string,
 ): Promise<DiscordServerDetail | null> {
-  const allChannels = await getDiscordChannelMeta(db);
-  const channels = allChannels.filter((c) => c.guildId === guildId);
+  const channels = await getGuildChannels(db, guildId);
   if (channels.length === 0) return null;
 
   const iconMap = await getGuildIconMap(db);
@@ -512,34 +471,6 @@ export async function getDiscordServer(
 
   const channelScope = buildDiscordChannelScope(channels, "e.");
 
-  // Participant leaderboard: count messages where the person is the sender
-  // (event_people.is_sender = 1) across this guild's channels. Resolve names
-  // separately — joining identities by a computed `'discord:' || platform_id`
-  // expression can't use an index and is pathologically slow.
-  // Hidden contacts are excluded in SQL, before the LIMIT, so they don't
-  // occupy leaderboard slots that visible senders should fill.
-  const senderRows = await db.query<{ person: string; count: number }>(
-    `SELECT ep.person AS person, COUNT(*) AS count
-     FROM events e
-     JOIN event_people ep ON ep.event_id = e.id AND ep.is_sender = 1
-     WHERE e.source = 'discord'
-       AND e.conversation_id IS NOT NULL
-       AND ${conversationTypeClause("e.")}
-       AND ${channelScope.clause}
-       AND ep.person NOT IN (
-         SELECT i.platform || ':' || i.platform_id
-         FROM identities i
-         JOIN contacts c ON c.id = i.contact_id AND c.hidden = 1
-       )
-     GROUP BY ep.person
-     ORDER BY count DESC
-     LIMIT 100`,
-    ...channelScope.params,
-  );
-
-  const resolved = await resolveIdentities(db, senderRows.map((r) => r.person));
-  const participants = buildParticipants(senderRows, resolved);
-
   const activityByMonth = fillMonthGaps(await db.query<{ month: string; count: number }>(
     `SELECT strftime('%Y-%m', e.timestamp) AS month, COUNT(*) AS count
      FROM events e
@@ -564,9 +495,160 @@ export async function getDiscordServer(
     firstMessage,
     lastMessage,
     categories,
-    participants,
     activityByMonth,
     emojiCount,
     emojiUploaders,
   };
+}
+
+/** Half-open `[start, end)` timestamp bounds of a leaderboard period; null is unbounded. */
+function leaderboardPeriodBounds(
+  period: DiscordLeaderboardPeriod,
+  now: Date,
+): { start: string | null; end: string | null } {
+  if (period === "all") return { start: null, end: null };
+  if (period === "12m") {
+    const start = new Date(now);
+    start.setUTCFullYear(start.getUTCFullYear() - 1);
+    return { start: start.toISOString(), end: null };
+  }
+  return { start: `${period}-01-01T00:00:00`, end: `${Number(period) + 1}-01-01T00:00:00` };
+}
+
+/** Whitespace-separated tokens, the usual chat-statistics notion of a word. */
+function countWords(text: string): number {
+  let words = 0;
+  for (const token of text.split(/\s+/)) {
+    if (token) words++;
+  }
+  return words;
+}
+
+/**
+ * Build the participant leaderboard from per-identity sender totals, ordered
+ * by messages sent. Identities linked to the same contact (e.g. two Discord
+ * accounts) merge into one row, represented by their most active identity.
+ */
+function buildParticipants(
+  senderRows: { person: string; messages: number; words: number }[],
+  resolved: Record<string, ResolvedIdentity>,
+): DiscordServerParticipant[] {
+  const participantMap = new Map<string, DiscordServerParticipant>();
+  const mostActiveFirst = [...senderRows].sort((a, b) => b.messages - a.messages);
+  for (const r of mostActiveFirst) {
+    const identity = resolved[r.person];
+    const contactId = identity?.contactId ?? null;
+    const key = contactId !== null ? `contact:${contactId}` : r.person;
+    const existing = participantMap.get(key);
+    if (existing) {
+      existing.messages += r.messages;
+      existing.words += r.words;
+      existing.avatarUrl ??= identity?.avatarUrl ?? null;
+      continue;
+    }
+    let name = identity?.name || identity?.username;
+    if (!name) {
+      const parsed = parseIdentifier(r.person);
+      if (parsed?.platformId?.startsWith("name:")) name = parsed.platformId.slice("name:".length);
+      else name = parsed?.platformId || r.person;
+    }
+    participantMap.set(key, {
+      identifier: r.person,
+      name,
+      contactId,
+      avatarUrl: identity?.avatarUrl ?? null,
+      messages: r.messages,
+      words: r.words,
+    });
+  }
+  return [...participantMap.values()].sort(
+    (a, b) => b.messages - a.messages || a.name.localeCompare(b.name),
+  );
+}
+
+/**
+ * Messages and words sent by each visible participant of a Discord server
+ * within a period. Bots and webhooks are left out. Returns null when no synced
+ * channels belong to the guild.
+ *
+ * A forwarded message counts towards its sender's messages but not their
+ * words: its text was written by someone else.
+ */
+export async function getDiscordServerLeaderboard(
+  db: QueryExecutor,
+  guildId: string,
+  period: DiscordLeaderboardPeriod,
+  now = new Date(),
+): Promise<DiscordServerLeaderboard | null> {
+  const channels = await getGuildChannels(db, guildId);
+  if (channels.length === 0) return null;
+
+  const channelScope = buildDiscordChannelScope(channels, "e.");
+  const bounds = leaderboardPeriodBounds(period, now);
+  const boundClauses: string[] = [];
+  const boundParams: string[] = [];
+  if (bounds.start !== null) {
+    boundClauses.push("AND e.timestamp >= ?");
+    boundParams.push(bounds.start);
+  }
+  if (bounds.end !== null) {
+    boundClauses.push("AND e.timestamp < ?");
+    boundParams.push(bounds.end);
+  }
+
+  // Senders come from event_people.is_sender. Names are resolved separately —
+  // joining identities by a computed `'discord:' || platform_id` expression
+  // can't use an index and is pathologically slow. Each sender's text arrives
+  // as one concatenated string, so the words can be counted without shipping
+  // every message row out of the database worker.
+  const senderRows = await db.query<{
+    person: string;
+    messages: number;
+    text: string | null;
+    sampleEventId: number;
+  }>(
+    `SELECT
+       ep.person AS person,
+       COUNT(*) AS messages,
+       MAX(e.id) AS sampleEventId,
+       group_concat(CASE WHEN e.type NOT LIKE '%:forward' THEN e.content END, ' ') AS text
+     FROM events e
+     JOIN event_people ep ON ep.event_id = e.id AND ep.is_sender = 1
+     WHERE e.source = 'discord'
+       AND e.conversation_id IS NOT NULL
+       AND ${conversationTypeClause("e.")}
+       AND ${channelScope.clause}
+       ${boundClauses.join(" ")}
+       AND ep.person NOT IN (
+         SELECT i.platform || ':' || i.platform_id
+         FROM identities i
+         JOIN contacts c ON c.id = i.contact_id AND c.hidden = 1
+       )
+     GROUP BY ep.person`,
+    ...channelScope.params,
+    ...boundParams,
+  );
+
+  // Discord marks every message from a bot or webhook account with
+  // `author.bot`, so one message per sender is enough to tell.
+  const botRows = senderRows.length === 0 ? [] : await db.query<{ id: number }>(
+    `SELECT id FROM events
+     WHERE id IN (${senderRows.map(() => "?").join(", ")})
+       AND json_extract(raw_data, '$.author.bot') = 1`,
+    ...senderRows.map((r) => r.sampleEventId),
+  );
+  const botEventIds = new Set(botRows.map((r) => r.id));
+  const humanRows = senderRows.filter((r) => !botEventIds.has(r.sampleEventId));
+
+  const resolved = await resolveIdentities(db, humanRows.map((r) => r.person));
+  const participants = buildParticipants(
+    humanRows.map((r) => ({
+      person: r.person,
+      messages: r.messages,
+      words: r.text ? countWords(r.text) : 0,
+    })),
+    resolved,
+  );
+
+  return { period, participants };
 }

@@ -9,6 +9,7 @@ import type { GuildSyncMode, GuildTimelineMode } from "@platforms/discord/shared
 import type { JudgementInput, JudgementSummary } from "@shared/judging";
 import type { LiveStatus } from "@shared/live-status";
 import type { ConversationRangeExportFormat } from "@shared/conversation-export";
+import type { DiscordLeaderboardPeriod, DiscordServerLeaderboard } from "@platforms/discord/shared/servers";
 import type {
   MusicExclusion,
   MusicExclusionRequest,
@@ -555,6 +556,12 @@ export async function discordBackfill(command: BackfillCommand, signal: AbortSig
   return parseApiJson(response, "Could not reach Discord maintenance.");
 }
 
+export type {
+  DiscordLeaderboardPeriod,
+  DiscordServerLeaderboard,
+  DiscordServerParticipant,
+} from "@platforms/discord/shared/servers";
+
 export interface DiscordServerSummary {
   guildId: string;
   name: string;
@@ -581,14 +588,6 @@ export interface DiscordServerCategory {
   name: string | null;
   channels: DiscordServerChannel[];
   messageCount: number;
-}
-
-export interface DiscordServerParticipant {
-  identifier: string;
-  name: string;
-  contactId: number | null;
-  avatarUrl: string | null;
-  count: number;
 }
 
 export interface DiscordServerEmoji {
@@ -618,7 +617,6 @@ export interface DiscordServerDetail {
   firstMessage: string | null;
   lastMessage: string | null;
   categories: DiscordServerCategory[];
-  participants: DiscordServerParticipant[];
   activityByMonth: { month: string; count: number }[];
   emojiCount: number;
   emojiUploaders: DiscordServerEmojiUploader[];
@@ -634,6 +632,19 @@ export async function fetchDiscordServer(
 ): Promise<DiscordServerDetail | { error: string }> {
   const res = await apiFetch(`${API_BASE}/api/discord/servers/${encodeURIComponent(guildId)}`);
   return res.json();
+}
+
+export async function fetchDiscordServerLeaderboard(
+  guildId: string,
+  period: DiscordLeaderboardPeriod,
+  signal: AbortSignal,
+): Promise<DiscordServerLeaderboard> {
+  const params = new URLSearchParams({ period });
+  const res = await apiFetch(
+    `${API_BASE}/api/discord/servers/${encodeURIComponent(guildId)}/leaderboard?${params}`,
+    { signal },
+  );
+  return parseApiJson(res, "Failed to fetch Discord server leaderboard");
 }
 
 // ============================================================================
