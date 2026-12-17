@@ -56,6 +56,7 @@ import { createSettingsRoutes } from "./settings";
 import { createRemoteAgentsRoutes } from "./remote-agents";
 import { createSyncSourceRoutes } from "./sync-sources";
 import { createOAuthRoutes } from "./oauth";
+import { t3Integration } from "./t3";
 import { createInboxSourceRoutes } from "./inbox-sources";
 import { MAX_REQUEST_BODY_BYTES } from "../inbox/process";
 import { importTomlInboxSourcesOnce } from "../inbox/sources-store";
@@ -497,6 +498,7 @@ app.route("/", createEvalRoutes({
   readIndexedProfiles: semanticSearch && (() => readIndexedProfiles(semanticSearch)),
 }));
 app.route("/", createOAuthRoutes());
+app.route("/", t3Integration.routes);
 app.route("/", createSyncSourceRoutes(apiConfig.scheduler.default_interval));
 app.route("/", createInboxSourceRoutes(readDb));
 app.route("/", createSecretRoutes());

@@ -54,15 +54,19 @@ function ownerId(cache: string) {
   return /^(personal|[a-f0-9]{24})$/.test(id) ? id : undefined;
 }
 
+export function workspaceOwner(root: string, name: string) {
+  if (!folderName.test(name) || !stat(root)?.isDirectory()) return;
+  const dir = join(root, name);
+  const cache = join(dir, ".timeline");
+  if (!stat(dir)?.isDirectory() || !stat(cache)?.isDirectory()) return;
+  return ownerId(cache);
+}
+
 export function existingFolders(root: string): Map<string, string> {
   directory(root, 0o700);
   const folders = new Map<string, string>();
   for (const name of readdirSync(root)) {
-    if (!folderName.test(name)) continue;
-    const dir = join(root, name);
-    const cache = join(dir, ".timeline");
-    if (!stat(dir)?.isDirectory() || !stat(cache)?.isDirectory()) continue;
-    const id = ownerId(cache);
+    const id = workspaceOwner(root, name);
     if (id) folders.set(name, id);
   }
   return folders;

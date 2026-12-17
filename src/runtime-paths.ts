@@ -61,6 +61,17 @@ export function getSchedulerWorkerPath(): string {
   return fileURLToPath(new URL("./scheduler/worker.ts", import.meta.url));
 }
 
+// T3 stores this path across upgrades. A versioned service payload can be
+// pruned after the next update, so always launch the installed app's copy.
+export function t3AdapterPaths() {
+  const bin = getPackagedBinDir();
+  if (!bin) throw new Error("The T3 integration requires the installed app");
+  return {
+    command: requirePackagedPath(join(bin, "bun"), "Bun"),
+    script: requirePackagedPath(join(bin, "../Resources/runtime/workspaces/t3-stdio.js"), "T3 adapter"),
+  };
+}
+
 export function getDbPoolWorkerPath(): string | URL {
   const resourceRoot = getPackagedResourceRoot();
   if (resourceRoot) {

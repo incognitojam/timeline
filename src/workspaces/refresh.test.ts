@@ -312,8 +312,9 @@ test("the scheduler worker exports on startup even with both job producers off",
     });
     const [message] = await once(worker, "message");
     expect(message.details.status).toBe("ready");
+    const [published] = await once(worker, "message");
+    expect(published).toEqual({ type: "workspaces", spaces: [{ folder: "personal", owner: "personal", title: "Personal chat" }] });
     const index = join(root, "personal/.timeline/memory/INDEX.md");
-    while (!existsSync(index)) await Bun.sleep(20);
     expect(read(index)).toContain("Jasmine");
   } finally {
     expect((await gracefullyStopWorker(worker, 5000)).forced).toBe(false);

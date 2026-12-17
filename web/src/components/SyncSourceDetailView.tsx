@@ -18,7 +18,7 @@ import {
   useTriggerSyncSource,
 } from "../lib/queries";
 import { SYNC_SOURCE_HISTORY_LIMIT } from "../lib/query-params";
-import { safeDecode } from "../lib/routes";
+import { ROUTES, safeDecode } from "../lib/routes";
 import {
   getRemainingQueueDepthSeries,
   historyStatusLabel,
@@ -415,6 +415,11 @@ export default function SyncSourceDetailView() {
               {(desc) => (
                 <div class="text-sm text-muted-foreground mt-1">{desc()}</div>
               )}
+            </Show>
+            <Show when={sourceName() === "t3code"}>
+              <A href={ROUTES.T3_INTEGRATION} class="mt-1 inline-block text-sm text-primary hover:underline">
+                Add Timeline projects to T3 Code
+              </A>
             </Show>
             <Show when={syncMessage()}>
               {(msg) => (

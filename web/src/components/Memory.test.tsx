@@ -103,6 +103,7 @@ describe("Memory page", () => {
     expect(headings).toEqual(["You", "Topics", "People", "Projects", "Recently deleted"]);
 
     const project = screen.getByRole("link", { name: /^garden-app/ });
+    expect(screen.getByRole("link", { name: "Add projects to T3 Code" })).toHaveAttribute("href", "/settings/integrations/t3");
     expect(project.getAttribute("href")).toBe("/memory/project/garden-app");
     // Its note linked to a hidden contact is counted under Hidden notes instead.
     expect(project.textContent).toContain("2 notes · account memory off");

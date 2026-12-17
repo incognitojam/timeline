@@ -161,7 +161,10 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
       console.log("[Worker] Inbox watcher started");
     }
 
-    if (exportWorkspaces) workspaces = startWorkspaces(config.database.path, getAppStateDb(), localWork);
+    if (exportWorkspaces) {
+      workspaces = startWorkspaces(config.database.path, getAppStateDb(), localWork,
+        spaces => parentPort?.postMessage({ type: "workspaces", spaces }));
+    }
 
     // Start the job runner whenever we have anything that produces or consumes jobs.
     if (scheduler || watcher) {

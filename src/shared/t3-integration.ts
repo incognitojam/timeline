@@ -1,0 +1,26 @@
+export const T3_API = "/api/integrations/t3";
+export const T3_CALLBACK = "/oauth/t3/callback";
+export const T3_AGENT_LABEL = "T3 Code (managed)";
+
+export function isLocalT3McpUrl(url: string): boolean {
+  return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?\/mcp\/?$/.test(url) && URL.canParse(url);
+}
+
+export interface T3Workspace {
+  id: string;
+  title: string;
+  folder: string;
+  status: "ready" | "missing" | "needs-mcp" | "conflict" | "archived" | "unknown";
+}
+
+export interface T3Integration {
+  connection: {
+    state: "disconnected" | "connected" | "expired";
+    url?: string;
+    expiresAt?: number;
+  };
+  automatic: boolean;
+  restoreAccess?: boolean;
+  workspaces: T3Workspace[];
+  error?: string;
+}

@@ -3,7 +3,7 @@ import { liveMemoryIndex } from "../db/memory-notes";
 import { Database } from "../db/sqlite";
 import type { LocalWorkGate } from "../jobs/local-work";
 import { addChats, chatHeads, storedDocumentChats } from "./chats";
-import { projectRows, workspaces } from "./context";
+import { projectRows, type Workspace, workspaces } from "./context";
 import { digest, existingFolders, publish } from "./files";
 
 // Summary triggers do not cover edits to message text, tags or deletion
@@ -21,7 +21,10 @@ function messageChanges(db: Database, ids: string) {
 
 class PublicationError extends Error {}
 
-export function workspaceRefresh(db: Database, app: Database, root: string) {
+export type PublishedWorkspace = Pick<Workspace, "owner" | "folder" | "title">;
+type PublishList = (spaces: PublishedWorkspace[]) => void;
+
+export function workspaceRefresh(db: Database, app: Database, root: string, published?: PublishList) {
   let last: string | undefined;
   let chatSignature: string | undefined;
   let watched = "[]";
@@ -60,8 +63,9 @@ export function workspaceRefresh(db: Database, app: Database, root: string) {
     if (!snapshot) return false;
     const { signature, spaces, existing, chatInputs, refreshChats } = snapshot;
     let failed = 0;
+    const active = Array.from(spaces.values(), ({ owner, folder, title }) => ({ owner, folder, title }));
     for (const [name, id] of existing) {
-      if (!spaces.has(name)) spaces.set(name, { id, owner: id, folder: name, files: new Map() });
+      if (!spaces.has(name)) spaces.set(name, { id, owner: id, folder: name, title: name, files: new Map() });
     }
     last = undefined;
     chatSignature = undefined;
@@ -73,13 +77,14 @@ export function workspaceRefresh(db: Database, app: Database, root: string) {
       }
     }
     if (failed) throw new PublicationError(`Failed to refresh ${failed} workspace(s)`);
+    published?.(active);
     last = signature;
     chatSignature = chatInputs;
     return true;
   };
 }
 
-export function startWorkspaces(path: string, app: Database, gate: LocalWorkGate) {
+export function startWorkspaces(path: string, app: Database, gate: LocalWorkGate, published: PublishList) {
   const stop = new AbortController();
   let db: Database | undefined;
   let refresh: ReturnType<typeof workspaceRefresh> | undefined;
@@ -93,12 +98,15 @@ export function startWorkspaces(path: string, app: Database, gate: LocalWorkGate
           db = new Database(path, { readonly: true });
           db.exec("PRAGMA busy_timeout = 5000");
         }
-        refresh ??= workspaceRefresh(db, app, join(dirname(path), "workspaces"));
+        refresh ??= workspaceRefresh(db, app, join(dirname(path), "workspaces"), published);
         const current = JSON.stringify([db.query("PRAGMA data_version").get(), app.query("PRAGMA data_version").get()]);
         if (current !== versions) refresh();
         versions = current;
       }, stop.signal);
     } catch (error) {
+      refresh = undefined;
+      versions = "";
+      published([]);
       const code = (error as NodeJS.ErrnoException).code;
       delay = 60_000;
       const reason = error instanceof PublicationError ? error.message

@@ -173,6 +173,7 @@ async function buildArtifact(outputPath: string, payload: PayloadOptions | null)
       entrypoints: [
         join(repoRoot, "src", "service.ts"),
         join(repoRoot, "src", "scheduler", "worker.ts"),
+        join(repoRoot, "src", "workspaces", "t3-stdio.ts"),
         join(repoRoot, "src", "db", "pool-worker.ts"),
         // Artifact probes use the same SQLite entry point as the service.
         join(repoRoot, "src", "db", "sqlite.ts"),

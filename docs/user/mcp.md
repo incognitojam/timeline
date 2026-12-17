@@ -14,7 +14,7 @@ From a checkout, `bun run mcp` serves the tools over stdio against `./timeline.d
 
 ## Remote (HTTP)
 
-The service serves MCP over Streamable HTTP at `/mcp` while at least one MCP token exists. Create tokens on the **Agent access** page of the web app (under **More**), or on the service host; either way the token is shown once. Timeline keeps only a hash of it, enough to check it but not to show it again:
+The service serves MCP over Streamable HTTP at `/mcp` while at least one MCP token exists. Tokens you create on the **Agent access** page (under **More**) or on the service host are shown once. Timeline keeps only their hashes. The [T3 Code integration](#personal-chat-workspaces-on-the-mac) manages its own credential.
 
 ```sh
 timeline-service mcp-token create --label claude-ai --read-only
@@ -113,7 +113,13 @@ An import never changes or deletes a note: a note whose name already exists in i
 
 ### Personal chat workspaces on the Mac
 
-Open `~/.local/share/timeline/workspaces/personal/` once as a project in T3 Code on the Mac, or choose a sibling folder for a particular topic. If the database lives elsewhere, look for `workspaces` beside it. Start a new chat in that project from your phone. Timeline does not register folders in T3 or start chats.
+Open **Settings → Integrations → T3 Code** on the Mac running both apps. Paste the local MCP URL from T3 Code’s **Settings → Sharing & access** and connect. Choose **Full Access** in T3 to allow project settings changes. This grant also permits managing threads, although Timeline uses it only to register folders and configure MCP.
+
+Choose individual projects or set up all available projects. Timeline matches folders by path, leaves archived projects and custom Timeline servers alone, and never starts a chat. **Automatically add new projects** covers future Claude and Memory workspaces only. After 30 days, reconnect to manage projects again and re-enable automatic setup if wanted. Projects created during a gap can be added from the list.
+
+Agents in managed projects can search your wider Timeline history and save shared memories. Disconnecting or letting setup expire leaves that access in place. To stop it, revoke **T3 Code (managed)** under **Agent access**. Restoring access applies to all managed projects. Timeline keeps the setup grant and a separate tailnet-only MCP token in the Mac’s private secrets file outside backups. T3 launches the app’s local adapter without receiving either token.
+
+For folder access alone, open `~/.local/share/timeline/workspaces/personal/` manually in T3 Code or choose a sibling folder. If the database lives elsewhere, look for `workspaces` beside it. Start a new chat in the project from your Mac or phone.
 
 The installed Mac service refreshes after startup and checks for changes every ten seconds, waiting for local imports and syncs to finish. Its private, read-only `.timeline/` cache contains Markdown you can search with `rg` from the folder. The two indexes in `memory/` and `chats/` point into the current context. `PROJECT.md` carries the memory key and any exported Claude project prompt. `docs/` contains available project document text.
 

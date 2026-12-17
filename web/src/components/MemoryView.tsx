@@ -3,7 +3,7 @@ import { A } from "@solidjs/router";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { ACCOUNT_GROUPS, formatMemoryDate, hiddenContactIdsOf, scopeLabel, splitHiddenNotes } from "../lib/memory";
 import { useMemoryIndex, useRestoreMemoryVersion } from "../lib/queries";
-import { buildMemoryNoteUrl, buildMemoryProjectUrl } from "../lib/routes";
+import { buildMemoryNoteUrl, buildMemoryProjectUrl, ROUTES } from "../lib/routes";
 import { IconChevronRight, IconPsychology } from "../ui/icons";
 import MemoryImport from "./MemoryImport";
 
@@ -107,9 +107,12 @@ export default function MemoryView() {
               What AI agents have saved about you, shared by every agent connected to Timeline.
             </p>
           </div>
-          <button type="button" class={`${SECONDARY_BUTTON} ml-12 sm:ml-0`} aria-expanded={importing()} onClick={() => setImporting((open) => !open)}>
-            Import from Claude
-          </button>
+          <div class="ml-12 flex flex-wrap items-center gap-3 sm:ml-0">
+            <A href={ROUTES.T3_INTEGRATION} class="text-sm text-primary hover:underline">Add projects to T3 Code</A>
+            <button type="button" class={SECONDARY_BUTTON} aria-expanded={importing()} onClick={() => setImporting((open) => !open)}>
+              Import from Claude
+            </button>
+          </div>
         </header>
 
         <Show when={importing()}>
