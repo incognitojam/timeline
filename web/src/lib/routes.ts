@@ -2,6 +2,7 @@ import { CHAT_ASSISTANT_SOURCES, CODING_AGENT_SOURCES } from "@shared/grouping";
 import type { HealthWindowSelection } from "@shared/health-periods";
 
 import { ROUTES } from "@shared/page-routes";
+import type { ConversationListItem } from "./api";
 
 export { ROUTES };
 
@@ -270,6 +271,18 @@ export function buildSearchUrl(query?: string): string {
 
 export function buildJudgeUrl(question?: string): string {
   return question ? `${ROUTES.EVAL_JUDGE}?q=${encodeURIComponent(question)}` : ROUTES.EVAL_JUDGE;
+}
+
+export function isWhatsAppGroup(source: string, conversationId: string) {
+  return source === "whatsapp" && conversationId.endsWith("@g.us");
+}
+
+// The same group can belong to two WhatsApp accounts. Keep the owner's
+// number in navigation state so copying a conversation URL doesn't share it.
+export function conversationLinkProps(row: ConversationListItem) {
+  if (isWhatsAppGroup(row.source, row.conversationId) && row.sourceAccount) {
+    return { state: JSON.stringify({ sourceAccount: row.sourceAccount }), preload: false };
+  }
 }
 
 export function buildConversationUrl(source: string, conversationId: string, eventId?: number): string {

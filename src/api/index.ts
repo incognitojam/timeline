@@ -1967,7 +1967,7 @@ app.get("/api/conversation/around", async (c) => {
   const metadata = await getConversationMetadata(readDb, {
     conversationId: query.conversationId,
     source: query.source,
-    sourceAccount: query.sourceAccount,
+    sourceAccount: query.sourceAccount ?? result.events[result.targetIndex]?.source_account ?? undefined,
   });
 
   const responseEvents = await addConversationReferenceTargets(result.events);

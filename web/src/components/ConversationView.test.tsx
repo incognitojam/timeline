@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../lib/queries";
 import type { TimelineEvent } from "../lib/types";
 import ConversationView from "./ConversationView";
+import ConversationsListView from "./ConversationsListView";
 
 class NoopIntersectionObserver implements IntersectionObserver {
   readonly root = null;
@@ -22,10 +23,10 @@ class NoopIntersectionObserver implements IntersectionObserver {
 const loadedCount = (_: string, element: Element | null) =>
   element?.tagName === "P" && /messages loaded/.test(element.textContent ?? "");
 
-function renderConversation(client: QueryClient) {
+function renderConversation(client: QueryClient, value = "/conversation/discord/conversation-1") {
   const history = createMemoryHistory();
   history.set({
-    value: "/conversation/discord/conversation-1",
+    value,
     replace: true,
   });
 
@@ -201,6 +202,128 @@ describe("ConversationView", () => {
     fireEvent.click(await view.findByRole("button", { name: "Alice" }));
 
     await waitFor(() => expect(view.history.get()).toBe("/contacts?id=42"));
+  });
+
+  it("uses a directly linked WhatsApp message's account for both page directions, stats and media until navigation", async () => {
+    const sentinels: Array<() => void> = [];
+    vi.stubGlobal("IntersectionObserver", class extends NoopIntersectionObserver {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super();
+        if (options?.root) sentinels.push(() => callback([{ isIntersecting: true } as IntersectionObserverEntry], this));
+      }
+    });
+    const conversationId = "120363000000000001@g.us";
+    const path = `/conversation/whatsapp/${encodeURIComponent(conversationId)}`;
+    const older = "+447700900000";
+    const newer = "+447700900009";
+    const title = "Group messages from Alice";
+    const currentTitle = "Weekend plans";
+    const message = (id: number, account: string) => ({
+      id, source: "whatsapp", conversation_id: conversationId, source_account: account,
+      type: "message:group", timestamp: "2026-08-01T12:00:00.000Z", content: `Message ${id}`, raw_data: "{}",
+    });
+    let respond: (response: Response) => void = () => {};
+    const requests: URL[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+      const url = new URL(String(input), window.location.origin);
+      if (url.pathname === "/api/conversation/around") return new Promise<Response>((resolve) => { respond = resolve; });
+      if (url.pathname === "/api/conversation/refresh") return Promise.resolve(Response.json({ refreshable: false }));
+      requests.push(url);
+      if (url.pathname === "/api/conversation/media") return Promise.resolve(Response.json({ attachments: [], nextCursor: null }));
+      const scoped = url.searchParams.get("sourceAccount") === older;
+      if (url.pathname === "/api/conversation/stats") return Promise.resolve(Response.json({
+        totalMessages: scoped ? 3 : 1, participants: [], attachmentCount: 0, activityByMonth: [], titles: [],
+      }));
+      const id = url.searchParams.get("cursor") === "before" ? 41 : 43;
+      return Promise.resolve(Response.json({
+        title: scoped ? title : currentTitle, events: [scoped ? message(id, older) : message(77, newer)], nextCursor: null,
+      }));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = renderConversation(client, `${path}#event-42`);
+    fireEvent.click(view.getByRole("button", { name: "Media" }));
+    expect(requests).toEqual([]);
+    respond(Response.json({
+      title, events: [message(42, older)], targetIndex: 0, hasBefore: true, hasAfter: true,
+      beforeCursor: "before", afterCursor: "after",
+    }));
+    expect(await view.findByRole("heading", { name: title })).toBeInTheDocument();
+    await waitFor(() => expect(sentinels).toHaveLength(2));
+    for (const intersect of sentinels) intersect();
+    expect(await view.findByText("Message 41")).toBeInTheDocument();
+    expect(await view.findByText("Message 43")).toBeInTheDocument();
+    expect(requests.map(url => url.searchParams.get("cursor") ?? url.pathname).sort()).toEqual([
+      "/api/conversation/media", "/api/conversation/stats", "after", "before",
+    ]);
+    for (const url of requests) expect(url.searchParams.get("sourceAccount")).toBe(older);
+    expect(view.history.get()).toBe(`${path}#event-42`);
+
+    requests.length = 0;
+    view.history.set({ value: path });
+    expect(await view.findByRole("heading", { name: currentTitle })).toBeInTheDocument();
+    expect(await view.findByText("Message 77")).toBeInTheDocument();
+    for (const url of requests) expect(url.searchParams.has("sourceAccount")).toBe(false);
+
+    requests.length = 0;
+    const previous = respond;
+    view.history.set({ value: `${path}#event-99` });
+    await waitFor(() => expect(respond).not.toBe(previous));
+    respond(Response.json({ title: currentTitle, events: [], targetIndex: -1 }));
+    expect(await view.findByText(/Could not find the linked WhatsApp message/)).toBeInTheDocument();
+    expect(view.queryByRole("heading", { name: currentTitle })).not.toBeInTheDocument();
+    expect(requests).toEqual([]);
+  });
+
+  it.each([false, true])("keeps the selected WhatsApp group's account out of the URL and in the header (shared transition %s)", async animated => {
+    const transition = vi.fn((update: () => Promise<void>) => {
+      const finished = update();
+      return { ready: new Promise<void>(() => {}), finished, skipTransition: vi.fn() };
+    });
+    vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    const source = "whatsapp";
+    const conversationId = "120363000000000001@g.us";
+    const sourceAccount = "+447700900000";
+    const title = "Group messages from Alice";
+    let respond: (response: Response) => void = () => {};
+    const conversations = [
+      { ...listedConversation("Group messages from Bob"), source, conversationId, sourceAccount: "+447700900009" },
+      { ...listedConversation(title), source, conversationId, sourceAccount },
+    ];
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), window.location.origin);
+      if (url.pathname === "/api/conversations") return Promise.resolve(Response.json({ conversations, total: conversations.length }));
+      if (url.pathname === "/api/conversation") return new Promise<Response>((resolve) => { respond = resolve; });
+      return new Promise<Response>(() => {});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const history = createMemoryHistory();
+    history.set({ value: "/conversations", replace: true });
+    const view = render(() => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter history={history}>
+          <Route path="/conversations" component={ConversationsListView} />
+          <Route path="/conversation/:source/:conversationId" component={ConversationView} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    ));
+    const link = await view.findByRole("link", { name: /Group messages from Alice/ });
+    expect(link).toHaveAttribute("href", "/conversation/whatsapp/120363000000000001%40g.us");
+    if (animated) Object.defineProperty(document, "startViewTransition", { configurable: true, value: transition });
+    try {
+      fireEvent.click(link);
+    } finally {
+      if (animated) Reflect.deleteProperty(document, "startViewTransition");
+    }
+    expect(transition).toHaveBeenCalledTimes(animated ? 1 : 0);
+    expect(await view.findByRole("heading", { name: title })).toBeInTheDocument();
+    respond(Response.json({ title, events: [], nextCursor: null }));
+    expect(await view.findByText(loadedCount)).toBeInTheDocument();
+    expect(document.title).toBe(`${title} · Timeline`);
+    for (const path of ["/api/conversation", "/api/conversation/stats"]) {
+      const url = fetchMock.mock.calls.map(([input]) => new URL(String(input), window.location.origin)).find(url => url.pathname === path);
+      expect(url?.searchParams.get("sourceAccount")).toBe(sourceAccount);
+    }
   });
 
   it("takes its header and tab title from a cached list row until the messages load", async () => {

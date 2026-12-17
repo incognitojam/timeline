@@ -366,6 +366,30 @@
       "findings": [
         "contacts:index-scan"
       ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT cs . source , cs . source_account AS sourceAccount , cs . conversation_id AS conversationId , CASE WHEN cs . source = 'whatsapp' AND cs . conversation_id GLOB '*@g.us' AND ( cs . title = cs . conversation_id OR trim ( cs . title ) = '' ) THEN COALESCE ( ( SELECT 'Group messages from ' || group_concat ( name , ', ' ) FROM ( SELECT trim ( coalesce ( c . display_name , i . display_name , i . username ) ) AS name FROM ( SELECT m . people ->> '$[0]' AS sender , m . timestamp FROM events m WHERE m . source = 'whatsapp' AND m . source_account = cs . source_account AND m . conversation_id = cs . conversation_id AND ( m . type LIKE '%message%' OR m . type LIKE 'sms:%' OR m . type LIKE 'mms:%' OR m . type LIKE 'rcs:%' OR m . type LIKE 'call:%' ) ORDER BY m . timestamp DESC , m . id DESC LIMIT 200 ) recent JOIN identities i ON i . platform = substr ( sender , 1 , instr ( sender , ':' ) - 1 ) AND i . platform_id = substr ( sender , instr ( sender , ':' ) + 1 ) LEFT JOIN contacts c ON c . id = i . contact_id WHERE sender <> 'phone:' || cs . source_account AND c . hidden IS NOT 1 AND c . is_self IS NOT 1 AND name <> '' GROUP BY name ORDER BY max ( recent . timestamp ) DESC , name LIMIT 3 ) ) , 'WhatsApp group' ) ELSE cs . title END AS title , cs . message_count AS messageCount , cs . first_message AS firstMessage , cs . last_message AS lastMessage FROM conversation_summaries cs WHERE cs . source NOT IN ( 'claude-code' , 'amp' , 'opencode' , 'conductor' , 't3code' , 'codex' , 'claude' , 'chatgpt' ) AND NOT EXISTS ( SELECT 1 FROM superseded_conversations sc WHERE sc . source = cs . source AND sc . source_account = cs . source_account AND sc . conversation_id = cs . conversation_id AND ( sc . reason = 'title_generation' OR EXISTS ( SELECT 1 FROM conversation_summaries canonical WHERE canonical . source = sc . canonical_source AND canonical . source_account_key = 'value:' || sc . canonical_source_account AND canonical . conversation_id = sc . canonical_conversation_id ) ) ) ORDER BY cs . last_message DESC LIMIT ? OFFSET ?",
+      "reason": "The messages list reads summaries in most-recent order until the requested page is full. Unnamed WhatsApp groups look up recent messages by the indexed source, account and conversation.",
+      "findings": [
+        "conversation_summaries:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT COUNT ( * ) as total FROM conversation_summaries cs WHERE cs . source NOT IN ( 'claude-code' , 'amp' , 'opencode' , 'conductor' , 't3code' , 'codex' , 'claude' , 'chatgpt' ) AND NOT EXISTS ( SELECT 1 FROM superseded_conversations sc WHERE sc . source = cs . source AND sc . source_account = cs . source_account AND sc . conversation_id = cs . conversation_id AND ( sc . reason = 'title_generation' OR EXISTS ( SELECT 1 FROM conversation_summaries canonical WHERE canonical . source = sc . canonical_source AND canonical . source_account_key = 'value:' || sc . canonical_source_account AND canonical . conversation_id = sc . canonical_conversation_id ) ) ) AND ( EXISTS ( SELECT 1 FROM conversation_summary_titles cst WHERE cst . source = cs . source AND cst . source_account_key = cs . source_account_key AND cst . conversation_id = cs . conversation_id AND cst . title LIKE ? ) OR CASE WHEN cs . source = 'whatsapp' AND cs . conversation_id GLOB '*@g.us' AND ( cs . title = cs . conversation_id OR trim ( cs . title ) = '' ) THEN COALESCE ( ( SELECT 'Group messages from ' || group_concat ( name , ', ' ) FROM ( SELECT trim ( coalesce ( c . display_name , i . display_name , i . username ) ) AS name FROM ( SELECT m . people ->> '$[0]' AS sender , m . timestamp FROM events m WHERE m . source = 'whatsapp' AND m . source_account = cs . source_account AND m . conversation_id = cs . conversation_id AND ( m . type LIKE '%message%' OR m . type LIKE 'sms:%' OR m . type LIKE 'mms:%' OR m . type LIKE 'rcs:%' OR m . type LIKE 'call:%' ) ORDER BY m . timestamp DESC , m . id DESC LIMIT 200 ) recent JOIN identities i ON i . platform = substr ( sender , 1 , instr ( sender , ':' ) - 1 ) AND i . platform_id = substr ( sender , instr ( sender , ':' ) + 1 ) LEFT JOIN contacts c ON c . id = i . contact_id WHERE sender <> 'phone:' || cs . source_account AND c . hidden IS NOT 1 AND c . is_self IS NOT 1 AND name <> '' GROUP BY name ORDER BY max ( recent . timestamp ) DESC , name LIMIT 3 ) ) , 'WhatsApp group' ) ELSE cs . title END LIKE ? )",
+      "reason": "Conversation search checks a substring against historical and derived titles for every eligible summary to count matches. Unnamed WhatsApp groups look up recent messages by the indexed source, account and conversation.",
+      "findings": [
+        "conversation_summaries:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT cs . source , cs . source_account AS sourceAccount , cs . conversation_id AS conversationId , CASE WHEN cs . source = 'whatsapp' AND cs . conversation_id GLOB '*@g.us' AND ( cs . title = cs . conversation_id OR trim ( cs . title ) = '' ) THEN COALESCE ( ( SELECT 'Group messages from ' || group_concat ( name , ', ' ) FROM ( SELECT trim ( coalesce ( c . display_name , i . display_name , i . username ) ) AS name FROM ( SELECT m . people ->> '$[0]' AS sender , m . timestamp FROM events m WHERE m . source = 'whatsapp' AND m . source_account = cs . source_account AND m . conversation_id = cs . conversation_id AND ( m . type LIKE '%message%' OR m . type LIKE 'sms:%' OR m . type LIKE 'mms:%' OR m . type LIKE 'rcs:%' OR m . type LIKE 'call:%' ) ORDER BY m . timestamp DESC , m . id DESC LIMIT 200 ) recent JOIN identities i ON i . platform = substr ( sender , 1 , instr ( sender , ':' ) - 1 ) AND i . platform_id = substr ( sender , instr ( sender , ':' ) + 1 ) LEFT JOIN contacts c ON c . id = i . contact_id WHERE sender <> 'phone:' || cs . source_account AND c . hidden IS NOT 1 AND c . is_self IS NOT 1 AND name <> '' GROUP BY name ORDER BY max ( recent . timestamp ) DESC , name LIMIT 3 ) ) , 'WhatsApp group' ) ELSE cs . title END AS title , cs . message_count AS messageCount , cs . first_message AS firstMessage , cs . last_message AS lastMessage FROM conversation_summaries cs WHERE cs . source NOT IN ( 'claude-code' , 'amp' , 'opencode' , 'conductor' , 't3code' , 'codex' , 'claude' , 'chatgpt' ) AND NOT EXISTS ( SELECT 1 FROM superseded_conversations sc WHERE sc . source = cs . source AND sc . source_account = cs . source_account AND sc . conversation_id = cs . conversation_id AND ( sc . reason = 'title_generation' OR EXISTS ( SELECT 1 FROM conversation_summaries canonical WHERE canonical . source = sc . canonical_source AND canonical . source_account_key = 'value:' || sc . canonical_source_account AND canonical . conversation_id = sc . canonical_conversation_id ) ) ) AND ( EXISTS ( SELECT 1 FROM conversation_summary_titles cst WHERE cst . source = cs . source AND cst . source_account_key = cs . source_account_key AND cst . conversation_id = cs . conversation_id AND cst . title LIKE ? ) OR CASE WHEN cs . source = 'whatsapp' AND cs . conversation_id GLOB '*@g.us' AND ( cs . title = cs . conversation_id OR trim ( cs . title ) = '' ) THEN COALESCE ( ( SELECT 'Group messages from ' || group_concat ( name , ', ' ) FROM ( SELECT trim ( coalesce ( c . display_name , i . display_name , i . username ) ) AS name FROM ( SELECT m . people ->> '$[0]' AS sender , m . timestamp FROM events m WHERE m . source = 'whatsapp' AND m . source_account = cs . source_account AND m . conversation_id = cs . conversation_id AND ( m . type LIKE '%message%' OR m . type LIKE 'sms:%' OR m . type LIKE 'mms:%' OR m . type LIKE 'rcs:%' OR m . type LIKE 'call:%' ) ORDER BY m . timestamp DESC , m . id DESC LIMIT 200 ) recent JOIN identities i ON i . platform = substr ( sender , 1 , instr ( sender , ':' ) - 1 ) AND i . platform_id = substr ( sender , instr ( sender , ':' ) + 1 ) LEFT JOIN contacts c ON c . id = i . contact_id WHERE sender <> 'phone:' || cs . source_account AND c . hidden IS NOT 1 AND c . is_self IS NOT 1 AND name <> '' GROUP BY name ORDER BY max ( recent . timestamp ) DESC , name LIMIT 3 ) ) , 'WhatsApp group' ) ELSE cs . title END LIKE ? ) ORDER BY cs . last_message DESC LIMIT ? OFFSET ?",
+      "reason": "The messages list reads summaries in most-recent order until the requested page is full. Unnamed WhatsApp groups look up recent messages by the indexed source, account and conversation.",
+      "findings": [
+        "conversation_summaries:index-scan"
+      ]
     }
   ],
   "underReview": [
@@ -551,30 +575,6 @@
       "reason": "found by the first run; under review",
       "findings": [
         "conversation_summaries:table-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT cs . source , cs . source_account AS sourceAccount , cs . conversation_id AS conversationId , cs . title , cs . message_count AS messageCount , cs . first_message AS firstMessage , cs . last_message AS lastMessage FROM conversation_summaries cs WHERE cs . source NOT IN ( 'claude-code' , 'amp' , 'opencode' , 'conductor' , 't3code' , 'codex' , 'claude' , 'chatgpt' ) AND NOT EXISTS ( SELECT 1 FROM superseded_conversations sc WHERE sc . source = cs . source AND sc . source_account = cs . source_account AND sc . conversation_id = cs . conversation_id AND ( sc . reason = 'title_generation' OR EXISTS ( SELECT 1 FROM conversation_summaries canonical WHERE canonical . source = sc . canonical_source AND canonical . source_account_key = 'value:' || sc . canonical_source_account AND canonical . conversation_id = sc . canonical_conversation_id ) ) ) ORDER BY cs . last_message DESC LIMIT ? OFFSET ?",
-      "reason": "found by the first run; under review",
-      "findings": [
-        "conversation_summaries:index-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT COUNT ( * ) as total FROM conversation_summaries cs WHERE cs . source NOT IN ( 'claude-code' , 'amp' , 'opencode' , 'conductor' , 't3code' , 'codex' , 'claude' , 'chatgpt' ) AND NOT EXISTS ( SELECT 1 FROM superseded_conversations sc WHERE sc . source = cs . source AND sc . source_account = cs . source_account AND sc . conversation_id = cs . conversation_id AND ( sc . reason = 'title_generation' OR EXISTS ( SELECT 1 FROM conversation_summaries canonical WHERE canonical . source = sc . canonical_source AND canonical . source_account_key = 'value:' || sc . canonical_source_account AND canonical . conversation_id = sc . canonical_conversation_id ) ) ) AND EXISTS ( SELECT 1 FROM conversation_summary_titles cst WHERE cst . source = cs . source AND cst . source_account_key = cs . source_account_key AND cst . conversation_id = cs . conversation_id AND cst . title LIKE ? )",
-      "reason": "found by the first run; under review",
-      "findings": [
-        "conversation_summaries:table-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT cs . source , cs . source_account AS sourceAccount , cs . conversation_id AS conversationId , cs . title , cs . message_count AS messageCount , cs . first_message AS firstMessage , cs . last_message AS lastMessage FROM conversation_summaries cs WHERE cs . source NOT IN ( 'claude-code' , 'amp' , 'opencode' , 'conductor' , 't3code' , 'codex' , 'claude' , 'chatgpt' ) AND NOT EXISTS ( SELECT 1 FROM superseded_conversations sc WHERE sc . source = cs . source AND sc . source_account = cs . source_account AND sc . conversation_id = cs . conversation_id AND ( sc . reason = 'title_generation' OR EXISTS ( SELECT 1 FROM conversation_summaries canonical WHERE canonical . source = sc . canonical_source AND canonical . source_account_key = 'value:' || sc . canonical_source_account AND canonical . conversation_id = sc . canonical_conversation_id ) ) ) AND EXISTS ( SELECT 1 FROM conversation_summary_titles cst WHERE cst . source = cs . source AND cst . source_account_key = cs . source_account_key AND cst . conversation_id = cs . conversation_id AND cst . title LIKE ? ) ORDER BY cs . last_message DESC LIMIT ? OFFSET ?",
-      "reason": "found by the first run; under review",
-      "findings": [
-        "conversation_summaries:index-scan"
       ]
     },
     {

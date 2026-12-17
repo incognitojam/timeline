@@ -2,7 +2,7 @@ import { Show, For } from "solid-js";
 import { sourceLabel } from "@shared/sources";
 import { useContactConversations } from "../lib/queries";
 import { formatRelativeDate } from "../lib/format";
-import { buildConversationUrl } from "../lib/routes";
+import { buildConversationUrl, conversationLinkProps } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import { staleContentClass } from "../lib/stale-content";
 
@@ -31,6 +31,7 @@ export default function ContactConversations(props: Props) {
               {(conv) => (
                 <a
                   href={buildConversationUrl(conv.source, conv.conversationId)}
+                  {...conversationLinkProps(conv)}
                   class="flex items-center gap-2 p-2 rounded-sm hover:bg-accent transition-colors"
                 >
                   <span

@@ -28,7 +28,7 @@ import {
   populateCacheFromParticipants,
 } from "../lib/identities";
 import { cachedConversationRow, newestConversationPage, queryKeys, queryOptions, useConversationStats } from "../lib/queries";
-import { APP_NAME, buildCodingProjectUrl, buildContactsUrl, buildConversationUrl, safeDecode } from "../lib/routes";
+import { APP_NAME, buildCodingProjectUrl, buildContactsUrl, buildConversationUrl, isWhatsAppGroup, safeDecode } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import { sharedElementName, sharedTextStyle } from "../lib/view-transition";
 import type { TimelineEvent } from "../lib/types";
@@ -159,24 +159,28 @@ export default function ConversationView() {
   const queryClient = useQueryClient();
   const params = useParams();
   const navigate = useNavigate();
-  const location = useLocation();
+  const location = useLocation<{ sourceAccount?: string; fromCodingProject?: string }>();
 
   // Set when the user arrived here from /coding/project/<name>. Lets us show
   // a back arrow that pops back into that project page, preserving its scroll
   // position via history.back rather than a fresh navigation.
-  const fromCodingProject = (): string | null => {
-    const state = location.state as { fromCodingProject?: string } | null;
-    return state?.fromCodingProject ?? null;
-  };
+  const fromCodingProject = () => location.state?.fromCodingProject ?? null;
   const highlightEventId = useScrollToAnchor();
 
   // Get conversation identity from URL params. Display title comes from the
   // API; until it does, from the conversation's row in a cached list.
   const source = () => safeDecode(params.source || "");
   const conversationId = () => safeDecode(params.conversationId || "");
-  const [conversationTitle, setConversationTitle] = createSignal<string | null>(null);
-  const listedConversation = createMemo(() => cachedConversationRow(queryClient, source(), conversationId()));
-  const displayTitle = () => conversationTitle() ?? listedConversation()?.title ?? sourceLabel(source());
+  // A direct WhatsApp group link only identifies the account once its target
+  // arrives. Keep the route key independent of that result to avoid a reload.
+  const groupAnchor = () => isWhatsAppGroup(source(), conversationId()) && !location.state?.sourceAccount
+    ? highlightEventId() : undefined;
+  const conversationKey = () => `${source()}\0${conversationId()}\0${location.state?.sourceAccount ?? ""}\0${groupAnchor() ?? ""}`;
+  const [loadedHeader, setLoadedHeader] = createSignal<{ key: string; title: string; account?: string }>();
+  const header = () => loadedHeader()?.key === conversationKey() ? loadedHeader() : undefined;
+  const sourceAccount = () => groupAnchor() ? header()?.account : location.state?.sourceAccount;
+  const listedConversation = createMemo(() => cachedConversationRow(queryClient, source(), conversationId(), sourceAccount()));
+  const displayTitle = () => header()?.title ?? listedConversation()?.title ?? sourceLabel(source());
 
   createEffect(() => {
     document.title = `${displayTitle()} · ${APP_NAME}`;
@@ -230,13 +234,16 @@ export default function ConversationView() {
     setRangeEndId(endEventId);
   };
 
+  const conversationParams = createMemo(() => {
+    const account = sourceAccount();
+    if (groupAnchor() && !account) return undefined;
+    return { conversationId: conversationId(), source: source(), sourceAccount: account };
+  });
+
   // First/last message ids of the whole conversation, surfaced by stats. Lets
   // the export controls offer a one-click "select all" that the server resolves
   // into the full transcript — no need to load every message on the client.
-  const statsQuery = useConversationStats(() => ({
-    conversationId: conversationId(),
-    source: source(),
-  }));
+  const statsQuery = useConversationStats(conversationParams);
   const stats = () =>
     statsQuery.isPending || statsQuery.isLoadingError
       ? null
@@ -254,7 +261,6 @@ export default function ConversationView() {
   };
   const attachmentsForEvent = (eventId: number): Attachment[] =>
     attachments()[String(eventId)] ?? [];
-  const conversationKey = () => `${source()}\0${conversationId()}`;
 
   // Set when a reply-preview jump targets a message outside the loaded window
   // but in this same conversation: bumping `generation` reloads the scroller
@@ -284,6 +290,7 @@ export default function ConversationView() {
     const options = queryOptions.conversationPage({
       conversationId: conversationId(),
       source: source(),
+      sourceAccount: sourceAccount(),
       limit: 50,
       cursor,
       order: "asc",
@@ -309,7 +316,7 @@ export default function ConversationView() {
       const key = conversationKey();
       setAttachments({});
       setCallRecordings({});
-      setConversationTitle(null);
+      setLoadedHeader(undefined);
       const targetEventId = replyJump()?.eventId ?? highlightEventId();
 
       // With a highlighted event, load a window centered on it; otherwise open
@@ -318,12 +325,15 @@ export default function ConversationView() {
         const data = await queryClient.fetchQuery(queryOptions.conversationAround({
           conversationId: conversationId(),
           source: source(),
+          sourceAccount: sourceAccount(),
           eventId: targetEventId,
           before: 50,
           after: 50,
         }));
         if (key === conversationKey()) {
-          setConversationTitle(data.title);
+          const account = data.events[data.targetIndex]?.source_account ?? undefined;
+          if (groupAnchor() && !account) throw new Error("Could not find the linked WhatsApp message");
+          setLoadedHeader({ key, title: data.title, account });
           populateCacheFromParticipants(data.participants);
           setAttachments((data.attachments as Record<string, Attachment[]>) || {});
           setCallRecordings(data.callRecordings ?? {});
@@ -338,10 +348,10 @@ export default function ConversationView() {
       }
 
       const data = await queryClient.fetchQuery(
-        queryOptions.conversationPage(newestConversationPage(source(), conversationId())),
+        queryOptions.conversationPage(newestConversationPage(source(), conversationId(), sourceAccount())),
       );
       if (key === conversationKey()) {
-        setConversationTitle(data.title);
+        setLoadedHeader({ key, title: data.title });
         populateCacheFromParticipants(data.participants);
         setAttachments((data.attachments as Record<string, Attachment[]>) || {});
         setCallRecordings(data.callRecordings ?? {});
@@ -359,6 +369,7 @@ export default function ConversationView() {
       const data = await queryClient.fetchQuery(queryOptions.conversationPage({
         conversationId: conversationId(),
         source: source(),
+        sourceAccount: sourceAccount(),
         limit: 50,
         cursor,
         order: "desc", // Get older messages
@@ -985,7 +996,7 @@ export default function ConversationView() {
             <Show when={sidebarTab() === "info"}>
               <div class="space-y-6 p-4">
                 {/* Skeleton loading state */}
-                <Show when={statsQuery.isPending}>
+                <Show when={statsQuery.isPending && (conversationParams() || scroller.isLoading())}>
                   {/* Overview skeleton */}
                   <div>
                     <h3 class="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-2">Overview</h3>
@@ -1218,8 +1229,8 @@ export default function ConversationView() {
             </Show>
 
             {/* Media tab */}
-            <Show when={sidebarTab() === "media"}>
-              <MediaGallery conversationId={conversationId()} source={source()} />
+            <Show when={sidebarTab() === "media" && conversationParams()} keyed>
+              {(params) => <MediaGallery {...params} />}
             </Show>
           </div>
         </div>

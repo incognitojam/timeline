@@ -165,6 +165,7 @@ import {
 } from "./api";
 import { recordingPerson } from "@shared/recording-contacts";
 import { invalidateCache, resolveEventsIdentities } from "./identities";
+import { isWhatsAppGroup } from "./routes";
 import { getToday } from "./timelineDate";
 import type { Contact, ContactIdentity, ContactMemory, ContactWithStats, LinkSuggestion, SkippedIdentity, TimelineEvent, UnlinkedIdentity } from "./types";
 
@@ -175,6 +176,7 @@ const CONVERSATION_RANGE_EXPORT_STALE_TIME_MS = 60_000;
 const CONVERSATION_RANGE_EXPORT_GC_TIME_MS = 2 * 60_000;
 
 type ConversationPageParams = Omit<ConversationParams, "signal">;
+type ConversationStatsParams = Pick<ConversationParams, "source" | "sourceAccount" | "conversationId">;
 type PersonConversationPageParams = Omit<PersonConversationParams, "signal">;
 type ConversationAroundQueryParams = Omit<ConversationAroundParams, "signal">;
 type ConversationMediaQueryParams = Omit<ConversationMediaParams, "cursor" | "signal">;
@@ -222,10 +224,12 @@ export const queryKeys = {
   codingAgentConversationsRoot: () => ["codingAgentConversations"] as const,
   codingAgentConversations: (params: CodingAgentConversationListParams) => ["codingAgentConversations", params] as const,
   codingAgentConversationFilters: () => ["codingAgentConversationFilters"] as const,
+  conversationPageRoot: () => ["conversation", "page"] as const,
   conversationPage: (params: ConversationPageParams) =>
-    ["conversation", "page", params] as const,
+    [...queryKeys.conversationPageRoot(), params] as const,
+  conversationAroundRoot: () => ["conversation", "around"] as const,
   conversationAround: (params: ConversationAroundQueryParams) =>
-    ["conversation", "around", params] as const,
+    [...queryKeys.conversationAroundRoot(), params] as const,
   personConversationPage: (params: PersonConversationPageParams) =>
     ["personConversation", "page", params] as const,
   conversationMedia: (params: ConversationMediaQueryParams) =>
@@ -233,7 +237,7 @@ export const queryKeys = {
   conversationRangeExport: (params: ConversationRangeExportRequest | undefined) =>
     ["conversation", "rangeExport", params] as const,
   conversationStatsRoot: () => ["conversationStats"] as const,
-  conversationStats: (params: { conversationId: string; source: string; sourceAccount?: string }) =>
+  conversationStats: (params: ConversationStatsParams | undefined) =>
     [...queryKeys.conversationStatsRoot(), params] as const,
   conversationRefresh: (params: { conversationId: string; source: string }) => ["conversationRefresh", params] as const,
   attachmentsList: () => ["attachments", "list"] as const,
@@ -535,10 +539,14 @@ export const queryOptions = {
     });
   },
 
-  conversationStats: (params: { conversationId: string; source: string; sourceAccount?: string }) =>
+  conversationStats: (params: ConversationStatsParams | undefined) =>
     defineQueryOptions({
       queryKey: queryKeys.conversationStats(params),
-      queryFn: ({ signal }) => fetchConversationStats({ ...params, signal }),
+      queryFn: ({ signal }) => {
+        if (!params) throw new Error("Missing conversation for stats");
+        return fetchConversationStats({ ...params, signal });
+      },
+      enabled: params !== undefined,
     }),
 
   conversationRefresh: (params: { conversationId: string; source: string }) =>
@@ -849,13 +857,20 @@ export function invalidateTimelineEventQueries(queryClient: ReturnType<typeof us
   queryClient.invalidateQueries({ queryKey: queryKeys.journalStateRoot() });
 }
 
+const conversationTitleQueryRoots = [
+  queryKeys.contactConversationsRoot(),
+  queryKeys.conversationPageRoot(),
+  queryKeys.conversationAroundRoot(),
+] as const;
+
 const contactMembershipQueryRoots = [
   queryKeys.recordings(),
   queryKeys.contactsRoot(),
   queryKeys.contactRoot(),
   queryKeys.contactEventsRoot(),
   queryKeys.contactSpotifySummaryRoot(),
-  queryKeys.contactConversationsRoot(),
+  queryKeys.conversationsRoot(),
+  ...conversationTitleQueryRoots,
   queryKeys.contactSuggestionsRoot(),
   queryKeys.suggestedContactsForIdentityRoot(),
   queryKeys.linkSuggestions(),
@@ -1199,8 +1214,8 @@ export function useCodingAgentConversationFilters() {
 }
 
 /** The page a conversation opens on without a message anchor: its newest messages. */
-export function newestConversationPage(source: string, conversationId: string): ConversationPageParams {
-  return { conversationId, source, limit: 100, order: "desc" };
+export function newestConversationPage(source: string, conversationId: string, sourceAccount?: string): ConversationPageParams {
+  return { conversationId, source, sourceAccount, limit: 100, order: "desc" };
 }
 
 /**
@@ -1214,23 +1229,25 @@ export function cachedConversationRow(
   queryClient: ReturnType<typeof useQueryClient>,
   source: string,
   conversationId: string,
+  sourceAccount?: string,
 ): ConversationListItem | undefined {
+  // On direct group links only the server knows which account owns the target message.
+  if (!sourceAccount && isWhatsAppGroup(source, conversationId)) return undefined;
   const roots = [queryKeys.conversationsRoot(), queryKeys.codingAgentConversationsRoot(), queryKeys.contactConversationsRoot()];
   let latest: { row: ConversationListItem; updatedAt: number } | undefined;
   for (const queryKey of roots) {
     for (const [key, data] of queryClient.getQueriesData<{ conversations: ConversationListItem[] }>({ queryKey })) {
       const state = queryClient.getQueryState(key);
       if (!state || state.isInvalidated) continue;
-      const row = data?.conversations.find((c) => c.source === source && c.conversationId === conversationId);
+      const row = data?.conversations.find((c) => c.source === source && c.conversationId === conversationId
+        && (sourceAccount === undefined || c.sourceAccount === sourceAccount));
       if (row && (!latest || state.dataUpdatedAt > latest.updatedAt)) latest = { row, updatedAt: state.dataUpdatedAt };
     }
   }
   return latest?.row;
 }
 
-export function useConversationStats(
-  params: () => { conversationId: string; source: string; sourceAccount?: string },
-) {
+export function useConversationStats(params: () => ConversationStatsParams | undefined) {
   return createQuery(() => queryOptions.conversationStats(params()));
 }
 
@@ -1773,8 +1790,12 @@ export function useUpdateContact() {
     onSettled: (_data, _error, { id, updates }) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.contact(id) });
       queryClient.invalidateQueries({ queryKey: queryKeys.contactsRoot() });
+      if (updates.isSelf !== undefined || updates.displayName !== undefined) {
+        for (const queryKey of conversationTitleQueryRoots) queryClient.invalidateQueries({ queryKey });
+      }
       if (updates.isSelf !== undefined) {
         queryClient.invalidateQueries({ queryKey: queryKeys.contactRoot() });
+        queryClient.invalidateQueries({ queryKey: queryKeys.conversationsRoot() });
       }
       if (updates.displayName !== undefined) {
         invalidateCache([recordingPerson(id)]);
@@ -1799,6 +1820,7 @@ export function useDeleteContact() {
       if (refused) return;
       await removeContactDetailQueries(queryClient, id);
       invalidateTimelineEventQueries(queryClient);
+      for (const queryKey of conversationTitleQueryRoots) queryClient.invalidateQueries({ queryKey });
       queryClient.invalidateQueries({ queryKey: queryKeys.memoryRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.unlinkedIdentitiesRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.contactSuggestionsRoot() });

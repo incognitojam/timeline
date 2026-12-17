@@ -311,6 +311,7 @@ export interface ConversationResponse {
 
 export interface ConversationAroundResponse {
   title: string;
+  targetIndex: number;
   events: TimelineEvent[];
   attachments?: Record<string, Attachment[]>;
   /** Each call's recordings, keyed by call event id. */

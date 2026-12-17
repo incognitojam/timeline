@@ -57,48 +57,31 @@ function addSourceAccountCondition(
   params.push(sourceAccount);
 }
 
-async function getConversationSummaryByKey(
-  db: QueryExecutor,
-  source: string,
-  sourceAccount: string | null,
-  conversationId: string,
-): Promise<ConversationSummarySnapshot | null> {
-  return db.get<ConversationSummarySnapshot>(`
-    SELECT
-      cs.source_account AS sourceAccount,
-      cs.source_account_key AS sourceAccountKey,
-      cs.conversation_id AS conversationId,
-      cs.title,
-      cs.message_count AS messageCount,
-      cs.first_message AS firstMessage,
-      cs.last_message AS lastMessage
-    FROM conversation_summaries cs
-    WHERE cs.source = ?
-      AND cs.source_account_key = ?
-      AND cs.conversation_id = ?
-  `, source, conversationSourceAccountKey(sourceAccount), conversationId);
-}
-
-async function getConversationSummaryById(
-  db: QueryExecutor,
-  source: string,
-  conversationId: string,
-): Promise<ConversationSummarySnapshot | null> {
-  return db.get<ConversationSummarySnapshot>(`
-    SELECT
-      cs.source_account AS sourceAccount,
-      cs.source_account_key AS sourceAccountKey,
-      cs.conversation_id AS conversationId,
-      cs.title,
-      cs.message_count AS messageCount,
-      cs.first_message AS firstMessage,
-      cs.last_message AS lastMessage
-    FROM conversation_summaries cs
-    WHERE cs.source = ?
-      AND cs.conversation_id = ?
-    ORDER BY cs.last_message DESC
-    LIMIT 1
-  `, source, conversationId);
+// The WhatsApp importer stores the group JID as the title when the backup has no subject.
+// Sample recent senders via idx_events_conversation_id. This keeps list pages
+// bounded and uses current contact names and visibility even for old imports.
+export function conversationTitleSql(alias: string): string {
+  return `CASE WHEN ${alias}.source = 'whatsapp' AND ${alias}.conversation_id GLOB '*@g.us'
+      AND (${alias}.title = ${alias}.conversation_id OR trim(${alias}.title) = '')
+    THEN COALESCE((
+      SELECT 'Group messages from ' || group_concat(name, ', ') FROM (
+        SELECT trim(coalesce(c.display_name, i.display_name, i.username)) AS name
+        FROM (
+          SELECT m.people->>'$[0]' AS sender, m.timestamp
+          FROM events m
+          WHERE m.source = 'whatsapp' AND m.source_account = ${alias}.source_account
+            AND m.conversation_id = ${alias}.conversation_id AND ${conversationTypeClause("m.")}
+          ORDER BY m.timestamp DESC, m.id DESC LIMIT 200
+        ) recent
+        JOIN identities i ON i.platform = substr(sender, 1, instr(sender, ':') - 1)
+          AND i.platform_id = substr(sender, instr(sender, ':') + 1)
+        LEFT JOIN contacts c ON c.id = i.contact_id
+        WHERE sender <> 'phone:' || ${alias}.source_account
+          AND c.hidden IS NOT 1 AND c.is_self IS NOT 1 AND name <> ''
+        GROUP BY name ORDER BY max(recent.timestamp) DESC, name LIMIT 3
+      )
+    ), 'WhatsApp group')
+    ELSE ${alias}.title END`;
 }
 
 async function getConversationKey(
@@ -106,10 +89,24 @@ async function getConversationKey(
   source: string,
   conversationId: string,
   sourceAccount: string | undefined,
+  title: "stored" | "display" = "stored",
 ): Promise<ConversationKey> {
-  const summary = sourceAccount === undefined
-    ? await getConversationSummaryById(db, source, conversationId)
-    : await getConversationSummaryByKey(db, source, sourceAccount, conversationId);
+  const account = sourceAccount === undefined ? [] : [conversationSourceAccountKey(sourceAccount)];
+  const summary = await db.get<ConversationSummarySnapshot>(`
+    SELECT
+      cs.source_account AS sourceAccount,
+      cs.source_account_key AS sourceAccountKey,
+      cs.conversation_id AS conversationId,
+      ${title === "display" && source === "whatsapp" ? conversationTitleSql("cs") : "cs.title"} AS title,
+      cs.message_count AS messageCount,
+      cs.first_message AS firstMessage,
+      cs.last_message AS lastMessage
+    FROM conversation_summaries cs
+    WHERE cs.source = ? AND cs.conversation_id = ?
+      ${account.length ? "AND cs.source_account_key = ?" : ""}
+    ORDER BY cs.last_message DESC
+    LIMIT 1
+  `, source, conversationId, ...account);
   return {
     conversationId,
     title: summary?.title ?? conversationId,
@@ -485,16 +482,19 @@ async function queryConversationList<T extends ConversationListItem>(
   // Superseded conversations duplicate a canonical one (or are noise);
   // their events stay reachable but are not listed.
   const conditions: string[] = [scopeCondition(scope), notSupersededClause("cs")];
+  const groupTitle = scope === "messages" ? conversationTitleSql("cs") : null;
   const params: (string | number)[] = [];
   if (search) {
-    conditions.push(`EXISTS (
+    const historical = `EXISTS (
       SELECT 1 FROM conversation_summary_titles cst
       WHERE cst.source = cs.source
         AND cst.source_account_key = cs.source_account_key
         AND cst.conversation_id = cs.conversation_id
         AND cst.title LIKE ?
-    )`);
+    )`;
+    conditions.push(groupTitle ? `(${historical} OR ${groupTitle} LIKE ?)` : historical);
     params.push(`%${search}%`);
+    if (groupTitle) params.push(`%${search}%`);
   }
   if (source) {
     conditions.push("cs.source = ?");
@@ -524,7 +524,7 @@ async function queryConversationList<T extends ConversationListItem>(
         cs.source,
         cs.source_account AS sourceAccount,
         cs.conversation_id AS conversationId,
-        cs.title,
+        ${groupTitle ? `${groupTitle} AS title` : "cs.title"},
         cs.message_count AS messageCount,
         cs.first_message AS firstMessage,
         cs.last_message AS lastMessage
@@ -615,7 +615,7 @@ export async function getConversationMetadata(
   db: QueryExecutor,
   options: Pick<ConversationOptions, "conversationId" | "source" | "sourceAccount">,
 ): Promise<ConversationMetadata> {
-  const key = await getConversationKey(db, options.source, options.conversationId, options.sourceAccount);
+  const key = await getConversationKey(db, options.source, options.conversationId, options.sourceAccount, "display");
   if (options.source !== "discord") {
     return { title: key.title, server: null };
   }
@@ -989,6 +989,10 @@ export async function getConversationStats(db: QueryExecutor, options: Conversat
     }));
   }
 
+  if (source === "whatsapp" && conversationId.endsWith("@g.us")) {
+    titles = titles.filter(({ title }) => title !== conversationId && title.trim());
+  }
+
   let tokenUsage: ConversationTokenUsage | null = null;
   if (AI_USAGE_SOURCES.has(source)) {
     const usageRows = await withQueryTiming(
@@ -1161,18 +1165,15 @@ export async function getConversationAround(db: QueryExecutor, options: Conversa
     eventId,
   );
 
-  if (!targetEvent || !targetEvent.timestamp || targetEvent.source !== source || targetEvent.conversation_id !== conversationId) {
+  if (!targetEvent || !targetEvent.timestamp || targetEvent.source !== source || targetEvent.conversation_id !== conversationId
+      || (sourceAccount !== undefined && targetEvent.source_account !== sourceAccount)) {
     return { events: [], targetIndex: -1, hasBefore: false, hasAfter: false, beforeCursor: null, afterCursor: null };
   }
 
   const filter = buildConversationFilter({ conversationId });
   const baseConditions = [filter.clause, "source = ?", conversationTypeClause()];
   const baseParams: (string | number)[] = [filter.param, source];
-  addSourceAccountCondition(
-    baseConditions,
-    baseParams,
-    sourceAccount !== undefined ? sourceAccount : targetEvent.source_account,
-  );
+  addSourceAccountCondition(baseConditions, baseParams, targetEvent.source_account);
 
   const whereBase = baseConditions.join(" AND ");
 

@@ -16,6 +16,7 @@ import {
   buildAiChatsUrl,
   buildCodingConversationsUrl,
   buildConversationUrl,
+  conversationLinkProps,
   ROUTES,
 } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
@@ -359,6 +360,7 @@ function ConversationListView(props: { scope: ConversationListScope }) {
                   return (
                     <a
                       href={href}
+                      {...conversationLinkProps(conv)}
                       onClick={sharedLink(href)}
                       class="flex items-center gap-2 px-4 py-3 border-b border-border hover:bg-accent transition-colors"
                     >

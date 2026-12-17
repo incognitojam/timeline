@@ -223,6 +223,7 @@ export function useSharedElementLink() {
     // Runs before the router's document listener, which skips prevented clicks.
     event.preventDefault();
     const url = new URL(event.currentTarget.href);
-    shared(key, () => navigate(url.pathname + url.search + url.hash), event.currentTarget);
+    const state = event.currentTarget.getAttribute("state");
+    shared(key, () => navigate(url.pathname + url.search + url.hash, { state: state ? JSON.parse(state) : undefined }), event.currentTarget);
   };
 }
