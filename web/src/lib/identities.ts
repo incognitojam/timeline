@@ -13,7 +13,7 @@
  * which keeps them reactive inside Solid tracking scopes.
  */
 
-import { createSignal } from "solid-js";
+import { batch, createSignal } from "solid-js";
 import type { EventParticipant } from "@shared/types";
 import { buildContactsUrl } from "./routes";
 import { resolveContact } from "./api";
@@ -89,6 +89,7 @@ interface ResolutionBatch {
 let pendingIdentifiers = new Set<string>();
 let pendingIdentityWaiters = new Map<string, IdentityWaiter>();
 let pendingResolvePromise: Promise<ResolutionBatch> | null = null;
+let cacheGeneration = 0;
 
 function waitForIdentity(identifier: string): Promise<void> {
   const existing = pendingIdentityWaiters.get(identifier);
@@ -107,6 +108,7 @@ function waitForIdentity(identifier: string): Promise<void> {
 
 async function resolveBatch(identifiers: string[]): Promise<ResolutionBatch> {
   try {
+    const generation = cacheGeneration;
     const res = await fetch(`${API_BASE}/api/identities/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -120,6 +122,8 @@ async function resolveBatch(identifiers: string[]): Promise<ResolutionBatch> {
     }
 
     const data = await res.json() as { resolved: Record<string, ResolvedIdentity> };
+    // Membership changed during this request. Its waiters still need a fresh answer.
+    if (generation !== cacheGeneration) return resolveBatch(identifiers);
 
     for (const identifier of identifiers) {
       setCachedIdentity(identifier, data.resolved[identifier] ?? unresolvedIdentity);
@@ -308,7 +312,8 @@ export function populateCacheFromParticipants(
  * Clear the identity cache (useful for testing or manual refresh).
  */
 export function clearCache(): void {
-  queryClient.removeQueries({ queryKey: [IDENTITY_QUERY_ROOT] });
+  cacheGeneration++;
+  batch(() => queryClient.removeQueries({ queryKey: [IDENTITY_QUERY_ROOT] }));
 }
 
 /**

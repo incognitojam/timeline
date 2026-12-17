@@ -1045,7 +1045,7 @@ describe("API Smoke Tests", () => {
         platform: "spotify",
         platformId: "alice_spotify",
         displayName: "Alice Spotify",
-        avatarUrl: "https://example.com/alice.jpg",
+        avatarUrl: "https://i.scdn.co/image/abc123",
       });
       db.prepare("UPDATE identities SET contact_id = ? WHERE platform = 'spotify' AND platform_id = ?").run(
         contact.id,
@@ -1122,7 +1122,7 @@ describe("API Smoke Tests", () => {
       expect(alice).toMatchObject({
         contactId: contact.id,
         name: "Alice Friend",
-        avatarUrl: "https://example.com/alice.jpg",
+        avatarUrl: `/api/contacts/${contact.id}/photo`,
         trackName: "New Song",
         artistName: "New Artist",
         albumName: "New Album",

@@ -1,3 +1,4 @@
+import { CONTACT_PHOTO_SOURCES } from "../media/contact-photo-sources";
 import { recordingContactId } from "../shared/recording-contacts";
 import { Database } from "./sqlite";
 import type { QueryExecutor } from "./pool";
@@ -91,6 +92,16 @@ export interface ResolvedIdentity {
   hidden: boolean;
 }
 
+/** Project the same preferred picture for every identity of contact c. */
+export const CONTACT_AVATAR_SQL = `CASE WHEN c.hidden = 0 AND EXISTS (
+  SELECT 1 FROM identities a
+  WHERE a.contact_id = c.id AND (
+    ${CONTACT_PHOTO_SOURCES.map(({ platform, prefix }) =>
+      `(a.platform = '${platform}' AND a.avatar_url GLOB '${prefix}?*')`).join(" OR ")}
+    OR EXISTS (SELECT 1 FROM contact_photos p WHERE p.identity_id = a.id)
+  )
+) THEN '/api/contacts/' || c.id || '/photo' END`;
+
 /**
  * Resolve multiple identifiers to their display names and contact IDs.
  * Returns a map from identifier to resolved info.
@@ -138,7 +149,7 @@ export async function resolveIdentities(
         hidden: number;
       }>(`
         SELECT c.id, c.display_name, c.is_self, c.hidden,
-          (SELECT i.avatar_url FROM identities i WHERE i.contact_id = c.id AND i.avatar_url IS NOT NULL LIMIT 1) as avatar_url
+          ${CONTACT_AVATAR_SQL} AS avatar_url
         FROM contacts c WHERE c.id IN (${placeholders})
       `, ...params);
 
@@ -181,7 +192,7 @@ export async function resolveIdentities(
           COALESCE(c.display_name, i.display_name) AS display_name,
           i.username,
           i.contact_id,
-          i.avatar_url,
+          CASE WHEN i.contact_id IS NULL THEN i.avatar_url ELSE ${CONTACT_AVATAR_SQL} END AS avatar_url,
           c.is_self,
           c.hidden
         FROM lookups l

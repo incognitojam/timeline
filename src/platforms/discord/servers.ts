@@ -349,7 +349,7 @@ function newUploaderGroup(
       row.uploaderUsername ||
       "Unknown uploader",
     contactId: identity?.contactId ?? null,
-    avatarUrl: identity?.avatarUrl || row.uploaderAvatarUrl,
+    avatarUrl: identity?.contactId ? identity.avatarUrl : identity?.avatarUrl || row.uploaderAvatarUrl,
     count: 0,
     emojis: [],
   };

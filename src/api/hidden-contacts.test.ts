@@ -226,6 +226,9 @@ describe("hidden contacts", () => {
         "/api/transcription/vocabulary": "/api/transcription/vocabulary",
       };
       const coveredCustom = {
+        "/api/contacts/:id/photo": true,
+        "/api/contacts/:id/photos": true,
+        "/api/contacts/:id/photos/:photoId": true,
         "/api/events/:id/workout-route": true,
         "/api/events/:id/drive-route": true,
         "/api/conversations": true,

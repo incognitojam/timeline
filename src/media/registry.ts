@@ -16,9 +16,12 @@ export interface MediaTable {
   pathCol: string;
   /** Column holding the byte size. */
   sizeCol: string;
+  /** All rows represent stored files, with no pending/failed status column. */
+  storedOnly?: boolean;
 }
 
 export const MEDIA_TABLES: readonly MediaTable[] = [
   { table: "attachments", hashCol: "content_hash", pathCol: "storage_path", sizeCol: "file_size" },
   { table: "discord_emojis", hashCol: "content_hash", pathCol: "storage_path", sizeCol: "file_size" },
+  { table: "contact_photos", hashCol: "content_hash", pathCol: "storage_path", sizeCol: "file_size", storedOnly: true },
 ] as const;

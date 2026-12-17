@@ -1,4 +1,5 @@
 import { Show, createSignal } from "solid-js";
+import { avatarSrc } from "../lib/contact-photos";
 import { getInitials } from "../lib/format";
 
 interface AvatarProps {
@@ -6,6 +7,7 @@ interface AvatarProps {
   name: string;
   size?: "sm" | "md" | "lg";
   class?: string;
+  onLoad?: () => void;
   /** Names it for a shared-element view transition (see lib/view-transition.ts). */
   transitionName?: string;
 }
@@ -28,12 +30,14 @@ function hashColor(name: string): string {
 export default function Avatar(props: AvatarProps) {
   // The URL that failed, so a reused avatar shows the next contact's photo.
   const [failedUrl, setFailedUrl] = createSignal<string>();
+  const src = () => avatarSrc(props.url);
 
   const sizeClass = () => SIZE_CLASSES[props.size ?? "md"];
 
   return (
     <Show
-      when={props.url !== failedUrl() && props.url}
+      when={src() !== failedUrl() && src()}
+      keyed
       fallback={
         <div
           class={`rounded-full flex items-center justify-center text-white font-medium flex-shrink-0 ${sizeClass()} ${props.class ?? ""}`}
@@ -45,11 +49,12 @@ export default function Avatar(props: AvatarProps) {
     >
       {(url) => (
         <img
-          src={url()}
+          src={url}
           alt={props.name}
           class={`rounded-full object-cover flex-shrink-0 ${sizeClass()} ${props.class ?? ""}`}
           style={{ "view-transition-name": props.transitionName }}
-          onError={() => setFailedUrl(url())}
+          onError={() => setFailedUrl(url)}
+          onLoad={() => props.onLoad?.()}
           loading="lazy"
           referrerpolicy="no-referrer"
         />

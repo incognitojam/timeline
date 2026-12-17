@@ -64,7 +64,7 @@ export function collectMediaBlobs(
       .query(
         `SELECT ${t.hashCol} AS hash, ${t.pathCol} AS path, ${t.sizeCol} AS size
          FROM ${t.table}
-         WHERE status = 'stored' AND ${t.hashCol} IS NOT NULL AND ${t.pathCol} IS NOT NULL`,
+         ${t.storedOnly ? "" : `WHERE status = 'stored' AND ${t.hashCol} IS NOT NULL AND ${t.pathCol} IS NOT NULL`}`,
       )
       .all() as { hash: string; path: string; size: number | null }[];
     for (const r of rows) {
@@ -77,6 +77,7 @@ export function collectMediaBlobs(
       }
     }
 
+    if (t.storedOnly) continue;
     const failed = db
       .query(`SELECT COUNT(*) AS n FROM ${t.table} WHERE status = 'failed'`)
       .get() as { n: number };

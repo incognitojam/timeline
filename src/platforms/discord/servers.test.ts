@@ -118,7 +118,7 @@ describe("Discord server queries", () => {
     db.prepare(`INSERT INTO contacts (id, display_name) VALUES (1, 'Alice')`).run();
     db.prepare(`
       INSERT INTO identities (platform, platform_id, display_name, contact_id, avatar_url)
-      VALUES ('discord', '100', 'alice_old', 1, 'https://example.com/a.png'),
+      VALUES ('discord', '100', 'alice_old', 1, 'https://cdn.discordapp.com/avatars/100/abc.png'),
              ('discord', '200', 'alice_new', 1, NULL),
              ('discord', '300', 'Bob', NULL, NULL)
     `).run();
@@ -126,7 +126,7 @@ describe("Discord server queries", () => {
     const server = await getDiscordServer(wrapDatabase(db), "900000000000000001");
 
     expect(server?.participants).toEqual([
-      { identifier: "discord:200", name: "Alice", contactId: 1, avatarUrl: "https://example.com/a.png", count: 3 },
+      { identifier: "discord:200", name: "Alice", contactId: 1, avatarUrl: "/api/contacts/1/photo", count: 3 },
       { identifier: "discord:300", name: "Bob", contactId: null, avatarUrl: null, count: 2 },
     ]);
   });

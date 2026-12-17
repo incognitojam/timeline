@@ -78,6 +78,7 @@ import {
   fetchContact,
   fetchContactConversations,
   fetchContactEvents,
+  fetchContactPhotos,
   fetchContactSpotifySummary,
   fetchContactSuggestions,
   fetchContacts,
@@ -164,7 +165,8 @@ import {
   type AudioPreparation,
 } from "./api";
 import { recordingPerson } from "@shared/recording-contacts";
-import { invalidateCache, resolveEventsIdentities } from "./identities";
+import { refreshContactPhoto } from "./contact-photos";
+import { clearCache, invalidateCache, resolveEventsIdentities } from "./identities";
 import { isWhatsAppGroup } from "./routes";
 import { getToday } from "./timelineDate";
 import type { Contact, ContactIdentity, ContactMemory, ContactWithStats, LinkSuggestion, SkippedIdentity, TimelineEvent, UnlinkedIdentity } from "./types";
@@ -194,6 +196,8 @@ export const queryKeys = {
     ["contacts", options] as const,
   contactRoot: () => ["contact"] as const,
   contact: (id: number) => ["contact", id] as const,
+  contactPhotosRoot: () => ["contactPhotos"] as const,
+  contactPhotos: (id: number, photoLoads: number) => [...queryKeys.contactPhotosRoot(), id, photoLoads] as const,
   contactEventsRoot: () => ["contactEvents"] as const,
   contactEvents: (id: number, options?: object) => ["contactEvents", id, options] as const,
   contactSpotifySummaryRoot: () => ["contactSpotifySummary"] as const,
@@ -230,8 +234,9 @@ export const queryKeys = {
   conversationAroundRoot: () => ["conversation", "around"] as const,
   conversationAround: (params: ConversationAroundQueryParams) =>
     [...queryKeys.conversationAroundRoot(), params] as const,
+  personConversationPageRoot: () => ["personConversation", "page"] as const,
   personConversationPage: (params: PersonConversationPageParams) =>
-    ["personConversation", "page", params] as const,
+    [...queryKeys.personConversationPageRoot(), params] as const,
   conversationMedia: (params: ConversationMediaQueryParams) =>
     ["conversation", "media", params] as const,
   conversationRangeExport: (params: ConversationRangeExportRequest | undefined) =>
@@ -857,10 +862,16 @@ export function invalidateTimelineEventQueries(queryClient: ReturnType<typeof us
   queryClient.invalidateQueries({ queryKey: queryKeys.journalStateRoot() });
 }
 
-const conversationTitleQueryRoots = [
-  queryKeys.contactConversationsRoot(),
+const participantPageRoots = [
   queryKeys.conversationPageRoot(),
   queryKeys.conversationAroundRoot(),
+  queryKeys.personConversationPageRoot(),
+] as const;
+
+const conversationTitleQueryRoots = [
+  queryKeys.contactConversationsRoot(),
+  ...participantPageRoots,
+  queryKeys.conversationStatsRoot(),
 ] as const;
 
 const contactMembershipQueryRoots = [
@@ -868,6 +879,7 @@ const contactMembershipQueryRoots = [
   queryKeys.recordings(),
   queryKeys.contactsRoot(),
   queryKeys.contactRoot(),
+  queryKeys.contactPhotosRoot(),
   queryKeys.contactEventsRoot(),
   queryKeys.contactSpotifySummaryRoot(),
   queryKeys.conversationsRoot(),
@@ -879,8 +891,15 @@ const contactMembershipQueryRoots = [
   queryKeys.musicFriendListens(),
 ] as const;
 
+function clearParticipantCache(queryClient: ReturnType<typeof useQueryClient>) {
+  // A page fetched imperatively can still seed the identity cache after its view unmounts.
+  for (const queryKey of participantPageRoots) void queryClient.cancelQueries({ queryKey });
+  clearCache();
+}
+
 /** Invalidates every query whose result is derived from identity-to-contact membership. */
 function invalidateContactMembershipQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  clearParticipantCache(queryClient);
   for (const queryKey of contactMembershipQueryRoots) {
     queryClient.invalidateQueries({ queryKey });
   }
@@ -1126,6 +1145,17 @@ export function useContact(id: () => number | undefined, listed?: () => { includ
       },
     };
   });
+}
+
+export function useContactPhotos(id: () => number, photoLoads: () => number) {
+  return createQuery(() => ({
+    queryKey: queryKeys.contactPhotos(id(), photoLoads()),
+    queryFn: ({ signal, queryKey }) => fetchContactPhotos(queryKey[1], signal),
+    placeholderData: (previous, query) => query?.queryKey[1] === id() ? previous : undefined,
+    gcTime: 0,
+    staleTime: 0,
+    retry: false,
+  }));
 }
 
 // Unlinked identities query
@@ -1806,6 +1836,7 @@ export function useUpdateContact() {
       }
       if (updates.hidden !== undefined) {
         // Hiding changes what every timeline surface returns; refetch everything.
+        clearParticipantCache(queryClient);
         queryClient.invalidateQueries();
       }
     },
@@ -1820,6 +1851,7 @@ export function useDeleteContact() {
     mutationFn: ({ id, choice }: { id: number; choice?: ContactNotesChoice }) => deleteContact(id, choice),
     onSuccess: async (refused, { id }) => {
       if (refused) return;
+      clearParticipantCache(queryClient);
       await removeContactDetailQueries(queryClient, id);
       invalidateTimelineEventQueries(queryClient);
       for (const queryKey of conversationTitleQueryRoots) queryClient.invalidateQueries({ queryKey });
@@ -1947,7 +1979,8 @@ export function useLinkIdentity() {
         queryClient.setQueryData(queryKeys.linkSuggestions(), context.previousSuggestions);
       }
     },
-    onSuccess: () => {
+    onSuccess: (_, { contactId }) => {
+      refreshContactPhoto(contactId);
       invalidateContactMembershipQueries(queryClient);
     },
   }));
@@ -2004,7 +2037,8 @@ export function useBatchLinkIdentities() {
         queryClient.setQueryData(queryKeys.linkSuggestions(), context.previousSuggestions);
       }
     },
-    onSuccess: () => {
+    onSuccess: (_, links) => {
+      for (const id of new Set(links.map(link => link.contactId))) refreshContactPhoto(id);
       invalidateContactMembershipQueries(queryClient);
     },
   }));
@@ -2017,7 +2051,8 @@ export function useUnlinkIdentity() {
   return createMutation(() => ({
     mutationFn: ({ identifier }: { identifier: string; contactId: number }) =>
       unlinkIdentity(identifier),
-    onSuccess: () => {
+    onSuccess: (_, { contactId }) => {
+      refreshContactPhoto(contactId);
       invalidateContactMembershipQueries(queryClient);
     },
   }));
@@ -2118,8 +2153,7 @@ export function useRefreshCache() {
   return createMutation(() => ({
     mutationFn: refreshCache,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.contactsRoot() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.unlinkedIdentitiesRoot() });
+      invalidateContactMembershipQueries(queryClient);
       queryClient.invalidateQueries({ queryKey: queryKeys.skippedIdentities() });
     },
   }));

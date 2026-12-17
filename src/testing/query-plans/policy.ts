@@ -7,7 +7,7 @@ export const LARGE_TABLES = new Set([
   ...FTS_TABLES.flatMap(table => [table, ...["data", "idx", "docsize"].map(suffix => `${table}_${suffix}`)]),
   "file_import_checkpoints", "conversation_summaries", "conversation_summary_titles",
   "superseded_conversations", "coding_agent_conversations", "event_day_sources",
-  "contacts", "contact_aliases", "contact_memories", "identities", "places",
+  "contacts", "contact_aliases", "contact_memories", "contact_photos", "identities", "places",
   "skipped_aliases", "contact_match_suggestions", "cache", "discord_emojis", "discord_guild_emojis",
   "discord_guilds", "discord_reaction_observations", "discord_attachment_retry_pending",
   "jellyfin_activity_evidence", "spotify_playlist_observations", "spotify_playlist_meta", "spotify_resources",

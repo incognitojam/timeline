@@ -694,6 +694,20 @@ function createSchema(db: Database) {
   `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_identities_normalized_name ON identities(normalized_name) WHERE normalized_name IS NOT NULL`);
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS contact_photos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      identity_id INTEGER NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+      observed_at TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      storage_path TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL
+    )
+  `);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_contact_photos_identity ON contact_photos(identity_id, id)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_contact_photos_hash ON contact_photos(content_hash)");
+
   // Event people index - denormalized from events.people JSON for fast lookups
   // Includes timestamp for efficient sorting when querying by person
   // is_sender tracks whether this person is people[0] (the sender/originator)

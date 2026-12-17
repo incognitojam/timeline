@@ -2,6 +2,22 @@
   "accepted": [
     {
       "database": "timeline",
+      "sql": "SELECT count ( * ) count FROM \"contact_photos\"",
+      "reason": "The SQLite compatibility diagnostic counts every table's rows to compare database copies, including all contact photo observations.",
+      "findings": [
+        "contact_photos:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT content_hash AS hash , storage_path AS path , file_size AS size FROM contact_photos",
+      "reason": "Media inventory, initial upload and cache eviction enumerate every stored photo to deduplicate blobs across sources.",
+      "findings": [
+        "contact_photos:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
       "sql": "SELECT count ( * ) count FROM \"jellyfin_activity_evidence\"",
       "reason": "The SQLite compatibility diagnostic counts every row of each table to compare database copies, including all Jellyfin activity evidence.",
       "findings": [
@@ -152,7 +168,7 @@
     },
     {
       "database": "timeline",
-      "sql": "SELECT c . * , ( SELECT COUNT ( * ) FROM identities i WHERE i . contact_id = c . id ) as identityCount , ( SELECT COUNT ( DISTINCT i . platform ) FROM identities i WHERE i . contact_id = c . id ) as platformCount , ( SELECT COUNT ( * ) FROM identities i WHERE i . contact_id = c . id AND i . event_count > 0 ) as activeIdentityCount , 0 as eventCount FROM contacts c WHERE c . display_name LIKE ? ORDER BY c . is_self DESC , c . display_name COLLATE NOCASE",
+      "sql": "SELECT c . * , ( SELECT COUNT ( * ) FROM identities i WHERE i . contact_id = c . id ) as identityCount , ( SELECT COUNT ( DISTINCT i . platform ) FROM identities i WHERE i . contact_id = c . id ) as platformCount , ( SELECT COUNT ( * ) FROM identities i WHERE i . contact_id = c . id AND i . event_count > 0 ) as activeIdentityCount , ( SELECT COALESCE ( SUM ( i . event_count ) , 0 ) FROM identities i WHERE i . contact_id = c . id ) as eventCount , CASE WHEN c . hidden = 0 AND EXISTS ( SELECT 1 FROM identities a WHERE a . contact_id = c . id AND ( ( a . platform = 'discord' AND a . avatar_url GLOB 'https://cdn.discordapp.com/avatars/?*' ) OR ( a . platform = 'github' AND a . avatar_url GLOB 'https://avatars.githubusercontent.com/u/?*' ) OR ( a . platform = 'spotify' AND a . avatar_url GLOB 'https://i.scdn.co/image/?*' ) OR ( a . platform = 'steam' AND a . avatar_url GLOB 'https://avatars.steamstatic.com/?*' ) OR ( a . platform = 'steam' AND a . avatar_url GLOB 'https://avatars.akamai.steamstatic.com/?*' ) OR ( a . platform = 'steam' AND a . avatar_url GLOB 'https://avatars.fastly.steamstatic.com/?*' ) OR ( a . platform = 'steam' AND a . avatar_url GLOB 'https://avatars.cloudflare.steamstatic.com/?*' ) OR EXISTS ( SELECT 1 FROM contact_photos p WHERE p . identity_id = a . id ) ) ) THEN '/api/contacts/' || c . id || '/photo' END AS avatarUrl FROM contacts c WHERE c . display_name LIKE ? ORDER BY c . is_self DESC , c . display_name COLLATE NOCASE",
       "reason": "A contact name search over MCP that includes hidden contacts matches a substring anywhere in the name, which no index serves; contacts is small.",
       "findings": [
         "contacts:table-scan"

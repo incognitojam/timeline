@@ -22,6 +22,12 @@ export interface GroupableEvent {
   longitude?: number | null;
 }
 
+export interface ContactPhotoSummary {
+  id: number;
+  platform: string;
+  observedAt: string;
+}
+
 /**
  * A person appearing in an event's `people` list, as returned alongside events
  * by the timeline and conversation endpoints and used to seed the web app's

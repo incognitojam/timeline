@@ -9,10 +9,8 @@
  * - Runs the job runner (claims queued jobs and dispatches them)
  * - Runs the live Google Messages listener (stores pushed messages)
  *
- * All "do this now" requests from the API are durable rows in `app-state.db`
- * (`jobs` table). The worker no longer receives `trigger-sync` /
- * `process-inbox` postMessages; postMessage is only for lifecycle and
- * lightweight config-change nudges.
+ * Sync and import requests are durable jobs in app-state.db. Short interactive
+ * requests use a reply port and carry a deadline.
  *
  * Architecture:
  * ```
@@ -34,6 +32,7 @@ import { Scheduler } from "./index";
 import { InboxWatcher } from "../inbox/watcher";
 import { JobRunner, type JobHandler } from "../jobs/runner";
 import { LocalWorkGate } from "../jobs/local-work";
+import { refreshContactPhoto } from "../media/contact-photos";
 import { GoogleMessagesLive } from "../platforms/google-messages/live";
 import type { Job, JobKind } from "../jobs/types";
 import { syncJobResult } from "./job-result";
@@ -286,9 +285,30 @@ async function initializeWorker(config: ServiceConfig, options: { verbose?: bool
 const localWork = new LocalWorkGate();
 const backfill = createReactionBackfill(localWork);
 const shutdownController = new AbortController();
+let photoDb: ReturnType<typeof getDb> | undefined;
+
+type WorkerRequest = WorkerMessage
+  | { type: "discord-backfill"; cmd: BackfillCommand; port: MessagePort; deadline: number }
+  | { type: "contact-photo"; contactId: number; identityId?: number; port: MessagePort; deadline: number };
 
 if (parentPort) {
-  parentPort.on("message", async (message: WorkerMessage | { type: "discord-backfill"; cmd: BackfillCommand; port: MessagePort; deadline: number }) => {
+  parentPort.on("message", async (message: WorkerRequest) => {
+    if (message.type === "contact-photo") {
+      try {
+        await initialized;
+        const remaining = message.deadline - Date.now();
+        if (remaining <= 0 || isShuttingDown || !startedConfig) return;
+        const signal = AbortSignal.any([shutdownController.signal, AbortSignal.timeout(remaining)]);
+        photoDb ??= getDb();
+        await refreshContactPhoto(photoDb, message.contactId, localWork, signal, message.identityId);
+      } catch {
+        if (!isShuttingDown && Date.now() < message.deadline) console.warn("[Worker] Contact photo refresh unavailable");
+      } finally {
+        if (Date.now() < message.deadline) message.port.postMessage(null);
+        message.port.close();
+      }
+      return;
+    }
     if (message.type === "discord-backfill") {
       const { cmd, port } = message;
       try {
@@ -381,6 +401,7 @@ async function shutdown(reason: string): Promise<void> {
   console.log(`[Worker] Shutting down (${reason})`);
 
   await Promise.all([stopped, stopComponents(STOP_TIMEOUT_MS)]);
+  photoDb?.close();
 
   sendMessage({ type: "status", details: { status: "shutdown" } });
 }
