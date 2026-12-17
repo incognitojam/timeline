@@ -269,8 +269,9 @@ export const queryKeys = {
   codingProjectConversations: (name: string) =>
     ["codingProject", "conversations", name] as const,
   discordServers: () => ["discordServers"] as const,
+  discordServerLeaderboardRoot: () => ["discordServerLeaderboard"] as const,
   discordServerLeaderboard: (guildId: string, period: DiscordLeaderboardPeriod) =>
-    ["discordServer", guildId, "leaderboard", period] as const,
+    ["discordServerLeaderboard", guildId, period] as const,
   mapEventsRoot: () => ["map-events"] as const,
   mapEventsForDay: (date: string, types?: string[]) => ["map-events", date, types] as const,
   serviceStatus: () => ["serviceStatus"] as const,
@@ -883,10 +884,11 @@ const participantPageRoots = [
   queryKeys.personConversationPageRoot(),
 ] as const;
 
-const conversationTitleQueryRoots = [
+const contactNameQueryRoots = [
   queryKeys.contactConversationsRoot(),
   ...participantPageRoots,
   queryKeys.conversationStatsRoot(),
+  queryKeys.discordServerLeaderboardRoot(),
 ] as const;
 
 const contactMembershipQueryRoots = [
@@ -898,7 +900,7 @@ const contactMembershipQueryRoots = [
   queryKeys.contactEventsRoot(),
   queryKeys.contactSpotifySummaryRoot(),
   queryKeys.conversationsRoot(),
-  ...conversationTitleQueryRoots,
+  ...contactNameQueryRoots,
   queryKeys.contactSuggestionsRoot(),
   queryKeys.suggestedContactsForIdentityRoot(),
   queryKeys.linkSuggestions(),
@@ -1844,7 +1846,7 @@ export function useUpdateContact() {
       queryClient.invalidateQueries({ queryKey: queryKeys.contact(id) });
       queryClient.invalidateQueries({ queryKey: queryKeys.contactsRoot() });
       if (updates.isSelf !== undefined || updates.displayName !== undefined) {
-        for (const queryKey of conversationTitleQueryRoots) queryClient.invalidateQueries({ queryKey });
+        for (const queryKey of contactNameQueryRoots) queryClient.invalidateQueries({ queryKey });
       }
       if (updates.isSelf !== undefined) {
         queryClient.invalidateQueries({ queryKey: queryKeys.dayEventsRoot() });
@@ -1876,7 +1878,7 @@ export function useDeleteContact() {
       clearParticipantCache(queryClient);
       await removeContactDetailQueries(queryClient, id);
       invalidateTimelineEventQueries(queryClient);
-      for (const queryKey of conversationTitleQueryRoots) queryClient.invalidateQueries({ queryKey });
+      for (const queryKey of contactNameQueryRoots) queryClient.invalidateQueries({ queryKey });
       queryClient.invalidateQueries({ queryKey: queryKeys.memoryRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.unlinkedIdentitiesRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.contactSuggestionsRoot() });
