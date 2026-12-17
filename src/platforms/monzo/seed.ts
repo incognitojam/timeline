@@ -1,6 +1,5 @@
 import { upsertIdentities } from "../../db/queries";
-import type { UpsertIdentityOptions } from "../../db/identities";
-import { extractCounterpartyIdentity, type MonzoTransaction } from "./parser";
+import { storeTransactions, type MonzoTransaction } from "./parser";
 import type { SeedContext, SeedDay, SeedSource } from "../../seed/context";
 import { type PersonKey, personByKey, PLACES, type Place, VENUES } from "../../seed/persona";
 import type { Rng } from "../../seed/rng";
@@ -10,9 +9,7 @@ import type { Rng } from "../../seed/rng";
  * an everyday card: Monzo converts each USD purchase, so `amount` is pence and
  * `local_amount` is the original cents.
  *
- * The Monzo parser only exposes its OAuth sync; its title/type helpers are
- * private. This builds API-shaped transactions and replays the sync's insert
- * (mirrored helpers below) plus its exported counterparty-identity mapping.
+ * This builds API-shaped transactions and stores them with the sync's importer.
  */
 
 const ACCOUNT = { id: "acc_00009Seed1AlexRivera01", description: "user_00009SeedAlexRivera", type: "uk_retail" };
@@ -83,37 +80,6 @@ function monzoId(rng: Rng, prefix: string): string {
   let out = `${prefix}_0000`;
   for (let i = 0; i < 18; i++) out += BASE62[rng.int(0, 61)];
   return out;
-}
-
-// Mirrors formatAmount/getTransactionTitle/getTransactionType in src/platforms/monzo/parser.ts.
-function formatAmount(amount: number, currency: string): string {
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(Math.abs(amount) / 100);
-}
-
-function transactionTitle(tx: MonzoTransaction, potNames: Map<string, string>): string {
-  const amount = formatAmount(tx.amount, tx.currency);
-  const sign = tx.amount >= 0 ? "+" : "-";
-  if (typeof tx.merchant === "object" && tx.merchant?.name) return `${sign}${amount} at ${tx.merchant.name}`;
-  if (tx.counterparty?.name) return `${sign}${amount} ${tx.amount >= 0 ? "from" : "to"} ${tx.counterparty.name}`;
-  let desc = tx.description;
-  for (const [potId, potName] of potNames) desc = desc.replace(potId, potName);
-  return `${sign}${amount} - ${desc}`;
-}
-
-function transactionType(tx: MonzoTransaction): string {
-  if (tx.decline_reason) return "transaction:declined";
-  if (tx.is_load) return "transaction:topup";
-  if (tx.amount > 0) return "transaction:credit";
-  const types: Record<string, string> = {
-    transport: "transaction:transport",
-    groceries: "transaction:groceries",
-    eating_out: "transaction:food",
-    entertainment: "transaction:entertainment",
-    shopping: "transaction:shopping",
-    bills: "transaction:bills",
-    cash: "transaction:cash",
-  };
-  return types[tx.category?.toLowerCase()] ?? "transaction";
 }
 
 class Ledger {
@@ -321,41 +287,9 @@ export const monzoSeed: SeedSource = {
     }
 
     const potNames = new Map([[HOLIDAY_POT.id, HOLIDAY_POT.name]]);
-    const insert = ctx.db.prepare(`
-      INSERT OR IGNORE INTO events (
-        source, source_id, source_account, type, timestamp,
-        title, content, latitude, longitude, location_name,
-        people, tags, raw_data, import_batch
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const importBatch = `monzo-sync-${ctx.anchorDate}`;
-    const identities: UpsertIdentityOptions[] = [];
-
-    // The API returns oldest first; the sync skips declined transactions.
+    // The API returns oldest first.
     ledger.txs.sort((a, b) => a.created.localeCompare(b.created));
-    ctx.db.transaction(() => {
-      for (const tx of ledger.txs) {
-        if (tx.decline_reason) continue;
-        const title = transactionTitle(tx, potNames);
-        let lat: number | null = null;
-        let lng: number | null = null;
-        let locName: string | null = null;
-        if (typeof tx.merchant === "object" && tx.merchant?.address) {
-          lat = tx.merchant.address.latitude || null;
-          lng = tx.merchant.address.longitude || null;
-          locName = tx.merchant.address.short_formatted || null;
-        }
-        const tags = [tx.category, ACCOUNT.type].filter(Boolean);
-        const counterparty = extractCounterpartyIdentity(tx);
-        if (counterparty) identities.push(counterparty.identity);
-        insert.run(
-          "monzo", tx.id, ACCOUNT.type, transactionType(tx), tx.created,
-          title, title, lat, lng, locName,
-          counterparty ? JSON.stringify([counterparty.identifier]) : null,
-          JSON.stringify(tags), JSON.stringify({ ...tx, account_id: ACCOUNT.id }), importBatch,
-        );
-      }
-    })();
+    const { identities } = storeTransactions(ctx.db, ACCOUNT, ledger.txs, potNames, `monzo-sync-${ctx.anchorDate}`);
 
     const unique = new Map(identities.map((identity) => [identity.platformId, identity]));
     upsertIdentities(ctx.db, [...unique.values()]);
