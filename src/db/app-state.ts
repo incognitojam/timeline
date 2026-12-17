@@ -232,6 +232,23 @@ export function initAppStateDb(db: Database) {
       PRIMARY KEY (account, source_id)
     ) WITHOUT ROWID
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS comma_drive_routes (
+      account TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      log_id TEXT NOT NULL,
+      device TEXT NOT NULL,
+      start_lat REAL,
+      start_lng REAL,
+      end_lat REAL,
+      end_lng REAL,
+      tracks TEXT,
+      segment_counts TEXT NOT NULL DEFAULT '[]',
+      retry_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (account, source_id)
+    ) WITHOUT ROWID
+  `);
 
   // Spotify resources cache - URI → name mappings for playlists, albums, artists
   // Populated from spotify-friends (has names inline) and API lookups

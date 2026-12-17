@@ -177,6 +177,18 @@ export async function fetchWorkoutRoute(id: number, signal: AbortSignal) {
   return parseApiJson<{ tracks: WorkoutRoute | null }>(res, "Could not load route");
 }
 
+export interface DriveRoute {
+  tracks: [longitude: number, latitude: number][][] | null;
+  startPlace: string | null;
+  endPlace: string | null;
+  connectUrl: string | null;
+}
+
+export async function fetchDriveRoute(id: number, signal: AbortSignal) {
+  const res = await apiFetch(`${API_BASE}/api/events/${id}/drive-route`, { signal });
+  return parseApiJson<DriveRoute>(res, "Could not load drive");
+}
+
 export async function fetchDayEvents(options: {
   date?: string;
   eventId?: number;

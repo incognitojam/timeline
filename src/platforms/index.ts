@@ -5,6 +5,7 @@ import { chatgptPlatform } from "./chatgpt";
 import { claudePlatform } from "./claude";
 import { claudeCodePlatform } from "./claude-code";
 import { codexPlatform } from "./codex";
+import { commaPlatform } from "./comma";
 import { conductorPlatform } from "./conductor";
 import { discordPlatform } from "./discord";
 import { facebookPlatform } from "./facebook";
@@ -66,4 +67,5 @@ export const PLATFORMS: readonly PlatformModule[] = [
   recallPlatform,
   callRecordingsPlatform,
   whatsappPlatform,
+  commaPlatform,
 ];

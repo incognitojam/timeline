@@ -25,6 +25,7 @@
 | Google Keep | Notes | Takeout |
 | Google Location | Place visits, transit (both stored as source `google-location`) | Takeout / Timeline.json |
 | Swarm | Check-ins | API sync |
+| comma.ai | Drive times, distances and route outlines | API sync |
 | Google Fit | Activity | Takeout |
 | Fitbit | Sleep, readiness, stress, HRV | Takeout |
 | Google Health | Sleep, HRV, heart rate, SpO2, activity, workouts, weight | API sync |
@@ -268,6 +269,19 @@ Google Health replaces the Fitbit Web API sync for current health metrics. Exist
 With location access the next scheduled sync starts with recent GPS workouts and fills in up to ten missing routes per run, including workouts already in Timeline. To stop new downloads, remove access in your Google account and reconnect without location. Previously synced coordinates remain in `app-state.db` and its backups even if you later withdraw access.
 
 **Show route** draws the outline locally. **Show streets** requests tiles for the area from MapTiler, which can infer the area viewed. The route line is drawn in the browser.
+
+## comma.ai Setup
+
+1. In [comma Connect](https://connect.comma.ai/), select your device and copy its 16-character dongle ID from the URL.
+2. Open **Sync → Add source → comma.ai**. Enter the **Device ID** in Settings and save.
+3. Sign in at [jwt.comma.ai](https://jwt.comma.ai/) and copy the token into **Set comma.ai token**. This grants access to your comma account. Keep it private and replace it here when it expires.
+4. Enable automatic sync and save. Choose **Sync Now** to import immediately.
+
+Enabling this source stores precise GPS routes and Connect identifiers in Timeline’s private app state and its backups. These stay separate from timeline events, MCP and exports. Timeline downloads coordinates only for the map. It does not retain signed URLs or download thumbnails, footage or logs.
+
+Timeline checks the selected device every hour by default. Each sync looks back seven days for drives, including late uploads and corrections. A drive that crosses the cutoff keeps its original start time. Turning off sync or deleting a drive from comma.ai leaves imported drives and their GPS data in Timeline.
+
+Each drive shows its start, end, elapsed time and distance in miles when available. Route outlines are drawn locally and can fill in over several syncs. Timeline labels an endpoint when it matches an unambiguous local place within about 100 metres. No coordinates go to a geocoding service. **Open in Connect** takes you to the drive on comma.ai.
 
 ## Jellyfin Setup
 

@@ -154,7 +154,12 @@ describe("hidden contacts", () => {
     `);
     const workout = insertEvent.run("google-health", "exercise:hidden-walk", "exercise", `${DATE}T08:00:00Z`,
       "Walk", null, JSON.stringify(["discord:hidden-test-person"]), null, "{}");
-    const route = () => app.request(`/api/events/${workout.lastInsertRowid}/workout-route`);
+    const drive = insertEvent.run("comma", "hidden-drive", "drive", `${DATE}T08:30:00Z`,
+      "Drive", null, JSON.stringify(["discord:hidden-test-person"]), null, "{}");
+    async function expectRoutes(status: number) {
+      expect((await app.request(`/api/events/${workout.lastInsertRowid}/workout-route`)).status).toBe(status);
+      expect((await app.request(`/api/events/${drive.lastInsertRowid}/drive-route`)).status).toBe(status);
+    }
     // Hidden 1:1 DM (hidden speaker only). Under the container model the row
     // stays listed (dim/badge is a later slice), so its title carrying the
     // marker is expected in /api/conversations.
@@ -200,14 +205,14 @@ describe("hidden contacts", () => {
       expect(await primedServer.text()).toContain("Hidden Test Contact");
       await app.request("/api/discord/servers");
 
-      expect((await route()).status).toBe(200);
+      await expectRoutes(200);
       const hide = await app.request(`/api/contacts/${hiddenContact}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ hidden: true }),
       });
       expect(hide.status).toBe(200);
-      expect((await route()).status).toBe(404);
+      await expectRoutes(404);
 
       // Aggregate surfaces — MARKER must not appear anywhere in the body.
       const coveredSweep: Record<string, string> = {
@@ -221,6 +226,7 @@ describe("hidden contacts", () => {
       };
       const coveredCustom = {
         "/api/events/:id/workout-route": true,
+        "/api/events/:id/drive-route": true,
         "/api/conversations": true,
         "/api/conversation/stats": true,
         "/api/discord/servers": true,
@@ -314,7 +320,7 @@ describe("hidden contacts", () => {
         body: JSON.stringify({ hidden: false }),
       });
       expect(unhide.status).toBe(200);
-      expect((await route()).status).toBe(200);
+      await expectRoutes(200);
       expect(await (await app.request("/api/transcription/vocabulary")).text()).toContain(MARKER);
 
       const unhiddenDay = await app.request(`/api/day?date=${DATE}`);
@@ -335,7 +341,7 @@ describe("hidden contacts", () => {
         body: JSON.stringify({ hidden: false }),
       });
       const cleanup = getDb();
-      cleanup.prepare("DELETE FROM events WHERE id = ?").run(workout.lastInsertRowid);
+      cleanup.prepare("DELETE FROM events WHERE id IN (?, ?)").run(workout.lastInsertRowid, drive.lastInsertRowid);
       cleanup.prepare("DELETE FROM events WHERE source = ?").run(SOURCE);
       cleanup.prepare("DELETE FROM events WHERE source = 'spotify-friends' AND source_id IN ('hidden-friend-listen', 'visible-friend-listen')").run();
       cleanup.prepare("DELETE FROM events WHERE source = 'discord' AND source_id IN ('guild-hidden-msg', 'guild-visible-msg')").run();

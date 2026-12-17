@@ -5,6 +5,7 @@ import { chatgptDisplay } from "./chatgpt";
 import { claudeDisplay } from "./claude";
 import { claudeCodeDisplay } from "./claude-code";
 import { codexDisplay } from "./codex";
+import { commaDisplay } from "./comma";
 import { conductorDisplay } from "./conductor";
 import { discordDisplay } from "./discord";
 import { facebookDisplay } from "./facebook";
@@ -66,4 +67,5 @@ export const PLATFORM_DISPLAYS: readonly PlatformDisplay[] = [
   recallDisplay,
   callRecordingsDisplay,
   whatsappDisplay,
+  commaDisplay,
 ];

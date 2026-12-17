@@ -609,6 +609,7 @@ function createSchema(db: Database) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )
   `);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_places_lat ON places(lat) WHERE name IS NOT NULL");
 
   // Skipped aliases - permanently hide suggestions without linking to a contact
   // DEPRECATED: Use identities.skipped instead. Kept for migration.
