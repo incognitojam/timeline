@@ -64,7 +64,7 @@ export function conversationTitleSql(alias: string): string {
   return `CASE WHEN ${alias}.source = 'whatsapp' AND ${alias}.conversation_id GLOB '*@g.us'
       AND (${alias}.title = ${alias}.conversation_id OR trim(${alias}.title) = '')
     THEN COALESCE((
-      SELECT 'Group messages from ' || group_concat(name, ', ') FROM (
+      SELECT group_concat(name, ', ') FROM (
         SELECT trim(coalesce(c.display_name, i.display_name, i.username)) AS name
         FROM (
           SELECT m.people->>'$[0]' AS sender, m.timestamp

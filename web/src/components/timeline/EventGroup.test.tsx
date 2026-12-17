@@ -43,7 +43,7 @@ describe("EventGroup conversation cards", () => {
   it("shows each account's WhatsApp group title and opens the original conversation", () => {
     const jid = "120363000000000001@g.us";
     const message = makeMessage({
-      source: "whatsapp", title: jid, conversation_id: jid, conversation_title: "Group messages from Alice, Bob",
+      source: "whatsapp", title: jid, conversation_id: jid, conversation_title: "Alice, Bob",
     });
     const groups = groupEvents([
       message,
@@ -58,8 +58,22 @@ describe("EventGroup conversation cards", () => {
     expect(container.textContent).not.toContain(jid);
     expect(getByText("WhatsApp group")).toBeInTheDocument();
     expect(getByText("Alice")).toBeInTheDocument();
-    fireEvent.click(getByText("Group messages from Alice, Bob"));
+    fireEvent.click(getByText("Alice, Bob"));
     expect(open).toHaveBeenCalledWith(message);
+  });
+
+  it("shows a single sender's name only once on an untitled WhatsApp group card", () => {
+    const jid = "120363000000000001@g.us";
+    const sender = "phone:+447700900001";
+    populateCacheFromParticipants({
+      [sender]: { name: "Alice", contactId: null, avatarUrl: null, isSelf: false },
+    });
+    const [group] = groupEvents([makeMessage({
+      source: "whatsapp", title: jid, conversation_id: jid, conversation_title: "Alice",
+      people: JSON.stringify([sender]),
+    })], { dayTimeline: true });
+    const { getAllByText } = render(() => <EventGroup group={group} />);
+    expect(getAllByText("Alice")).toHaveLength(1);
   });
 
   it("heads a lone call with the call it was rather than as a conversation", () => {

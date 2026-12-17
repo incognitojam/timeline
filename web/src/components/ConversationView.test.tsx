@@ -224,13 +224,13 @@ describe("ConversationView", () => {
     ));
     expect(view.getByRole("heading")).toHaveTextContent(/^WhatsApp$/);
     response.resolve(Response.json({
-      title: "Group messages from Alice", targetIndex: 0, hasBefore: false, hasAfter: false,
+      title: "Alice", targetIndex: 0, hasBefore: false, hasAfter: false,
       events: [{
         id: 42, source: "whatsapp", source_account: "owner", conversation_id: jid, title: jid,
         type: "message:group", timestamp: "2026-08-01T12:00:00Z", content: "Hello", raw_data: "{}",
       }],
     }));
-    expect(await view.findByRole("heading", { name: "Group messages from Alice" })).toBeInTheDocument();
+    expect(await view.findByRole("heading", { name: "Alice" })).toBeInTheDocument();
     expect(view.getByText("Hello")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledOnce();
     const url = new URL(String(fetchMock.mock.calls[0][0]), window.location.origin);
@@ -251,7 +251,7 @@ describe("ConversationView", () => {
     const path = `/conversation/whatsapp/${encodeURIComponent(conversationId)}`;
     const older = "+447700900000";
     const newer = "+447700900009";
-    const title = "Group messages from Alice";
+    const title = "Alice";
     const currentTitle = "Weekend plans";
     const message = (id: number, account: string) => ({
       id, source: "whatsapp", conversation_id: conversationId, source_account: account,
@@ -319,10 +319,10 @@ describe("ConversationView", () => {
     const source = "whatsapp";
     const conversationId = "120363000000000001@g.us";
     const sourceAccount = "+447700900000";
-    const title = "Group messages from Alice";
+    const title = "Alice, Carol";
     let respond: (response: Response) => void = () => {};
     const conversations = [
-      { ...listedConversation("Group messages from Bob"), source, conversationId, sourceAccount: "+447700900009" },
+      { ...listedConversation("Bob"), source, conversationId, sourceAccount: "+447700900009" },
       { ...listedConversation(title), source, conversationId, sourceAccount },
     ];
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
@@ -342,7 +342,8 @@ describe("ConversationView", () => {
         </MemoryRouter>
       </QueryClientProvider>
     ));
-    const link = await view.findByRole("link", { name: /Group messages from Alice/ });
+    const link = await view.findByRole("link", { name: /Alice/ });
+    expect(link).toContainElement(view.getByText(title));
     expect(link).toHaveAttribute("href", "/conversation/whatsapp/120363000000000001%40g.us");
     if (animated) Object.defineProperty(document, "startViewTransition", { configurable: true, value: transition });
     try {

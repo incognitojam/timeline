@@ -200,21 +200,22 @@ describe("conversation linking by conversation_id", () => {
     linkIdentityToContact(db, "phone", "+447700900003", createContact(db, "Carol"));
 
     const recording = createRecordingExecutor(db);
-    expect((await getConversationMetadata(recording, key)).title).toBe("Group messages from Alice, Bob");
+    expect((await getConversationMetadata(recording, key)).title).toBe("Alice, Bob");
     const query = recording.queries[0];
     expect(explainPlan(query.sql, query.params)).toContain("idx_events_conversation_id (source=? AND source_account=? AND conversation_id=?)");
-    expect((await getConversationMetadata(reader, { source, conversationId })).title).toBe("Group messages from Carol");
-    expect((await getContactConversations(reader, contact)).find(row => row.conversationId === conversationId)?.title).toBe("Group messages from Alice, Bob");
+    expect((await getConversationMetadata(reader, { source, conversationId })).title).toBe("Carol");
+    expect((await getContactConversations(reader, contact)).find(row => row.conversationId === conversationId)?.title).toBe("Alice, Bob");
     expect((await getConversationStats(reader, key)).titles).toEqual([]);
     expect((await getConversationMetadata(reader, { ...key, conversationId: "+447700900001" })).title).toBe("+447700900001");
 
     updateContact(db, hidden, { hidden: true });
     updateContact(db, contact, { displayName: "Ally" });
-    expect((await getConversationMetadata(reader, key)).title).toBe("Group messages from Ally");
+    expect((await getConversationMetadata(reader, key)).title).toBe("Ally");
     const list = (search?: string) => listConversations(reader, { scope: "messages", search });
     const groups = (await list()).conversations.filter(row => row.conversationId === conversationId);
-    expect(groups.map(row => [row.sourceAccount, row.title])).toEqual([[other, "Group messages from Carol"], [sourceAccount, "Group messages from Ally"]]);
+    expect(groups.map(row => [row.sourceAccount, row.title])).toEqual([[other, "Carol"], [sourceAccount, "Ally"]]);
     expect((await list("Bob")).total).toBe(0);
+    expect((await list("Group messages from")).total).toBe(0);
     expect((await list("Ally")).conversations).toEqual([groups[1]]);
     const events = await getConversation(reader, key);
     expect(events.every(event => event.title === conversationId)).toBe(true);
@@ -229,14 +230,15 @@ describe("conversation linking by conversation_id", () => {
     expect(JSON.parse(String(lookup.params[0]))).toHaveLength(2);
     expect(explainPlan(lookup.sql, lookup.params)).toContain("idx_events_conversation_id (source=? AND source_account=? AND conversation_id=?)");
     expect(groupEvents(day, { dayTimeline: true }).map(group => group.label)).toEqual([
-      "Group messages from Ally", "Group messages from Carol",
+      "Ally", "Carol",
     ]);
     expect(day.every(event => event.title === conversationId)).toBe(true);
 
-    db.prepare("UPDATE events SET title = 'Book club' WHERE id = ?").run(events[events.length - 1].id);
-    expect((await getConversationMetadata(reader, key)).title).toBe("Book club");
-    expect((await withDayConversationTitles(reader, events))[0].conversation_title).toBe("Book club");
-    expect((await list("Book club")).conversations[0].title).toBe("Book club");
+    const subject = "Group messages from Book club";
+    db.prepare("UPDATE events SET title = ? WHERE id = ?").run(subject, events[events.length - 1].id);
+    expect((await getConversationMetadata(reader, key)).title).toBe(subject);
+    expect((await withDayConversationTitles(reader, events))[0].conversation_title).toBe(subject);
+    expect((await list("Group messages from")).conversations[0].title).toBe(subject);
   });
 
   test("getConversationMetadata returns Discord server breadcrumb metadata", async () => {
