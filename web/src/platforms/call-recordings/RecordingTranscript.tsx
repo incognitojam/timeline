@@ -94,20 +94,11 @@ function CopyTranscript(props: { turns: Turns }) {
 
 type Parties = NonNullable<Transcript["parties"]>;
 
-/**
- * The names after naming `speaker` as `name`. With two speakers, the other
- * becomes whichever of the owner and the one other person Timeline knows is
- * left, when it is unnamed or held the name just given.
- */
-export function namesAfter(speakers: TranscriptSpeaker[], parties: Parties, speaker: TranscriptSpeaker, name: string): Record<string, string> {
-  const names = currentNames(speakers);
-  names[speaker.id] = name;
-  const other = speakers.length === 2 ? speakers.find((each) => each.id !== speaker.id) : undefined;
-  const counterparty = parties.allOthers && parties.others.length === 1 ? parties.others[0] : undefined;
-  const self = parties.self ?? undefined;
-  const rest = self !== undefined && name === self ? counterparty : counterparty !== undefined && name === counterparty ? self : undefined;
-  if (other && rest !== undefined && (other.name === null || other.name === name)) names[other.id] = rest;
-  return names;
+function suggestedSpeaker(speakers: TranscriptSpeaker[], parties: Parties, speaker: TranscriptSpeaker) {
+  if (speaker.name !== null || speakers.length !== 2 || !parties.self || !parties.allOthers || parties.others.length !== 1) return;
+  const other = speakers.find(each => each.id !== speaker.id)?.name;
+  if (other === parties.self) return parties.others[0];
+  if (other === parties.others[0]) return parties.self;
 }
 
 /** The names as shown, by speaker id; null-prototype, so no speaker id can reach Object.prototype. */
@@ -122,10 +113,12 @@ function firstChoice(root: HTMLElement | undefined): HTMLButtonElement | null {
   return root?.querySelector<HTMLButtonElement>("[role=group] button") ?? null;
 }
 
-/** "Speaker 1 is [Me] [<counterparty>] [Someone else…]", with the speaker's first lines to tell who it is. */
+/** Offer names alongside the first few lines from this speaker. */
 function NameSpeaker(props: {
   speaker: TranscriptSpeaker;
   parties: Parties;
+  call: boolean;
+  suggested?: string;
   onlyOne: boolean;
   pending: boolean;
   /** Saves the name; resolves true once saved. */
@@ -137,7 +130,17 @@ function NameSpeaker(props: {
   let form: HTMLFormElement | undefined;
   // "Me" is offered only when Timeline has the owner's name, so a pronoun is never stored as one.
   // Plain strings, so a refreshed transcript keeps the same buttons (and focus).
-  const choices = () => [...(props.parties.self !== null ? [props.parties.self] : []), ...props.parties.others];
+  const choices = () => {
+    const names = new Set<string>();
+    if (props.suggested) names.add(props.suggested);
+    if (props.parties.self) names.add(props.parties.self);
+    for (const name of props.parties.others) names.add(name);
+    if (props.call) {
+      names.add("Voicemail");
+      names.add("Automated system");
+    }
+    return [...names];
+  };
   function stopTyping() {
     setTyping(false);
     someoneElse?.focus();
@@ -161,6 +164,7 @@ function NameSpeaker(props: {
               {(name) => (
                 <button type="button" class={choiceClass(name)} disabled={props.pending} aria-pressed={props.speaker.name === name} onClick={() => void props.onName(name)}>
                   {name === props.parties.self ? "Me" : name}
+                  <Show when={name === props.suggested}><span class="ml-1 text-primary">Suggested</span></Show>
                 </button>
               )}
             </For>
@@ -265,9 +269,11 @@ function SpeakerNames(props: {
                 <NameSpeaker
                   speaker={current()}
                   parties={props.parties}
+                  call={props.call}
+                  suggested={props.call ? suggestedSpeaker(props.speakers, props.parties, current()) : undefined}
                   onlyOne={props.call && props.speakers.length === 1}
                   pending={naming.isPending}
-                  onName={(name) => save(namesAfter(props.speakers, props.parties, current(), name))}
+                  onName={(name) => save({ ...currentNames(props.speakers), [id]: name })}
                 />
               )}
             </Show>

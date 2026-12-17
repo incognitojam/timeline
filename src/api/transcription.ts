@@ -244,7 +244,7 @@ function unavailableReason(db: Database, recording: Recording, run: RunRow | nul
 /**
  * The parties a speaker can be named as: only names a save accepts, and the
  * owner once. `allOthers` says whether every other person Timeline knows on
- * the call is offered; elimination relies on it, so a hidden name never
+ * the call is offered; suggestions rely on it, so a hidden name never
  * makes the one left look like the only counterparty.
  */
 function namingChoices(parties: ReturnType<typeof partiesFor>): RecordingTranscript["parties"] {

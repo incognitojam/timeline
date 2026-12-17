@@ -2177,7 +2177,7 @@ export interface RecordingTranscript {
   previous: TranscriptRun | null;
   saved?: TranscriptRun[];
   /** Whom a speaker can be named as, once there is a transcript to name. */
-  /** `allOthers`: every other person Timeline knows on the call is offered, so elimination can rely on `others`. */
+  /** `allOthers`: every other person Timeline knows on the call is offered, so suggestions can rely on `others`. */
   parties: { self: string | null; others: string[]; allOthers: boolean } | null;
 }
 
