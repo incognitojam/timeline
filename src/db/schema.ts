@@ -803,6 +803,9 @@ SELECT m.id,m.source,m.source_account,m.source_id,m.type,m.timestamp,m.conversat
    WHEN source IN ('facebook','instagram') THEN (
      SELECT count(*) FROM json_each(raw_data,'$.reactions') WHERE type='object'
    )
+   WHEN source='whatsapp' THEN (
+     SELECT count(*) FROM json_each(raw_data,'$.reactions') WHERE type='text' AND trim(value)<>''
+   )
    WHEN source='google-messages' THEN (
      SELECT coalesce(sum(CASE j.type WHEN 'text' THEN 1 WHEN 'object'
        THEN max(1,coalesce(json_array_length(j.value,'$.participant_ids'),0)) END),0)

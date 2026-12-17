@@ -1,11 +1,11 @@
 /**
- * WhatsApp importer: text messages and one-to-one calls from Android's `msgstore.db`.
+ * WhatsApp importer: text messages, reactions and one-to-one calls from Android's `msgstore.db`.
  *
  * Each database is a full snapshot, so every import walks every message and
- * `INSERT OR IGNORE` on WhatsApp's own message key drops those already stored.
+ * `INSERT OR IGNORE` on WhatsApp's own message key identifies existing rows
+ * for identity and reaction updates.
  * Table and column names follow WhatsApp-Chat-Exporter's `android_handler.py`
- * (MIT); WhatsApp does not document the schema, so a database lacking any
- * column read here is refused before anything is read.
+ * (MIT); WhatsApp does not document the schema.
  *
  * CLI Usage:
  *   bun run src/platforms/whatsapp/parser.ts <msgstore.db | msgstore.db.crypt15> <account>
@@ -24,7 +24,7 @@ import { phoneNumberFromJid } from "./shared/jid";
 
 export const EVENT_SOURCE = "whatsapp";
 
-/** Every `(table, column)` the importer reads. */
+/** Message and call columns. Reactions have their own optional schema. */
 export const REQUIRED_COLUMNS = {
   message: ["_id", "chat_row_id", "from_me", "key_id", "sender_jid_row_id", "timestamp", "text_data", "message_type", "status"],
   chat: ["_id", "jid_row_id", "subject", "ephemeral_expiration"],
@@ -35,6 +35,13 @@ export const REQUIRED_COLUMNS = {
   message_call_log: ["message_row_id", "call_log_row_id"],
   call_log: ["_id", "jid_row_id", "from_me", "timestamp", "duration", "video_call", "group_jid_row_id", "call_type"],
 } as const satisfies Record<string, readonly string[]>;
+
+// ALEAPP's whatsAppExtended.py and Belkasoft's Android WhatsApp analysis
+// document the type 56 join. Require the expiry fields before using it.
+export const REACTION_COLUMNS = {
+  message_add_on: ["_id", "chat_row_id", "from_me", "sender_jid_row_id", "parent_message_row_id", "timestamp", "message_add_on_type", "expiry_duration_in_secs", "expiry_timestamp", "expiry_type"],
+  message_add_on_reaction: ["message_add_on_row_id", "reaction"],
+} as const;
 
 export const TEXT_MESSAGE_TYPE = 0;
 export const CALL_MESSAGE_TYPE = 90;
@@ -66,16 +73,18 @@ function hasCallTables(db: Database): boolean {
   return !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('message_call_log', 'call_log')").get();
 }
 
+function tableColumns(db: Database, table: string): string[] {
+  return db.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)").all(table).map((row) => row.name);
+}
+
 /** Required columns the database lacks, as `table.column`. */
 export function missingColumns(db: Database): string[] {
   const missing: string[] = [];
   const calls = hasCallTables(db);
   for (const [table, columns] of Object.entries(REQUIRED_COLUMNS)) {
     if (!calls && (table === "message_call_log" || table === "call_log")) continue;
-    const present = new Set(
-      (db.query(`SELECT name FROM pragma_table_info(?)`).all(table) as { name: string }[]).map((row) => row.name),
-    );
-    for (const column of columns) if (!present.has(column)) missing.push(`${table}.${column}`);
+    const present = tableColumns(db, table);
+    for (const column of columns) if (!present.includes(column)) missing.push(`${table}.${column}`);
   }
   return missing;
 }
@@ -101,7 +110,7 @@ export function inspectMsgstore(db: Database): string {
     const quoted = `"${name.replaceAll('"', '""')}"`;
     try {
       const { n } = db.query(`SELECT count(*) AS n FROM ${quoted}`).get() as { n: number };
-      const columns = (db.query(`SELECT name FROM pragma_table_info(?)`).all(name) as { name: string }[]).map((c) => c.name);
+      const columns = tableColumns(db, name);
       lines.push(`${name} (${n} rows): ${columns.join(", ")}`);
     } catch {
       // Virtual tables whose module this SQLite lacks can't be read. The error
@@ -126,8 +135,9 @@ export interface ImportStats {
   callsAvailable: number;
   /** Already imported from an earlier snapshot, unchanged. */
   existing: number;
-  /** Already imported, but whose sender or chat now resolves differently (a LID the phone has since mapped to a number). */
+  /** Already imported, with a newly resolved sender/chat or newer reactions. */
   updated: number;
+  unsupportedReactionSchema?: true;
   identities: number;
   /** LIDs whose number the stored mappings disagree on. Messages that need one are skipped as `lid-disputed`. */
   disputedLids: number;
@@ -308,6 +318,71 @@ function validTimestamp(timestamp: unknown): boolean {
   );
 }
 
+// A group reactor may be a hidden contact outside the message's people list.
+// Store only the emoji and the latest change time, never reactor identifiers.
+interface ReactionSnapshot {
+  reactions: string[];
+  reactions_timestamp: number;
+}
+
+const EMOJI = new RegExp("^(?:\\p{RGI_Emoji}|\\p{Extended_Pictographic})$", "v");
+
+function readReactions(db: Database, jids: JidMap): Map<number, ReactionSnapshot> | null {
+  const byMessage = new Map<number, ReactionSnapshot>();
+  const reactions = tableColumns(db, "message_add_on_reaction");
+  if (reactions.length === 0) return byMessage;
+  const addons = tableColumns(db, "message_add_on");
+  if (
+    !REACTION_COLUMNS.message_add_on.every((name) => addons.includes(name)) ||
+    !REACTION_COLUMNS.message_add_on_reaction.every((name) => reactions.includes(name))
+  ) return null;
+
+  type Row = { parent: number; timestamp: number; reaction: unknown; from_me: number; chat: string; sender: unknown };
+  const rows = db.query<Row, []>(`
+    SELECT m._id AS parent, a.timestamp, r.reaction, a.from_me,
+      chat_jid.raw_string AS chat, sender.raw_string AS sender
+    FROM message_add_on_reaction r
+    JOIN message_add_on a ON a._id = r.message_add_on_row_id
+    JOIN message m ON m._id = a.parent_message_row_id AND m.chat_row_id = a.chat_row_id
+    JOIN chat c ON c._id = m.chat_row_id
+    JOIN jid chat_jid ON chat_jid._id = c.jid_row_id
+    LEFT JOIN jid sender ON sender._id = a.sender_jid_row_id AND a.sender_jid_row_id > 0
+      AND typeof(a.sender_jid_row_id) = 'integer'
+    WHERE a.message_add_on_type = 56 AND a.from_me IN (0, 1) AND m.message_type = ${TEXT_MESSAGE_TYPE}
+      AND coalesce(a.expiry_duration_in_secs, 0) = 0 AND coalesce(a.expiry_timestamp, 0) = 0 AND coalesce(a.expiry_type, 0) = 0
+    ORDER BY m._id, a.timestamp DESC, a._id DESC
+  `);
+  // Only incoming group reactions need a sender. Both sides of a DM and
+  // the owner in groups can have sender row -1.
+  const reactor = (row: Row) => {
+    if (row.from_me) return "owner";
+    if (typeof row.chat !== "string") return null;
+    if (chatKind(row.chat) === "dm") return "peer";
+    if (typeof row.sender !== "string") return null;
+    const resolved = jids.resolve(row.sender);
+    return !resolved || resolved.disputed ? null : resolved.phoneJid ?? resolved.lidJid;
+  };
+  // The newest change wins, including removal under a different alias.
+  const seen = new Set<string>();
+  let previous: number | undefined;
+  for (const row of rows.iterate()) {
+    const { parent, timestamp, reaction } = row;
+    if (previous !== parent) {
+      seen.clear();
+      previous = parent;
+    }
+    const actor = reactor(row);
+    if (!actor || seen.has(actor)) continue;
+    seen.add(actor);
+    if (!validTimestamp(timestamp) || typeof reaction !== "string" || (reaction !== "" && !EMOJI.test(reaction))) continue;
+    const snapshot = byMessage.get(parent) ?? { reactions: [], reactions_timestamp: timestamp };
+    if (reaction) snapshot.reactions.push(reaction);
+    byMessage.set(parent, snapshot);
+  }
+  for (const snapshot of byMessage.values()) snapshot.reactions.reverse();
+  return byMessage;
+}
+
 function callSkipReason(row: MessageRow): string | null {
   if (!row.chat_jid || chatKind(row.chat_jid) !== "dm" || row.call_seconds == null) return "call:no-direct-log";
   if (!Number.isSafeInteger(row.call_seconds) || row.call_seconds < 0) return "call:invalid-duration";
@@ -350,6 +425,7 @@ interface MessageEvent {
     chat_lid_jid: string | null;
     chat_phone_jid: string | null;
     sender_phone_jid: string | null;
+    sender_lid_jid: string | null;
     from_me: number | null;
     key_id: string | null;
     timestamp: number | null;
@@ -441,7 +517,7 @@ function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | s
 // rules. A group call can name an individual in the log, even in a DM.
 function messagesSql(calls: boolean): string {
   return `
-  SELECT m.from_me, m.key_id, m.timestamp, m.text_data, m.message_type, m.status,
+  SELECT m._id, m.from_me, m.key_id, m.timestamp, m.text_data, m.message_type, m.status,
     chat_jid.raw_string AS chat_jid, c.subject AS chat_subject, c.ephemeral_expiration AS chat_expiration,
     sender_jid.raw_string AS sender_jid,
     m._id IN (SELECT message_row_id FROM message_ephemeral) AS disappearing
@@ -491,6 +567,7 @@ function upgradeStoredEvents(
   jids: JidMap,
   identities: Map<string, UpsertIdentityOptions>,
   stats: ImportStats,
+  enrich: (event: MessageEvent, snapshot: ReactionSnapshot) => boolean,
 ): void {
   if (!jids.hasMappings) return;
   const stale = (jid: string | null, phone: string | null) => {
@@ -513,15 +590,18 @@ function upgradeStoredEvents(
   const same = sameMessageQuery(db);
   for (const id of ids) {
     const { raw_data } = read.get(id) as { raw_data: string };
-    const raw = JSON.parse(raw_data) as MessageRow;
+    const raw = JSON.parse(raw_data) as MessageRow & Partial<ReactionSnapshot>;
     const event = toEvent({ ...raw, chat_expiration: 0, disappearing: 0 }, owner, jids);
     if (typeof event === "string") continue;
     for (const party of event.parties) identities.set(party.identifier, party.identity);
-    const fields = [event.sourceId, event.title, JSON.stringify(event.people), JSON.stringify(event.rawData), event.conversationId] as const;
+    const fields = [event.sourceId, event.title, JSON.stringify(event.people), JSON.stringify({ ...raw, ...event.rawData }), event.conversationId] as const;
     if (move.run(...fields, id).changes === 0) {
       // The number's chat already holds this key. Only the same message (same
       // time) is a copy; anything else stays where it is.
       if (!same.get(EVENT_SOURCE, event.sourceId, account, raw.timestamp)) continue;
+      if (raw.reactions && raw.reactions_timestamp) {
+        enrich(event, { reactions: raw.reactions, reactions_timestamp: raw.reactions_timestamp });
+      }
       drop.run(id);
     }
     stats.updated++;
@@ -561,24 +641,39 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       title, content, people, raw_data, import_batch, conversation_id, duration_ms, end_timestamp
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  // A stored row whose sender the snapshot now names by number, with no
-  // mapping to its LID, takes the number. An older snapshot replayed later
-  // never undoes that, and a group rename leaves earlier messages under the
-  // subject they were imported with.
+  // Even an older snapshot can supply a sender's number without a LID
+  // mapping. Patch only identity fields so it cannot roll back newer
+  // reactions or replace the original message and group subject.
   const reconcile = db.prepare(`
-    UPDATE events SET title = ?, people = ?, raw_data = ?, conversation_id = ?
-    WHERE source = ? AND source_id = ? AND source_account = ?
+    UPDATE events SET people = ?, raw_data = json_set(raw_data,
+      '$.sender_jid', ?, '$.sender_phone_jid', ?, '$.sender_lid_jid', coalesce(?, raw_data->>'$.sender_lid_jid'),
+      '$.chat_phone_jid', ?)
+    WHERE source = ? AND source_id = ? AND source_account = ? AND type = ?
+      AND raw_data->>'$.timestamp' = ?
       AND ((raw_data->>'$.chat_phone_jid' IS NULL AND ? IS NOT NULL)
         OR (raw_data->>'$.sender_phone_jid' IS NULL AND ? IS NOT NULL))
   `);
+  // A missing add-on is not evidence of removal. Only a newer snapshot of
+  // this message's reactions may replace its counts, including an empty set.
+  const updateReactions = db.prepare(`
+    UPDATE events SET raw_data = json_patch(raw_data, ?)
+    WHERE source = ? AND source_id = ? AND source_account = ? AND type = ?
+      AND raw_data->>'$.timestamp' = ? AND people->>'$[0]' = ?
+      AND coalesce(raw_data->>'$.reactions_timestamp', 0) < ?
+  `);
+  const enrich = (event: MessageEvent, snapshot: ReactionSnapshot) =>
+    updateReactions.run(JSON.stringify(snapshot), EVENT_SOURCE, event.sourceId, account, event.type,
+      event.rawData.timestamp, event.people[0], snapshot.reactions_timestamp).changes > 0;
   const notImported = (reason: string) => {
     stats.notImported[reason] = (stats.notImported[reason] ?? 0) + 1;
   };
 
   db.transaction(() => {
     const jids = learnMappings(db, msgstore, account);
+    const reactions = readReactions(msgstore, jids);
+    if (!reactions) stats.unsupportedReactionSchema = true;
     stats.disputedLids = jids.disputedCount;
-    upgradeStoredEvents(db, account, owner, jids, identities, stats);
+    upgradeStoredEvents(db, account, owner, jids, identities, stats, enrich);
     const same = sameMessageQuery(db);
     // A one-to-one message by number may already be stored from that chat's
     // LID, under another number the now-disputed LID was mapped to before.
@@ -593,7 +688,7 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
         .some(({ lid, phone }) =>
           fromLid.get(EVENT_SOURCE, `${phoneNumberFromJid(phone)}:${event.rawData.from_me}:${event.rawData.key_id}`, account, event.rawData.timestamp, lid),
         );
-    for (const row of msgstore.query(messagesSql(hasCallTables(msgstore))).iterate() as IterableIterator<MessageRow>) {
+    for (const row of msgstore.query<MessageRow & { _id: number }, []>(messagesSql(hasCallTables(msgstore))).iterate()) {
       const event = toEvent(row, owner, jids);
       if (typeof event === "string") {
         notImported(event);
@@ -605,15 +700,23 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       }
       for (const party of event.parties) identities.set(party.identifier, party.identity);
       const peopleJson = JSON.stringify(event.people);
-      const rawJson = JSON.stringify(event.rawData);
+      const snapshot = row.message_type === TEXT_MESSAGE_TYPE ? reactions?.get(row._id) : undefined;
+      const rawJson = JSON.stringify(snapshot ? { ...event.rawData, ...snapshot } : event.rawData);
       const key = [EVENT_SOURCE, event.sourceId, account] as const;
       const inserted = insert.run(...key, event.type, event.timestamp, event.title, event.content, peopleJson, rawJson, options.importBatch, event.conversationId, event.durationMs, event.endTimestamp);
       if (inserted.changes > 0) {
         stats.imported++;
         if (event.durationMs !== null && event.rawData.chat_phone_jid) stats.callsAvailable++;
       } else if (event.rawData.chat_lid_jid === event.rawData.chat_jid && !same.get(...key, event.rawData.timestamp)) notImported("key-collision");
-      else if (reconcile.run(event.title, peopleJson, rawJson, event.conversationId, ...key, event.rawData.chat_phone_jid, event.rawData.sender_phone_jid).changes > 0) stats.updated++;
-      else stats.existing++;
+      else {
+        const raw = event.rawData;
+        const resolved = reconcile.run(
+          peopleJson, row.sender_jid, raw.sender_phone_jid, raw.sender_lid_jid, raw.chat_phone_jid,
+          ...key, event.type, raw.timestamp, raw.chat_phone_jid, raw.sender_phone_jid,
+        ).changes > 0;
+        if ((snapshot && enrich(event, snapshot)) || resolved) stats.updated++;
+        else stats.existing++;
+      }
     }
   })();
 
@@ -681,6 +784,7 @@ export async function importBackupFile(db: Database, path: string, sourceAccount
       metadata: {
         ...Object.fromEntries(Object.entries(stats.notImported).map(([reason, count]) => [`notImported:${reason}`, count])),
         ...(stats.disputedLids > 0 ? { disputedLids: stats.disputedLids } : {}),
+        ...(stats.unsupportedReactionSchema ? { unsupportedReactionSchema: 1 } : {}),
       },
     };
   } finally {
@@ -704,6 +808,7 @@ async function runCli(args: string[]): Promise<void> {
     console.log(`  Imported: ${stats.imported}`);
     console.log(`  Already present: ${stats.existing}`);
     console.log(`  Updated: ${stats.updated}`);
+    if (stats.unsupportedReactionSchema) console.log("  Reactions skipped: unsupported reaction schema");
     console.log(`  Identities: ${stats.identities}`);
     if (stats.disputedLids > 0) console.log(`  Disputed LIDs (see the WhatsApp setup docs): ${stats.disputedLids}`);
     for (const [reason, count] of Object.entries(stats.notImported).sort()) console.log(`  Not imported (${reason}): ${count}`);

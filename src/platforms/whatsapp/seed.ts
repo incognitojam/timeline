@@ -24,6 +24,7 @@ export const whatsappSeed: SeedSource = {
   produces: { [EVENT_SOURCE]: ["message:dm", "message:group"] },
   async seed(ctx: SeedContext) {
     const rng = ctx.rng(NAME);
+    const reactions = ctx.rng("whatsapp-reactions");
     const groupSpec = GROUP_CHATS.whatsapp?.[0];
     if (!groupSpec) throw new Error("persona has no whatsapp group chat");
     const groupJid = "120363000000000001@g.us";
@@ -41,6 +42,9 @@ export const whatsappSeed: SeedSource = {
           keyId: nextKey(),
           timestamp: line.at.getTime(),
           text: line.text,
+          reactions: !fromMe && reactions.chance(0.1)
+            ? [{ emoji: reactions.pick(["👍", "❤️", "😂"]), fromMe: true, timestamp: line.at.getTime() + 5000 }]
+            : undefined,
           ...(group && !fromMe ? { sender: jidFor(line.from) } : {}),
         });
       }

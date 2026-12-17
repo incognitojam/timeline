@@ -163,6 +163,18 @@ describe("ConversationMessage", () => {
     });
   });
 
+  it("groups WhatsApp emoji without identifying reactors", () => {
+    const view = renderMessage(makeEvent({
+      source: "whatsapp",
+      type: "message:group",
+      raw_data: JSON.stringify({ reactions: ["👍🏽", "❤️", "👍🏽"] }),
+    }));
+    const chip = view.getByText("👍🏽").parentElement;
+    expect(chip).toHaveTextContent("👍🏽2");
+    expect(chip).not.toHaveAttribute("title");
+    expect(view.getByText("❤️").parentElement).toHaveTextContent("❤️1");
+  });
+
   it("shows Google Messages reactions with their reactors and counts", () => {
     const view = renderMessage(makeEvent({
       source: "google-messages",

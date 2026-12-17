@@ -172,6 +172,13 @@ export function normalizeReactions(event: ReactionEvent): NormalizedReaction[] |
     reactions = normalizeFacebookReactions(rawReactions);
   } else if (event.source === "google-messages") {
     reactions = normalizeGoogleMessagesReactions(rawReactions, raw.participants);
+  } else if (event.source === "whatsapp") {
+    const counts = new Map<string, number>();
+    for (const emoji of rawReactions) {
+      if (typeof emoji !== "string" || !emoji.trim()) continue;
+      counts.set(emoji, (counts.get(emoji) ?? 0) + 1);
+    }
+    reactions = Array.from(counts, ([emoji, count]) => ({ emoji, count }));
   } else {
     return null;
   }
