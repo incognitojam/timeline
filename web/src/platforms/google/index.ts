@@ -1,12 +1,12 @@
 import { googleMeta } from "@platforms/google/meta";
 import {
-  IconFavorite,
   IconFitbit,
   IconGoogle,
   IconGoogleCalendar,
   IconGoogleChat,
   IconGoogleChrome,
   IconGoogleFit,
+  IconGoogleHealth,
   IconGoogleKeep,
   IconGoogleMaps,
   IconGooglePlay,
@@ -32,7 +32,7 @@ export const googleDisplay: PlatformDisplay<typeof googleMeta> = {
     "google-timeline": IconLocationOn,
     "google-location-sharing": IconLocationOn,
     fitbit: IconFitbit,
-    "google-health": IconFavorite,
+    "google-health": IconGoogleHealth,
     "google-places": IconGoogleMaps,
   },
 };

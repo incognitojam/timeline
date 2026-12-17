@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import SourceIcon from "./SourceIcon";
 
 describe("SourceIcon", () => {
-  it.each(["spotify", "skype", "swarm", "journal", "thriva"])(
+  it.each(["spotify", "skype", "swarm", "journal", "amp", "conductor", "google-health", "t3code", "thriva"])(
     "renders the %s icon as a monochrome svg",
     (source) => {
       const { container } = render(() => <SourceIcon source={source} />);
