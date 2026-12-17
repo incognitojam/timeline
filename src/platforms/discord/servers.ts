@@ -600,49 +600,40 @@ export async function getDiscordServerLeaderboard(
   // joining identities by a computed `'discord:' || platform_id` expression
   // can't use an index and is pathologically slow. Each sender's text arrives
   // as one concatenated string, so the words can be counted without shipping
-  // every message row out of the database worker.
-  const senderRows = await db.query<{
-    person: string;
-    messages: number;
-    text: string | null;
-    sampleEventId: number;
-  }>(
-    `SELECT
-       ep.person AS person,
-       COUNT(*) AS messages,
-       MAX(e.id) AS sampleEventId,
-       group_concat(CASE WHEN e.type NOT LIKE '%:forward' THEN e.content END, ' ') AS text
-     FROM events e
-     JOIN event_people ep ON ep.event_id = e.id AND ep.is_sender = 1
-     WHERE e.source = 'discord'
-       AND e.conversation_id IS NOT NULL
-       AND ${conversationTypeClause("e.")}
-       AND ${channelScope.clause}
-       ${boundClauses.join(" ")}
-       AND ep.person NOT IN (
-         SELECT i.platform || ':' || i.platform_id
-         FROM identities i
-         JOIN contacts c ON c.id = i.contact_id AND c.hidden = 1
-       )
-     GROUP BY ep.person`,
+  // every message row out of the database worker. Discord marks every message
+  // from a bot or webhook account with `author.bot`, so one message per sender
+  // is enough to leave bots out.
+  const senderRows = await db.query<{ person: string; messages: number; text: string | null }>(
+    `SELECT s.person, s.messages, s.text
+     FROM (
+       SELECT
+         ep.person AS person,
+         COUNT(*) AS messages,
+         MAX(e.id) AS sampleEventId,
+         group_concat(CASE WHEN e.type NOT LIKE '%:forward' THEN e.content END, ' ') AS text
+       FROM events e
+       JOIN event_people ep ON ep.event_id = e.id AND ep.is_sender = 1
+       WHERE e.source = 'discord'
+         AND e.conversation_id IS NOT NULL
+         AND ${conversationTypeClause("e.")}
+         AND ${channelScope.clause}
+         ${boundClauses.join(" ")}
+         AND ep.person NOT IN (
+           SELECT i.platform || ':' || i.platform_id
+           FROM identities i
+           JOIN contacts c ON c.id = i.contact_id AND c.hidden = 1
+         )
+       GROUP BY ep.person
+     ) s
+     JOIN events sample ON sample.id = s.sampleEventId
+     WHERE json_extract(sample.raw_data, '$.author.bot') IS NOT 1`,
     ...channelScope.params,
     ...boundParams,
   );
 
-  // Discord marks every message from a bot or webhook account with
-  // `author.bot`, so one message per sender is enough to tell.
-  const botRows = senderRows.length === 0 ? [] : await db.query<{ id: number }>(
-    `SELECT id FROM events
-     WHERE id IN (${senderRows.map(() => "?").join(", ")})
-       AND json_extract(raw_data, '$.author.bot') = 1`,
-    ...senderRows.map((r) => r.sampleEventId),
-  );
-  const botEventIds = new Set(botRows.map((r) => r.id));
-  const humanRows = senderRows.filter((r) => !botEventIds.has(r.sampleEventId));
-
-  const resolved = await resolveIdentities(db, humanRows.map((r) => r.person));
+  const resolved = await resolveIdentities(db, senderRows.map((r) => r.person));
   const participants = buildParticipants(
-    humanRows.map((r) => ({
+    senderRows.map((r) => ({
       person: r.person,
       messages: r.messages,
       words: r.text ? countWords(r.text) : 0,
