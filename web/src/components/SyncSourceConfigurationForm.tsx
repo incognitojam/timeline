@@ -910,8 +910,8 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
         </Show>
       </div>
 
-      <div class="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-card/95 px-4 py-3 backdrop-blur-sm">
-        <div class="mr-auto flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+      <div class="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-card/95 px-2 py-3 backdrop-blur-sm sm:px-4">
+        <div class="mr-auto flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 sm:flex-1">
           <button
             type="button"
             class="rounded-sm px-2 py-1.5 text-sm text-primary/90 transition-colors enabled:hover:bg-primary/10 enabled:hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:text-muted-foreground disabled:opacity-50"
@@ -921,7 +921,7 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
             Use source defaults
           </button>
           <Show when={submitError()}>
-            {(message) => <div role="alert" class="text-xs text-destructive">{message()}</div>}
+            {(message) => <div role="alert" class="wrap-anywhere text-xs text-destructive">{message()}</div>}
           </Show>
         </div>
         <button
