@@ -6,9 +6,11 @@
 export interface GroupableEvent {
   id: number;
   source: string;
+  source_account?: string | null;
   type: string;
   title: string | null;
   conversation_id: string | null;
+  conversation_title?: string;
   timestamp: string | Date | null;
   people: string | null;
   duration_ms: number | null;

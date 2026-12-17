@@ -7,6 +7,7 @@ import { queryKeys } from "../lib/queries";
 import type { TimelineEvent } from "../lib/types";
 import ConversationView from "./ConversationView";
 import ConversationsListView from "./ConversationsListView";
+import ConversationPane from "./timeline/ConversationPane";
 
 class NoopIntersectionObserver implements IntersectionObserver {
   readonly root = null;
@@ -202,6 +203,40 @@ describe("ConversationView", () => {
     fireEvent.click(await view.findByRole("button", { name: "Alice" }));
 
     await waitFor(() => expect(view.history.get()).toBe("/contacts?id=42"));
+  });
+
+  it("uses the focused message response to title a day pane opened from a WhatsApp event link", async () => {
+    const jid = "120363000000000001@g.us";
+    const pane = {
+      id: "pane", conversationSource: "whatsapp", conversationId: jid, conversationTitle: jid,
+      conversationSourceAccount: "owner", focusEventId: 42,
+    };
+    const response = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn((_input: RequestInfo | URL) => response.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);
+    const view = render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <Route path="/" component={() => <ConversationPane pane={pane} onClose={() => {}} />} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    ));
+    expect(view.getByRole("heading")).toHaveTextContent(/^WhatsApp$/);
+    response.resolve(Response.json({
+      title: "Group messages from Alice", targetIndex: 0, hasBefore: false, hasAfter: false,
+      events: [{
+        id: 42, source: "whatsapp", source_account: "owner", conversation_id: jid, title: jid,
+        type: "message:group", timestamp: "2026-08-01T12:00:00Z", content: "Hello", raw_data: "{}",
+      }],
+    }));
+    expect(await view.findByRole("heading", { name: "Group messages from Alice" })).toBeInTheDocument();
+    expect(view.getByText("Hello")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const url = new URL(String(fetchMock.mock.calls[0][0]), window.location.origin);
+    expect(url.pathname).toBe("/api/conversation/around");
+    expect(url.searchParams.get("sourceAccount")).toBe("owner");
+    expect(url.searchParams.get("eventId")).toBe("42");
   });
 
   it("uses a directly linked WhatsApp message's account for both page directions, stats and media until navigation", async () => {

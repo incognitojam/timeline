@@ -174,6 +174,30 @@ describe("API Smoke Tests", () => {
       expect(json.summary).toHaveProperty("bySource");
     });
 
+    test("the timeline day view adds display titles only to untitled WhatsApp groups", async () => {
+      using db = getDb();
+      const path = "/api/day?date=2099-02-05";
+      const jid = "120363000000000001@g.us";
+      try {
+        db.prepare(`
+          INSERT INTO events (source, source_account, conversation_id, type, timestamp, title, raw_data, import_batch)
+          VALUES ('whatsapp', 'owner', $jid, 'message:group', '2099-02-05T10:00:00Z', $jid, '{}', 'day-groups'),
+                 ('whatsapp', 'other', $jid, 'message:group', '2099-02-05T11:00:00Z', 'Book club', '{}', 'day-groups'),
+                 ('whatsapp', 'owner', 'alice', 'message:dm', '2099-02-05T12:00:00Z', 'Alice', '{}', 'day-groups'),
+                 ('discord', 'owner', $jid, 'message:group', '2099-02-05T13:00:00Z', $jid, '{}', 'day-groups')
+        `).run({ $jid: jid });
+        const timeline = await (await app.request(`${path}&view=timeline`)).json();
+        const full = await (await app.request(path)).json();
+        expect(full.events[0].title).toBe(jid);
+        expect(full.events[0]).not.toHaveProperty("conversation_title");
+        expect(timeline.events).toEqual([
+          { ...full.events[0], conversation_title: "WhatsApp group" }, ...full.events.slice(1),
+        ]);
+      } finally {
+        db.run("DELETE FROM events WHERE import_batch = 'day-groups'");
+      }
+    });
+
     test("the timeline day view skips only coding agents' raw payloads", async () => {
       using db = getDb();
       const path = "/api/day?date=2099-02-04";

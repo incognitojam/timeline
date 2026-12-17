@@ -40,6 +40,7 @@ function MutationHarness() {
 }
 
 const membershipQueryKeys = [
+  queryKeys.dayEvents({ date: "2026-01-01" }),
   queryKeys.contacts(),
   queryKeys.contact(1),
   queryKeys.contactEvents(1, { limit: 20 }),
@@ -156,6 +157,8 @@ describe("contact membership mutations", () => {
   });
 
   it("optimistically moves the self flag across all cached contacts", async () => {
+    const dayKey = queryKeys.dayEvents({ date: "2026-01-01" });
+    queryClient.setQueryData(dayKey, {});
     const alice = makeContact(1, "Alice", true);
     const bob = makeContact(2, "Bob", false);
     queryClient.setQueryData(queryKeys.contacts(), [
@@ -192,6 +195,7 @@ describe("contact membership mutations", () => {
     if (!resolvePatch) throw new Error("PATCH request did not start");
     resolvePatch(Response.json({ contact: { ...bob, is_self: 1 } }));
     await mutation;
+    expect(queryClient.getQueryState(dayKey)?.isInvalidated).toBe(true);
   });
 });
 

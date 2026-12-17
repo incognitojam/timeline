@@ -864,6 +864,7 @@ const conversationTitleQueryRoots = [
 ] as const;
 
 const contactMembershipQueryRoots = [
+  queryKeys.dayEventsRoot(),
   queryKeys.recordings(),
   queryKeys.contactsRoot(),
   queryKeys.contactRoot(),
@@ -1794,6 +1795,7 @@ export function useUpdateContact() {
         for (const queryKey of conversationTitleQueryRoots) queryClient.invalidateQueries({ queryKey });
       }
       if (updates.isSelf !== undefined) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.dayEventsRoot() });
         queryClient.invalidateQueries({ queryKey: queryKeys.contactRoot() });
         queryClient.invalidateQueries({ queryKey: queryKeys.conversationsRoot() });
       }

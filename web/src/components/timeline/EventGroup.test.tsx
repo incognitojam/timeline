@@ -40,6 +40,28 @@ function makeMessage(overrides: Partial<TimelineEvent>): TimelineEvent {
 describe("EventGroup conversation cards", () => {
   afterEach(clearCache);
 
+  it("shows each account's WhatsApp group title and opens the original conversation", () => {
+    const jid = "120363000000000001@g.us";
+    const message = makeMessage({
+      source: "whatsapp", title: jid, conversation_id: jid, conversation_title: "Group messages from Alice, Bob",
+    });
+    const groups = groupEvents([
+      message,
+      { ...message, id: 2, source_account: "other", conversation_title: "WhatsApp group", people: null },
+    ], { dayTimeline: true });
+    expect(groups).toHaveLength(2);
+    expect(groups[0].id).not.toBe(groups[1].id);
+    const open = vi.fn();
+    const { getByText, container } = render(() => (
+      <>{groups.map(group => <EventGroup group={group} onOpenInWorkspace={open} />)}</>
+    ));
+    expect(container.textContent).not.toContain(jid);
+    expect(getByText("WhatsApp group")).toBeInTheDocument();
+    expect(getByText("Alice")).toBeInTheDocument();
+    fireEvent.click(getByText("Group messages from Alice, Bob"));
+    expect(open).toHaveBeenCalledWith(message);
+  });
+
   it("heads a lone call with the call it was rather than as a conversation", () => {
     const groups = groupEvents([makeMessage({
       source: "phone",
