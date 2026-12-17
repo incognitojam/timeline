@@ -2,8 +2,9 @@ import { pixelRecorderMeta } from "@platforms/pixel-recorder/meta";
 import { Show, For, Match, Switch, createSignal, createEffect, createMemo } from "solid-js";
 import type { Attachment } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
-import type { EventGroupData } from "@shared/grouping";
+import { type EventGroupData, SOCIAL_SOURCES } from "@shared/grouping";
 import { sourceLabel } from "@shared/sources";
+import SocialConversationCard from "./SocialConversationCard";
 import TimelineEventCard from "./TimelineEventCard";
 import TransportCard from "./TransportCard";
 import JournalCard from "./JournalCard";
@@ -159,10 +160,6 @@ function SingleEventCard(props: Props & { event: TimelineEvent }) {
 
 export default function EventGroup(props: Props) {
   const isConversation = () => props.group.type === "conversation";
-  const participantNames = createMemo(() => (props.group.participants ?? []).map(getDisplayName));
-  const participantsRepeatLabel = () => isConversation() && participantNames().join(", ") === props.group.label;
-
-  // A count and a time range add nothing for a lone message.
   const isSingleMessage = () => isConversation() && props.group.events.length === 1;
   // A lone call reads as the call it was, not as a conversation.
   const loneCall = () => (isSingleMessage() ? callSummary(props.group.events[0]) : null);
@@ -254,34 +251,15 @@ export default function EventGroup(props: Props) {
     return <SingleEventCard {...props} event={props.group.events[0]} />;
   }
 
-  return (
-    <div
-      class="relative pl-8 pb-4"
-      id={loneCall() ? `event-${props.group.events[0].id}` : undefined}
-      ref={(el) => {
-        if (!loneCall()) return;
-        props.setEventRef?.(props.group.events[0].id, el);
-        for (const recording of props.recordings ?? []) props.setEventRef?.(recording.id, el);
-      }}
-    >
-      {/* Timeline spine */}
-      <div class="absolute left-3 top-0 bottom-0 w-px bg-border timeline-spine" />
+  const groupContent = () => {
+    if (isConversation() && !loneCall() && SOCIAL_SOURCES.includes(props.group.source)) {
+      return <SocialConversationCard group={props.group} onOpen={handleHeaderClick} />;
+    }
+    const participantNames = createMemo(() => (props.group.participants ?? []).map(getDisplayName));
+    const participantsRepeatLabel = () => isConversation() && participantNames().join(", ") === props.group.label;
 
-      {/* Group node */}
-      <div
-        class="absolute left-1 top-1 w-5 h-5 rounded-full flex items-center justify-center source-icon"
-        style={getSourceColorStyle(props.group.source)}
-      >
-        <SourceIcon source={props.group.source} class="w-3 h-3" />
-      </div>
-
-      {/* Group card — elevated surface marks it as openable */}
-      <div
-        class={`rounded-lg bg-card transition-colors ${
-          containsHighlighted() ? "ring-2 ring-ring" : ""
-        }`}
-      >
-        {/* Header - always visible */}
+    return (
+      <>
         <button
           class="w-full p-3 flex items-start gap-2 hover:bg-accent/30 transition-colors rounded-t-lg text-left"
           onClick={handleHeaderClick}
@@ -448,6 +426,38 @@ export default function EventGroup(props: Props) {
             </For>
           </div>
         </Show>
+      </>
+    );
+  };
+
+  return (
+    <div
+      class="relative pl-8 pb-4"
+      id={loneCall() ? `event-${props.group.events[0].id}` : undefined}
+      ref={(el) => {
+        if (!loneCall()) return;
+        props.setEventRef?.(props.group.events[0].id, el);
+        for (const recording of props.recordings ?? []) props.setEventRef?.(recording.id, el);
+      }}
+    >
+      {/* Timeline spine */}
+      <div class="absolute left-3 top-0 bottom-0 w-px bg-border timeline-spine" />
+
+      {/* Group node */}
+      <div
+        class="absolute left-1 top-1 w-5 h-5 rounded-full flex items-center justify-center source-icon"
+        style={getSourceColorStyle(props.group.source)}
+      >
+        <SourceIcon source={props.group.source} class="w-3 h-3" />
+      </div>
+
+      {/* Group card — elevated surface marks it as openable */}
+      <div
+        class={`rounded-lg bg-card transition-colors ${
+          containsHighlighted() ? "ring-2 ring-ring" : ""
+        }`}
+      >
+        {groupContent()}
       </div>
     </div>
   );
