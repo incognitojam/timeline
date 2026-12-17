@@ -3,7 +3,7 @@ import { Database } from "./sqlite";
 import type { QueryExecutor } from "./pool";
 import type { TimelineEvent, Contact, ContactAlias, Platform } from "./schema";
 import { isValidPlatform } from "./schema";
-import { conversationTypeClause } from "./conversations";
+import { conversationTitleSql, conversationTypeClause } from "./conversations";
 import { addCursorCondition, addTextSearch, buildHiddenEventClause, hasHiddenContacts, hiddenEventExclusionClause, groupEvents, transformEvents, parseCursor, createCursor } from "./events";
 import type { EventGroup, SearchOptions } from "./events";
 import { parseIdentifier, formatIdentifier, getIdentitiesForContact } from "./identities";
@@ -445,7 +445,7 @@ export async function getContactConversations(
       g.source_account as sourceAccount,
       g.conversation_id as conversationId,
       (
-        SELECT e.title
+        SELECT ${conversationTitleSql("e")}
         FROM events e
         WHERE e.source = g.source
           AND e.source_account IS g.source_account

@@ -21,7 +21,9 @@ import {
   getConversationStats,
   exportConversationRange,
 } from "./conversations";
-import { createContact } from "./contacts";
+import { createContact, getContactConversations, updateContact } from "./contacts";
+import { buildMsgstore } from "../platforms/whatsapp/msgstore-fixture";
+import { importMsgstore } from "../platforms/whatsapp/parser";
 import { linkIdentityToContact, upsertIdentity } from "./identities";
 import { isConversationEventType } from "../shared/grouping";
 
@@ -158,6 +160,68 @@ describe("conversation linking by conversation_id", () => {
     const sources = await listConversationSources(wrapDatabase(db), "messages");
 
     expect(sources).toEqual(["discord", "facebook"]);
+  });
+
+  test("unnamed WhatsApp groups use visible senders from the selected account at read time", async () => {
+    const conversationId = "120363000000000001@g.us";
+    const sourceAccount = "+447700900000";
+    const other = "+447700900009";
+    const alice = "447700900001@s.whatsapp.net";
+    const bob = "100000000000002@lid";
+    const source = "whatsapp";
+    const key = { source, sourceAccount, conversationId };
+    for (const account of [sourceAccount, other]) {
+      const senders = account === other ? ["447700900003@s.whatsapp.net"] : [alice, bob, alice, "100000000000004@lid", undefined];
+      const store = buildMsgstore({
+        chats: [{ jid: conversationId }, { jid: alice }],
+        messages: [...senders, alice].map((sender, index) => ({
+          chat: index < senders.length ? conversationId : alice,
+          sender, fromMe: !sender, keyId: String(index), text: "Hello",
+          timestamp: Date.UTC(2026, 0, account === other ? 2 : 1, 0, index),
+        })),
+      });
+      try {
+        importMsgstore(db, store, { sourceAccount: account, importBatch: "fixture" });
+      } finally {
+        store.close();
+      }
+    }
+    const reader = wrapDatabase(db);
+    expect((await getConversationMetadata(reader, key)).title).toBe("WhatsApp group");
+    const contact = createContact(db, "Alice");
+    linkIdentityToContact(db, "phone", "+447700900001", contact);
+    linkIdentityToContact(db, "phone", sourceAccount, createContact(db, "Owner"));
+    const self = createContact(db, "Self");
+    linkIdentityToContact(db, "whatsapp", "lid:100000000000004", self);
+    updateContact(db, self, { isSelf: true });
+    const hidden = createContact(db, "Bob");
+    linkIdentityToContact(db, "whatsapp", "lid:100000000000002", hidden);
+    linkIdentityToContact(db, "phone", "+447700900003", createContact(db, "Carol"));
+
+    const recording = createRecordingExecutor(db);
+    expect((await getConversationMetadata(recording, key)).title).toBe("Group messages from Alice, Bob");
+    const query = recording.queries[0];
+    expect(explainPlan(query.sql, query.params)).toContain("idx_events_conversation_id (source=? AND source_account=? AND conversation_id=?)");
+    expect((await getConversationMetadata(reader, { source, conversationId })).title).toBe("Group messages from Carol");
+    expect((await getContactConversations(reader, contact)).find(row => row.conversationId === conversationId)?.title).toBe("Group messages from Alice, Bob");
+    expect((await getConversationStats(reader, key)).titles).toEqual([]);
+    expect((await getConversationMetadata(reader, { ...key, conversationId: "+447700900001" })).title).toBe("+447700900001");
+
+    updateContact(db, hidden, { hidden: true });
+    updateContact(db, contact, { displayName: "Ally" });
+    expect((await getConversationMetadata(reader, key)).title).toBe("Group messages from Ally");
+    const list = (search?: string) => listConversations(reader, { scope: "messages", search });
+    const groups = (await list()).conversations.filter(row => row.conversationId === conversationId);
+    expect(groups.map(row => [row.sourceAccount, row.title])).toEqual([[other, "Group messages from Carol"], [sourceAccount, "Group messages from Ally"]]);
+    expect((await list("Bob")).total).toBe(0);
+    expect((await list("Ally")).conversations).toEqual([groups[1]]);
+    const events = await getConversation(reader, key);
+    expect(events.every(event => event.title === conversationId)).toBe(true);
+    expect((await getConversationAround(reader, { ...key, sourceAccount: other, eventId: events[0].id })).events).toEqual([]);
+
+    db.prepare("UPDATE events SET title = 'Book club' WHERE id = ?").run(events[events.length - 1].id);
+    expect((await getConversationMetadata(reader, key)).title).toBe("Book club");
+    expect((await list("Book club")).conversations[0].title).toBe("Book club");
   });
 
   test("getConversationMetadata returns Discord server breadcrumb metadata", async () => {

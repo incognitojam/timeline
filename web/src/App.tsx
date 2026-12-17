@@ -189,7 +189,8 @@ const preloadConversation: RoutePreloadFunc = ({ params, location }) => {
   // A link to one message opens a window around it, not the newest page.
   if (parseEventIdFromHash(location.hash) !== undefined) return;
   return queryClient.prefetchQuery(queryOptions.conversationPage(
-    newestConversationPage(safeDecode(params.source ?? ""), safeDecode(params.conversationId ?? "")),
+    newestConversationPage(safeDecode(params.source ?? ""), safeDecode(params.conversationId ?? ""),
+      (location.state as { sourceAccount?: string } | null)?.sourceAccount),
   ));
 };
 
