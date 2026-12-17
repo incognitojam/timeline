@@ -25,6 +25,7 @@
 import type { Database } from "bun:sqlite";
 import { isKeyterm, MAX_KEYTERMS } from "../../../shared/keyterms";
 import { getAppStateDb } from "../../../db/app-state";
+import { recordingContactId } from "../../../shared/recording-contacts";
 import { parseIdentifier } from "../../../db/identities";
 import { pixelRecorderMeta } from "../../pixel-recorder/meta";
 import { type GoogleWord, googleText, passages } from "../../pixel-recorder/shared/transcript";
@@ -138,10 +139,15 @@ export function readRecordingEvent(db: Database, eventId: number): Recording | n
   };
 }
 
+function partyName(name: string | null | undefined) {
+  return name?.trim().replace(/\s+/g, " ") || null;
+}
+
 /** The people on the call as Timeline knows them: the owner's name, and the other parties' names. */
 export function partiesFor(db: Database, recording: Recording) {
   if (recording.source === pixelRecorderMeta.id) return { self: null, others: [], hidden: false };
   const owner = db.prepare("SELECT display_name FROM contacts WHERE is_self = 1 AND hidden = 0").get() as { display_name: string | null } | null;
+  const self = partyName(owner?.display_name);
   const others: string[] = [];
   let hidden = false;
   for (const person of recording.people) {
@@ -158,17 +164,25 @@ export function partiesFor(db: Database, recording: Recording) {
       hidden = true;
       continue;
     }
-    const name = row?.name?.trim().replace(/\s+/g, " ");
+    const name = partyName(row?.name);
     if (row && !row.is_self && name && !others.includes(name)) others.push(name);
   }
-  return { self: owner?.display_name?.trim().replace(/\s+/g, " ") || null, others, hidden };
+  const manual = recording.people.map(recordingContactId).find(id => id !== undefined);
+  if (manual !== undefined) {
+    const contact = db.query<{ name: string }, [number]>(
+      "SELECT display_name AS name FROM contacts WHERE id = ? AND hidden = 0 AND is_self = 0"
+    ).get(manual);
+    const name = partyName(contact?.name);
+    return { self, others: name ? [name] : [], hidden: hidden || !name, manual: true };
+  }
+  return { self, others, hidden };
 }
 
 /** Proposed spellings to review before sending. */
 export function keytermsFor(parties: ReturnType<typeof partiesFor>): string[] {
   const terms: string[] = [];
-  for (const name of [parties.self, ...parties.others]) {
-    const term = name?.trim().replace(/\s+/g, " ");
+  // A local correction can suggest a speaker without adding their name to Scribe's input.
+  for (const term of parties.manual ? [parties.self] : [parties.self, ...parties.others]) {
     if (term && isKeyterm(term) && !terms.includes(term)) terms.push(term);
     if (terms.length === MAX_KEYTERMS) break;
   }

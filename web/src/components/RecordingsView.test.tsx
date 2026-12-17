@@ -3,14 +3,14 @@ import { MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { afterEach, expect, it, vi } from "vitest";
-import { fetchRecordings, fetchRecordingTranscript, scribeVocabulary } from "../lib/api";
+import { editRecordingContacts, fetchRecordings, fetchRecordingTranscript, scribeVocabulary } from "../lib/api";
 import RecordingsView from "./RecordingsView";
 
 vi.mock("../lib/api", async original => ({
   ...(await original<typeof import("../lib/api")>()),
   editRecordingContacts: vi.fn(async () => ({})),
   scribeVocabulary: vi.fn(),
-  fetchContacts: vi.fn(async () => [{ id: 8, display_name: "Morgan" }, { id: 9, display_name: "Self", is_self: 1 }]),
+  fetchContacts: vi.fn(async () => [{ id: 4, display_name: "Robin" }, { id: 8, display_name: "Morgan" }, { id: 9, display_name: "Self", is_self: 1 }]),
   fetchRecordings: vi.fn(),
   fetchRecordingTranscript: vi.fn(async () => null),
 }));
@@ -27,7 +27,47 @@ function mount() {
   render(() => <QueryClientProvider client={client}><MemoryRouter><Route path="/" component={RecordingsView} /></MemoryRouter></QueryClientProvider>);
 }
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.mocked(fetchRecordings).mockReset();
+  vi.clearAllMocks();
+});
+
+it("lets either of two matched contacts be chosen as the caller", async () => {
+  const matched = { ...call, people: '["phone:first","phone:second"]', contacts: [...call.contacts, { id: 8, name: "Morgan" }] };
+  vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [matched], nextCursor: null })
+    .mockResolvedValueOnce({ recordings: [call], nextCursor: null });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /Robin, Morgan.*No transcript/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Change" }));
+  fireEvent.focus(await screen.findByRole("combobox", { name: "Search contacts" }));
+  expect(await screen.findByRole("option", { name: "Morgan" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("option", { name: "Robin" }));
+  await screen.findByRole("button", { name: "Unlink Robin" });
+  expect(editRecordingContacts).toHaveBeenCalledWith(7, { previous: [], contacts: [4] });
+});
+
+it("changes a matched caller locally and restores the match on unlink", async () => {
+  const matched = { ...call, people: '["phone:example"]' };
+  const changed = { ...call, contacts: [{ id: 8, name: "Morgan" }], people: '["phone:example","contact:8:recording"]' };
+  vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [matched], nextCursor: null })
+    .mockResolvedValueOnce({ recordings: [changed], nextCursor: null })
+    .mockResolvedValueOnce({ recordings: [matched], nextCursor: null });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /Robin.*No transcript/ }));
+  expect(screen.getByRole("link", { name: "View contact" })).toBeTruthy();
+  expect(screen.queryByText("Link to contact")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Change" }));
+  fireEvent.focus(await screen.findByRole("combobox", { name: "Search contacts" }));
+  const other = await screen.findByRole("option", { name: /Morgan/ });
+  expect(screen.queryByRole("option", { name: "Robin" })).toBeNull();
+  fireEvent.click(other);
+  await screen.findByRole("button", { name: /Morgan.*No transcript/ });
+  expect(editRecordingContacts).toHaveBeenCalledWith(7, { previous: [], contacts: [8] });
+  expect(screen.queryByText("Robin")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Unlink Morgan" }));
+  await screen.findByRole("link", { name: "View contact" });
+  expect(editRecordingContacts).toHaveBeenLastCalledWith(7, { previous: [8], contacts: [] });
+});
 
 it("keeps playback and the current position when contacts, transcript status and row order change", async () => {
   vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [call], nextCursor: null })
