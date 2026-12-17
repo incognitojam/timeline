@@ -1,7 +1,23 @@
 import { conversationTypeClause, fillMonthGaps } from "../../db/conversations";
 import { formatIdentifier, parseIdentifier, type ResolvedIdentity, resolveIdentities } from "../../db/identities";
 import type { QueryExecutor } from "../../db/pool";
+import { isPlainJsonObject } from "../../shared/guards";
+import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
 import { UNKNOWN_SERVER_NAME } from "./shared/server-name";
+import { type GuildTimelineMode, isGuildTimelineMode } from "./shared/sync-mode";
+
+export function discordTimelineSettings(): Record<string, GuildTimelineMode> | undefined {
+  const row = getSyncSourceRow("discord");
+  const guilds = row && parseSyncSourceSettings(row).guilds;
+  if (!isPlainJsonObject(guilds)) return;
+  const modes: Record<string, GuildTimelineMode> = {};
+  for (const [id, guild] of Object.entries(guilds)) {
+    if (isPlainJsonObject(guild) && isGuildTimelineMode(guild.timeline) && guild.timeline !== "all") {
+      modes[id] = guild.timeline;
+    }
+  }
+  return Object.keys(modes).length ? modes : undefined;
+}
 
 /**
  * Discord "server" (guild) views.

@@ -1,7 +1,10 @@
 import { type EventGroupData, groupEvents } from "@shared/grouping";
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
+import { isCallEventType } from "@platforms/call-recordings/shared/calls";
+import { asRecord, parseRawData } from "@platforms/discord/shared/forward";
+import type { GuildTimelineMode } from "@platforms/discord/shared/sync-mode";
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show, Suspense } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { fetchTrackImages } from "../../lib/api";
 import { withoutDuplicateHealthEvents } from "../../platforms/google/health-events";
 import { hiddenSources } from "../../lib/hiddenSourcesStore";
@@ -57,6 +60,26 @@ function getHour(ts: string | Date | null): number {
   const str = toTimestampString(ts);
   if (!str) return 0;
   return parseInt(str.slice(11, 13));
+}
+
+function hideDiscordConversation(
+  group: EventGroupData<TimelineEvent>,
+  modes: Record<string, GuildTimelineMode>,
+  highlightEventId: number | undefined,
+): boolean {
+  if (group.source !== "discord" || group.type !== "conversation") return false;
+  const first = group.events[0];
+  if (!first.type.startsWith("message:guild") || isCallEventType(first.type)) return false;
+  if (highlightEventId !== undefined && group.events.some(e => e.id === highlightEventId)) return false;
+  const raw = asRecord(parseRawData(first.raw_data));
+  const guild = asRecord(raw?._channel)?.guild_id;
+  if (typeof guild !== "string") return false;
+  const mode = modes[guild];
+  if (mode !== "participating") return mode === "never";
+  // Participants are the authors in this window. Legacy archives can have
+  // a username instead of an account ID, so we can't identify their owner.
+  const owner = first.source_account;
+  return !!owner && /^\d+$/.test(owner) && !group.participants?.includes(`discord:${owner}`);
 }
 
 // Group events by time-of-day period
@@ -132,6 +155,8 @@ export default function DayTimeline(props: Props) {
   const error = () => dayEventsQuery.error ? String(dayEventsQuery.error) : null;
   const dayEventsAreStale = () => dayEventsQuery.isPlaceholderData;
   const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(loadExpandedGroups());
+  const [showHiddenDiscord, setShowHiddenDiscord] = createSignal(false);
+  createEffect(on(() => props.date, () => setShowHiddenDiscord(false)));
   // Fetch cached album art for Spotify events that don't have images in raw_data
   const [trackImageMap] = createResource(
     () => {
@@ -235,14 +260,9 @@ export default function DayTimeline(props: Props) {
     await navigateToIdentity(navigate, identifier, source);
   };
 
-  // Filter out daily health metrics (handled by health panel) and any sources
-  // the user has hidden via the SourceFilterButton. Plain derived accessors (not
-  // createMemo): a memo's owner — and thus the Suspense boundary its data() read
-  // charges — is fixed at its creation site (the component body, under the route
-  // boundary), so a memo would suspend the whole page. A plain thunk instead runs
-  // under whatever computation calls it — here the <Show>/<Suspense> in the
-  // content area below — so the pending fetch only suspends the event list.
-  const periods = () => {
+  // Read data() under the event list's Suspense boundary. Creating a memo
+  // here would tie the fetch to the route boundary and suspend the whole page.
+  const groupedDay = () => {
     const d = data();
     if (!d) return null;
     const hidden = hiddenSources();
@@ -254,7 +274,10 @@ export default function DayTimeline(props: Props) {
     const attached = new Set(visible.flatMap(e => recordings?.[e.id]?.map(r => r.id) ?? []));
     const events = visible.filter(e => !attached.has(e.id));
     const standaloneLinks = (id: number) => d.callLinks?.[id]?.filter(call => !hidden.has(call.source));
-    return { ...groupByPeriod(groupEvents(events, { dayTimeline: true })), recordings, standaloneLinks };
+    const groups = groupEvents(events, { dayTimeline: true });
+    const modes = d.discordTimeline;
+    const filtered = modes ? groups.filter(group => !hideDiscordConversation(group, modes, props.highlightEventId)) : groups;
+    return { groups, filtered, hiddenCount: groups.length - filtered.length, recordings, standaloneLinks };
   };
 
   // Navigate to previous/next day
@@ -453,13 +476,32 @@ export default function DayTimeline(props: Props) {
           <div class="text-center py-8 text-red-500">Error: {error()}</div>
         </Show>
 
-        <Show when={periods()}>
-          {(p) => (<>
+        <Show when={groupedDay()}>
+          {(day) => {
+            // Reuse the original group objects so revealing conversations doesn't
+            // remount the other cards (including playing recordings).
+            const p = createMemo(() => ({
+              ...day(),
+              ...groupByPeriod(showHiddenDiscord() ? day().groups : day().filtered),
+            }));
+            return <>
             <Suspense fallback={null}>
               <DayHealthPanel date={props.date} />
             </Suspense>
 
             <div class={staleContentClass(dayEventsAreStale())} aria-busy={dayEventsAreStale()}>
+              <Show when={day().hiddenCount > 0}>
+                <button
+                  type="button"
+                  class="mb-3 text-sm text-primary hover:underline"
+                  aria-expanded={showHiddenDiscord()}
+                  disabled={dayEventsAreStale()}
+                  onClick={() => setShowHiddenDiscord(value => !value)}
+                >
+                  {showHiddenDiscord() ? "Hide extra Discord conversations" :
+                    `Show ${day().hiddenCount} hidden Discord conversation${day().hiddenCount === 1 ? "" : "s"}`}
+                </button>
+              </Show>
               {/* Night Section (12am-6am) */}
               <Show when={p().night.length > 0}>
                 <TimeSection label="Night">
@@ -570,6 +612,7 @@ export default function DayTimeline(props: Props) {
 
               {/* Empty state */}
               <Show when={
+                day().hiddenCount === 0 &&
                 p().morning.length === 0 &&
                 p().afternoon.length === 0 &&
                 p().evening.length === 0 &&
@@ -580,7 +623,8 @@ export default function DayTimeline(props: Props) {
                 </div>
               </Show>
             </div>
-          </>)}
+            </>;
+          }}
         </Show>
         </Suspense>
       </div>

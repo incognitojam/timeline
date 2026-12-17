@@ -1,9 +1,16 @@
 import { UNKNOWN_SERVER_NAME } from "@platforms/discord/shared/server-name";
-import { GUILD_SYNC_MODES, type GuildSyncMode } from "@platforms/discord/shared/sync-mode";
+import {
+  GUILD_SYNC_MODES,
+  GUILD_TIMELINE_MODES,
+  type GuildSyncMode,
+  type GuildTimelineMode,
+  isGuildTimelineMode,
+} from "@platforms/discord/shared/sync-mode";
 import { A, useBeforeLeave } from "@solidjs/router";
 import { createForm } from "@tanstack/solid-form";
 import { createEffect, createMemo, createSignal, For, type JSX, Match, on, onCleanup, Show, Switch, untrack } from "solid-js";
 import {
+  type DiscordServerPreferences,
   type SyncSourceConfigField,
   SyncSourceConfigurationError,
   type SyncSourceInfo,
@@ -64,6 +71,15 @@ function settingDescription(
 }
 
 const SERVER_SYNC_LABELS: Record<GuildSyncMode, string> = { frequent: "Frequent", normal: "Normal", off: "Off" };
+const SERVER_TIMELINE_LABELS: Record<GuildTimelineMode, string> = {
+  all: "All conversations",
+  participating: "When I post",
+  never: "Never",
+};
+
+function serverChanged(draft: DiscordServerPreferences | undefined, saved: DiscordServerPreferences) {
+  return draft?.sync !== saved.sync || draft.timeline !== saved.timeline;
+}
 
 function changeError(error: unknown): string | null {
   return typeof error === "string" ? error : null;
@@ -398,9 +414,9 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
         reseed(updated);
       } catch (error) {
         if (epoch !== sourceEpoch()) return;
-        // A server's error comes for settings.guilds.<id> or its .sync; show it on that row.
+        // A server's error belongs on its row, including errors for individual controls.
         const field = error instanceof SyncSourceConfigurationError
-          ? error.field?.replace(/^(settings\.guilds\.[^.]+)\.sync$/, "$1")
+          ? error.field?.replace(/^(settings\.guilds\.[^.]+)\.(sync|timeline)$/, "$1")
           : undefined;
         if (field && validFieldPaths().has(field as ConfigurationFieldPath)) {
           setFieldError(field as ConfigurationFieldPath, (error as Error).message);
@@ -415,7 +431,10 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
   // Each server changed counts as a change, though all of them are one field.
   const dirtyCount = form.useSelector((state) =>
     Object.entries(state.fieldMeta).filter(([name, meta]) => name !== "servers" && meta && !meta.isDefaultValue).length +
-    discordServerSettings(source()).filter((server) => state.values.servers[server.id] !== server.sync).length
+    discordServerSettings(source()).filter((server) => serverChanged(state.values.servers[server.id], server)).length
+  );
+  const normalServersShowingAll = form.useSelector((state) =>
+    Object.entries(state.values.servers).filter(([, server]) => server.sync === "normal" && server.timeline === "all")
   );
   // Names the app already knows from synced messages, else the name in the
   // settings. Rows render from the settings while the names load.
@@ -471,7 +490,7 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
 
   function clearServerError(path: ConfigurationFieldPath) {
     setSubmitError(null);
-    setFieldError(path, undefined);
+    if (serverFieldErrors()[path] !== undefined) setFieldError(path, undefined);
   }
 
   function stageSourceDefaults() {
@@ -866,15 +885,39 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
                     by <A class="underline underline-offset-2 hover:text-foreground" href="/sync/discord-servers?tab=settings">Discord Servers</A>,
                     once its automatic sync is on. Off stops syncing a server and keeps what it has.
                   </div>
+                  <p class="mt-2 text-xs text-muted-foreground">
+                    “When I post” keeps the whole exchange on your day timeline when you send a message.
+                    All synced messages stay searchable.
+                  </p>
+                  <button
+                    type="button"
+                    class={`${secondaryButtonClass} mt-2`}
+                    disabled={isCurrentBusy() || !normalServersShowingAll().length}
+                    onClick={() => {
+                      const next = { ...field().state.value };
+                      for (const [id, server] of normalServersShowingAll()) {
+                        next[id] = { ...server, timeline: "participating" };
+                        clearServerError(serverFieldPath(id));
+                      }
+                      field().handleChange(next);
+                    }}
+                  >
+                    Set Normal servers to “When I post”
+                  </button>
                 </div>
                 <For each={serverIds()}>
                   {(id) => {
                     const server = () => servers().get(id);
                     const path = serverFieldPath(id);
+                    const draft = () => field().state.value[id];
+                    const change = (patch: Partial<DiscordServerPreferences>) => {
+                      field().handleChange({ ...field().state.value, [id]: { ...draft(), ...patch } });
+                      clearServerError(path);
+                    };
                     return (
                       <Show when={server()}>
                         {(server) => (
-                          <ConfigurationRow changed={field().state.value[id] !== server().sync} source={source().name}>
+                          <ConfigurationRow changed={serverChanged(draft(), server())} source={source().name}>
                             <SettingRowLabel
                               label={server().label}
                               description={server().sparse ? "Synced sparsely, so it can't be checked frequently" : undefined}
@@ -882,21 +925,37 @@ export default function SyncSourceConfigurationForm(props: SyncSourceConfigurati
                               error={serverFieldErrors()[path] ?? null}
                               errorId={`sync-error-server-${id}`}
                             />
-                            <div class="sm:justify-self-end">
+                            <div class="flex flex-wrap items-center gap-3 sm:justify-end">
                               <SegmentedControl
                                 options={GUILD_SYNC_MODES
                                   .filter((mode) => !(server().sparse && mode === "frequent"))
                                   .map((mode) => ({ value: mode, label: SERVER_SYNC_LABELS[mode] }))}
-                                value={field().state.value[id] ?? server().sync}
+                                value={draft()?.sync ?? server().sync}
                                 disabled={isCurrentBusy()}
                                 label={`Sync for ${server().label}`}
                                 invalid={serverFieldErrors()[path] !== undefined}
                                 describedBy={serverFieldErrors()[path] === undefined ? undefined : `sync-error-server-${id}`}
-                                onChange={(mode) => {
-                                  field().handleChange({ ...field().state.value, [id]: mode });
-                                  clearServerError(path);
-                                }}
+                                onChange={(sync) => change({ sync })}
                               />
+                              <label class="flex items-center gap-2 text-xs text-muted-foreground">
+                                Day timeline
+                                <select
+                                  aria-label={`Day timeline for ${server().label}`}
+                                  class="min-w-0 rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                                  value={draft()?.timeline ?? server().timeline}
+                                  disabled={isCurrentBusy()}
+                                  aria-invalid={serverFieldErrors()[path] !== undefined || undefined}
+                                  aria-describedby={serverFieldErrors()[path] === undefined ? undefined : `sync-error-server-${id}`}
+                                  onChange={(event) => {
+                                    const timeline = event.currentTarget.value;
+                                    if (isGuildTimelineMode(timeline)) change({ timeline });
+                                  }}
+                                >
+                                  <For each={GUILD_TIMELINE_MODES}>
+                                    {(mode) => <option value={mode}>{SERVER_TIMELINE_LABELS[mode]}</option>}
+                                  </For>
+                                </select>
+                              </label>
                             </div>
                           </ConfigurationRow>
                         )}

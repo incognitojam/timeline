@@ -3169,7 +3169,7 @@ describe("API Smoke Tests", () => {
       }
     });
 
-    test("PATCH /api/sync/sources/discord updates per-server sync while preserving other server fields", async () => {
+    test("PATCH /api/sync/sources/discord updates sync and day visibility independently", async () => {
       const appDb = getAppStateDb();
       upsertSyncSourcePatch(
         "discord",
@@ -3191,18 +3191,16 @@ describe("API Smoke Tests", () => {
         appDb,
       );
 
-      const okRes = await app.request("/api/sync/sources/discord", {
+      const day = "/api/day?date=2099-02-06";
+      const timeline = async () => (await app.request(day + "&view=timeline")).json();
+      expect(await timeline()).not.toHaveProperty("discordTimeline");
+
+      const patch = (guilds: Record<string, unknown>) => app.request("/api/sync/sources/discord", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          settings: {
-            guilds: {
-              "111": { sync: "frequent" },
-              "222": { sync: "off" },
-            },
-          },
-        }),
+        body: JSON.stringify({ settings: { guilds } }),
       });
+      const okRes = await patch({ "111": { sync: "frequent", timeline: "participating" }, "222": { sync: "off" } });
       expect(okRes.status).toBe(200);
       const updated = (await okRes.json()) as { settings: { guilds: Record<string, Record<string, unknown>> } };
       expect(updated.settings.guilds["111"]).toEqual({
@@ -3212,28 +3210,41 @@ describe("API Smoke Tests", () => {
         exclude_channels: ["ch-2"],
         skip_discovery: true,
         sync: "frequent",
+        timeline: "participating",
       });
       expect(updated.settings.guilds["222"]).toEqual({
         name: "Large Community",
         mode: "sparse",
         sync: "off",
       });
+      expect((await timeline()).discordTimeline).toEqual({ "111": "participating" });
+
+      const edited = await patch({ "222": { timeline: "never" } });
+      expect(edited.status).toBe(200);
+      expect((await edited.json()).settings.guilds).toEqual({
+        "111": updated.settings.guilds["111"],
+        "222": { ...updated.settings.guilds["222"], timeline: "never" },
+      });
+      expect((await patch({ "111": { sync: "normal" } })).status).toBe(200);
+      expect((await timeline()).discordTimeline).toEqual({ "111": "participating", "222": "never" });
+      expect(await (await app.request(day)).json()).not.toHaveProperty("discordTimeline");
 
       const invalidCases: Array<[Record<string, unknown>, string, string]> = [
-        [{ settings: { guilds: { "999": { sync: "frequent" } } } }, "Unknown Discord server: 999", "settings.guilds.999"],
-        [{ settings: { guilds: { "111": { mode: "sparse" } } } }, 'Expected {"sync": "frequent" | "normal" | "off"}', "settings.guilds.111"],
-        [{ settings: { guilds: { "111": { sync: "hourly" } } } }, 'Expected {"sync": "frequent" | "normal" | "off"}', "settings.guilds.111"],
-        [{ settings: { guilds: { "222": { sync: "frequent" } } } }, "A sparse server can't be synced frequently", "settings.guilds.222.sync"],
+        [{ "999": { sync: "frequent" } }, "Unknown Discord server: 999", "settings.guilds.999"],
+        [{ "111": {} }, "Expected sync, timeline or both", "settings.guilds.111"],
+        [{ "111": { mode: "sparse", timeline: "all" } }, "Expected sync, timeline or both", "settings.guilds.111"],
+        [{ "111": { sync: "hourly" } }, "Choose a valid sync frequency", "settings.guilds.111.sync"],
+        [{ "111": { timeline: "all" }, "222": { timeline: "sometimes" } }, "Choose a valid day timeline setting", "settings.guilds.222.timeline"],
+        [{ "222": { sync: "frequent" } }, "A sparse server can't be synced frequently", "settings.guilds.222.sync"],
       ];
-      for (const [body, error, field] of invalidCases) {
-        const badRes = await app.request("/api/sync/sources/discord", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
+      for (const [guilds, error, field] of invalidCases) {
+        const badRes = await patch(guilds);
         expect(badRes.status).toBe(400);
         expect(await badRes.json()).toEqual({ error, field });
       }
+      expect((await timeline()).discordTimeline).toEqual({ "111": "participating", "222": "never" });
+      expect((await patch({ "111": { timeline: "all" }, "222": { timeline: "all" } })).status).toBe(200);
+      expect(await timeline()).not.toHaveProperty("discordTimeline");
     });
 
     test("PATCH /api/sync/sources/:source validates enabled with a field path", async () => {

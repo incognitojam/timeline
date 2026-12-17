@@ -1,5 +1,6 @@
-import { type GuildSyncMode, isGuildSyncMode } from "@platforms/discord/shared/sync-mode";
+import { isGuildSyncMode, isGuildTimelineMode } from "@platforms/discord/shared/sync-mode";
 import type {
+  DiscordServerPreferences,
   SyncSourceConfigField,
   SyncSourceConfigurationPatch,
   SyncSourceInfo,
@@ -20,16 +21,14 @@ export interface ConfigurationDraft {
   enabled: boolean;
   interval: string;
   settings: Record<string, ConfigurationDraftValue>;
-  /** The Discord source's servers: server id to its sync. */
-  servers: Record<string, GuildSyncMode>;
+  servers: Record<string, DiscordServerPreferences>;
 }
 
-export interface DiscordServerSetting {
+export interface DiscordServerSetting extends DiscordServerPreferences {
   id: string;
   /** The name written in its settings, if any. */
   name: string | null;
   sparse: boolean;
-  sync: GuildSyncMode;
 }
 
 /** The servers configured in the Discord source's nested `guilds` setting. */
@@ -41,6 +40,7 @@ export function discordServerSettings(source: SyncSourceInfo): DiscordServerSett
     name: typeof guild?.name === "string" ? guild.name : null,
     sparse: guild?.mode === "sparse",
     sync: isGuildSyncMode(guild?.sync) ? guild.sync : "normal",
+    timeline: isGuildTimelineMode(guild?.timeline) ? guild.timeline : "all",
   }));
 }
 
@@ -128,7 +128,7 @@ export function draftFromSource(source: SyncSourceInfo): ConfigurationDraft {
     enabled: source.enabled,
     interval: source.interval ?? "",
     settings,
-    servers: Object.fromEntries(discordServerSettings(source).map((server) => [server.id, server.sync])),
+    servers: Object.fromEntries(discordServerSettings(source).map(({ id, sync, timeline }) => [id, { sync, timeline }])),
   };
 }
 
@@ -240,10 +240,13 @@ export function buildConfigurationPatch(
       settings[field.key] = value;
     }
   }
-  const guilds: Record<string, { sync: GuildSyncMode }> = {};
+  const guilds: Record<string, Partial<DiscordServerPreferences>> = {};
   for (const server of discordServerSettings(source)) {
-    const sync = values.servers[server.id];
-    if (sync && sync !== server.sync) guilds[server.id] = { sync };
+    const { sync, timeline } = values.servers[server.id];
+    const changes: Partial<DiscordServerPreferences> = {};
+    if (sync !== server.sync) changes.sync = sync;
+    if (timeline !== server.timeline) changes.timeline = timeline;
+    if (Object.keys(changes).length) guilds[server.id] = changes;
   }
   if (Object.keys(guilds).length > 0) settings.guilds = guilds;
   if (Object.keys(settings).length > 0) patch.settings = settings;

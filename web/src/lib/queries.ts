@@ -2489,6 +2489,9 @@ export function useUpdateSyncSourceConfiguration() {
       }
       queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });
       queryClient.invalidateQueries({ queryKey: queryKeys.syncSources() });
+      if (source === "discord") {
+        queryClient.invalidateQueries({ queryKey: queryKeys.dayEventsRoot() });
+      }
       // The remote-agents SSH state reports the saved host and whether it is trusted.
       if (source === "remote-agents") {
         queryClient.invalidateQueries({ queryKey: queryKeys.remoteAgentsSsh() });
