@@ -17,6 +17,7 @@ import type {
   MusicRankingsOverview,
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
+import { T3_API, type T3Integration } from "@shared/t3-integration";
 import type { NetworkSettings } from "@shared/network-settings";
 import type { MemoryImportLinks, MemoryImportResult, MemoryIndexWithContacts, MemoryNote, MemoryVersion } from "@shared/memory";
 import type { ReleaseStatus } from "@shared/releases";
@@ -2347,6 +2348,27 @@ export async function requestTranscription(
     body: JSON.stringify({ quote, keyterms, acceptPossibleCharge, preparation, engine }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to start transcribing");
+}
+
+export async function fetchT3Integration(signal: AbortSignal): Promise<T3Integration> {
+  const response = await apiFetch(`${API_BASE}${T3_API}`, { signal, cache: "no-store" });
+  // A successful response can include an error from T3 alongside the local state.
+  if (!response.ok) return parseApiJson(response, "Couldn’t load T3 Code settings.");
+  return response.json();
+}
+
+export type T3Action =
+  | { action: "connect"; url: string }
+  | { action: "disconnect" | "restore" }
+  | { action: "add"; ids: string[] }
+  | { action: "automatic"; enabled: boolean };
+
+export async function updateT3Integration({ action, ...body }: T3Action, signal: AbortSignal) {
+  const res = await apiFetch(`${API_BASE}${T3_API}/${action}`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body), signal, redirect: "error",
+  });
+  return parseApiJson<{ url?: string; revoked?: boolean }>(res, "Couldn’t update T3 Code settings.");
 }
 
 export async function fetchNetworkSettings(signal: AbortSignal): Promise<NetworkSettings> {

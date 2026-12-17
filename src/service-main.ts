@@ -8,6 +8,8 @@
  */
 
 import { Worker } from "worker_threads";
+import { dirname, join } from "node:path";
+import { t3Integration } from "./api/t3";
 import { setBackfillWorker } from "./api/discord-backfill";
 import { assertApiAuthConfigured } from "./api/auth";
 import {
@@ -110,16 +112,23 @@ export async function runService(
 
     // Handle messages from worker (for logging + restart-attempt reset on ready)
     newWorker.on("message", (message) => {
-      if (message?.type === "status" && message?.details?.status === "ready") {
+      if (message?.type === "workspaces") {
+        if (worker === newWorker && !isShuttingDown) {
+          void t3Integration.publish(join(dirname(cfg.database.path), "workspaces"), cfg.server.port, message.spaces);
+        }
+        return;
+      }
+      const status = message?.type === "status" ? message.details?.status : undefined;
+      if (status === "ready") {
         restartAttempt = 0;
         // A worker that started read every source afresh.
         setInboxReloadError(null);
       }
-      if (message?.type === "status" && message?.details?.status === "inbox-config-changed") {
+      if (status === "inbox-config-changed") {
         setInboxReloadError(null);
         setServiceComponents({ watchedDirectories: getInboxDirectories(withInboxSources(appDb, tomlConfig)) });
       }
-      if (message?.type === "status" && message?.details?.status === "inbox-config-error") {
+      if (status === "inbox-config-error") {
         setInboxReloadError(String(message.details.error ?? "Unknown error"));
       }
       if (verbose) {
@@ -137,6 +146,7 @@ export async function runService(
         console.error(`Worker exited with code ${code}`);
       }
       if (worker === newWorker) {
+        void t3Integration.publish("", cfg.server.port, []);
         worker = null;
       }
 
@@ -342,6 +352,7 @@ export async function runService(
   const shutdown = async (signal: string) => {
     if (isShuttingDown) return;
     isShuttingDown = true;
+    void t3Integration.publish("", config.server.port, []);
 
     console.log(`\nReceived ${signal}, shutting down...`);
 

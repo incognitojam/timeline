@@ -252,6 +252,12 @@ describe("SyncSourceDetailView configuration form", () => {
     expect(getByLabelText("Backups to retain")).toHaveValue("24");
   });
 
+  it("links from T3 sync to the separate project setup", () => {
+    testState.setRouteSource("t3code");
+    const { getByRole } = renderWith(backupSource({ name: "t3code" }));
+    expect(getByRole("link", { name: "Add Timeline projects to T3 Code" })).toHaveAttribute("href", "/settings/integrations/t3");
+  });
+
   it("shows OAuth authentication status only when the API provides it", () => {
     const { getByText, queryByText } = renderWith(backupSource({ authStatus: "needs-reauth" }));
 

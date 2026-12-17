@@ -73,6 +73,7 @@ const exempt = {
   "/api/identities/skipped/count": "Returns a skipped identity count only.",
   "/api/identities/unlinked": "Returns unlinked identity metadata only.",
   "/api/identities/unlinked/count": "Returns an unlinked identity count only.",
+  "/api/integrations/t3": "Returns connection status and published workspace metadata only. Workspace refresh excludes hidden Claude projects.",
   "/api/jobs": "Returns background-job metadata only.",
   "/api/jobs/:id": "Returns background-job metadata only.",
   "/api/journal/:date": "Journal-specific access is outside contact filtering.",

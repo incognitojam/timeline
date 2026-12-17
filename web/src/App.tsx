@@ -30,6 +30,7 @@ import SearchView from "./components/SearchView";
 import SettingsView from "./components/SettingsView";
 import SyncSourceDetailView from "./components/SyncSourceDetailView";
 import SyncView from "./components/SyncView";
+import T3IntegrationView from "./components/T3IntegrationView";
 import TimelineView from "./components/TimelineView";
 import WakaTimeOverview from "./platforms/wakatime/WakaTimeOverview";
 import WakaTimeProjectView from "./platforms/wakatime/WakaTimeProjectView";
@@ -222,6 +223,7 @@ export default function App() {
       <Route path={ROUTES.SEARCH} component={suspenseRoute(SearchView, "search")} preload={preloadSearch} />
       <Route path={ROUTES.SYNC} component={suspenseRoute(SyncView, "sync")} preload={preloadSync} />
       <Route path={ROUTES.SETTINGS} component={suspenseRoute(SettingsView, "settings")} preload={preloadSettings} />
+      <Route path={ROUTES.T3_INTEGRATION} component={suspenseRoute(T3IntegrationView, "T3 Code")} />
       <Route path={ROUTES.SYNC_SOURCE} component={suspenseRoute(SyncSourceDetailView, "sync source")} preload={preloadSyncSource} />
       <Route path={ROUTES.INBOX_SOURCE} component={suspenseRoute(InboxSourceView, "inbox source")} preload={preloadInboxSource} />
       <Route path={ROUTES.RECORDINGS} component={suspenseRoute(RecordingsView, "recordings")} />

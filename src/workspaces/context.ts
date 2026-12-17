@@ -8,6 +8,7 @@ import { digest } from "./files";
 
 export interface Workspace {
   id: string;
+  title: string;
   folder: string;
   owner: string;
   files: Map<string, string>;
@@ -63,8 +64,9 @@ export function workspaces(
     const account = share && (project?.useAccountMemory ?? true);
     const { notes } = listedNotes([...(project?.notes ?? []), ...(account ? memory.account : [])], hidden);
     const files = new Map<string, string>();
+    const display = clean(title).replace(/\s+/g, " ").trim() || folder;
     files.set("PROJECT.md", [
-      `# ${clean(title).replace(/\s+/g, " ")}`,
+      `# ${display}`,
       personal ? "Save account memory without a project argument." : `Use project \`${key}\` for Timeline memory.`,
       account ? "" : "Do not use account notes here.",
       prompt?.trim() ? `\n## User's project instructions\n\n${clean(prompt)}` : "",
@@ -77,7 +79,7 @@ export function workspaces(
     // A Memory folder keeps its Claude binding when its project is hidden
     // or retired, but only active projects can supply Claude conversations.
     const owner = id === digest("memory", key) ? existing.get(folder) ?? id : id;
-    const workspace = { id, folder, owner, files };
+    const workspace = { id, title: display, folder, owner, files };
     result.set(folder, workspace);
     return workspace;
   }

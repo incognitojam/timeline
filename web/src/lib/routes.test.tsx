@@ -78,6 +78,7 @@ describe("navigation hierarchy", () => {
     ["/sync", "Sync"],
     ["/sync/discord", "Sync"],
     ["/settings", "Settings"],
+    ["/settings/integrations/t3", "Settings"],
     ["/recordings", "Recordings"],
     ["/attachments", "Attachments"],
     ["/agent-access", "Agent access"],
