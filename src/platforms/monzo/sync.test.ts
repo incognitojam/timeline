@@ -112,11 +112,12 @@ for (const verbose of [false, true]) {
   test(`subprocess success stats survive verbose=${verbose}`, async () => {
     const spawn = Bun.spawn;
     const replacement = spyOn(Bun, "spawn").mockImplementation(((_command: unknown, options: object) =>
-      spawn([process.execPath, "-e", 'console.log("Imported: 7, Skipped: 2")'], options)) as typeof Bun.spawn);
+      spawn([process.execPath, "-e", 'console.log("Imported: 7, Updated: 3, Skipped: 2")'], options)) as typeof Bun.spawn);
     try {
       const result = await monzoSyncSource.sync({ verbose, config: { sources: {} } });
       expect(result.success).toBe(true);
       expect(result.eventsAdded).toBe(7);
+      expect(result.eventsUpdated).toBe(3);
     } finally {
       replacement.mockRestore();
     }
@@ -190,6 +191,106 @@ test("interactive sync waits for app approval and proceeds without refreshing", 
   } finally {
     timer.mockRestore();
     db.run("DELETE FROM events WHERE source = 'monzo' AND source_id = 'test-approval-test'");
+    db.close();
+  }
+});
+
+test("a quick sync fetches from a week before the newest stored transaction and settles pending rows", async () => {
+  configure();
+  saveToken();
+  const db = getDb();
+  initDb(db);
+  const day = 24 * 60 * 60 * 1000;
+  const newest = new Date(Date.now() - 2 * day).toISOString();
+  const pendingCreated = new Date(Date.now() - 3 * day).toISOString();
+  const base = {
+    description: "TEST SHOP", currency: "GBP", merchant: null, notes: "", metadata: {}, category: "shopping",
+    is_load: false, local_amount: -500, local_currency: "GBP",
+  };
+  const stored = [
+    { ...base, id: "tx_test_newest", created: newest, settled: newest, amount: -500 },
+    { ...base, id: "tx_test_pending", created: pendingCreated, settled: "", amount: -500 },
+  ];
+  for (const tx of stored) {
+    db.run(
+      "INSERT INTO events (source, source_id, source_account, type, timestamp, title, raw_data, import_batch) VALUES ('monzo', ?, 'uk_retail', 'transaction:shopping', ?, 'old', ?, 'monzo-test-old')",
+      [tx.id, tx.created, JSON.stringify({ ...tx, account_id: "acc_test" })]
+    );
+  }
+  const transactionUrls: URL[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/accounts") return Response.json({ accounts: [{ id: "acc_test", description: "Test", created: newest, type: "uk_retail" }] });
+    if (url.pathname === "/pots") return Response.json({ pots: [] });
+    transactionUrls.push(url);
+    return Response.json({ transactions: [
+      { ...stored[1], settled: newest, amount: -650 },
+      stored[0],
+      { ...base, id: "tx_test_new", created: new Date().toISOString(), settled: "", amount: -100 },
+    ] });
+  }) as unknown as typeof fetch;
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await sync({ headless: true });
+    expect(transactionUrls).toHaveLength(1);
+    expect(transactionUrls[0]?.searchParams.get("limit")).toBe("100");
+    expect(transactionUrls[0]?.searchParams.get("since")).toBe(new Date(Date.parse(newest) - 7 * day).toISOString());
+    expect(log.mock.calls.map((call) => String(call[0]))).toContain("\nImported: 1, Updated: 1, Skipped: 0");
+    const settled = db.query<{ title: string; settled: string; import_batch: string }, []>(
+      "SELECT title, json_extract(raw_data, '$.settled') AS settled, import_batch FROM events WHERE source_id = 'tx_test_pending'"
+    ).get();
+    expect(settled).toEqual({ title: "-£6.50 - TEST SHOP", settled: newest, import_batch: "monzo-test-old" });
+  } finally {
+    log.mockRestore();
+    db.run("DELETE FROM events WHERE source = 'monzo' AND source_id LIKE 'tx_test_%'");
+    db.close();
+  }
+});
+
+test("pages through a full page, stores healthy accounts, and fails the sync for an account that errors", async () => {
+  configure();
+  saveToken();
+  const db = getDb();
+  initDb(db);
+  const base = {
+    description: "TEST SHOP", currency: "GBP", merchant: null, notes: "", metadata: {}, category: "shopping",
+    is_load: false, local_amount: -100, local_currency: "GBP", amount: -100,
+  };
+  const start = Date.now() - 10 * 24 * 60 * 60 * 1000;
+  const txs = Array.from({ length: 101 }, (_, i) => {
+    const created = new Date(start + i * 60_000).toISOString();
+    return { ...base, id: `tx_test_page_${String(i).padStart(3, "0")}`, created, settled: created };
+  });
+  // A recent stored row keeps the run on the quick path instead of a full refresh.
+  db.run(
+    "INSERT INTO events (source, source_id, source_account, type, timestamp, raw_data) VALUES ('monzo', 'tx_test_page_000', 'uk_retail', 'transaction:shopping', ?, ?)",
+    [txs[0].created, JSON.stringify({ ...txs[0], account_id: "acc_test_ok" })]
+  );
+  const sinces: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/accounts") {
+      return Response.json({ accounts: [
+        { id: "acc_test_ok", description: "Ok", created: txs[0].created, type: "uk_retail" },
+        { id: "acc_test_broken", description: "Broken", created: txs[0].created, type: "uk_business" },
+      ] });
+    }
+    if (url.pathname === "/pots") return Response.json({ pots: [] });
+    if (url.searchParams.get("account_id") === "acc_test_broken") return Response.json({ error: "gone" }, { status: 404 });
+    const since = url.searchParams.get("since") ?? "";
+    sinces.push(since);
+    return Response.json({ transactions: since.startsWith("tx_") ? txs.slice(100) : txs.slice(0, 100) });
+  }) as unknown as typeof fetch;
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await expect(sync({ headless: true })).rejects.toThrow("Monzo sync failed for uk_business: API error 404");
+    expect(sinces).toHaveLength(2);
+    expect(sinces[1]).toBe("tx_test_page_099");
+    const stored = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM events WHERE source_id LIKE 'tx_test_page_%'").get();
+    expect(stored?.n).toBe(101);
+  } finally {
+    log.mockRestore();
+    db.run("DELETE FROM events WHERE source = 'monzo' AND source_id LIKE 'tx_test_%'");
     db.close();
   }
 });
