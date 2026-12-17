@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "../../db/sqlite";
 import { initDb } from "../../db/schema";
+import { getReactionSummary } from "../../lib/format";
+import { getConversation } from "../../db/conversations";
+import { wrapDatabase } from "../../db/pool";
 import { buildMsgstore, type FixtureMessage, type Msgstore } from "./msgstore-fixture";
 import { importMsgstore, inspectMsgstore, openMsgstore } from "./parser";
 
@@ -105,6 +108,132 @@ describe("whatsapp parser", () => {
       { platform: "phone", platform_id: "+447700900002" },
       { platform: "whatsapp", platform_id: "lid:100000000000003" },
     ]);
+  });
+
+  describe("reactions", () => {
+    const text = { chat: ALICE, fromMe: true, keyId: "K", timestamp: T0, text: "original" };
+    const reaction = (emoji: string, offset: number, sender?: string) =>
+      ({ emoji, timestamp: T0 + offset, fromMe: !sender, sender });
+    const snapshot = (message: FixtureMessage, omit: string[] = []) =>
+      buildMsgstore({ chats: [{ jid: message.chat }], messages: [message] }, { omit });
+    const stored = () => db.query<{ raw_data: string; reaction_count: number | null }, [string]>(
+      "SELECT e.raw_data, m.reaction_count FROM events e JOIN messages m USING(id) WHERE e.source_account = ?",
+    ).get(OWNER)!;
+
+    it("counts each person's last emoji without storing group reactors or adding them to people", async () => {
+      const backup = snapshot({ ...text, chat: GROUP, reactions: [
+        reaction("😮", 1, ALICE), reaction("👍🏽", 2, ALICE), reaction("👍🏽", 3, BOB),
+        reaction("❤️", 4), reaction("😮", 5, CAROL_LID), reaction("", 6, CAROL_LID),
+      ] });
+      expect(run(backup)).toMatchObject({ imported: 1, identities: 1 });
+      expect(stored().reaction_count).toBe(3);
+      const conversation = await getConversation(wrapDatabase(db), { source: "whatsapp", sourceAccount: OWNER, conversationId: GROUP });
+      expect(conversation).toHaveLength(1);
+      expect(getReactionSummary(conversation[0])).toEqual({
+        description: "[reactions: 👍🏽 ×2; ❤️ ×1]", reactionEntries: 3, summarizedEntries: 3, skippedEntries: 0,
+      });
+      for (const jid of [ALICE, BOB, CAROL_LID]) expect(conversation[0].raw_data).not.toContain(jid);
+      expect(rows()[0]?.people).toBe(JSON.stringify([`phone:${OWNER}`]));
+    });
+
+    it("distinguishes both sides of a direct chat with the same placeholder sender", () => {
+      run(snapshot({ ...text, reactions: [reaction("👍", 1), { ...reaction("👍", 2), fromMe: false }] }));
+      expect(stored().reaction_count).toBe(2);
+    });
+
+    it("uses this account's mappings to count a group reactor once across LID and number changes", () => {
+      const group = { ...text, chat: GROUP };
+      run(buildMsgstore({ chats: [], messages: [], lidMap: { [BOB_LID]: BOB } }));
+      const joined = snapshot({ ...group, reactions: [reaction("😮", 1, BOB), reaction("👍", 2, BOB_LID)] });
+      run(joined);
+      expect(JSON.parse(stored().raw_data).reactions).toEqual(["👍"]);
+      expect(stored().raw_data).not.toContain(BOB_LID);
+      expect(stored().raw_data).not.toContain(BOB);
+      const removed = snapshot({ ...group, reactions: [reaction("👍", 2, BOB_LID), reaction("", 3, BOB)] });
+      expect(run(removed).updated).toBe(1);
+      expect(run(joined).updated).toBe(0);
+      expect(stored().reaction_count).toBe(0);
+      importMsgstore(db, joined, { sourceAccount: "+447700900003", importBatch: "other" });
+      expect(db.query("SELECT reaction_count FROM messages WHERE source_account <> ?").get(OWNER)).toEqual({ reaction_count: 2 });
+    });
+
+    it("ignores missing, invalid and disputed group senders without losing the owner's reaction", () => {
+      run(buildMsgstore({ chats: [], messages: [], lidMap: { [BOB_LID]: BOB } }));
+      const backup = buildMsgstore({
+        chats: [{ jid: GROUP }], lidMap: { [BOB_LID]: ALICE },
+        messages: [{ ...text, chat: GROUP, reactions: [
+          reaction("❤️", 1), reaction("😮", 2, ALICE), reaction("😮", 3, ALICE),
+          reaction("😮", 4, ALICE), reaction("😮", 5, ALICE), reaction("😮", 6, GROUP), reaction("😮", 7, BOB_LID),
+        ] }],
+      });
+      backup.exec(`
+        UPDATE message_add_on SET sender_jid_row_id = NULL WHERE _id = 2;
+        UPDATE message_add_on SET sender_jid_row_id = -1 WHERE _id = 3;
+        UPDATE message_add_on SET sender_jid_row_id = 0 WHERE _id = 4;
+        UPDATE message_add_on SET sender_jid_row_id = 999 WHERE _id = 5;
+      `);
+      run(backup);
+      expect(JSON.parse(stored().raw_data)).toMatchObject({ reactions: ["❤️"], reactions_timestamp: T0 + 1 });
+    });
+
+    it("enriches only the same account and message, leaving edits and older replays alone", () => {
+      const first = snapshot(text, ["message_add_on", "message_add_on_reaction"]);
+      run(first);
+      importMsgstore(db, first, { sourceAccount: "+447700900003", importBatch: "other" });
+      const original = JSON.parse(stored().raw_data);
+      const later = snapshot({ ...text, text: "edited", reactions: [reaction("❤️", 2)] });
+      expect(run(later)).toMatchObject({ imported: 0, updated: 1 });
+      expect(run(later)).toMatchObject({ existing: 1, updated: 0 });
+      expect(run(first).updated).toBe(0);
+      expect(run(snapshot({ ...text, timestamp: T0 + 1, reactions: [reaction("😮", 3)] })).updated).toBe(0);
+      expect(run(snapshot({ ...text, disappearing: true, reactions: [reaction("😮", 4)] })).updated).toBe(0);
+      expect(JSON.parse(stored().raw_data)).toEqual({ ...original, reactions: ["❤️"], reactions_timestamp: T0 + 2 });
+      expect(db.query("SELECT reaction_count FROM messages WHERE source_account <> ?").get(OWNER)).toEqual({ reaction_count: null });
+      expect(rows().map((r) => r.content)).toEqual(["original", "original"]);
+      expect(run(snapshot({ ...text, reactions: [reaction("", 5)] })).updated).toBe(1);
+      expect(run(later).updated).toBe(0);
+      expect(stored().reaction_count).toBe(0);
+    });
+
+    it("skips unknown schemas, unrelated add-ons, expiring reactions and malformed data", () => {
+      const message = { ...text, chat: GROUP, reactions: [1, 2, 3, 4, 5, 6].map((i) => reaction("😮", i, `10000000000000${i}@lid`)) };
+      expect(run(snapshot(message, ["message_add_on_reaction.reaction"]))).toMatchObject({
+        imported: 1, unsupportedReactionSchema: true,
+      });
+      expect(run(snapshot(message, ["message_add_on.expiry_timestamp"])).unsupportedReactionSchema).toBe(true);
+      const backup = snapshot(message);
+      backup.exec(`
+        UPDATE message_add_on SET chat_row_id = 2 WHERE _id = 1;
+        UPDATE message_add_on SET message_add_on_type = 67 WHERE _id = 2;
+        UPDATE message_add_on SET expiry_duration_in_secs = 60 WHERE _id = 3;
+        UPDATE message_add_on SET expiry_timestamp = 'unknown' WHERE _id = 4;
+        UPDATE message_add_on SET expiry_type = 1 WHERE _id = 5;
+        UPDATE message_add_on_reaction SET reaction = 'unrelated text' WHERE message_add_on_row_id = 6;
+      `);
+      expect(run(backup)).toMatchObject({ updated: 0, existing: 1 });
+      expect(stored().reaction_count).toBeNull();
+    });
+
+    it("keeps reactions across sender resolution and ignores another sender with the same group key", () => {
+      const group = { ...text, chat: GROUP, fromMe: false };
+      run(snapshot({ ...group, sender: BOB_LID }));
+      expect(run(snapshot({ ...group, sender: BOB_LID, reactions: [reaction("👍", 3)] })).updated).toBe(1);
+      const older = snapshot({ ...group, sender: BOB, text: "earlier edit", reactions: [reaction("😮", 1), reaction("😮", 2, ALICE)] });
+      expect(run(older).updated).toBe(1);
+      expect(run(older).updated).toBe(0);
+      expect(run(snapshot({ ...group, sender: ALICE, reactions: [reaction("😮", 4)] })).updated).toBe(0);
+      expect(JSON.parse(stored().raw_data)).toMatchObject({
+        text_data: "original", reactions: ["👍"], reactions_timestamp: T0 + 3, sender_jid: BOB,
+      });
+    });
+
+    it("keeps the newer reactions when a mapped LID merges with an existing number", () => {
+      run(snapshot({ ...text, chat: BOB_LID, reactions: [reaction("❤️", 2)] }));
+      run(snapshot({ ...text, chat: BOB, reactions: [reaction("😮", 1)] }));
+      run(buildMsgstore({ chats: [], messages: [], lidMap: { [BOB_LID]: BOB } }));
+      expect(rows()).toHaveLength(1);
+      expect(JSON.parse(stored().raw_data).reactions).toEqual(["❤️"]);
+    });
   });
 
   it("keeps the caller, interval and message key when a call's LID later resolves", () => {
@@ -446,6 +575,8 @@ describe("whatsapp parser", () => {
         "jid (7 rows): _id, raw_string",
         "jid_map (1 rows): lid_row_id, jid_row_id",
         "message (13 rows): _id, chat_row_id, from_me, key_id, sender_jid_row_id, timestamp, text_data, message_type, status",
+        "message_add_on (0 rows): _id, chat_row_id, from_me, sender_jid_row_id, parent_message_row_id, timestamp, message_add_on_type, expiry_duration_in_secs, expiry_timestamp, expiry_type",
+        "message_add_on_reaction (0 rows): message_add_on_row_id, reaction",
         "message_call_log (0 rows): message_row_id, call_log_row_id",
         "message_ephemeral (0 rows): message_row_id",
         "missing for import: none",

@@ -1,13 +1,12 @@
 /**
- * Synthetic `msgstore.db` for tests, the seed and timing runs. Its tables hold
- * exactly the columns the importer requires (REQUIRED_COLUMNS), so the
- * fixture follows the importer rather than a real backup's full schema.
+ * Synthetic `msgstore.db` for tests, the seed and timing runs. The core
+ * schema follows REQUIRED_COLUMNS, with separate optional reaction tables.
  */
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { Database } from "../../db/sqlite";
 import { fileKey } from "./crypt15";
-import { CALL_MESSAGE_TYPE, REQUIRED_COLUMNS, SYSTEM_STATUS, TEXT_MESSAGE_TYPE } from "./parser";
+import { CALL_MESSAGE_TYPE, REACTION_COLUMNS, REQUIRED_COLUMNS, SYSTEM_STATUS, TEXT_MESSAGE_TYPE } from "./parser";
 
 export interface FixtureChat {
   /** `447700900123@s.whatsapp.net`, `<id>@lid`, `<id>@g.us`, `status@broadcast`, … */
@@ -31,6 +30,7 @@ export interface FixtureMessage {
   system?: true;
   /** Sent while disappearing messages were on. */
   disappearing?: true;
+  reactions?: { emoji: string; timestamp: number; fromMe: boolean; sender?: string }[];
 }
 
 export interface Msgstore {
@@ -48,7 +48,7 @@ export function buildMsgstore(store: Msgstore, options: { omit?: readonly string
   const omit = new Set(options.omit ?? []);
   const db = new Database(":memory:");
   const columnsOf: Record<string, string[]> = {};
-  for (const [table, columns] of Object.entries(REQUIRED_COLUMNS)) {
+  for (const [table, columns] of Object.entries({ ...REQUIRED_COLUMNS, ...REACTION_COLUMNS })) {
     if (omit.has(table)) continue;
     const kept = columns.filter((column) => !omit.has(`${table}.${column}`));
     columnsOf[table] = kept;
@@ -115,6 +115,14 @@ export function buildMsgstore(store: Msgstore, options: { omit?: readonly string
         insert("message_call_log", { message_row_id: messageId, call_log_row_id: log });
       }
       if (message.disappearing) insert("message_ephemeral", { message_row_id: messageId });
+      for (const reaction of message.reactions ?? []) {
+        const addon = insert("message_add_on", {
+          chat_row_id: chat, parent_message_row_id: messageId, message_add_on_type: 56, expiry_type: 0,
+          timestamp: reaction.timestamp, from_me: reaction.fromMe ? 1 : 0,
+          sender_jid_row_id: reaction.sender ? jidId(reaction.sender) : -1,
+        });
+        insert("message_add_on_reaction", { message_add_on_row_id: addon, reaction: reaction.emoji });
+      }
     }
   })();
   return db;

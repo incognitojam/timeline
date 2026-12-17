@@ -278,7 +278,7 @@ function formatNormalizedReactions(
 }
 
 function countSummarizedEntries(source: string, reactions: NormalizedReaction[]): number {
-  return source === "facebook"
+  return source === "facebook" || source === "whatsapp"
     ? reactions.reduce((sum, reaction) => sum + reaction.count, 0)
     : reactions.length;
 }
