@@ -11,10 +11,12 @@ process.env.NODE_ENV = "test";
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { app } from "../../api/index";
+import { seed } from "../../testing/seed";
 
 const GUILD_A = "950000000000000001";
 const GUILD_B = "950000000000000002";
 const GUILD_C = "950000000000000003";
+const GUILD_D = "950000000000000004";
 const GUILD_A_ICON = "abc123def4567890abc123def4567890";
 const EMOJI_PARTY = "940000000000000001";
 const EMOJI_WAVE = "940000000000000002";
@@ -90,19 +92,25 @@ describe("Discord Servers API", () => {
       // A DM (no guild) — must NOT appear as a server
       { sourceId: "sv-dm-1", type: "message:dm", timestamp: "2099-03-01T10:00:00.000Z", title: "dave", conversationId: "930000000000000001", channel: channel("930000000000000001", "dave", "DM", null, null, null), sender: "discord:dave" },
     ];
-
-    for (const e of events) {
-      insert.run(
-        e.sourceId,
-        e.type,
-        e.timestamp,
-        e.title,
-        e.content ?? "hello",
-        JSON.stringify([e.sender]),
-        e.channel ? JSON.stringify({ _channel: e.channel, ...(e.bot ? { author: { bot: true } } : {}) }) : null,
-        e.conversationId,
-      );
+    // Guild D — one more sender than the old top-100 cut-off.
+    for (let i = 0; i < 101; i++) {
+      events.push({ sourceId: `sv-d-${i}`, type: "message:guild", timestamp: "2003-01-01T10:00:00.000Z", title: "Test Server Delta #chat", conversationId: "960000000000000002", channel: channel("960000000000000002", "chat", "GuildTextChat", GUILD_D, "Test Server Delta", "Text"), sender: `discord:crowd-${i}` });
     }
+
+    seed(db, () => {
+      for (const e of events) {
+        insert.run(
+          e.sourceId,
+          e.type,
+          e.timestamp,
+          e.title,
+          e.content ?? "hello",
+          JSON.stringify([e.sender]),
+          e.channel ? JSON.stringify({ _channel: e.channel, ...(e.bot ? { author: { bot: true } } : {}) }) : null,
+          e.conversationId,
+        );
+      }
+    });
 
     // Guild icons captured from fetchGuild: Guild A has an icon, Guild B has
     // none (null icon). Drives the iconUrl field on the index + detail views.
@@ -299,6 +307,14 @@ describe("Discord Servers API", () => {
     // The trailing 12 months keep the 30-day-old message, not the 400-day one.
     expect(await rows("12m")).toEqual([["discord:erin", 1, 3]]);
     expect(await rows("2000")).toEqual([]);
+    // Early years keep four digits in both bounds.
+    expect(await rows("0002")).toEqual([]);
+  });
+
+  test("GET /api/discord/servers/:id/leaderboard lists every sender", async () => {
+    const res = await app.request(`/api/discord/servers/${GUILD_D}/leaderboard`);
+    expect(res.status).toBe(200);
+    expect((await res.json()).participants).toHaveLength(101);
   });
 
   test("GET /api/discord/servers/:id/leaderboard rejects bad input", async () => {

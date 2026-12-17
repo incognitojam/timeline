@@ -512,7 +512,8 @@ function leaderboardPeriodBounds(
     start.setUTCFullYear(start.getUTCFullYear() - 1);
     return { start: start.toISOString(), end: null };
   }
-  return { start: `${period}-01-01T00:00:00`, end: `${Number(period) + 1}-01-01T00:00:00` };
+  const nextYear = String(Number(period) + 1).padStart(4, "0");
+  return { start: `${period}-01-01T00:00:00`, end: `${nextYear}-01-01T00:00:00` };
 }
 
 /** Whitespace-separated tokens, the usual chat-statistics notion of a word. */

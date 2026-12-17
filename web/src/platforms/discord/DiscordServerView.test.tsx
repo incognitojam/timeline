@@ -164,6 +164,21 @@ describe("DiscordServerView", () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/leaderboard?period=2024"))).toBe(true);
   });
 
+  it("shows the top 15 until every participant is asked for", async () => {
+    const names = Array.from({ length: 16 }, (_, i) => `Person ${String(i + 1).padStart(2, "0")}`);
+    stubServerApi(serverDetail(), { all: names.map((name, i) => participant(name, 100 - i, 1)) });
+
+    const view = renderServer();
+    expect(await view.findByText("Person 15")).toBeInTheDocument();
+    expect(view.queryByText("Person 16")).not.toBeInTheDocument();
+
+    fireEvent.click(view.getByRole("button", { name: "Show all 16" }));
+    expect(view.getByText("Person 16")).toBeInTheDocument();
+
+    fireEvent.click(view.getByRole("button", { name: "Show fewer" }));
+    expect(view.queryByText("Person 16")).not.toBeInTheDocument();
+  });
+
   it("says when a period has no messages", async () => {
     stubServerApi(serverDetail({ activityByMonth: [{ month: "2025-01", count: 5 }] }), {
       all: [participant("Alice", 10, 20)],
