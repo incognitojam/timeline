@@ -83,6 +83,6 @@ function deriveColor(name: string): T3ProjectIconColor {
  * project looks the same here as in T3's sidebar. Ported from T3 Code's
  * `deriveProjectIdentity` (apps/web/src/projectIdentity.ts).
  */
-export function deriveT3ProjectIcon(name: string): T3ProjectIcon {
+export function deriveT3ProjectIcon(name: string): Extract<T3ProjectIcon, { kind: "monogram" }> {
   return { kind: "monogram", text: deriveMonogram(name), color: deriveColor(name) };
 }

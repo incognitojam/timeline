@@ -41,13 +41,17 @@ async function loadLucideSvg(name: string): Promise<{ viewBox: string; body: str
 
 function LucideIcon(props: { name: string; class: string }): JSX.Element {
   const [svg] = createResource(() => props.name, loadLucideSvg);
+  // Reading the resource only once it's ready keeps a loading or failed chunk
+  // from suspending or erroring the page around a decorative icon; the space
+  // stays empty instead.
+  const ready = () => (svg.state === "ready" ? svg() : undefined);
   return (
     <svg
-      viewBox={svg()?.viewBox ?? "0 0 24 24"}
+      viewBox={ready()?.viewBox ?? "0 0 24 24"}
       class={props.class}
       aria-hidden="true"
       // Trusted markup from the bundled Lucide set.
-      innerHTML={svg()?.body ?? ""}
+      innerHTML={ready()?.body ?? ""}
     />
   );
 }
@@ -105,12 +109,14 @@ export function T3ProjectIconGlyph(props: { icon: Icon; class?: string }): JSX.E
 
 /**
  * A coding project's icon from T3 Code, or the monogram T3 would generate for
- * it when it has none. Waits for the icons to load so a set icon doesn't
- * replace a generated one on screen.
+ * it when it has none. Shows nothing until the icons load, or if they fail
+ * to, so a generated monogram never stands in for an icon that is set.
  */
 export function CodingProjectIcon(props: { project: string; class?: string }): JSX.Element {
   const icons = useCodingProjectIcons();
-  const icon = () =>
-    icons.isPending ? null : (icons.data?.icons[props.project] ?? deriveT3ProjectIcon(props.project));
+  const icon = () => {
+    const loaded = icons.data;
+    return loaded ? (loaded.icons[props.project] ?? deriveT3ProjectIcon(props.project)) : null;
+  };
   return <Show when={icon()}>{(resolved) => <T3ProjectIconGlyph icon={resolved()} class={props.class} />}</Show>;
 }

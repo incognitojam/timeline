@@ -58,9 +58,9 @@ import {
   asString,
   type PlannedT3Event,
   type PlannedT3EventKind,
-  t3EventTags,
   projectIconRaw,
   projectIconSelect,
+  t3EventTags,
   t3EventTitle,
 } from "./events";
 import {
