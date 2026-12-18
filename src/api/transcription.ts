@@ -8,6 +8,7 @@ import { getSecretStatus, type SecretStatus } from "../config/secrets";
 import { getAbsolutePath } from "../media/storage";
 import { suggestLevelling } from "../platforms/call-recordings/transcribe/levels";
 import { enqueueJob } from "../jobs/store";
+import { MAX_SCRIBE_SPEAKERS } from "../platforms/call-recordings/shared/recording";
 import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
 import { audioTools, FFMPEG_MISSING, LEVELLING_FILTER, preparationFor } from "../platforms/call-recordings/transcribe/audio";
 import { carriedNames, compareTranscripts, type Stretch } from "../platforms/call-recordings/transcribe/compare";
@@ -56,6 +57,7 @@ import {
   type RunRow,
   runTurns,
   speakerNames,
+  speakerLimit,
   SILENT_ERROR,
   holdsRunText,
   TEXT_CHANGED,
@@ -102,6 +104,8 @@ export interface TranscriptRunView {
   engine: string;
   /** How the audio was prepared before it was sent. */
   preparation: "original" | "levelled";
+  /** Null for automatic detection. Only call recordings offer a limit. */
+  speakerLimit?: number | null;
   requestedAt: string;
   finishedAt: string | null;
   creditsEstimate: number;
@@ -215,6 +219,7 @@ function runView(run: RunRow, recording: Recording, full = true): TranscriptRunV
     status: run.status,
     engine: run.engine,
     preparation: runPreparation(run).audio,
+    ...(recording.source === EVENT_SOURCE ? { speakerLimit: speakerLimit(run) } : {}),
     requestedAt: run.requested_at,
     finishedAt: run.finished_at,
     creditsEstimate: run.credits_estimate,
@@ -319,18 +324,24 @@ function confirmation(current: ReturnType<typeof readTranscript>, body: { accept
   };
 }
 
-/**
- * The audio preparation and model a request asks for, or why they are not
- * ones Timeline offers. A page loaded before either was offered sends
- * neither, and meant the original audio and the default model.
- */
-function runChoices(body: { preparation?: unknown; engine?: unknown } | null): { audio: "original" | "levelled"; model: ScribeModel } | string {
+/** Pages loaded before these choices were offered omit them. */
+function runChoices(
+  body: { preparation?: unknown; engine?: unknown; speakerLimit?: unknown } | null,
+  call: boolean,
+): { audio: "original" | "levelled"; model: ScribeModel; limit: number | null } | string {
   const audio = body?.preparation === undefined ? "original" : body.preparation;
   if (audio !== "original" && audio !== "levelled") return "Unknown audio preparation";
   const engine = body?.engine === undefined ? `elevenlabs/${SCRIBE_MODEL}` : body.engine;
   const model = typeof engine === "string" && engine.startsWith("elevenlabs/") ? engine.slice("elevenlabs/".length) : null;
   if (!isScribeModel(model)) return "Unknown model";
-  return { audio, model };
+  const limit = body?.speakerLimit ?? null;
+  if (limit !== null) {
+    if (!call) return "Only calls accept a speaker limit";
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MAX_SCRIBE_SPEAKERS) {
+      return `Speaker limit must be a whole number from 1 to ${MAX_SCRIBE_SPEAKERS}`;
+    }
+  }
+  return { audio, model, limit };
 }
 
 function recordingFor(db: Database, id: string): Recording | null {
@@ -416,7 +427,7 @@ export function createTranscriptionRoutes(db: Database) {
       const comparison: TranscriptComparison = {
         current: side(current, currentWords),
         other: side(other, otherWords),
-        stretches: compareTranscripts(currentWords, otherWords).map((stretch) => ({ ...stretch, from: clock(stretch.start), to: clock(stretch.end) })),
+        stretches: compareTranscripts(currentWords, otherWords, recording.source === EVENT_SOURCE).map((stretch) => ({ ...stretch, from: clock(stretch.start), to: clock(stretch.end) })),
         currentNames: speakerNames(current),
         carriedNames: Object.entries(carried)
           .map(([speakerId, name]) => ({ speakerId, label: labels.get(speakerId) ?? speakerId, name }))
@@ -458,10 +469,11 @@ export function createTranscriptionRoutes(db: Database) {
     .post("/api/call-recordings/:id/transcribe", bodyLimit({ maxSize: 32768 }), async (c) => {
       const recording = recordingFor(db, c.req.param("id"));
       if (!recording) return c.json({ error: "Recording not found" }, 404);
-      const body = await c.req.json().catch(() => null) as { keyterms?: unknown; quote?: unknown; acceptPossibleCharge?: unknown; preparation?: unknown; engine?: unknown } | null;
-      const choices = runChoices(body);
+      const body = await c.req.json().catch(() => null) as { keyterms?: unknown; quote?: unknown; acceptPossibleCharge?: unknown; preparation?: unknown; engine?: unknown; speakerLimit?: unknown } | null;
+      const call = recording.source === EVENT_SOURCE;
+      const choices = runChoices(body, call);
       if (typeof choices === "string") return c.json({ error: choices }, 400);
-      const { audio, model } = choices;
+      const { audio, model, limit } = choices;
       if (body?.keyterms === undefined) return c.json({ error: "Refresh Timeline and review the terms before transcribing." }, 409);
       if (!validKeyterms(body.keyterms)) return c.json({ error: "Invalid vocabulary" }, 400);
       const current = readTranscript(db, recording, body.keyterms);
@@ -481,7 +493,7 @@ export function createTranscriptionRoutes(db: Database) {
       let runId: number;
       try {
         // Refused if another run started while the balance was read.
-        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms, model, recording.source === EVENT_SOURCE), preparationFor(audio), credits, confirmation(current, body));
+        runId = startRun(db, recording, audioSha256, scribeSettings(current.keyterms, model, call, limit), preparationFor(audio), credits, confirmation(current, body));
       } catch (error) {
         if (error instanceof RunChanged) return c.json({ error: error.message }, 409);
         throw error;

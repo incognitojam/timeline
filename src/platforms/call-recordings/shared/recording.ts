@@ -26,6 +26,9 @@ export interface StoredRecording {
   unplayable_reason: string | null;
 }
 
+/** Maximum number of speakers Scribe can distinguish in one recording. */
+export const MAX_SCRIBE_SPEAKERS = 32;
+
 const APP_LABELS: Readonly<Record<string, string>> = {
   phone: "Phone",
   whatsapp: "WhatsApp",

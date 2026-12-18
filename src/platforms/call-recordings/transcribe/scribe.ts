@@ -145,10 +145,11 @@ export interface ScribeSettings {
   keyterms: string[];
 }
 
-export function scribeSettings(keyterms: string[], model: ScribeModel = SCRIBE_MODEL, call = true): ScribeSettings {
+export function scribeSettings(keyterms: string[], model: ScribeModel = SCRIBE_MODEL, call = true, speakerLimit: number | null = null): ScribeSettings {
   return {
     model_id: model,
-    ...(call ? { language_code: "en", num_speakers: 2 } : {}),
+    ...(call ? { language_code: "en" } : {}),
+    ...(call && speakerLimit !== null ? { num_speakers: speakerLimit } : {}),
     diarize: true,
     tag_audio_events: false,
     timestamps_granularity: "word",

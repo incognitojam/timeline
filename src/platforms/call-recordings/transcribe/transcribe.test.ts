@@ -153,11 +153,11 @@ async function getTranscript(eventId: number) {
   return (await app.request(`/api/call-recordings/${eventId}/transcript`)).json();
 }
 
-async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCharge = false, preparation?: unknown, engine?: unknown) {
+async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCharge = false, preparation?: unknown, engine?: unknown, speakerLimit?: unknown) {
   return app.request(`/api/call-recordings/${eventId}/transcribe`, {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ quote, keyterms: (await getTranscript(eventId)).estimate.keyterms, acceptPossibleCharge, preparation, engine }),
+    body: JSON.stringify({ quote, keyterms: (await getTranscript(eventId)).estimate.keyterms, acceptPossibleCharge, preparation, engine, speakerLimit }),
   });
 }
 
@@ -194,8 +194,8 @@ function content(eventId: number): string | null {
 }
 
 /** Asks for a transcription at the shown estimate and returns the queued job's run id. */
-async function requestRun(eventId: number, acceptPossibleCharge = false, preparation?: "original" | "levelled"): Promise<number> {
-  const res = await postTranscribe(eventId, await quoteFor(eventId), acceptPossibleCharge, preparation);
+async function requestRun(eventId: number, acceptPossibleCharge = false, preparation?: "original" | "levelled", speakerLimit?: number | null): Promise<number> {
+  const res = await postTranscribe(eventId, await quoteFor(eventId), acceptPossibleCharge, preparation, undefined, speakerLimit);
   expect(res.status).toBe(202);
   const job = jobsFor(eventId).find((row) => row.status === "queued");
   if (!job) throw new Error("no queued job");
@@ -512,6 +512,15 @@ describe("the transcribe job", () => {
     expect(scribe.sent[0]?.fields.keyterms ?? []).not.toContain("Alice");
   });
 
+  test("rejects invalid speaker limits before queueing a paid run", async () => {
+    const eventId = await recording(90);
+    const quote = await quoteFor(eventId);
+    for (const invalid of [0, -1, 2.5, 33, "3", true, {}]) {
+      expect((await postTranscribe(eventId, quote, false, undefined, undefined, invalid)).status).toBe(400);
+    }
+    expect(jobsFor(eventId)).toHaveLength(0);
+  });
+
   test("sends the audio with the names as key terms, then writes the transcript where search and MCP read it", async () => {
     const eventId = await recording(90);
     const runId = await requestRun(eventId);
@@ -521,10 +530,10 @@ describe("the transcribe job", () => {
 
     expect(scribe.sent).toHaveLength(1);
     expect(scribe.sent[0]).toMatchObject({ url: "https://api.elevenlabs.io/v1/speech-to-text", key: KEY, fileName: "audio.flac" });
+    expect(scribe.sent[0]?.fields.num_speakers).toBeUndefined();
     expect(scribe.sent[0]?.fields).toMatchObject({
       model_id: ["scribe_v3"],
       language_code: ["en"],
-      num_speakers: ["2"],
       diarize: ["true"],
       keyterms: [OWNER, CALLER],
     });
@@ -750,9 +759,9 @@ describe("the transcribe job", () => {
 });
 
 describe("naming the speakers", () => {
-  async function transcribed(response: unknown = SCRIBE_RESPONSE): Promise<number> {
+  async function transcribed(response: unknown = SCRIBE_RESPONSE, speakerLimit?: number): Promise<number> {
     const eventId = await recording(90);
-    const runId = await requestRun(eventId);
+    const runId = await requestRun(eventId, false, undefined, speakerLimit);
     const scribe = fakeScribe(() => Response.json(response));
     expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
     finishJobs(eventId);
@@ -1004,9 +1013,40 @@ describe("naming the speakers", () => {
     db.prepare("UPDATE events SET content = ? WHERE id = ?").run(renderContent(runTurns(run, recording, undefined, false)), eventId);
   }
 
+  test.each([null, 4, 32])("keeps a brief third voice when regenerating with speaker limit %s", async (limit) => {
+    const response = scribeSegments([["speaker_0", 25], ["speaker_2", 1], ["speaker_1", 25]]);
+    const eventId = await transcribed(response, 2);
+    const first = (await getTranscript(eventId)).run;
+    expect(first.speakerLimit).toBe(2);
+    expect(first.speakers).toHaveLength(2);
+    const runId = await requestRun(eventId, false, undefined, limit);
+    const scribe = fakeScribe(() => Response.json(response));
+    expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
+    finishJobs(eventId);
+    if (limit === null) expect(scribe.sent[0]?.fields.num_speakers).toBeUndefined();
+    else expect(scribe.sent[0]?.fields.num_speakers).toEqual([String(limit)]);
+    const comparison = await (await app.request(`/api/call-recordings/${eventId}/transcript/compare?with=${runId}`)).json();
+    expect(comparison.current).toMatchObject({ speakerLimit: 2, speakerCount: 2 });
+    expect(comparison.other).toMatchObject({ speakerLimit: limit, speakerCount: 3 });
+    expect(comparison.stretches).toHaveLength(1);
+    expect(comparison.stretches[0]).toMatchObject({ start: 0, end: 21, changed: 0 });
+    expect(comparison.stretches[0].current).toHaveLength(2);
+    expect(comparison.stretches[0].other).toHaveLength(3);
+    expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2"]);
+    const choice = await app.request(`/api/call-recordings/${eventId}/transcript/current`, {
+      method: "PUT",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ runId, currentRunId: first.id, newVersion: { id: runId, status: "done" } }),
+    });
+    expect(choice.status).toBe(200);
+    expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2", "Speaker 3"]);
+    expect((await patchNames(eventId, { speaker_2: "Operator" })).status).toBe(200);
+    expect(speakersIn(eventId)).toEqual(["Speaker 1", "Operator", "Speaker 3"]);
+  });
+
   test("folds a stray speaker on the card, and into text written before strays were folded on the next naming", async () => {
     const response = scribeSegments([["speaker_0", 400], ["speaker_2", 3], ["speaker_1", 400]]);
-    const eventId = await transcribed(response);
+    const eventId = await transcribed(response, 2);
     const run = runs(eventId)[0];
     expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2"]);
     // As an earlier version wrote it: the stray as a speaker of its own.
@@ -1025,7 +1065,7 @@ describe("naming the speakers", () => {
   });
 
   test("keeps a stray speaker the owner named before strays were folded", async () => {
-    const eventId = await transcribed(scribeSegments([["speaker_0", 400], ["speaker_2", 3], ["speaker_1", 400]]));
+    const eventId = await transcribed(scribeSegments([["speaker_0", 400], ["speaker_2", 3], ["speaker_1", 400]]), 2);
     // Named while it was still shown, by an earlier version.
     db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE event_id = ? AND is_current = 1")
       .run(JSON.stringify({ speaker_0: OWNER, speaker_1: "Morgan Testperson", speaker_2: "Sam Placeholder" }), eventId);
@@ -1090,7 +1130,13 @@ describe("comparing versions", () => {
       ["speaker_0", 39.4, "The agent can do Thursday after six."],
       ["speaker_0", 70.3, "Right, I will tell them half six."],
     ]);
-    expect(compareTranscripts(labelledWords(FIRST_VERSION), labelledWords(shifted))).toEqual([]);
+    expect(compareTranscripts(labelledWords(FIRST_VERSION), labelledWords(shifted), true)).toEqual([]);
+  });
+
+  test("renaming speakers and swapping their ids does not count as a voice change", () => {
+    const a = scribeLines([["x", 1, "Hello."], ["y", 2, "Hi."]]);
+    const b = scribeLines([["y", 1, "Hello."], ["x", 2, "Hi."]]);
+    expect(compareTranscripts(labelledWords(a, { x: "Alex" }), labelledWords(b), true)).toEqual([]);
   });
 
   test("names carry over to the speaker talking at the same time, and only where that is clear", () => {
@@ -1219,6 +1265,7 @@ describe("new versions", () => {
     expect(initial.run).toMatchObject({ engine: "Google Recorder", speakers: [], words: 4 });
     expect(initial.run.turns[1]).toMatchObject({ start: 6, speaker: "", text: "Plant rosemary." });
     expect(initial.estimate.keyterms).toEqual([]);
+    expect((await postTranscribe(id, initial.estimate.quote, false, undefined, undefined, 2)).status).toBe(400);
     expect((await postTranscribe(id, "wrong")).status).toBe(409);
     expect(jobsFor(id)).toHaveLength(0);
     const original = content(id);
@@ -1255,7 +1302,7 @@ describe("new versions", () => {
     expect(indexed("Alice")).toBe(true);
     expect(scribe.sent).toHaveLength(1);
 
-    // A brief third voice would be folded into the previous speaker on a call.
+    // Pixel recordings always keep even a brief third voice.
     const next = await runJob(id, scribeSegments([["a", 25], ["b", 25], ["c", 1]]));
     expect((await choose(id, runId, runId)).status).toBe(200);
     expect((await getTranscript(id)).saved.map((run: { id: number }) => run.id)).toEqual([next.runId, google]);

@@ -1,3 +1,4 @@
+import { MAX_SCRIBE_SPEAKERS } from "@platforms/call-recordings/shared/recording";
 import VocabularyLists from "./VocabularyLists";
 import { KEYTERM_ERROR, splitTerms, validKeyterms } from "@shared/keyterms";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
@@ -12,6 +13,7 @@ import CompareTranscripts from "./CompareTranscripts";
 /** Turns shown before "Show all". */
 const PREVIEW_TURNS = 6;
 
+const SELECT = "-ml-1 rounded-sm border border-transparent bg-transparent px-1 py-0.5 hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const SMALL_BUTTON =
   "rounded-sm border border-border px-2.5 py-1 text-xs transition-colors enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const PRIMARY_BUTTON =
@@ -408,7 +410,7 @@ function ModelChoice(props: { id: string; engines: string[]; chosen: string | nu
       <dd>
         <select
           id={props.id}
-          class="-ml-1 rounded-sm border border-transparent bg-transparent px-1 py-0.5 hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          class={SELECT}
           value={props.chosen ?? props.engines[0] ?? ""}
           onChange={(event) => props.onChoose(event.currentTarget.value)}
         >
@@ -430,6 +432,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   const [openedFor, setOpenedFor] = createSignal<number>();
   const confirming = () => openedFor() === props.eventId;
   const [chosenPreparation, setPreparation] = createSignal<AudioPreparation>("original");
+  const [speakerLimit, setSpeakerLimit] = createSignal<number | null>(null);
   /** The engine chosen in the confirmation, or null for the default. */
   const [engine, setEngine] = createSignal<string | null>(null);
   const [comparing, setComparing] = createSignal<{ run: TranscriptRun; other: TranscriptRun; isNew: boolean; newVersion: SeenVersion | null } | null>(null);
@@ -511,6 +514,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
     request.reset();
     setPreparation(regenerating() ? "levelled" : "original");
     setEngine(null);
+    const retry = newVersion() ?? run();
+    setSpeakerLimit(retry?.canRetry ? retry.speakerLimit ?? null : null);
     setDraft(transcript()?.estimate.keyterms.join("\n") ?? "");
     setOpenedFor(props.eventId);
   }
@@ -530,6 +535,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
       acceptPossibleCharge: chargedBefore(),
       preparation: preparation(),
       engine: engine() ?? current.engines[0] ?? "",
+      speakerLimit: speakerLimit(),
     });
     if (openedFor() === eventId) setOpenedFor(undefined);
   }
@@ -733,6 +739,23 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
               </fieldset>
               <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
                 <ModelChoice id={`transcribe-model-${props.eventId}`} engines={current().engines} chosen={engine()} onChoose={setEngine} />
+                <Show when={!props.pixel}>
+                  <dt class="text-muted-foreground"><label for={`speaker-limit-${props.eventId}`}>Speaker limit</label></dt>
+                  <dd>
+                    <select
+                      id={`speaker-limit-${props.eventId}`}
+                      class={SELECT}
+                      disabled={request.isPending}
+                      value={speakerLimit() ?? ""}
+                      onChange={event => setSpeakerLimit(Number(event.currentTarget.value) || null)}
+                    >
+                      <option value="">Auto</option>
+                      <For each={Array.from({ length: MAX_SCRIBE_SPEAKERS }, (_, i) => i + 1)}>
+                        {limit => <option value={limit}>{limit}</option>}
+                      </For>
+                    </select>
+                  </dd>
+                </Show>
                 <dt class="text-muted-foreground">Estimate</dt>
                 <dd class="tabular-nums" aria-live="polite"><Show when={estimate()} fallback={termError() ? "Unavailable" : "Checking…"}>{value => <>about {value().credits.toLocaleString()} credits</>}</Show></dd>
                 <dt class="text-muted-foreground">Left on your plan</dt>

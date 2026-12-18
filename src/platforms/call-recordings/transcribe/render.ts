@@ -6,8 +6,8 @@
  * Speakers are Scribe's `speaker_id`s, numbered "Speaker 1", "Speaker 2"… in
  * the order they first speak, unless the owner has named them.
  *
- * Call transcription asks Scribe for two speakers, but that is only a hint, and Scribe
- * sometimes splits a few words of a call off into a speaker of their own. A
+ * Even with a two-speaker limit, Scribe sometimes splits a few words of a
+ * call off into a speaker of their own. Only for those capped runs, a
  * speaker beyond the two who say most is folded when they say at most
  * STRAY_MAX_WORDS words and at most STRAY_MAX_SHARE of the call's: their words
  * go to the speaker talking before them (an unknown one included), or after
