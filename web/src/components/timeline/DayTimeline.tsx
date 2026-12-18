@@ -1,4 +1,6 @@
-import { type EventGroupData, groupEvents } from "@shared/grouping";
+import { type EventGroupData, isConversationEventType } from "@shared/grouping";
+import { groupAIProjects } from "./aiProjectGroups";
+import { activityView, includeAIEvent, showsProjects } from "./aiActivity";
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
 import { isCallEventType } from "@platforms/call-recordings/shared/calls";
 import { asRecord, parseRawData } from "@platforms/discord/shared/forward";
@@ -276,17 +278,20 @@ export default function DayTimeline(props: Props) {
     if (!d) return null;
     const hidden = hiddenSources();
     const visible = withoutDuplicateHealthEvents(d.events).filter(e =>
-      !hidden.has(e.source) && (!isBriefPlay(e) || e.id === props.highlightEventId),
+      !hidden.has(e.source) && includeAIEvent(e) && (!isBriefPlay(e) || e.id === props.highlightEventId),
     );
     // Filter sources after matching. Hiding a candidate cannot resolve an ambiguous link.
     const recordings = hidden.has(callRecordingsMeta.id) ? undefined : d.callRecordings;
     const attached = new Set(visible.flatMap(e => recordings?.[e.id]?.map(r => r.id) ?? []));
     const events = visible.filter(e => !attached.has(e.id));
     const standaloneLinks = (id: number) => d.callLinks?.[id]?.filter(call => !hidden.has(call.source));
-    const groups = groupEvents(events, { dayTimeline: true });
+    const groups = groupAIProjects(events, showsProjects);
     const modes = d.discordTimeline;
     const filtered = modes ? groups.filter(group => !hideDiscordConversation(group, modes, props.highlightEventId)) : groups;
-    return { groups, filtered, hiddenCount: groups.length - filtered.length, recordings, standaloneLinks };
+    const target = props.highlightEventId && d.events.find(e => e.id === props.highlightEventId);
+    const filteredLink = target && !hidden.has(target.source) && activityView(target.source) !== "all" &&
+      !groups.some(group => group.events.includes(target)) ? target : undefined;
+    return { groups, filtered, hiddenCount: groups.length - filtered.length, recordings, standaloneLinks, filteredLink };
   });
 
   const hiddenChats = () => {
@@ -512,6 +517,18 @@ export default function DayTimeline(props: Props) {
             </Suspense>
 
             <div class={staleContentClass(dayEventsAreStale())} aria-busy={dayEventsAreStale()}>
+              <Show when={p().filteredLink} keyed>
+                {event => (
+                  <div ref={el => setEventRef(event.id, el)} class="py-3 text-center text-sm text-muted-foreground">
+                    AI activity filters hide this event.{" "}
+                    <Show when={event.conversation_id && event.title && isConversationEventType(event.type)}>
+                      <button type="button" class="text-primary hover:underline" onClick={() => props.onOpenInWorkspace?.(event)}>
+                        Open linked thread
+                      </button>
+                    </Show>
+                  </div>
+                )}
+              </Show>
               {/* Night Section (12am-6am) */}
               <Show when={p().night.length > 0}>
                 <TimeSection label="Night">
@@ -622,6 +639,7 @@ export default function DayTimeline(props: Props) {
 
               {/* Empty state */}
               <Show when={
+                !p().filteredLink &&
                 p().morning.length === 0 &&
                 p().afternoon.length === 0 &&
                 p().evening.length === 0 &&

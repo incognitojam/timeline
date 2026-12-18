@@ -156,6 +156,8 @@ describe("hidden contacts", () => {
       "Walk", null, JSON.stringify(["discord:hidden-test-person"]), null, "{}");
     const drive = insertEvent.run("comma", "hidden-drive", "drive", `${DATE}T08:30:00Z`,
       "Drive", null, JSON.stringify(["discord:hidden-test-person"]), null, "{}");
+    const project = insertEvent.run("claude", "project:test-hidden", "claude:project", `${DATE}T08:40:00Z`,
+      MARKER, null, JSON.stringify(["discord:hidden-test-person"]), null, "{}");
     async function expectRoutes(status: number) {
       expect((await app.request(`/api/events/${workout.lastInsertRowid}/workout-route`)).status).toBe(status);
       expect((await app.request(`/api/events/${drive.lastInsertRowid}/drive-route`)).status).toBe(status);
@@ -212,6 +214,7 @@ describe("hidden contacts", () => {
       [`${MARKER} terms`, JSON.stringify([MARKER]), hiddenContact],
     );
     try {
+      expect(await (await app.request("/api/claude/projects")).text()).toContain(MARKER);
       expect(await (await app.request("/api/transcription/vocabulary")).text()).toContain(MARKER);
       // Prime the Discord caches while the contact is still visible. This
       // also makes the test independent of whatever earlier test files left
@@ -238,6 +241,7 @@ describe("hidden contacts", () => {
 
       // Aggregate surfaces — MARKER must not appear anywhere in the body.
       const coveredSweep: Record<string, string> = {
+        "/api/claude/projects": "/api/claude/projects",
         "/api/day": `/api/day?date=${DATE}`,
         "/api/events": `/api/events?date=${DATE}&source=${SOURCE}`,
         "/api/map/day/:date": `/api/map/day/${DATE}`,
@@ -378,7 +382,7 @@ describe("hidden contacts", () => {
         body: JSON.stringify({ hidden: false }),
       });
       const cleanup = getDb();
-      cleanup.prepare("DELETE FROM events WHERE id IN (?, ?)").run(workout.lastInsertRowid, drive.lastInsertRowid);
+      cleanup.prepare("DELETE FROM events WHERE id IN (?, ?, ?)").run(workout.lastInsertRowid, drive.lastInsertRowid, project.lastInsertRowid);
       cleanup.prepare("DELETE FROM events WHERE source = ?").run(SOURCE);
       cleanup.prepare("DELETE FROM events WHERE source = 'spotify-friends' AND source_id IN ('hidden-friend-listen', 'visible-friend-listen')").run();
       cleanup.prepare("DELETE FROM events WHERE source = 'discord' AND source_id IN ('guild-hidden-msg', 'guild-visible-msg')").run();

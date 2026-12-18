@@ -2,7 +2,9 @@ import { pixelRecorderMeta } from "@platforms/pixel-recorder/meta";
 import { Show, For, Match, Switch, createSignal, createEffect, createMemo } from "solid-js";
 import type { Attachment } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
-import { type EventGroupData, SOCIAL_SOURCES } from "@shared/grouping";
+import { SOCIAL_SOURCES } from "@shared/grouping";
+import type { DayGroup } from "./aiProjectGroups";
+import AIProjectCard from "./AIProjectCard";
 import { recordingContacts } from "@shared/recording-contacts";
 import { sourceLabel } from "@shared/sources";
 import SocialConversationCard from "./SocialConversationCard";
@@ -37,7 +39,7 @@ import { IconChevronDown, IconGridView } from "../../ui/icons";
 const discordUserResolver = (id: string) => getResolvedIdentity(`discord:${id}`)?.name ?? null;
 
 interface Props {
-  group: EventGroupData<TimelineEvent>;
+  group: DayGroup;
   highlightEventId?: number;
   defaultExpanded?: boolean;
   trackImageMap?: Map<string, string>;
@@ -264,6 +266,9 @@ export default function EventGroup(props: Props) {
   }
 
   const groupContent = () => {
+    if (props.group.projectThreads) {
+      return <AIProjectCard group={props.group} highlightEventId={props.highlightEventId} onOpen={props.onOpenInWorkspace} />;
+    }
     if (isConversation() && !loneCall() && SOCIAL_SOURCES.includes(props.group.source)) {
       return <SocialConversationCard group={props.group} onOpen={handleHeaderClick} />;
     }
@@ -457,6 +462,9 @@ export default function EventGroup(props: Props) {
       class="relative pl-8 pb-4"
       id={loneCall() ? `event-${props.group.events[0].id}` : undefined}
       ref={(el) => {
+        if (props.group.projectThreads) {
+          for (const event of props.group.events) props.setEventRef?.(event.id, el);
+        }
         if (!loneCall()) return;
         props.setEventRef?.(props.group.events[0].id, el);
         for (const recording of props.recordings ?? []) props.setEventRef?.(recording.id, el);

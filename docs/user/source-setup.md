@@ -214,6 +214,16 @@ Amp syncs threads from the Amp server via the same authenticated API surface use
 
 **Incremental sync:** The source lists thread summaries, fetches changed threads, and stores thread fingerprints in `app-state.db` under the `amp` sync state key.
 
+## AI activity on the day timeline
+
+Open **Filter sources → AI activity** to choose a view for each source. Your choices apply in this browser and leave sync, search and summaries unchanged. Hiding a source and showing it again keeps its previous view.
+
+- **Projects only** groups coding threads by project name within each source account. Folders with the same name can share a card. Threads without a known project stay off the timeline. Expand a card to see thread titles, then select a thread to open the conversation.
+- **Top-level threads** in T3 Code keeps individual titles visible and leaves out known child threads, including delegated tasks and forks.
+- **Selected projects** in Claude shows project cards only for the projects you check. Timeline uses the [project links from your import](#claude-category-exports). Unassigned chats, memories and standalone project records stay off the day timeline.
+
+Following a link to a filtered chat lets you open that thread without changing your filters. Project cards stay collapsed until you open them, even when highlighted.
+
 ## Remote agents Setup
 
 The **Remote agents** source pulls Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) logs from another machine over SSH and imports them with the same parsers as the local sources. It uses rsync on both machines and bubblewrap (`bwrap`) on the remote one, which must be Linux.
