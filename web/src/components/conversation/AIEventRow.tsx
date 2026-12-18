@@ -79,6 +79,7 @@ export function AIEventRow(props: AIEventRowProps): JSX.Element {
   const claudeAttachments = () => getClaudeAttachments(props.event);
   const coding = () => isCodingReader(props.event.source);
   const activity = () => isActivity(blocks());
+  const prompt = () => coding() && isUser() && !activity();
   const rangeClass = () => getRangeClass(props.rangeVisualPosition);
 
   return (
@@ -142,8 +143,8 @@ export function AIEventRow(props: AIEventRowProps): JSX.Element {
           </Show>
         </div>
       </Show>
-      <div class={coding() && isUser() && !activity()
-        ? "self-end max-w-[90%] rounded-2xl rounded-br-sm bg-foreground/[0.07] px-3.5 py-2.5"
+      <div class={prompt() && blocks().length > 0
+        ? "coding-prompt self-end max-w-[90%] rounded-2xl rounded-br-sm bg-foreground/[0.07] px-3.5 py-2.5"
         : "contents"}>
         <AIMessageContent
           blocks={blocks()}
@@ -152,7 +153,7 @@ export function AIEventRow(props: AIEventRowProps): JSX.Element {
           inlineImages={attachmentSplit().inline}
         />
       </div>
-      <AttachmentPreview attachments={attachmentSplit().trailing} />
+      <AttachmentPreview attachments={attachmentSplit().trailing} alignEnd={prompt()} />
       <Show when={claudeAttachments()}>
         {(attachs) => (
           <div class="flex flex-wrap gap-2 mt-1">
