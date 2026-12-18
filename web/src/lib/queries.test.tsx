@@ -11,6 +11,7 @@ import {
   queryKeys,
   queryOptions,
   useBatchLinkIdentities,
+  useChooseTranscript,
   useContact,
   useConversationStats,
   useDeleteContact,
@@ -44,6 +45,7 @@ function MutationHarness() {
 
 const membershipQueryKeys = [
   queryKeys.dayEvents({ date: "2026-01-01" }),
+  queryKeys.recordingTranscript(1),
   queryKeys.mapEventsForDay("2026-01-01", ["location:visit"]),
   queryKeys.contacts(),
   queryKeys.contact(1),
@@ -196,6 +198,7 @@ describe("contact membership mutations", () => {
   it("optimistically moves the self flag across all cached contacts", async () => {
     const dayKey = queryKeys.dayEvents({ date: "2026-01-01" });
     queryClient.setQueryData(dayKey, {});
+    queryClient.setQueryData(queryKeys.recordingTranscript(1), { run: null });
     const alice = makeContact(1, "Alice", true);
     const bob = makeContact(2, "Bob", false);
     queryClient.setQueryData(queryKeys.contacts(), [
@@ -233,7 +236,32 @@ describe("contact membership mutations", () => {
     resolvePatch(Response.json({ contact: { ...bob, is_self: 1 } }));
     await mutation;
     expect(queryClient.getQueryState(dayKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(queryKeys.recordingTranscript(1))?.isInvalidated).toBe(true);
   });
+});
+
+it("refreshes first transcription suggestions when choosing another version without expiring finished transcripts", async () => {
+  const client = new QueryClient();
+  const chosen = { run: { id: 2 } };
+  client.setQueryData(queryKeys.recordingTranscript(1), { run: { id: 1 } });
+  client.setQueryData(queryKeys.recordingTranscript(2), { run: null });
+  client.setQueryData(queryKeys.recordingTranscript(3), { run: { id: 3 } });
+  const response = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(chosen));
+  let choose: ReturnType<typeof useChooseTranscript>;
+  function Harness() {
+    choose = useChooseTranscript();
+    return null;
+  }
+  try {
+    render(() => <QueryClientProvider client={client}><Harness /></QueryClientProvider>);
+    await choose!.mutateAsync({ eventId: 1, currentRunId: 1, runId: 2, newVersion: null });
+    expect(client.getQueryData(queryKeys.recordingTranscript(1))).toEqual(chosen);
+    expect(client.getQueryState(queryKeys.recordingTranscript(1))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(queryKeys.recordingTranscript(2))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(queryKeys.recordingTranscript(3))?.isInvalidated).toBe(false);
+  } finally {
+    response.mockRestore();
+  }
 });
 
 function conversationStats(totalMessages: number): ConversationStats {

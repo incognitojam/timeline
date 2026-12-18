@@ -17,6 +17,7 @@ import {
 } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { clearCache, populateCache } from "../../lib/identities";
+import { queryKeys } from "../../lib/queries";
 import RecordingTranscriptView from "./RecordingTranscript";
 import CallRecordingCard from "./CallRecordingCard";
 
@@ -36,8 +37,7 @@ vi.mock("../../lib/api", async (importOriginal) => ({
   scribeVocabulary: vi.fn(),
 }));
 
-function render(ui: () => JSX.Element) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function render(ui: () => JSX.Element, client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   return renderRaw(() => <QueryClientProvider client={client}>{ui()}</QueryClientProvider>);
 }
 
@@ -330,6 +330,58 @@ describe("RecordingTranscript", () => {
     await dialog.findByText("about 48 credits");
     fireEvent.click(dialog.getByText("Transcribe"));
     await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "empty", [], false, "original", "elevenlabs/scribe_v3", null));
+  });
+
+  it("shows the source of prefilled corrections and only sends the edited terms on the new quote", async () => {
+    const keyterms = ["Alex", "Robin", "Café", "Maple Studio"];
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({
+      correctedTerms: ["Café", "Maple Studio"], estimate: { credits: 58, keyterms, quote: "prefilled" },
+    }));
+    vi.mocked(estimateTranscription).mockResolvedValue({ credits: 58, keyterms: ["Maple Studio"], quote: "maple" });
+    vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE }));
+    render(() => <FullTranscript />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    const dialog = within(await screen.findByRole("dialog"));
+    const terms = dialog.getByLabelText("Terms sent to Scribe");
+    const submit = dialog.getByRole("button", { name: "Transcribe" });
+    expect(terms).toHaveValue(keyterms.join("\n"));
+    expect(terms).toHaveAttribute("rows", "4");
+    expect(terms).toHaveAccessibleDescription("From earlier corrections with this contact · Café, Maple Studio");
+    expect(submit).toBeEnabled();
+
+    fireEvent.input(terms, { target: { value: "Alex\n CAFE\u0301 " } });
+    expect(dialog.getByText("From earlier corrections with this contact · Café")).toBeVisible();
+    expect(submit).toBeDisabled();
+    fireEvent.click(dialog.getByText("Clear"));
+    expect(terms).toHaveValue("");
+    expect(terms).toHaveAttribute("rows", "4");
+    expect(dialog.queryByText(/From earlier corrections/)).toBeNull();
+    fireEvent.input(terms, { target: { value: "Maple Studio" } });
+    expect(dialog.getByText("From earlier corrections with this contact · Maple Studio")).toBeVisible();
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(estimateTranscription).toHaveBeenLastCalledWith(1, ["Maple Studio"], expect.any(AbortSignal));
+    expect(requestTranscription).not.toHaveBeenCalled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "maple", ["Maple Studio"], false, "original", "elevenlabs/scribe_v3", null));
+  });
+
+  it("requires reopening the first estimate if the earlier corrections change while reviewing it", async () => {
+    const client = new QueryClient();
+    const key = queryKeys.recordingTranscript(1);
+    client.setQueryData(key, transcript({
+      correctedTerms: ["Maple Studio"], estimate: { credits: 58, keyterms: ["Alex", "Maple Studio"], quote: "before" },
+    }));
+    render(() => <FullTranscript />, client);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    expect(await screen.findByRole("textbox")).toHaveValue("Alex\nMaple Studio");
+    client.setQueryData(key, transcript());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Earlier corrections changed. Reopen to review the latest terms.");
+    expect(screen.getByRole("button", { name: "Transcribe" })).toBeDisabled();
+    expect(requestTranscription).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Cancel"));
+    fireEvent.click(screen.getByRole("button", { name: /^Transcribe/ }));
+    expect(await screen.findByRole("textbox")).toHaveValue("Alex");
+    expect(screen.getByRole("button", { name: "Transcribe" })).toBeEnabled();
   });
 
   it("suggests levelling only on opening and leaves the choice to the user", async () => {

@@ -280,6 +280,7 @@ export const queryKeys = {
   networkSettings: () => ["networkSettings"] as const,
   recordings: () => ["recordings"] as const,
   transcriptionStatus: () => ["transcriptionStatus"] as const,
+  recordingTranscriptRoot: () => ["recordingTranscript"] as const,
   recordingTranscript: (eventId: number) => ["recordingTranscript", eventId] as const,
   transcriptComparison: (eventId: number, currentRunId: number, runId: number) => ["recordingTranscript", eventId, "compare", currentRunId, runId] as const,
   syncSources: () => ["syncSources"] as const,
@@ -886,6 +887,7 @@ const participantPageRoots = [
 ] as const;
 
 const contactNameQueryRoots = [
+  queryKeys.recordingTranscriptRoot(),
   queryKeys.contactConversationsRoot(),
   ...participantPageRoots,
   queryKeys.conversationStatsRoot(),
@@ -2658,6 +2660,15 @@ export function useRequestTranscription() {
   }));
 }
 
+/** Only first transcriptions draw terms from earlier calls. A caller change also affects that recording's own transcript. */
+export function invalidateTranscriptEstimates(queryClient: ReturnType<typeof useQueryClient>, changedCallerEventId?: number) {
+  queryClient.invalidateQueries({
+    queryKey: queryKeys.recordingTranscriptRoot(),
+    predicate: ({ queryKey, state: { data } }) => queryKey[1] === changedCallerEventId
+      || (data !== null && typeof data === "object" && "run" in data && data.run === null),
+  });
+}
+
 export function useEditTranscript() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
@@ -2667,6 +2678,7 @@ export function useEditTranscript() {
       await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
       queryClient.invalidateQueries({ queryKey: [...queryKeys.recordingTranscript(request.eventId), "compare"] });
+      if ("correction" in request) invalidateTranscriptEstimates(queryClient);
       // Search results hold the event's text.
       queryClient.invalidateQueries({ queryKey: queryKeys.recordings() });
       queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
@@ -2694,6 +2706,7 @@ export function useChooseTranscript() {
     onSuccess: async (transcript, request) => {
       await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId), exact: true });
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
+      if (request.runId !== request.currentRunId) invalidateTranscriptEstimates(queryClient);
       // Search results hold the event's text, which is now the chosen version's.
       queryClient.invalidateQueries({ queryKey: queryKeys.recordings() });
       queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });

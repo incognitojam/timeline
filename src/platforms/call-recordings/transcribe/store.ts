@@ -29,6 +29,7 @@ import { getAppStateDb } from "../../../db/app-state";
 import { hiddenEventExclusionClause } from "../../../db/events";
 import { recordingContactId } from "../../../shared/recording-contacts";
 import { parseIdentifier } from "../../../db/identities";
+import { PHONE_IDENTITY_PLATFORM } from "../../../lib/phone";
 import { pixelRecorderMeta } from "../../pixel-recorder/meta";
 import { type GoogleWord, googleText, passages } from "../../pixel-recorder/shared/transcript";
 import { MAX_SCRIBE_SPEAKERS, readRecording } from "../shared/recording";
@@ -149,23 +150,27 @@ function partyName(name: string | null | undefined) {
   return name?.trim().replace(/\s+/g, " ") || null;
 }
 
-/** The people on the call as Timeline knows them: the owner's name, and the other parties' names. */
-export function partiesFor(db: Database, recording: Recording) {
-  if (recording.source === pixelRecorderMeta.id) return { self: null, others: [], hidden: false };
-  const owner = db.prepare("SELECT display_name FROM contacts WHERE is_self = 1 AND hidden = 0").get() as { display_name: string | null } | null;
-  const self = partyName(owner?.display_name);
+function otherParties(db: Database, people: string[]) {
   const others: string[] = [];
+  // Only one linked phone contact can supply corrections. A second person
+  // rules them out even when unnamed or when both display names coincide.
+  const callers = new Set<number | null>();
   let hidden = false;
-  for (const person of recording.people) {
+  for (const person of people) {
     const identity = parseIdentifier(person);
-    if (!identity || identity.platform === "contact") continue;
+    if (!identity || identity.platform === "contact") {
+      callers.add(null);
+      continue;
+    }
     const row = db
       .prepare(
-        `SELECT COALESCE(c.display_name, i.display_name) AS name, COALESCE(c.is_self, 0) AS is_self, c.hidden
+        `SELECT c.id, COALESCE(c.display_name, i.display_name) AS name, COALESCE(c.is_self, 0) AS is_self, c.hidden
          FROM identities i LEFT JOIN contacts c ON c.id = i.contact_id
          WHERE i.platform = ? AND i.platform_id = ?`,
       )
-      .get(identity.platform, identity.platformId) as { name: string | null; is_self: number; hidden: number | null } | null;
+      .get(identity.platform, identity.platformId) as { id: number | null; name: string | null; is_self: number; hidden: number | null } | null;
+    if (identity.platform !== PHONE_IDENTITY_PLATFORM) callers.add(null);
+    else if (!row?.is_self) callers.add(row?.id ?? null);
     if (row?.hidden) {
       hidden = true;
       continue;
@@ -173,26 +178,123 @@ export function partiesFor(db: Database, recording: Recording) {
     const name = partyName(row?.name);
     if (row && !row.is_self && name && !others.includes(name)) others.push(name);
   }
+  const [callerId] = callers;
+  return { others, hidden, callerId: !hidden && callers.size === 1 ? callerId : null };
+}
+
+/** The people on the call as Timeline knows them: the owner's name, and the other parties' names. */
+export function partiesFor(db: Database, recording: Recording) {
+  if (recording.source === pixelRecorderMeta.id) return { self: null, others: [], hidden: false, callerId: null };
+  const owner = db.prepare("SELECT display_name FROM contacts WHERE is_self = 1 AND hidden = 0").get() as { display_name: string | null } | null;
+  const self = partyName(owner?.display_name);
+  const parties = otherParties(db, recording.people);
   const manual = recording.people.map(recordingContactId).find(id => id !== undefined);
   if (manual !== undefined) {
     const contact = db.query<{ name: string }, [number]>(
       "SELECT display_name AS name FROM contacts WHERE id = ? AND hidden = 0 AND is_self = 0"
     ).get(manual);
     const name = partyName(contact?.name);
-    return { self, others: name ? [name] : [], hidden: hidden || !name, manual: true };
+    return { self, others: name ? [name] : [], hidden: parties.hidden || !name, manual: true, callerId: null };
   }
-  return { self, others, hidden };
+  return { self, ...parties };
 }
 
 /** Proposed spellings to review before sending. */
-export function keytermsFor(parties: ReturnType<typeof partiesFor>): string[] {
+export function keytermsFor(db: Database, recording: Recording, parties: ReturnType<typeof partiesFor>, run: RunRow | null) {
   const terms: string[] = [];
   // A local correction can suggest a speaker without adding their name to Scribe's input.
   for (const term of parties.manual ? [parties.self] : [parties.self, ...parties.others]) {
     if (term && isKeyterm(term) && !terms.includes(term)) terms.push(term);
     if (terms.length === MAX_KEYTERMS) break;
   }
-  return terms;
+  const corrections = run ? [] : correctedTermsFor(db, recording, parties);
+  return { suggestions: terms.concat(corrections), correctedTerms: corrections.length ? corrections : undefined };
+}
+
+function visibleRecording(db: Database, eventId: number) {
+  return db.query<{ hiddenOwner: string | null }, [string, number]>(
+    `SELECT CASE WHEN e.source = ? THEN (SELECT display_name FROM contacts WHERE is_self = 1 AND hidden = 1) END AS hiddenOwner
+     FROM events e WHERE e.id = ? AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}`
+  ).get(EVENT_SOURCE, eventId);
+}
+
+/** Follow each replacement through later edits in its turn. A partial
+ * overwrite retires that occurrence, even if the same phrase occurs elsewhere. */
+function survivingTerms(edits: TurnSpeakers) {
+  type Span = { start: number; end: number; batch: number };
+  const byTurn = new Map<string, Span[]>();
+  const batches = edits.batches?.slice(-50) ?? [];
+  batches.forEach(({ find, replace, startsByTurn }, batch) => {
+    for (const [turn, starts] of Object.entries(startsByTurn)) {
+      const old = byTurn.get(turn) ?? [];
+      const next: Span[] = [];
+      let offset = 0;
+      let i = 0;
+      const keepUntil = (limit: number) => {
+        while (i < old.length && old[i].end <= limit) {
+          const span = old[i++];
+          next.push({ start: span.start + offset, end: span.end + offset, batch: span.batch });
+        }
+      };
+      for (const start of starts) {
+        keepUntil(start);
+        while (i < old.length && old[i].start < start + find.length) i++;
+        next.push({ start: start + offset, end: start + offset + replace.length, batch });
+        offset += replace.length - find.length;
+      }
+      keepUntil(Infinity);
+      byTurn.set(turn, next);
+    }
+  });
+  const active = new Set([...byTurn.values()].flatMap(spans => spans.map(span => span.batch)));
+  return batches.filter((_, i) => active.has(i)).reverse().map(batch => batch.replace);
+}
+
+function shortSpelling(text: string) {
+  const words = text.split(" ");
+  return isKeyterm(text) && text.length <= 40 && words.length <= 3
+    && words.every(word => /^\p{L}[\p{L}\p{M}]*(?:['’&-]\p{L}[\p{L}\p{M}]*)?$/u.test(word));
+}
+
+/** Read only local edit histories, never Scribe's response or the call text. */
+function correctedTermsFor(db: Database, recording: Recording, parties: ReturnType<typeof partiesFor>): string[] {
+  if (recording.source !== EVENT_SOURCE || parties.callerId == null
+      || visibleRecording(db, recording.eventId)?.hiddenOwner !== null) return [];
+  const calls = db.query<{ edits: string }, [string, number, string, string, string]>(`
+    WITH phones AS (
+      SELECT i.platform || ':' || i.platform_id AS person, c.is_self
+      FROM identities i JOIN contacts c ON c.id = i.contact_id
+      WHERE i.platform = ? AND c.hidden = 0 AND (c.id = ? OR c.is_self = 1)
+    ), earlier AS (
+      SELECT DISTINCT event_id FROM event_people WHERE person IN (SELECT person FROM phones WHERE is_self = 0)
+        AND source = ? AND timestamp < ?
+    )
+    SELECT t.turn_speakers AS edits
+    FROM earlier CROSS JOIN call_transcripts t ON t.event_id = earlier.event_id
+      CROSS JOIN events e ON e.id = t.event_id
+    WHERE t.is_current = 1 AND t.status = 'done' AND t.engine LIKE 'elevenlabs/%'
+      AND length(t.turn_speakers) <= 65536 AND json_type(t.turn_speakers, '$.batches') = 'array'
+      AND e.source = ? AND e.source_deleted_observed_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM json_each(e.people) WHERE type <> 'text' OR value NOT IN (SELECT person FROM phones))
+      AND ${hiddenEventExclusionClause("e")}
+    ORDER BY e.timestamp DESC, e.id DESC LIMIT 20
+  `).all(PHONE_IDENTITY_PLATFORM, parties.callerId, EVENT_SOURCE, recording.startedAt, EVENT_SOURCE);
+  if (!calls.length) return [];
+  const seen = new Set([parties.self, ...parties.others].map(term => term?.normalize().toLowerCase()));
+  for (const row of db.query<{ display_name: string }, []>("SELECT display_name FROM contacts WHERE hidden = 1").all()) {
+    seen.add(partyName(row.display_name)?.normalize().toLowerCase());
+  }
+  const result: string[] = [];
+  for (const call of calls) {
+    for (const term of survivingTerms(JSON.parse(call.edits))) {
+      const key = term.normalize().toLowerCase();
+      if (!shortSpelling(term) || seen.has(key)) continue;
+      seen.add(key);
+      result.push(term);
+      if (result.length === 8) return result;
+    }
+  }
+  return result;
 }
 
 export function runKeyterms(db: Database, run: RunRow | null, suggestions: string[]): string[] {
@@ -203,10 +305,7 @@ export function runKeyterms(db: Database, run: RunRow | null, suggestions: strin
   // have no contact IDs, so only reuse names already visible there.
   const shared = keyterms.filter(term => suggestions.includes(term));
   if (shared.length === keyterms.length) return keyterms;
-  const visible = db.query<{ hiddenOwner: string | null }, [string, number]>(
-    `SELECT CASE WHEN e.source = ? THEN (SELECT display_name FROM contacts WHERE is_self = 1 AND hidden = 1) END AS hiddenOwner
-     FROM events e WHERE e.id = ? AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}`
-  ).get(EVENT_SOURCE, run.event_id);
+  const visible = visibleRecording(db, run.event_id);
   if (!visible) return shared;
   const hiddenOwner = partyName(visible.hiddenOwner);
   return hiddenOwner ? keyterms.filter(term => term !== hiddenOwner) : keyterms;

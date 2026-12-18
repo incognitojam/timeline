@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { Suspense } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { editRecordingContacts, editTranscript, fetchCallWaveform, fetchRecordings, fetchRecordingTranscript, type RecordingTranscript, scribeVocabulary } from "../lib/api";
+import { queryKeys } from "../lib/queries";
 import RecordingsView from "./RecordingsView";
 
 vi.mock("../lib/api", async original => ({
@@ -48,11 +49,12 @@ function mount(path = "/recordings", component = RecordingsView) {
       <MemoryRouter history={history}><Route path="/recordings" component={component} /></MemoryRouter>
     </QueryClientProvider>
   ));
-  return history;
+  return { history, client };
 }
 
 afterEach(() => {
   vi.mocked(fetchRecordings).mockReset();
+  vi.mocked(fetchRecordingTranscript).mockReset();
   vi.clearAllMocks();
 });
 
@@ -122,7 +124,11 @@ it("preselects only the highlighted occurrence, previews checked matches and pre
   vi.mocked(fetchRecordings).mockResolvedValue({ recordings: [call], nextCursor: null });
   vi.mocked(fetchRecordingTranscript).mockResolvedValueOnce(original);
   vi.mocked(editTranscript).mockResolvedValueOnce(edited).mockResolvedValueOnce(original);
-  mount("/recordings?id=7");
+  const { client } = mount("/recordings?id=7");
+  const next = queryKeys.recordingTranscript(9);
+  const finished = queryKeys.recordingTranscript(10);
+  client.setQueryData(next, { run: null });
+  client.setQueryData(finished, transcript);
   const list = await screen.findByRole("list", { name: "Transcript" });
   const audio = screen.getByLabelText<HTMLAudioElement>("Recording playback");
   audio.currentTime = 6;
@@ -152,8 +158,13 @@ it("preselects only the highlighted occurrence, previews checked matches and pre
   const undo = await screen.findByRole("button", { name: "Undo correction" });
   expect(editTranscript).toHaveBeenCalledWith(call.id, { runId: 1, revision: "original", correction: { find: "Merry", replace: "Mary", matches: [0, 1] } });
   expect(list.querySelector('[aria-current="true"]')).toHaveTextContent("Mary and Mary arrived.");
+  expect(client.getQueryState(next)?.isInvalidated).toBe(true);
+  client.setQueryData(next, { run: null, correctedTerms: ["Mary"] });
   fireEvent.click(undo);
   await screen.findByText("Merry and Merry arrived.");
+  expect(client.getQueryState(next)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(finished)?.isInvalidated).toBe(false);
+  expect(fetchRecordingTranscript).toHaveBeenCalledOnce();
   expect(editTranscript).toHaveBeenLastCalledWith(call.id, { runId: 1, revision: "edited", correction: { undo: true } });
   expect(screen.queryByRole("button", { name: "Undo correction" })).toBeNull();
   expect(screen.getByLabelText("Recording playback")).toBe(audio);
@@ -258,7 +269,7 @@ it("opens a linked recording and replaces its player when the id changes", async
   vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [call], nextCursor: null })
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce({ recordings: [call, pixel], nextCursor: null });
-  const history = mount("/recordings?id=7", () => <Suspense fallback="Route fallback"><RecordingsView /></Suspense>);
+  const { history } = mount("/recordings?id=7", () => <Suspense fallback="Route fallback"><RecordingsView /></Suspense>);
   expect(await screen.findByRole("button", { name: /Robin.*No transcript/ })).toHaveAttribute("aria-expanded", "true");
   expect(fetchRecordings).toHaveBeenCalledWith({ id: "7" }, undefined, expect.anything());
   expect(screen.getByRole("heading", { level: 2 })).toBeTruthy();
@@ -283,7 +294,7 @@ it("opens a linked recording and replaces its player when the id changes", async
 
 it("never defaults to the library for malformed or missing recording ids", async () => {
   vi.mocked(fetchRecordings).mockResolvedValue({ recordings: [], nextCursor: null });
-  const history = mount("/recordings?id=");
+  const { history } = mount("/recordings?id=");
   await screen.findByText("Invalid recording link.");
   expect(fetchRecordings).not.toHaveBeenCalled();
   history.set({ value: "/recordings?id=404" });
@@ -312,7 +323,10 @@ it("changes a matched caller locally and restores the match on unlink", async ()
   vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [matched], nextCursor: null })
     .mockResolvedValueOnce({ recordings: [changed], nextCursor: null })
     .mockResolvedValueOnce({ recordings: [matched], nextCursor: null });
-  mount();
+  vi.mocked(fetchRecordingTranscript).mockResolvedValue({ ...transcript, run: null });
+  const { client } = mount();
+  const next = queryKeys.recordingTranscript(9);
+  client.setQueryData(next, { run: null });
   fireEvent.click(await screen.findByRole("button", { name: /Robin.*No transcript/ }));
   expect(screen.getByRole("link", { name: "View contact" })).toBeTruthy();
   expect(screen.queryByText("Link to contact")).toBeNull();
@@ -323,10 +337,15 @@ it("changes a matched caller locally and restores the match on unlink", async ()
   fireEvent.click(other);
   await screen.findByRole("button", { name: /Morgan.*No transcript/ });
   expect(editRecordingContacts).toHaveBeenCalledWith(7, { previous: [], contacts: [8] });
+  expect(client.getQueryState(next)?.isInvalidated).toBe(true);
+  expect(fetchRecordingTranscript).toHaveBeenCalledTimes(2);
+  client.setQueryData(next, { run: null });
   expect(screen.queryByText("Robin")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Unlink Morgan" }));
   await screen.findByRole("link", { name: "View contact" });
   expect(editRecordingContacts).toHaveBeenLastCalledWith(7, { previous: [8], contacts: [] });
+  expect(client.getQueryState(next)?.isInvalidated).toBe(true);
+  expect(fetchRecordingTranscript).toHaveBeenCalledTimes(3);
 });
 
 it("keeps playback and the current position when contacts, transcript status and row order change", async () => {
