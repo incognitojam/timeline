@@ -12,7 +12,7 @@ export default function CallAudio(props: { call?: TimelineEvent; recording: Time
       <Show when={props.call && start() && start() !== formatTime(props.call.timestamp)}>
         <p class="mt-1 text-xs text-muted-foreground">Recording starts at {start()}</p>
       </Show>
-      <RecordingPlayer recording={props.recording} waveform="on-demand" />
+      <RecordingPlayer recording={props.recording} waveform />
       {/* Loading the transcript must never suspend the surrounding timeline or conversation. */}
       <Suspense>
         <RecordingTranscript
