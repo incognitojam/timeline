@@ -12,7 +12,7 @@ import type { PublishedWorkspace } from "../workspaces/refresh";
 import { agentGrant, T3_AGENT_KEY } from "../workspaces/t3-grant";
 import { T3ConnectionError, t3Projects } from "../workspaces/t3-projects";
 import { createMcpToken, listMcpTokens, mcpAccess, revokeMcpToken } from "./mcp-tokens";
-import { createT3ConnectionRoutes, getT3Connection, t3ConnectionStatus, t3OwnerGuard } from "./t3-connection";
+import { createT3ConnectionRoutes, detectT3McpUrl, getT3Connection, t3ConnectionStatus, t3OwnerGuard } from "./t3-connection";
 
 const selection = z.strictObject({ ids: z.array(z.string().regex(/^[a-f0-9]{24}$/)).min(1) });
 const automation = z.strictObject({ enabled: z.boolean() });
@@ -22,7 +22,7 @@ const unavailable = "Couldn’t reach T3 Code. Open it on the Mac and try again.
 function problem(error: unknown) {
   if (error instanceof T3ConnectionError) {
     if (error.reason === "unauthorized") return "Reconnect T3 Code to manage projects.";
-    if (error.reason === "permission") return "Reconnect T3 Code with Full Access.";
+    if (error.reason === "permission") return "Reconnect T3 Code with Full access.";
     return unavailable;
   }
   return "Couldn’t set up all projects. Check Agent access and try again.";
@@ -176,6 +176,9 @@ export function createT3Integration(projects = t3Projects, adapterPaths = t3Adap
           data.error = problem(error);
           if (error instanceof T3ConnectionError && error.reason !== "unavailable") data.connection.state = "expired";
         }
+      }
+      if (data.connection.state !== "connected") {
+        data.connection.detectedUrl = await detectT3McpUrl(c.req.raw.signal, data.connection.url);
       }
       return c.json(data);
     })

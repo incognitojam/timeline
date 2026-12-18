@@ -113,7 +113,11 @@ An import never changes or deletes a note: a note whose name already exists in i
 
 ### Personal chat workspaces on the Mac
 
-Open **Settings → Integrations → T3 Code** on the Mac running both apps. Paste the local MCP URL from T3 Code’s **Settings → Sharing & access** and connect. Choose **Full Access** in T3 to allow project settings changes. This grant also permits managing threads, although Timeline uses it only to register folders and configure MCP.
+Open **Settings → Integrations → T3 Code** on the Mac running both apps. Timeline checks the local T3 Code address automatically. Choose **Connect T3 Code**. If detection fails, open T3 Code and try the prefilled address. For a custom port, use the local address under **Version** in T3 Code’s **Settings → Sharing & access**, with the path `/mcp` (for example, `http://127.0.0.1:3773/mcp`). The hosted **MCP URL** is for remote agents.
+
+If T3 asks for a sign-in code, open **Settings → Sharing & access → Authorized clients → Create link** in T3 Code. Leave **Standard** selected, choose **Create link**, then **Copy code only**. Paste the code only on T3 Code’s sign-in page.
+
+Choose **Full access** in T3 to allow project settings changes. This grant also permits managing threads, although Timeline uses it only to register folders and configure MCP.
 
 Choose individual projects or set up all available projects. Timeline matches folders by path, leaves archived projects and custom Timeline servers alone, and never starts a chat. **Automatically add new projects** covers future Claude and Memory workspaces only. After 30 days, reconnect to manage projects again and re-enable automatic setup if wanted. Projects created during a gap can be added from the list.
 

@@ -1,4 +1,4 @@
-import { T3_API, type T3Integration } from "@shared/t3-integration";
+import { T3_API, T3_LOCAL_MCP_URL, type T3Integration } from "@shared/t3-integration";
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
@@ -26,16 +26,59 @@ function mount(state: T3Integration, callback = "") {
   history.set({ value: ROUTES.T3_INTEGRATION + callback, replace: true });
   const fetch = vi.fn(async (_path: string, _options: RequestInit) => Response.json(state));
   vi.stubGlobal("fetch", fetch);
+  const client = new QueryClient();
   const view = render(() => (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <MemoryRouter history={history}>
         <Route path={ROUTES.T3_INTEGRATION} component={T3IntegrationView} />
       </MemoryRouter>
     </QueryClientProvider>
   ));
   const next = (result: object, status = 200) => fetch.mockResolvedValueOnce(Response.json(result, { status }));
-  return { ...view, history, fetch, next };
+  return { ...view, history, fetch, next, client };
 }
+
+it("offers the detected address without requiring input and waits for explicit approval to start sign-in", async () => {
+  const view = mount({ ...connected, connection: { state: "disconnected", detectedUrl: T3_LOCAL_MCP_URL } });
+  const connect = await view.findByText("Connect T3 Code");
+  expect(view.queryByRole("textbox")).toBeNull();
+  expect(view.getByText(/Found T3 Code/)).toBeVisible();
+  fireEvent.click(view.getByText("Where do I get a sign-in code?"));
+  expect(view.getByText("Copy code only")).toBeVisible();
+  expect(view.fetch.mock.calls.map(([path]) => path)).toEqual([T3_API]);
+  view.next({ error: "Open T3 Code and retry." }, 503);
+  fireEvent.click(connect);
+  expect(await view.findByRole("alert")).toHaveTextContent("Open T3 Code and retry.");
+  expect(view.fetch).toHaveBeenLastCalledWith(T3_API + "/connect", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ url: T3_LOCAL_MCP_URL }),
+  }));
+});
+
+it("keeps the manual port through a background refresh even when T3 appears on the default port", async () => {
+  const view = mount({ ...connected, connection: { state: "disconnected" } });
+  const field = await view.findByLabelText("Local T3 Code MCP URL");
+  expect(field).toHaveValue(T3_LOCAL_MCP_URL);
+  const custom = "http://127.0.0.1:8123/mcp";
+  fireEvent.input(field, { target: { value: custom } });
+  view.next({ ...connected, connection: { state: "disconnected", detectedUrl: T3_LOCAL_MCP_URL }, workspaces: [] });
+  await view.client.refetchQueries();
+  await view.findByText(/No workspaces yet/);
+  expect(view.getByLabelText("Local T3 Code MCP URL")).toHaveValue(custom);
+  view.next({ error: "Unavailable" }, 503);
+  fireEvent.click(view.getByText("Connect T3 Code"));
+  await view.findByRole("alert");
+  expect(view.fetch).toHaveBeenLastCalledWith(T3_API + "/connect", expect.objectContaining({ body: JSON.stringify({ url: custom }) }));
+});
+
+it("offers to switch local addresses when reconnecting to a detected custom port", async () => {
+  const url = "http://127.0.0.1:8123/mcp";
+  const view = mount({ ...connected, connection: { state: "expired", url, detectedUrl: url } });
+  await view.findByText("Reconnect T3 Code");
+  expect(view.queryByRole("textbox")).toBeNull();
+  fireEvent.click(view.getByText("Use another URL"));
+  expect(view.getByLabelText("Local T3 Code MCP URL")).toHaveValue(url);
+  expect(view.fetch).toHaveBeenCalledTimes(1);
+});
 
 it("enables MCP only on the selected folder and rereads the setup after a partial failure", async () => {
   const view = mount(connected, "?connection=connected");
@@ -113,7 +156,7 @@ it("needs explicit restoration before granting access again", async () => {
 it("shows a permission refusal once, blocks a remote MCP URL and refuses off-origin sign-in", async () => {
   const view = mount({ ...connected, connection: { state: "disconnected" } }, "?connection=permissions");
   const connect = await view.findByText("Connect T3 Code");
-  expect(view.getByRole("alert")).toHaveTextContent("Choose Full Access");
+  expect(view.getByRole("alert")).toHaveTextContent("Choose Full access");
   const field = view.getByLabelText("Local T3 Code MCP URL");
   fireEvent.input(field, { target: { value: "https://example.com/mcp" } });
   fireEvent.click(connect);

@@ -5,7 +5,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { deleteSecret, getSecret, setSecret } from "../config/secrets";
 import { ROUTES } from "../shared/page-routes";
-import { isLocalT3McpUrl, T3_API, T3_CALLBACK } from "../shared/t3-integration";
+import { isLocalT3McpUrl, T3_API, T3_CALLBACK, T3_LOCAL_MCP_URL } from "../shared/t3-integration";
 import { checkAuth, isAuthEnabled } from "./auth";
 import { ownOrigin } from "./request-guard";
 
@@ -36,6 +36,34 @@ export function t3ConnectionStatus() {
   if (!value) return { state: "disconnected" } as const;
   const { url, expiresAt } = value;
   return { state: expiresAt > Date.now() ? "connected" : "expired", url, expiresAt } as const;
+}
+
+// Check only public metadata. Registering an OAuth client requires an explicit Connect.
+export async function detectT3McpUrl(signal: AbortSignal, url = T3_LOCAL_MCP_URL) {
+  if (!isLocalT3McpUrl(url)) return;
+  const issuer = new URL(url).origin;
+  try {
+    const response = await fetch(issuer + "/.well-known/oauth-protected-resource/mcp", {
+      credentials: "omit", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(1_500)]),
+    });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      return;
+    }
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let text = "";
+    let bytes = 0;
+    for await (const chunk of response.body) {
+      if ((bytes += chunk.length) > 16 * 1024) return;
+      text += decoder.decode(chunk, { stream: true });
+    }
+    const metadata = z.object({ resource: z.literal(url), authorization_servers: z.array(z.string()) })
+      .safeParse(JSON.parse(text + decoder.decode()));
+    if (metadata.success && metadata.data.authorization_servers.includes(issuer)) return url;
+  } catch {
+    // T3 may be closed or a different app may be listening. Offer manual entry.
+    return;
+  }
 }
 
 function origin(c: Context) {
@@ -89,7 +117,7 @@ export function createT3ConnectionRoutes(onConnectionChanged: () => void) {
   return new Hono()
     .post(T3_API + "/connect", t3OwnerGuard, bodyLimit({ maxSize: 1024 }), async c => {
       const input = z.strictObject({ url: localUrl }).safeParse(await c.req.json().catch(() => null));
-      if (!input.success) return c.json({ error: "Enter T3 Code’s local MCP URL, such as http://localhost:3773/mcp." }, 400);
+      if (!input.success) return c.json({ error: `Enter T3 Code’s local MCP URL, such as ${T3_LOCAL_MCP_URL}.` }, 400);
       const current = ++generation;
       pending = undefined;
       const site = origin(c);
@@ -146,7 +174,7 @@ export function createT3ConnectionRoutes(onConnectionChanged: () => void) {
           access_token: bearer, token_type: z.literal("Bearer"), expires_in: z.int().positive(), scope: z.string(),
         }).parse(await response.json());
         const next = grant.parse({ url, token: data.access_token, expiresAt: issued + data.expires_in * 1000 });
-        // Only Full Access includes settings:write in T3's issued scopes.
+        // Only Full access includes settings:write in T3's issued scopes.
         if (generation !== current || !data.scope.split(" ").includes("settings:write")) {
           await revoke(next);
           return finish(generation !== current ? "expired" : "permissions");

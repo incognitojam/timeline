@@ -1,4 +1,4 @@
-import { isLocalT3McpUrl, T3_AGENT_LABEL, type T3Workspace } from "@shared/t3-integration";
+import { isLocalT3McpUrl, T3_AGENT_LABEL, T3_LOCAL_MCP_URL, type T3Workspace } from "@shared/t3-integration";
 import { A, useSearchParams } from "@solidjs/router";
 import { createQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
@@ -14,7 +14,7 @@ const available = (row: T3Workspace) => row.status === "missing" || row.status =
 
 function outcome(value: unknown) {
   switch (value) {
-    case "permissions": return "Choose Full Access in T3 Code to let Timeline set up projects.";
+    case "permissions": return "Choose Full access in T3 Code to let Timeline set up projects.";
     case "expired": return "Sign-in expired. Try again in the same browser.";
     case "failed": return "Couldn’t verify T3 Code. Check the local MCP URL and try again.";
     case "cancelled": return "Sign-in cancelled. Your connection is unchanged.";
@@ -103,6 +103,8 @@ export default function T3IntegrationView() {
           {data => {
             const connected = () => data().connection.state === "connected";
             const expired = () => data().connection.state === "expired";
+            const [manualUrl, setManualUrl] = createSignal<string>();
+            const detectedUrl = () => manualUrl() === undefined && data().connection.detectedUrl;
             const projects = () => data().workspaces;
             const missing = () => projects().filter(available);
             const blocked = () => busy() || !!data().restoreAccess || !!data().error;
@@ -112,25 +114,41 @@ export default function T3IntegrationView() {
                   <Show when={connected()} fallback={
                     <form class="space-y-3 p-4" onSubmit={event => {
                       event.preventDefault();
-                      const url = new FormData(event.currentTarget).get("url");
+                      const url = detectedUrl() || new FormData(event.currentTarget).get("url");
                       if (typeof url === "string") void update({ action: "connect", url: url.trim() });
                     }}>
                       <Show when={expired()}>
                         <p class="font-medium">Reconnect when you want to add projects. Existing projects keep their MCP settings.</p>
                       </Show>
-                      <p>Open this page on the Mac running the Timeline app and T3 Code. In T3 Code, copy the local MCP URL from Settings → Sharing &amp; access.</p>
+                      <Show when={detectedUrl()} fallback={
+                        <p>Open T3 Code on the Mac running Timeline and try again there. If the port differs, change it below to match <strong>Version</strong> in T3 Code’s Settings → Sharing &amp; access.</p>
+                      }>
+                        <p>Found T3 Code on the Mac running Timeline. Open this page on that Mac to connect.</p>
+                      </Show>
                       <div class="flex flex-wrap items-center gap-2">
-                        <input type="url" name="url" aria-label="Local T3 Code MCP URL" required value={data().connection.url ?? ""}
-                          placeholder="http://localhost:3773/mcp" disabled={busy()}
-                          class="min-w-0 flex-1 basis-60 rounded-md border border-border bg-background px-3 py-2 focus-visible:ring-2 focus-visible:ring-ring" />
+                        <Show when={!detectedUrl()}>
+                          <input type="url" name="url" aria-label="Local T3 Code MCP URL" required
+                            value={manualUrl() ?? data().connection.url ?? T3_LOCAL_MCP_URL}
+                            onInput={event => setManualUrl(event.currentTarget.value)} disabled={busy()}
+                            class="min-w-0 flex-1 basis-60 rounded-md border border-border bg-background px-3 py-2 focus-visible:ring-2 focus-visible:ring-ring" />
+                        </Show>
                         <button type="submit" class={primary} disabled={busy()}>
                           {pending() === "connect" ? "Opening T3…" : expired() ? "Reconnect T3 Code" : "Connect T3 Code"}
                         </button>
+                        <Show when={detectedUrl()}>
+                          {url => <button type="button" class={button} disabled={busy()} onClick={() => setManualUrl(url())}>Use another URL</button>}
+                        </Show>
                       </div>
                       <p class="text-xs text-muted-foreground">
-                        Choose Full Access for 30 days. This also allows Timeline to start and manage T3 threads.
+                        Choose Full access. This lasts 30 days and also allows Timeline to start and manage T3 threads.
                         Timeline uses the connection only to set up projects and MCP.
                       </p>
+                      <details>
+                        <summary class="cursor-pointer text-primary">Where do I get a sign-in code?</summary>
+                        <p class="mt-2">In T3 Code, open <strong>Settings → Sharing &amp; access → Authorized clients → Create link</strong>.
+                          {" "}Leave <strong>Standard</strong> selected, choose <strong>Create link</strong>, then <strong>Copy code only</strong>.
+                          {" "}Paste the code only on T3 Code’s sign-in page.</p>
+                      </details>
                     </form>
                   }>
                     <div class="flex flex-wrap items-center justify-between gap-3 p-4">
