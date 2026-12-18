@@ -9,6 +9,36 @@ export function isAIEventSource(source: string): source is AISource {
   return (AI_SOURCES as readonly string[]).includes(source);
 }
 
+export function isCodingReader(source: string) {
+  return source === "t3code" || source === "codex" || source === "claude-code";
+}
+
+export function isActivity(blocks: ContentBlock[]) {
+  return blocks.length > 0 && blocks.every(b =>
+    b.type === "thinking" || b.type === "tool_use" || b.type === "tool_result");
+}
+
+// Only fold a result into its call if that call is loaded. A link to a
+// separate result row needs its own visible scroll target.
+export function pairedToolResults(events: TimelineEvent[], focusId?: number) {
+  const results = new Map<string, ContentBlock>();
+  const calls = new Set<string>();
+  for (const event of events) {
+    if (!isAIEventSource(event.source)) continue;
+    const blocks = parseAIContent(event);
+    for (const block of blocks) {
+      if (block.type === "tool_use" && block.id) calls.add(block.id);
+      if (block.type !== "tool_result" || !block.tool_use_id) continue;
+      if (event.id === focusId && !blocks.some(b => b.type === "tool_use" && b.id === block.tool_use_id)) continue;
+      results.set(block.tool_use_id, block);
+    }
+  }
+  if (isCodingReader(events[0]?.source ?? "")) {
+    for (const id of results.keys()) if (!calls.has(id)) results.delete(id);
+  }
+  return results;
+}
+
 function parseRawData(event: TimelineEvent): Record<string, unknown> | null {
   if (!event.raw_data) return null;
   try {
@@ -46,8 +76,7 @@ export function parseAIContent(event: TimelineEvent): ContentBlock[] {
 // at least one visible block. Skips events that are pure protocol artifacts:
 // - a user message whose only content is a tool_result already paired with
 //   its tool_use in a prior message
-// - an assistant message whose only content is a "redacted thinking" block
-//   (empty `thinking` with just a `signature`) or an empty text block
+// - a message containing only empty text or unsupported blocks
 export function hasRenderableAIContent(
   event: TimelineEvent,
   resolveToolResult?: (toolUseId: string) => ContentBlock | undefined

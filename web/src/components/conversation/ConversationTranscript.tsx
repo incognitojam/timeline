@@ -1,12 +1,12 @@
-import { For, type JSX } from "solid-js";
+import { For, type JSX, Show } from "solid-js";
+import { isCodingReader } from "../../lib/ai-events";
 import { createKeyedRecords } from "../../lib/createKeyedRecords";
 import { formatDateSeparator } from "../../lib/format";
 import type { TimelineEvent } from "../../lib/types";
+import { CodingRows, type CodingRowsProps } from "./CodingRows";
 
-export interface ConversationTranscriptProps {
-  events: TimelineEvent[];
+export interface ConversationTranscriptProps extends CodingRowsProps {
   density: "full" | "compact";
-  renderMessage: (event: TimelineEvent) => JSX.Element;
 }
 
 function groupByDate(events: TimelineEvent[]): Map<string, TimelineEvent[]> {
@@ -51,7 +51,12 @@ export function ConversationTranscript(props: ConversationTranscriptProps): JSX.
             </div>
 
             <div class={compact() ? "px-2" : "px-4"}>
-              <For each={group().events}>{props.renderMessage}</For>
+              <Show
+                when={isCodingReader(group().events[0]?.source ?? "")}
+                fallback={<For each={group().events}>{props.renderMessage}</For>}
+              >
+                <CodingRows {...props} events={group().events} />
+              </Show>
             </div>
           </div>
         );

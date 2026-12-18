@@ -6,6 +6,7 @@ import {
   getParentToolUseId,
   hasRenderableAIContent,
   isAIEventSource,
+  pairedToolResults,
   parseAIContent,
 } from "./ai-events";
 import type { TimelineEvent } from "./types";
@@ -35,6 +36,17 @@ function makeEvent(overrides: Partial<TimelineEvent> & { raw: unknown }): Timeli
     ...rest,
   };
 }
+
+describe("pairedToolResults", () => {
+  it("keeps a result visible until its call loads only in coding readers", () => {
+    const result = makeEvent({ id: 2, raw: { content: [{ type: "tool_result", tool_use_id: "a", content: "Ready" }] } });
+    const call = makeEvent({ raw: { content: [{ type: "tool_use", id: "a", name: "Bash" }] } });
+    expect(pairedToolResults([result]).has("a")).toBe(false);
+    expect(pairedToolResults([call, result]).get("a")?.content).toBe("Ready");
+    expect(pairedToolResults([call, result], result.id).has("a")).toBe(false);
+    expect(pairedToolResults([{ ...result, source: "claude" }]).has("a")).toBe(true);
+  });
+});
 
 describe("isAIEventSource", () => {
   it("recognizes known AI sources", () => {

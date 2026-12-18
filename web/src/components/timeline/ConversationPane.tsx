@@ -2,6 +2,7 @@ import { A, useNavigate } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
 import { createMemo, createSignal, Show } from "solid-js";
+import { hasRenderableAIContent, isCodingReader, pairedToolResults } from "../../lib/ai-events";
 import { type Attachment, type ConversationServerBreadcrumb, createTimelineEventCursor } from "../../lib/api";
 import {
   CONVERSATION_AUTO_REFETCH_INTERVAL_MS,
@@ -15,6 +16,8 @@ import { queryOptions } from "../../lib/queries";
 import { buildConversationUrl, buildDiscordServerUrl, isWhatsAppGroup } from "../../lib/routes";
 import type { TimelineConversationPane, TimelineEvent } from "../../lib/types";
 import { IconArrowDownward, IconClose, IconOpenInNew } from "../../ui/icons";
+import { AllowRemoteImages } from "../Markdown";
+import { AIEventRow } from "../conversation/AIEventRow";
 import { ConversationMessage } from "../conversation/ConversationMessage";
 import { ConversationTranscript } from "../conversation/ConversationTranscript";
 
@@ -181,6 +184,12 @@ export default function ConversationPane(props: Props) {
     return true;
   };
 
+  const coding = () => isCodingReader(props.pane.conversationSource);
+  const results = createMemo(() => coding() ? pairedToolResults(scroller.items(), props.pane.focusEventId) : undefined);
+  const resolveToolResult = (id: string) => results()?.get(id);
+  const visibleEvents = createMemo(() => coding()
+    ? scroller.items().filter(event => attachments()[event.id]?.length || hasRenderableAIContent(event, resolveToolResult))
+    : scroller.items());
   const senderHeaderIds = createMemo(() => computeSenderHeaderIds(scroller.items()));
 
   return (
@@ -255,9 +264,24 @@ export default function ConversationPane(props: Props) {
           </Show>
 
           <ConversationTranscript
-            events={scroller.items()}
+            events={visibleEvents()}
+            reveal={event => event.id === props.pane.focusEventId}
+            resolveToolResult={resolveToolResult}
             density="compact"
-            renderMessage={(event) => (
+            renderMessage={(event) => coding() ? (
+              <AllowRemoteImages.Provider value={false}>
+                <AIEventRow
+                  event={event}
+                  conversationSource={props.pane.conversationSource}
+                  conversationTitle={title()}
+                  attachments={attachments()[event.id]}
+                  showSenderHeader={senderHeaderIds().has(event.id)}
+                  isTargetEvent={highlightedEventId() === event.id}
+                  resolveToolResult={resolveToolResult}
+                  onPersonClick={handlePersonClick}
+                />
+              </AllowRemoteImages.Provider>
+            ) : (
               <ConversationMessage
                 event={event}
                 conversationSource={props.pane.conversationSource}

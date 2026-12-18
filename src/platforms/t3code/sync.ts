@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { readEnvironment, type T3CodeSyncState } from "./environment";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import { getDb } from "../../db/schema";
 import { importT3Code, DEFAULT_T3CODE_DB, T3ImportError, type ImportStats } from "./parser";
@@ -10,13 +11,6 @@ import type { SyncSource, SyncOptions, SyncResult } from "../../sync/types";
  * and writes only what differs.
  */
 const RECONCILE_INTERVAL_MS = 24 * 60 * 60 * 1000;
-
-interface T3CodeSyncState {
-  /** v2 read cursor per imported database, keyed by `account|path`. */
-  cursors?: Record<string, string>;
-  /** When each imported database last had a full read, same keys. */
-  reconciledAt?: Record<string, string>;
-}
 
 function expandPath(configPath: string | undefined): string {
   if (!configPath) return DEFAULT_T3CODE_DB;
@@ -102,14 +96,18 @@ export const t3codeSyncSource: SyncSource = {
         db.close();
       }
 
+      const environment = stats.store === "v2" ? await readEnvironment(dbPath, accountName) : undefined;
       if (stats.cursor) {
         setSyncState(appDb, "t3code", {
           ...state,
+          environment,
           cursors: { ...state.cursors, [cursorKey]: stats.cursor },
           reconciledAt: reconcile
             ? { ...state.reconciledAt, [cursorKey]: new Date(startTime).toISOString() }
             : state.reconciledAt,
         } satisfies T3CodeSyncState);
+      } else if (state.environment || environment) {
+        setSyncState(appDb, "t3code", { ...state, environment });
       }
 
       return {

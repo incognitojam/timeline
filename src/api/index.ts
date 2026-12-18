@@ -23,6 +23,7 @@ import {
   wrapDatabase,
 } from "../db/pool";
 import { hiddenEventExclusionClause } from "../db/events";
+import { t3ThreadUrl } from "../platforms/t3code/environment";
 import { driveRevision, routeNamePattern } from "../platforms/comma/parser";
 import { routeRevision } from "../platforms/google/health/routes";
 import { getTimelineDbPath } from "../db/paths";
@@ -1916,7 +1917,7 @@ app.get("/api/conversation", async (c) => {
   const nextCursor = events.length === limit && lastEvent ? createCursor(lastEvent) : null;
   const extras = await conversationPageExtras(c, events);
 
-  return c.json({ ...extras, count: events.length, nextCursor, ...metadata });
+  return c.json({ ...extras, count: events.length, nextCursor, t3ThreadUrl: t3ThreadUrl(events), ...metadata });
 });
 
 const PERSON_CONVERSATION_MAX_LIMIT = 500;
@@ -2043,7 +2044,7 @@ app.get("/api/conversation/around", async (c) => {
 
   const callRecordings = Object.fromEntries(await findCallRecordings(readDb, result.events));
 
-  return c.json({ ...result, events: responseEvents, attachments, participants, callRecordings, ...metadata });
+  return c.json({ ...result, events: responseEvents, attachments, participants, callRecordings, t3ThreadUrl: t3ThreadUrl(result.events), ...metadata });
 });
 
 app.get("/api/conversation/stats", async (c) => {

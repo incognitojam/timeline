@@ -1,4 +1,5 @@
-import { For, type JSX, Show } from "solid-js";
+import { For, type JSX, Show, useContext } from "solid-js";
+import { AllowRemoteImages } from "../../Markdown";
 import type { ContentBlock } from "../../../lib/content-blocks";
 
 export interface ChatSearchHit {
@@ -81,13 +82,14 @@ function ConversationSearchView(props: { hits: ChatSearchHit[] }): JSX.Element {
 }
 
 function WebSearchView(props: { hits: WebSearchHit[] }): JSX.Element {
+  const allowImages = useContext(AllowRemoteImages);
   return (
     <ul class="space-y-1.5">
       <For each={props.hits}>
         {(hit) => (
           <li class="rounded border border-border/50 bg-background/60 px-2 py-1.5">
             <div class="flex items-start gap-2">
-              <Show when={hit.faviconUrl}>
+              <Show when={allowImages && hit.faviconUrl}>
                 {(src) => (
                   <img
                     src={src()}

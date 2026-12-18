@@ -4,7 +4,11 @@ import {
   createHtmlRenderer,
   type HtmlOptions,
 } from "@pierre/words/html";
-import { createRenderEffect, type JSX, onCleanup, untrack } from "solid-js";
+import { createContext, createRenderEffect, type JSX, onCleanup, untrack, useContext } from "solid-js";
+
+// A day pane can open automatically. Reading archived text there should
+// never contact a host named by the author or a tool.
+export const AllowRemoteImages = createContext(true);
 
 interface MarkdownProps {
   markdown: string;
@@ -114,7 +118,10 @@ let instances = 0;
 export function Markdown(props: MarkdownProps): JSX.Element {
   const root = (<div class={props.class} />) as HTMLDivElement;
   // Footnote ids must not collide between messages on the same page.
-  const plain = { ...baseOptions, idPrefix: `md${++instances}-` };
+  const plain: HtmlOptions = { ...baseOptions, idPrefix: `md${++instances}-` };
+  if (!useContext(AllowRemoteImages)) {
+    plain.urlTransform = (url, key) => key === "src" ? REJECTED_IMAGE : sanitizeLinkUri(url) || null;
+  }
   const highlighted = (code: CodeHighlighterPlugin) => ({ ...plain, plugins: { code } });
   const options = highlighter ? highlighted(highlighter) : plain;
   const renderer = createDomRenderer(root, options, finishingFormatter(options));

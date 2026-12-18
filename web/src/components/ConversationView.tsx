@@ -9,10 +9,11 @@ import {
   getParentToolUseId,
   hasRenderableAIContent,
   isAIEventSource,
+  isCodingReader,
+  pairedToolResults,
   parseAIContent,
 } from "../lib/ai-events";
 import { type Attachment, createTimelineEventCursor } from "../lib/api";
-import type { ContentBlock } from "../lib/content-blocks";
 import {
   CONVERSATION_AUTO_REFETCH_INTERVAL_MS,
   computeSenderHeaderIds,
@@ -34,7 +35,7 @@ import { sharedElementName, sharedTextStyle } from "../lib/view-transition";
 import type { TimelineEvent } from "../lib/types";
 import { useScrollToAnchor } from "../lib/useScrollToAnchor";
 import { createPhoneWidth } from "../lib/viewport";
-import { IconArrowDownward, IconChevronLeft, IconClose, IconInfo } from "../ui/icons";
+import { IconArrowDownward, IconChevronLeft, IconClose, IconInfo, IconOpenInNew } from "../ui/icons";
 import { AIEventRow } from "./conversation/AIEventRow";
 import { AISidebarPanel } from "./conversation/AISidebarPanel";
 import { ConversationMessage } from "./conversation/ConversationMessage";
@@ -176,7 +177,7 @@ export default function ConversationView() {
   const groupAnchor = () => isWhatsAppGroup(source(), conversationId()) && !location.state?.sourceAccount
     ? highlightEventId() : undefined;
   const conversationKey = () => `${source()}\0${conversationId()}\0${location.state?.sourceAccount ?? ""}\0${groupAnchor() ?? ""}`;
-  const [loadedHeader, setLoadedHeader] = createSignal<{ key: string; title: string; account?: string }>();
+  const [loadedHeader, setLoadedHeader] = createSignal<{ key: string; title: string; account?: string; t3ThreadUrl?: string }>();
   const header = () => loadedHeader()?.key === conversationKey() ? loadedHeader() : undefined;
   const sourceAccount = () => groupAnchor() ? header()?.account : location.state?.sourceAccount;
   const listedConversation = createMemo(() => cachedConversationRow(queryClient, source(), conversationId(), sourceAccount()));
@@ -191,7 +192,7 @@ export default function ConversationView() {
   const [attachments, setAttachments] = createSignal<Record<string, Attachment[]>>({});
   // On a phone the sidebar covers the conversation, so it starts closed there.
   const isPhoneWidth = createPhoneWidth();
-  const [sidebarOpen, setSidebarOpen] = createSignal(!isPhoneWidth());
+  const [sidebarOpen, setSidebarOpen] = createSignal(!isPhoneWidth() && !isCodingReader(source()));
   // On a phone the open sidebar covers the conversation, so focus moves into it and back out.
   const coversConversation = () => sidebarOpen() && isPhoneWidth();
   let infoButton: HTMLButtonElement | undefined;
@@ -333,7 +334,7 @@ export default function ConversationView() {
         if (key === conversationKey()) {
           const account = data.events[data.targetIndex]?.source_account ?? undefined;
           if (groupAnchor() && !account) throw new Error("Could not find the linked WhatsApp message");
-          setLoadedHeader({ key, title: data.title, account });
+          setLoadedHeader({ key, t3ThreadUrl: data.t3ThreadUrl, title: data.title, account });
           populateCacheFromParticipants(data.participants);
           setAttachments((data.attachments as Record<string, Attachment[]>) || {});
           setCallRecordings(data.callRecordings ?? {});
@@ -351,7 +352,7 @@ export default function ConversationView() {
         queryOptions.conversationPage(newestConversationPage(source(), conversationId(), sourceAccount())),
       );
       if (key === conversationKey()) {
-        setLoadedHeader({ key, title: data.title });
+        setLoadedHeader({ key, t3ThreadUrl: data.t3ThreadUrl, title: data.title });
         populateCacheFromParticipants(data.participants);
         setAttachments((data.attachments as Record<string, Attachment[]>) || {});
         setCallRecordings(data.callRecordings ?? {});
@@ -422,21 +423,12 @@ export default function ConversationView() {
     return false;
   };
 
-  // Build a tool_use_id → tool_result map across the whole thread, so a
-  // tool_use block on an assistant message can show its result from the
-  // following user message.
-  const toolResultMap = createMemo(() => {
-    const map = new Map<string, ContentBlock>();
-    for (const event of scroller.items()) {
-      if (!isAIEventSource(event.source)) continue;
-      for (const block of parseAIContent(event)) {
-        if (block.type === "tool_result" && block.tool_use_id) {
-          map.set(block.tool_use_id, block);
-        }
-      }
-    }
-    return map;
-  });
+  const toolResultMap = createMemo(() =>
+    pairedToolResults(scroller.items(), isCodingReader(source()) ? highlightEventId() : undefined)
+  );
+  const canDisplay = (event: TimelineEvent) =>
+    (isCodingReader(event.source) && attachmentsForEvent(event.id).length > 0) ||
+    hasRenderableAIContent(event, resolveToolResult);
   const resolveToolResult = (id: string) => toolResultMap().get(id);
 
   // Group sub-agent messages by the Task tool_use that spawned them, and
@@ -451,7 +443,7 @@ export default function ConversationView() {
     for (const ev of evs) {
       const ptu = getParentToolUseId(ev);
       if (!ptu) continue;
-      if (!hasRenderableAIContent(ev, resolveToolResult)) continue;
+      if (!canDisplay(ev)) continue;
       let g = map.get(ptu);
       if (!g) {
         g = { parentToolUseId: ptu, events: [], subagentType: null, parentEventId: null };
@@ -569,7 +561,7 @@ export default function ConversationView() {
     const subIds = subagentEventIds();
     return scroller.items().filter((e) => {
       if (subIds.has(e.id)) return false;
-      return hasRenderableAIContent(e, resolveToolResult);
+      return canDisplay(e);
     });
   });
   const selectedRangeIds = createMemo(() => {
@@ -714,6 +706,14 @@ export default function ConversationView() {
             </div>
           </div>
           <div class="flex items-center md:gap-2 shrink-0">
+            <Show when={source() === "t3code" && header()?.t3ThreadUrl}>
+              {(url) => (
+                <a href={url()}
+                  rel="external noreferrer" class="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs hover:bg-accent">
+                  Open in T3 <IconOpenInNew class="size-3.5" aria-hidden="true" />
+                </a>
+              )}
+            </Show>
             {/* Keyed so a refresh in flight stays with the conversation it was started from. */}
             <Show when={conversationKey()} keyed>
               <ConversationRefreshButton
@@ -792,6 +792,11 @@ export default function ConversationView() {
 
               <ConversationTranscript
                 events={visibleEvents()}
+                rangeMode={rangeMode()}
+                resolveToolResult={resolveToolResult}
+                standalone={event => titleTransitions().has(event.id)}
+                reveal={event => event.id === highlightEventId() ||
+                  groupRecordsForParent(event.id).some(record => groupsOnTargetChain().has(record.key))}
                 density="full"
                 renderMessage={(event) => {
                           const isTargetEvent = () =>

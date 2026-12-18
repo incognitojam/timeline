@@ -55,6 +55,89 @@ describe("ConversationView", () => {
     vi.unstubAllGlobals();
   });
 
+  function codingThread(source: string, nested = false) {
+    const thread = "session:example";
+    const event = (id: number, role: string, content: unknown[], parent?: string) => ({
+      id, source, type: `${source}:message:${role}`, source_account: "example", conversation_id: thread,
+      timestamp: `2026-08-01T12:00:0${id}Z`, title: "Offline readings", people: null,
+      raw_data: JSON.stringify({ content, thread_id: thread, store: "v2", thread_deleted: false, parent_tool_use_id: parent }),
+    });
+    const events = [
+      event(1, "user", [{ type: "text", text: "Check the chart" }]),
+      event(2, "assistant", [{ type: "thinking", thinking: "Inspect chart" }]),
+      event(3, "assistant", [{ type: "tool_use", id: "a", name: "Bash", input: { command: "bun test" } }]),
+      event(4, "user", [{ type: "tool_result", tool_use_id: "a", content: "Tests completed" }]),
+      event(5, "assistant", [
+        { type: "text", text: "Chart fixed" },
+        { type: "text", text: "![Rainfall](https://example.com/chart.png)" },
+      ]),
+      event(6, "assistant", [{ type: "tool_use", id: "b", name: "Task" }]),
+      event(7, "assistant", [{ type: "text", text: "Checked separately" }], nested ? "b" : undefined),
+    ];
+    const t3ThreadUrl = source === "t3code" ? "t3code://threads/11111111-1111-4111-8111-111111111111/session%3Aexample" : undefined;
+    vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/conversation/stats")) return Response.json({ participants: [], titles: [], activityByMonth: [] });
+      const around = url.includes("/api/conversation/around");
+      return Response.json({ title: "Offline readings", events: around ? events : [...events].reverse(),
+        targetIndex: 3, nextCursor: null, hasBefore: false, hasAfter: false, t3ThreadUrl });
+    });
+    return thread;
+  }
+
+  it("folds activity between messages and preserves tool results and export selection", async () => {
+    const thread = codingThread("t3code");
+    const view = renderConversation(new QueryClient(), `/conversation/t3code/${encodeURIComponent(thread)}`);
+    const activity = await view.findByRole("button", { name: "1 command" });
+    expect(view.getByText("Check the chart")).toBeVisible();
+    expect(view.getByText("Chart fixed")).toBeVisible();
+    expect(view.getByRole("img", { name: "Rainfall" })).toBeVisible();
+    expect(view.getByRole("link", { name: "Open in T3" })).toHaveAttribute("href",
+      "t3code://threads/11111111-1111-4111-8111-111111111111/session%3Aexample");
+    expect(view.queryByText("Inspect chart")).toBeNull();
+    fireEvent.click(activity);
+    expect(view.getByText("Inspect chart")).toBeVisible();
+    fireEvent.click(view.getByRole("button", { name: /bun test/ }));
+    expect(view.getByText("Tests completed")).toBeVisible();
+    expect(view.container.querySelector("#event-4")).toBeNull();
+    fireEvent.click(activity);
+    fireEvent.click(view.getByRole("button", { name: "Select messages to export" }));
+    expect(view.container.querySelector("#event-3")).toBeVisible();
+    expect(view.container.querySelector("#event-6")).toBeVisible();
+    fireEvent.click(view.getByRole("button", { name: "Cancel export selection" }));
+    expect(view.getByRole("button", { name: "1 command" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it.each([4, 7])("reveals a linked Claude Code result or nested message (%i)", async id => {
+    const thread = codingThread("claude-code", true);
+    const view = renderConversation(new QueryClient(), `/conversation/claude-code/${thread}#event-${id}`);
+    await waitFor(() => expect(view.container.querySelector(`#event-${id}`)).toBeVisible());
+    expect(view.queryByRole("link", { name: "Open in T3" })).toBeNull();
+    expect(view.container.querySelector(id === 4 ? "#event-6" : "#event-3")).toBeNull();
+  });
+
+  it("uses the reader in the day pane and opens the group containing its focused call", async () => {
+    const thread = codingThread("codex");
+    const view = render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <Route path="/" component={() => <ConversationPane pane={{
+            id: "example", conversationId: thread, conversationSource: "codex", conversationTitle: "Chart", focusEventId: 3,
+          }} onClose={() => {}} />} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    ));
+    const activity = await view.findByRole("button", { name: "1 command" });
+    expect(activity).toHaveAttribute("aria-expanded", "true");
+    expect(view.getByText("Rainfall")).toBeVisible();
+    expect(view.container.querySelector('img[src^="https:"]')).toBeNull();
+    expect(view.container.querySelector("#event-3")).toBeVisible();
+    expect(view.container.querySelector("#event-6")).toBeNull();
+    fireEvent.click(activity);
+    expect(view.container.querySelector("#event-3")).toBeNull();
+  });
+
   it("keeps playback and the recording link on a person's call without fetching its transcript", async () => {
     const call = { id: 41, type: "call:incoming", source: "phone", duration_ms: 60_000, timestamp: "2026-08-01T12:00:00Z" };
     const recording = {

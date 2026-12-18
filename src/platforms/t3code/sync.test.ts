@@ -1,7 +1,7 @@
 import { Database } from "../../db/sqlite";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { randomUUID } from "crypto";
-import { mkdir, rm } from "fs/promises";
+import { mkdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
@@ -9,6 +9,7 @@ import * as schema from "../../db/schema";
 import { createT3CodeV2Fixture, FIXTURE, insertMessage } from "./fixtures/statev2-fixture";
 import { T3_V2_CURSOR_OVERLAP_MS } from "./parser-v2";
 import type { SyncOptions } from "../../sync/types";
+import { t3ThreadUrl } from "./environment";
 import { t3codeSyncSource } from "./sync";
 
 interface State {
@@ -54,6 +55,28 @@ describe("t3code sync source", () => {
     expect(result.error).toBeUndefined();
     return result;
   }
+
+  it("only links the current synced account to its local environment", async () => {
+    const raw = { store: "v2", thread_deleted: false, thread_id: "session:example" };
+    const alice = { source: "t3code", source_account: "alice", conversation_id: raw.thread_id, raw_data: JSON.stringify(raw) };
+    const bob = { ...alice, source_account: "bob" };
+    const id = randomUUID();
+    await sync();
+    expect(t3ThreadUrl([alice])).toBeUndefined();
+    await writeFile(join(root, "environment-id"), id + "\n");
+    await sync();
+    expect(t3ThreadUrl([alice])).toBe(`t3code://threads/${id}/session%3Aexample`);
+    expect(t3ThreadUrl([{ ...alice, raw_data: JSON.stringify({ ...raw, thread_deleted: true }) }])).toBeUndefined();
+    expect(t3ThreadUrl([{ ...alice, conversation_id: "other" }])).toBeUndefined();
+    expect(t3ThreadUrl([{ ...alice, raw_data: "{}" }])).toBeUndefined();
+    expect(t3ThreadUrl([{ ...alice, raw_data: "" }])).toBeUndefined();
+    expect(t3ThreadUrl([bob])).toBeUndefined();
+    expect(t3ThreadUrl([alice, bob])).toBeUndefined();
+    expect(t3ThreadUrl([{ ...alice, source: "codex" }])).toBeUndefined();
+    await writeFile(join(root, "environment-id"), "invalid/path");
+    await sync();
+    expect(t3ThreadUrl([alice])).toBeUndefined();
+  });
 
   it("syncs with nothing to write while another connection holds the write lock", async () => {
     await sync();
