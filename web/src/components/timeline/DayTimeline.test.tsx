@@ -128,10 +128,19 @@ describe("DayTimeline", () => {
     populateCacheFromParticipants({
       "phone:+447700900123": { name: "Alice", contactId: null, avatarUrl: null, isSelf: false },
     });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ resolved: {} }), { status: 200 })));
+    const unexpectedFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (url === "/api/contacts?") return Response.json({ contacts: [] });
+      if (url === "/api/identities/resolve") return Response.json({ resolved: {} });
+      if (url === "/api/call-recordings/1/transcript") return Response.json({ run: null, unavailable: "No transcript" });
+      if (url === "/api/call-recordings/1/waveform") {
+        return Response.json({ durationMs: recordingEvent.duration_ms, peaks: [0.1, 0.5], markers: [] });
+      }
+      return unexpectedFetch(url, init);
+    });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const open = vi.fn();
-    const { findByRole, findAllByTitle, container, queryByText } = render(() => (
+    const { findByRole, findAllByTitle, container, queryByText, unmount } = render(() => (
       <QueryClientProvider client={queryClient}>
         <Suspense fallback={<div>Loading route...</div>}>
           <DayTimeline date="2026-07-07" onOpenDatePicker={() => {}} onOpenInWorkspace={open} highlightEventId={1} />
@@ -143,6 +152,7 @@ describe("DayTimeline", () => {
       const call = container.querySelector<HTMLElement>("#event-2");
       if (!call) throw new Error("Missing call card");
       expect(call).toContainElement(play);
+      expect(call).toContainElement(await findByRole("slider", { name: "Seek recording" }));
       expect(call).toContainElement(await findByRole("button", { name: "Link to contact" }));
       expect(call.querySelector(".ring-ring")).not.toBeNull();
       expect(call).toHaveTextContent(summary);
@@ -172,6 +182,7 @@ describe("DayTimeline", () => {
       toggleHiddenSource(source);
       toggleHiddenSource("call-recordings");
       expect(container.querySelector("audio")).toBeNull();
+      expect(within(container).queryByRole("slider", { name: "Seek recording" })).toBeNull();
       expect(queryByText(summary)).toBeInTheDocument();
 
       toggleHiddenSource("call-recordings");
@@ -195,9 +206,11 @@ describe("DayTimeline", () => {
       expect(await findAllByTitle("Open the conversation this call belongs to")).toHaveLength(2);
       const standalone = await findByRole("button", { name: "Play recording, 15:00 long" });
       expect(container.querySelector("#event-1")).toContainElement(standalone);
+      expect(container.querySelector("#event-1")).toContainElement(await findByRole("slider", { name: "Seek recording" }));
       expect(container.querySelectorAll("audio")).toHaveLength(1);
       expect(container.querySelector("#event-2 .ring-ring")).toBeNull();
     } finally {
+      unmount();
       clearCache();
       clearHiddenSources();
       vi.unstubAllGlobals();
