@@ -644,6 +644,13 @@ export default function RecordingTranscript(props: PlaybackProps & {
   const pending = () => newVersion()?.status === "sending" || newVersion()?.status === "done";
   const canRegenerate = () => regenerating() && transcript()?.unavailable === null && !pending();
   const [draft, setDraft] = createSignal("");
+  const [initialCorrections, setInitialCorrections] = createSignal<string[]>([]);
+  const [termRows, setTermRows] = createSignal(3);
+  const corrections = createMemo(() => {
+    if (!confirming() || props.pixel || run()) return [];
+    const included = new Set(splitTerms(draft()).map(term => term.normalize().toLowerCase()));
+    return initialCorrections().filter(term => included.has(term.normalize().toLowerCase()));
+  });
   const [estimate, setEstimate] = createSignal<Transcript["estimate"]>();
   const [termError, setTermError] = createSignal("");
   createEffect(() => {
@@ -653,9 +660,14 @@ export default function RecordingTranscript(props: PlaybackProps & {
       setOpenedFor(undefined);
       return;
     }
+    if (request.isPending || request.isSuccess) return;
     const terms = splitTerms(draft());
     setTermError("");
     setEstimate(undefined);
+    if (JSON.stringify(initialCorrections()) !== JSON.stringify(transcript()?.correctedTerms ?? [])) {
+      setTermError("Earlier corrections changed. Reopen to review the latest terms.");
+      return;
+    }
     if (!validKeyterms(terms)) {
       setTermError(KEYTERM_ERROR);
       return;
@@ -712,7 +724,11 @@ export default function RecordingTranscript(props: PlaybackProps & {
     setEngine(null);
     const retry = newVersion() ?? run();
     setSpeakerLimit(retry?.canRetry ? retry.speakerLimit ?? null : null);
-    setDraft(transcript()?.estimate.keyterms.join("\n") ?? "");
+    const terms = transcript()?.estimate.keyterms ?? [];
+    const earlier = transcript()?.correctedTerms ?? [];
+    setInitialCorrections([...earlier]);
+    setTermRows(earlier.length ? Math.max(3, terms.length) : 3);
+    setDraft(terms.join("\n"));
     setOpenedFor(props.eventId);
   }
 
@@ -879,9 +895,13 @@ export default function RecordingTranscript(props: PlaybackProps & {
                   <label class="font-medium" for={`terms-${props.eventId}`}>Terms sent to Scribe</label>
                   <button type="button" class="text-xs text-primary hover:underline disabled:opacity-50" disabled={!draft() || request.isPending} onClick={() => setDraft("")}>Clear</button>
                 </div>
-                <textarea id={`terms-${props.eventId}`} rows={3} placeholder="Names, topics or short phrases" class="block w-full rounded-md border border-border bg-background px-3 py-2 focus-visible:outline-primary"
+                <textarea id={`terms-${props.eventId}`} rows={termRows()} placeholder="Names, topics or short phrases" class="block w-full rounded-md border border-border bg-background px-3 py-2 focus-visible:outline-primary"
+                  aria-describedby={corrections().length ? `earlier-terms-${props.eventId}` : undefined}
                   spellcheck={false} disabled={request.isPending} value={draft()} onInput={e => setDraft(e.currentTarget.value)} />
                 <p class="text-xs text-muted-foreground">One per line. Terms add 20% to the price.</p>
+                <Show when={corrections().length}>
+                  <p id={`earlier-terms-${props.eventId}`} class="text-xs text-muted-foreground [overflow-wrap:anywhere]">From earlier corrections with this contact · {corrections().join(", ")}</p>
+                </Show>
                 <button type="button" ref={listsButton} class="text-xs font-medium text-primary hover:underline disabled:opacity-50"
                   disabled={request.isPending} onClick={() => setShowLists(true)}>Vocabulary lists</button>
                 <Show when={termError()}><p role="alert" class="text-xs text-destructive">{termError()}</p></Show>

@@ -2209,6 +2209,7 @@ export interface RecordingTranscript {
   engines: string[];
   /** `quote` is sent back with the request, which is refused if it has changed. */
   estimate: { credits: number; keyterms: string[]; quote: string };
+  correctedTerms?: string[];
   possiblyCharged: boolean;
   run: TranscriptRun | null;
   /** A version made beside the current transcript since the owner last chose one. */

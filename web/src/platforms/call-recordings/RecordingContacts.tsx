@@ -4,7 +4,7 @@ import { recordingContacts, recordingPerson } from "@shared/recording-contacts";
 import ContactSelector from "../../components/ContactSelector";
 import { editRecordingContacts } from "../../lib/api";
 import { getResolvedNameOr } from "../../lib/identities";
-import { invalidateTimelineEventQueries, queryKeys } from "../../lib/queries";
+import { invalidateTimelineEventQueries, invalidateTranscriptEstimates, queryKeys } from "../../lib/queries";
 import { buildContactsUrl } from "../../lib/routes";
 import type { TimelineEvent } from "../../lib/types";
 
@@ -32,7 +32,8 @@ export default function RecordingContacts(props: { event: Pick<TimelineEvent, "i
     try {
       await editRecordingContacts(eventId, { previous: ids(), contacts, newName });
       invalidateTimelineEventQueries(client);
-      client.invalidateQueries({ queryKey: queryKeys.recordingTranscript(eventId) });
+      if (multiple()) client.invalidateQueries({ queryKey: queryKeys.recordingTranscript(eventId) });
+      else invalidateTranscriptEstimates(client, eventId);
       close();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update contacts");

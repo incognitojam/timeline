@@ -672,6 +672,10 @@ Open **More → Recordings** to browse calls and Pixel Recorder audio, search na
 
 In **Recordings → Vocabulary lists**, save names and short phrases for recurring conversations. In the transcription confirmation, **Vocabulary lists → Add terms** copies a list into this recording, skipping duplicates. You can edit the copy without changing the list. Lists live in Timeline's app-state database and its backups. Only the final terms go with the audio to Scribe.
 
+For a first transcription, **Terms sent to Scribe** also includes up to eight short spellings you corrected on earlier calls with the same contact. Timeline identifies them below the field. Remove any you don't want to send before confirming. Both calls must match one visible contact by phone. Timeline skips calls with a manually assigned caller, hidden participants or an unclear match.
+
+Timeline checks the last 50 corrections on each of up to 20 recent eligible calls, skipping versions with more than 65,536 characters of edit history. Only corrections still present on the chosen version count. Timeline excludes spellings that match a hidden contact's full display name. Undoing a correction or switching versions changes future suggestions.
+
 **Regenerate** fills in the terms saved with the current transcript version. Editing or hiding a vocabulary list doesn't change terms already copied to a visible recording. If you sent no terms, the field stays empty. Retrying a failed transcription uses the terms from that attempt. To go back to the current version's terms after a new version fails, choose **Dismiss** before **Regenerate**.
 
 Optional **Suggest for** associates a list with a contact. When you open **Vocabulary lists** on another recording linked to that person, matching lists appear first. A single matched caller also qualifies. A manual correction takes priority. A withheld number alone never suggests a list. Remove the association by editing the list and choosing **Remove contact**. Hiding the contact hides their lists. Deleting the contact keeps the lists and removes the association. The association stays in Timeline and never assigns a speaker.

@@ -179,6 +179,8 @@ export interface RecordingTranscript {
    * back, and a changed quote is refused.
    */
   estimate: { credits: number; keyterms: string[]; quote: string };
+  /** Spellings from corrections on earlier calls with the same contact. */
+  correctedTerms?: string[];
   /** An earlier attempt stopped while sending, so ElevenLabs may already have charged for it. */
   possiblyCharged: boolean;
   run: TranscriptRunView | null;
@@ -291,13 +293,14 @@ function readTranscript(db: Database, recording: Recording, selected?: string[])
   const previous = !pixel && run?.status === "done" ? previousRun(db, run) : null;
   const saved = pixel ? savedRuns(db, recording.eventId) : undefined;
   const parties = partiesFor(db, recording);
-  const suggestions = keytermsFor(parties);
+  const { suggestions, correctedTerms } = keytermsFor(db, recording, parties, run);
   const defaults = runKeyterms(db, newVersion && canRetry(newVersion) ? newVersion : run, suggestions);
   const keyterms = selected ?? defaults;
   const credits = estimateCredits(recording.durationMs, keyterms);
   const charged = possiblyCharged(db, recording.eventId);
   const latest = latestRunId(db, recording.eventId);
   const transcript: RecordingTranscript = {
+    correctedTerms,
     timeZone: recording.timeZone,
     unavailable: unavailableReason(db, recording, run, newVersion),
     levellingUnavailable: audioTools()?.level ? null : FFMPEG_MISSING,

@@ -786,8 +786,8 @@ describe("the transcribe job", () => {
 });
 
 describe("naming the speakers", () => {
-  async function transcribed(response: unknown = SCRIBE_RESPONSE, speakerLimit?: number): Promise<number> {
-    const eventId = await recording(90);
+  async function transcribed(response: unknown = SCRIBE_RESPONSE, speakerLimit?: number, contact?: string): Promise<number> {
+    const eventId = await recording(90, contact);
     const runId = await requestRun(eventId, false, undefined, speakerLimit);
     const scribe = fakeScribe(() => Response.json(response));
     expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "done" });
@@ -884,7 +884,7 @@ describe("naming the speakers", () => {
   });
 
   test("rejects malformed, stale and conflicting word edits without changing saved text", async () => {
-    const eventId = await transcribed();
+    const eventId = await transcribed(SCRIBE_RESPONSE, undefined, "07700900791");
     const { id: runId, revision } = (await getTranscript(eventId)).run;
     const correction = { find: "Alex", replace: "Riley", matches: [0] };
     const request = { runId, revision, correction };
@@ -908,7 +908,7 @@ describe("naming the speakers", () => {
   });
 
   test("a full correction history still permits undo", async () => {
-    const eventId = await transcribed(scribeLines([["a", 1, "Green"]]));
+    const eventId = await transcribed(scribeLines([["a", 1, "Green"]]), undefined, "07700900792");
     const { id: runId, revision } = (await getTranscript(eventId)).run;
     const replace = (find: string, replace: string) => ({ find, replace, matches: [0] });
     const first = await patchSpeakers(eventId, { runId, revision, correction: replace("Green", "Blue") });
@@ -1453,8 +1453,8 @@ describe("new versions", () => {
   }
 
   /** A recording transcribed once, with its first speaker named. */
-  async function transcribedOnce(): Promise<{ eventId: number; firstId: number }> {
-    const eventId = await recording(90);
+  async function transcribedOnce(contact?: string): Promise<{ eventId: number; firstId: number }> {
+    const eventId = await recording(90, contact);
     const { runId } = await runJob(eventId, FIRST_VERSION);
     const named = await app.request(`/api/call-recordings/${eventId}/transcript`, {
       method: "PATCH",
@@ -1473,6 +1473,129 @@ describe("new versions", () => {
       body: JSON.stringify({ runId, currentRunId, newVersion: shown && { id: shown.id, status: shown.status } }),
     });
   }
+
+  describe("corrected terms", () => {
+    let contact: number;
+    function linkPhones(first: string, second: string) {
+      const numbers = [first, second];
+      contact = Number(db.run("INSERT INTO contacts (display_name) VALUES ('Morgan Example')").lastInsertRowid);
+      for (const number of numbers) {
+        db.run("INSERT INTO identities (platform, platform_id, contact_id) VALUES ('phone', ?, ?)", [number, contact]);
+      }
+      return numbers;
+    }
+    afterEach(() => {
+      db.run("UPDATE contacts SET hidden = 0 WHERE is_self = 1");
+      db.run("DELETE FROM identities WHERE contact_id = ?", [contact]);
+      db.run("DELETE FROM contacts WHERE id = ?", [contact]);
+    });
+
+    async function change(id: number, find?: string, replace?: string, matches = [0]) {
+      const run = (await getTranscript(id)).run;
+      const correction = find ? { find, replace, matches } : { undo: true };
+      const response = await patchSpeakers(id, { runId: run.id, revision: run.revision, correction });
+      expect(response.status).toBe(200);
+    }
+
+    test("only active spellings from an earlier chosen version can affect a new quote", async () => {
+      const numbers = linkPhones("+447700900780", "+447700900781");
+      const before = await recording(90, numbers[1]);
+      const source = await recording(90, numbers[0]);
+      const target = await recording(90, numbers[1]);
+      const { runId } = await runJob(source, scribeLines([["a", 1, "Hi Vale Vale Maple Lane"]]));
+      await change(source, "Vale", "Maple Lane", [0, 1]);
+      await change(source, "Hi", "Hello there");
+      await change(source, "Lane", "Park");
+      const suggested = await getTranscript(target);
+      expect(suggested.correctedTerms).toEqual(["Park", "Hello there", "Maple Lane"]);
+      expect(suggested.estimate.keyterms).toEqual([OWNER, "Morgan Example", "Park", "Hello there", "Maple Lane"]);
+      await change(source, "Lane", "Park");
+      // The untouched original "Maple Lane" is not a correction.
+      expect((await getTranscript(target)).correctedTerms).toEqual(["Park", "Hello there"]);
+      expect((await getTranscript(before)).correctedTerms).toBeUndefined();
+      const second = await runJob(source, FIRST_VERSION);
+      expect((await choose(source, second.runId, runId)).status).toBe(200);
+      expect((await getTranscript(target)).correctedTerms).toBeUndefined();
+      expect((await choose(source, runId, second.runId)).status).toBe(200);
+      expect((await getTranscript(target)).correctedTerms).toEqual(["Park", "Hello there"]);
+      const estimate = await (await submitTerms(target, "/estimate", ["Manually selected"])).json();
+      expect(estimate.keyterms).toEqual(["Manually selected"]);
+      const fetched = balanceSpy?.mock.calls.length;
+      await change(source);
+      expect((await getTranscript(target)).estimate.keyterms).toEqual(suggested.estimate.keyterms);
+      expect((await submitTerms(target, "", estimate)).status).toBe(409);
+      expect(balanceSpy?.mock.calls.length).toBe(fetched);
+      expect(jobsFor(target)).toEqual([]);
+      const cleared = await requestWithTerms(target, []);
+      const scribe = fakeScribe(() => Response.json(FIRST_VERSION));
+      await runTranscribeJob(db, cleared, new AbortController().signal, { fetch: scribe.fetch });
+      finishJobs(target);
+      expect(scribe.sent[0]?.fields.keyterms).toBeUndefined();
+      expect((await getTranscript(target)).estimate.keyterms).toEqual([]);
+      expect((await getTranscript(target)).correctedTerms).toBeUndefined();
+      const next = await recording(90, numbers[1]);
+      await runJob(next, SCRIBE_RESPONSE);
+      for (let i = 0; i < 3; i++) await change(source);
+      const latest = await getTranscript(await recording(90, numbers[1]));
+      expect(latest.correctedTerms).toBeUndefined();
+      expect(latest.estimate.keyterms).toEqual([OWNER, "Morgan Example"]);
+      expect((await getTranscript(next)).estimate.keyterms).toEqual(suggested.estimate.keyterms);
+    });
+
+    test("only a single visible linked phone contact qualifies on both sides", async () => {
+      const numbers = linkPhones("+447700900782", "+447700900783");
+      const source = await recording(90, numbers[0]);
+      const target = await recording(90, numbers[1]);
+      await runJob(source, SCRIBE_RESPONSE);
+      await change(source, "Alex", "Allie");
+      const terms = async () => (await getTranscript(target)).correctedTerms;
+      for (const [index, id] of [source, target].entries()) {
+        const peer = `phone:${numbers[index]}`;
+        for (const other of [`phone:${NUMBER}`, "phone:unknown", `contact:${contact}:recording`]) {
+          db.run("UPDATE events SET people = ? WHERE id = ?", [JSON.stringify([peer, other]), id]);
+          expect(await terms()).toBeUndefined();
+        }
+        db.run("UPDATE events SET people = ? WHERE id = ?", [JSON.stringify([peer, "phone:owner-test"]), id]);
+        expect(await terms()).toEqual(["Allie"]);
+        db.run("UPDATE events SET source_deleted_observed_at = datetime('now') WHERE id = ?", [id]);
+        expect(await terms()).toBeUndefined();
+        db.run("UPDATE events SET source_deleted_observed_at = NULL WHERE id = ?", [id]);
+        db.run("UPDATE identities SET contact_id = NULL WHERE platform_id = ?", [numbers[index]]);
+        expect(await terms()).toBeUndefined();
+        db.run("UPDATE identities SET contact_id = ? WHERE platform_id = ?", [contact, numbers[index]]);
+        db.run("UPDATE events SET people = ? WHERE id = ?", [JSON.stringify([peer]), id]);
+      }
+      for (const name of [OWNER, "Morgan Example"]) {
+        db.run("UPDATE contacts SET hidden = 1 WHERE display_name = ?", [name]);
+        expect(await terms()).toBeUndefined();
+        db.run("UPDATE contacts SET hidden = 0 WHERE display_name = ?", [name]);
+      }
+      expect(await terms()).toEqual(["Allie"]);
+      const third = db.run("INSERT INTO contacts (display_name, hidden) VALUES ('ALLIE', 1)").lastInsertRowid;
+      try {
+        expect(await terms()).toBeUndefined();
+        db.run("UPDATE contacts SET hidden = 0 WHERE id = ?", [third]);
+        expect(await terms()).toEqual(["Allie"]);
+      } finally {
+        db.run("DELETE FROM contacts WHERE id = ?", [third]);
+      }
+    });
+
+    test("prefers recent distinct short spellings and omits names and identifiers", async () => {
+      const numbers = linkPhones("+447700900784", "+447700900785");
+      for (const terms of [
+        ["Old", "Ash", "Beech", "Cedar", "Juniper", "Maple", "Basil"],
+        ["BASIL", "R&D", "O’Connor", OWNER, "Morgan Example", "one two three four", "A12", "abc@example.com", "example.com", "A--B"],
+      ]) {
+        const id = await recording(90, numbers[0]);
+        await runJob(id, scribeLines([["a", 1, terms.map((_, i) => `word${i}`).join(" ")]]));
+        for (const [i, term] of terms.entries()) await change(id, `word${i}`, term);
+      }
+      expect((await getTranscript(await recording(90, numbers[1]))).correctedTerms).toEqual([
+        "O’Connor", "R&D", "BASIL", "Maple", "Juniper", "Cedar", "Beech", "Ash",
+      ]);
+    });
+  });
 
   test("regeneration follows the chosen version, including an empty list, and falls back for legacy settings", async () => {
     const { eventId, firstId } = await transcribedOnce();
@@ -1511,7 +1634,7 @@ describe("new versions", () => {
   });
 
   test("compares corrected words at their original time and restores edits when switching back", async () => {
-    const { eventId, firstId } = await transcribedOnce();
+    const { eventId, firstId } = await transcribedOnce("07700900793");
     const { run, estimate } = await getTranscript(eventId);
     const request = { runId: firstId, revision: run.revision, correction: { find: "Thursday", replace: "next week", matches: [0] } };
     const edited = await (await patchSpeakers(eventId, request)).json();
