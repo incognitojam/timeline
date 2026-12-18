@@ -186,6 +186,11 @@ describe("Auth - Enabled Mode", () => {
   });
 
   describe("Protected Routes - Missing JWT", () => {
+    test("GET /api/claude/projects returns 401 without cookie", async () => {
+      const res = await app.request("/api/claude/projects");
+      expect(res.status).toBe(401);
+    });
+
     test("GET /api/stats returns 401 without cookie", async () => {
       const res = await app.request("/api/stats");
       expect(res.status).toBe(401);

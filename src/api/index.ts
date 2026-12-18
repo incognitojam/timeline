@@ -1,4 +1,5 @@
 import { recordingsRoutes } from "./recordings";
+import { addDayAiMetadata, claudeProjectOptions } from "./day-ai";
 import { recordingContacts, recordingContactId, recordingPerson } from "../shared/recording-contacts";
 import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
 import { z } from "zod";
@@ -1309,6 +1310,11 @@ app.get("/api/playlists/:id", (c) => {
   });
 });
 
+app.get("/api/claude/projects", async (c) => {
+  c.header("Cache-Control", "private, no-store");
+  return c.json({ projects: await claudeProjectOptions(readDb) });
+});
+
 // Sources whose attachments should be sent inline with /api/day responses so
 // the dashboard can render rich media cards without a per-event fetch.
 const DAY_ATTACHMENT_SOURCES = new Set(["recall"]);
@@ -1346,6 +1352,7 @@ app.get("/api/day", async (c) => {
 
   const links = await withServerTiming(c, "db-calls", "Call Links", () => findDayCallLinks(readDb, result.events));
   const events = timelineView ? await withDayConversationTitles(readDb, result.events) : result.events;
+  if (timelineView) await addDayAiMetadata(readDb, events);
   const discordTimeline = timelineView ? discordTimelineSettings() : undefined;
   return c.json({ ...result, events, attachments, ...links, discordTimeline });
 });

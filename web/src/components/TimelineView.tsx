@@ -217,7 +217,7 @@ export default function TimelineView() {
 
   // Handle opening a conversation - adds it as a pane
   const handleOpenInPane = (event: TimelineEvent) => {
-    const title = event.conversation_title ?? event.title;
+    const title = event.conversation_title || event.title || event.ai_project;
     if (!event.conversation_id || !title) return;
     addConversationPane(
       event.conversation_id,
@@ -253,7 +253,8 @@ export default function TimelineView() {
     }
 
     // Don't capture if a dialog is open (let dialog handle its own keys)
-    if (showGoToDateDialog() || showHelpDialog() || showEventModal()) {
+    if (showGoToDateDialog() || showHelpDialog() || showEventModal() ||
+      (e.target instanceof Element && e.target.closest('[role="dialog"]'))) {
       return;
     }
 

@@ -177,6 +177,11 @@ export interface DayContextData {
   };
 }
 
+export async function fetchClaudeProjects(signal: AbortSignal) {
+  const res = await apiFetch(`${API_BASE}/api/claude/projects`, { signal });
+  return parseApiJson<{ projects: { id: string; name: string }[] }>(res, "Could not load Claude projects");
+}
+
 export async function fetchWorkoutRoute(id: number, signal: AbortSignal) {
   const res = await apiFetch(`${API_BASE}/api/events/${id}/workout-route`, { signal });
   if (res.status === 404) return { tracks: null };

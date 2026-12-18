@@ -6,8 +6,10 @@ import {
   clearHiddenSources,
 } from "../../lib/hiddenSourcesStore";
 import { getSourceColorStyle } from "../../lib/source-styles";
-import { IconFilterList } from "../../ui/icons";
+import { IconAutoAwesome, IconChevronRight, IconFilterList } from "../../ui/icons";
 import SourceIcon from "../SourceIcon";
+import { activityView } from "./aiActivity";
+import AIActivityDialog from "./AIActivityDialog";
 
 interface BaseProps {
   bySource: { source: string; count: number }[] | undefined;
@@ -51,6 +53,8 @@ interface SourceRow {
 
 export default function SourceFilterButton(props: Props) {
   const [showMenu, setShowMenu] = createSignal(false);
+  const [showAI, setShowAI] = createSignal(false);
+  let trigger: HTMLButtonElement | undefined;
   let menuRef: HTMLDivElement | undefined;
 
   // Uncontrolled by default so DayTimeline keeps using the persisted store;
@@ -96,21 +100,29 @@ export default function SourceFilterButton(props: Props) {
 
   const hiddenCount = () => hidden().size;
   const hiddenForDay = () => props.dayFilter && !props.dayFilter.checked;
+  const filteredAI = createMemo(() => !props.hiddenSources && props.bySource?.some(({ source }) => {
+    const view = activityView(source);
+    return view === "projects" || view === "top";
+  }));
 
   return (
     <div class="relative" ref={menuRef}>
       <button
+        ref={trigger}
         type="button"
         class={`relative flex items-center justify-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
           props.compact ? "h-9 w-9 rounded-md" : "h-12 w-12 rounded-xl"
         } ${
-          hiddenCount() > 0
+          hiddenCount() > 0 || filteredAI()
             ? "bg-secondary text-secondary-foreground"
             : "hover:bg-accent"
         }`}
         onClick={() => setShowMenu(!showMenu())}
         aria-label={hiddenCount() > 0 ? `Filter sources, ${hiddenCount()} hidden` : "Filter sources"}
-        aria-description={hiddenForDay() ? props.dayFilter?.label : undefined}
+        aria-description={[
+          hiddenForDay() && props.dayFilter?.label,
+          filteredAI() && "AI activity filtered",
+        ].filter(Boolean).join(". ") || undefined}
         aria-expanded={showMenu()}
         aria-haspopup="menu"
         title={
@@ -153,6 +165,23 @@ export default function SourceFilterButton(props: Props) {
                 </button>
               </div>
             )}
+          </Show>
+          <Show when={!props.hiddenSources}>
+            <button
+              type="button"
+              role="menuitem"
+              aria-haspopup="dialog"
+              class="mb-1 flex min-h-12 w-full items-center gap-2 border-b border-border px-3 text-sm font-medium hover:bg-accent"
+              onClick={() => {
+                setShowMenu(false);
+                trigger?.focus();
+                setShowAI(true);
+              }}
+            >
+              <IconAutoAwesome class="size-4 text-primary" aria-hidden />
+              AI activity
+              <IconChevronRight class="ml-auto size-4 text-muted-foreground" aria-hidden />
+            </button>
           </Show>
           <div class="px-3 py-1.5 text-xs font-medium text-muted-foreground uppercase tracking-wide">
             Hide sources
@@ -207,11 +236,14 @@ export default function SourceFilterButton(props: Props) {
                 class="min-h-12 w-full px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent"
                 onClick={() => clearSources()}
               >
-                Clear all filters
+                {props.hiddenSources ? "Clear all filters" : "Unhide all sources"}
               </button>
             </div>
           </Show>
         </div>
+      </Show>
+      <Show when={showAI()}>
+        <AIActivityDialog onClose={() => setShowAI(false)} />
       </Show>
     </div>
   );

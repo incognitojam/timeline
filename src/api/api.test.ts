@@ -220,6 +220,87 @@ describe("API Smoke Tests", () => {
       }
     });
 
+    test("the timeline day view identifies coding projects and T3 child threads without raw payloads", async () => {
+      using db = getDb();
+      const path = "/api/day?date=2099-02-06";
+      try {
+        db.run(`
+          INSERT INTO events (source, source_account, conversation_id, type, timestamp, title, raw_data, import_batch)
+          VALUES ('t3code', 'one', 'same', 't3code:message:user', '2099-02-05T12:00:00Z', 'Earlier', '{"project_title":"Studio"}', 'day-coding'),
+                 ('t3code', 'one', 'same', 't3code:message:tool', '2099-02-06T10:00:00Z', 'Tool', '{"child_thread_id":"worker"}', 'day-coding'),
+                 ('t3code', 'two', 'same', 't3code:message:user', '2099-02-06T10:01:00Z', 'Work', '{"project_title":"Library","parent_thread_id":"other"}', 'day-coding'),
+                 ('t3code', 'two', 'same', 't3code:message:assistant', '2099-02-06T10:02:00Z', 'Work', '{}', 'day-coding'),
+                 ('t3code', 'two', 'fork', 't3code:message:user', '2099-02-06T10:03:00Z', 'Fork', '{"thread_relationship":"fork"}', 'day-coding'),
+                 ('t3code', 'two', 'thread:delegated-task:test', 't3code:message:user', '2099-02-06T10:04:00Z', 'Legacy', '{}', 'day-coding'),
+                 ('codex', 'one', 'same', 'codex:message:user', '2099-02-06T10:05:00Z', 'Session', '{"cwd":"/example/project"}', 'day-coding'),
+                 ('codex', 'one', 'windows', 'codex:message:user', '2099-02-06T10:06:00Z', 'Session', '{"cwd":"C:\\\\example\\\\project"}', 'day-coding'),
+                 ('t3code', 'two', 'worker', 't3code:message:user', '2099-02-06T10:07:00Z', 'Task', '{"thread_relationship":"subagent"}', 'day-coding')
+        `);
+        const timeline = await (await app.request(`${path}&view=timeline`)).json();
+        const full = await (await app.request(path)).json();
+        expect(full.events).toHaveLength(8);
+        const metadata = [
+          { ai_project: "Studio" }, { ai_project: "Library", ai_child: true }, { ai_project: "Library", ai_child: true },
+          { ai_child: true }, { ai_child: true }, { ai_project: "project" }, { ai_project: "project" }, { ai_child: true },
+        ];
+        for (const [index, fields] of metadata.entries()) {
+          expect(full.events[index]).not.toHaveProperty("ai_project");
+          expect(full.events[index]).not.toHaveProperty("ai_child");
+          expect(timeline.events[index]).toEqual({ ...full.events[index], ...fields, raw_data: "{}" });
+        }
+      } finally {
+        db.run("DELETE FROM events WHERE import_batch = 'day-coding'");
+      }
+    });
+
+    test("the timeline day view links Claude messages only to unambiguous projects on the same account", async () => {
+      using db = getDb();
+      const path = "/api/day?date=2099-02-07&view=timeline";
+      try {
+        seed(db, () => {
+          db.run(`
+            INSERT INTO events (source, source_account, source_id, type, title, raw_data, import_batch, source_deleted_observed_at)
+            VALUES ('claude', 'one', 'project:shared', 'claude:project', 'Studio', '{"details":"private"}', 'day-claude', NULL),
+                   ('claude', 'two', 'project:shared', 'claude:project', 'Studio', '{}', 'day-claude', NULL),
+                   ('claude', 'one', 'project:extra', 'claude:project', 'Archive', '{}', 'day-claude', NULL),
+                   ('claude', 'one', 'project:gone', 'claude:project', 'Deleted', '{}', 'day-claude', '2099-01-01')
+          `);
+          const insert = db.prepare(`
+            INSERT INTO events (source, source_account, conversation_id, type, timestamp, title, tags, raw_data, import_batch)
+            VALUES ('claude', ?, ?, 'claude:message:user', '2099-02-07T12:00:00Z', 'Thread', ?, '{}', 'day-claude')
+          `);
+          insert.run("one", "same", '["project:shared"]');
+          insert.run("two", "same", '["project:shared"]');
+          insert.run("two", "missing", '["project:extra"]');
+          insert.run("one", "deleted", '["project:gone"]');
+          insert.run("one", "ambiguous", '["project:shared", "project:extra"]');
+          insert.run("one", "mixed", '["project:extra"]');
+          insert.run("one", "mixed", null);
+        });
+        const response = await app.request("/api/claude/projects");
+        expect(response.status).toBe(200);
+        expect(response.headers.get("cache-control")).toBe("private, no-store");
+        const { projects } = await response.json();
+        expect(projects).toEqual(["Archive", "Studio (1)", "Studio (2)"].map(name => ({ name, id: expect.stringMatching(/^[a-f0-9]{24}$/) })));
+        const { events } = await (await app.request(path)).json();
+        expect(events).toHaveLength(7);
+        const [one, two, ...rest] = events;
+        expect(one.ai_project).toBe("Studio");
+        expect(two.ai_project).toBe("Studio");
+        expect([one.claude_project_id, two.claude_project_id].sort()).toEqual([projects[1].id, projects[2].id]);
+        expect(one.claude_project_id).not.toBe(two.claude_project_id);
+        for (const event of rest) {
+          expect(event).not.toHaveProperty("ai_project");
+          expect(event).not.toHaveProperty("claude_project_id");
+        }
+        db.run("UPDATE events SET title = 'Renamed' WHERE import_batch = 'day-claude' AND source_account = 'one' AND source_id = 'project:shared'");
+        const renamed = await (await app.request(path)).json();
+        expect(renamed.events[0]).toMatchObject({ ai_project: "Renamed", claude_project_id: one.claude_project_id });
+      } finally {
+        db.run("DELETE FROM events WHERE import_batch = 'day-claude'");
+      }
+    });
+
     test("GET /api/day/:date/summary streams summary + metadata", async () => {
       const res = await app.request("/api/day/2099-01-01/summary");
       expect(res.status).toBe(200);
