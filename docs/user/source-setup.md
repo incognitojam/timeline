@@ -276,7 +276,7 @@ Google Health replaces the Fitbit Web API sync for current health metrics. Exist
 
 With location access the next scheduled sync starts with recent GPS workouts and fills in up to ten missing routes per run, including workouts already in Timeline. To stop new downloads, remove access in your Google account and reconnect without location. Previously synced coordinates remain in `app-state.db` and its backups even if you later withdraw access.
 
-**Show route** draws the outline locally. **Show streets** requests tiles for the area from MapTiler, which can infer the area viewed. The route line is drawn in the browser.
+Workout cards automatically draw saved route outlines in the browser. Only **Show streets** requests tiles from MapTiler, which can infer the area viewed.
 
 ## comma.ai Setup
 

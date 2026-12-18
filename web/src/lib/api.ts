@@ -177,6 +177,7 @@ export interface DayContextData {
 
 export async function fetchWorkoutRoute(id: number, signal: AbortSignal) {
   const res = await apiFetch(`${API_BASE}/api/events/${id}/workout-route`, { signal });
+  if (res.status === 404) return { tracks: null };
   return parseApiJson<{ tracks: WorkoutRoute | null }>(res, "Could not load route");
 }
 

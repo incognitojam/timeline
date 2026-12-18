@@ -1,10 +1,10 @@
 import { exerciseDetails } from "@platforms/google/health/shared/exercise";
 import { sourceLabel } from "@shared/sources";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { formatShortDuration, formatTime } from "../../../lib/format";
 import { getSourceColorStyle } from "../../../lib/source-styles";
 import type { TimelineEvent } from "../../../lib/types";
-import { IconDirectionsWalk, IconFavorite, IconFitnessCenter, IconMap } from "../../../ui/icons";
+import { IconDirectionsWalk, IconFavorite, IconFitnessCenter } from "../../../ui/icons";
 import WorkoutMap from "./WorkoutMap";
 
 // Keep the local clock at each end, even for workouts crossing a zone change.
@@ -13,8 +13,6 @@ function clock(time: TimelineEvent["timestamp"]) {
 }
 
 export default function ExerciseCard(props: { event: TimelineEvent; isHighlighted?: boolean }) {
-  const [expanded, setExpanded] = createSignal<number>();
-  const open = () => expanded() === props.event.id && details().hasGps;
   const colorStyle = () => getSourceColorStyle(props.event.source);
   const details = createMemo(() => {
     let raw: unknown;
@@ -44,7 +42,7 @@ export default function ExerciseCard(props: { event: TimelineEvent; isHighlighte
         </Show>
       </div>
       <div class={`@container relative isolate overflow-hidden rounded-lg text-xs text-muted-foreground ${props.isHighlighted ? "bg-accent" : "bg-card"}`}>
-        <div class={open() ? "workout-expanded flex flex-col justify-center pointer-events-none px-4 pt-4" : "p-3"}>
+        <div class="workout-summary flex flex-col justify-center p-3">
           <div class="flex items-baseline flex-wrap gap-x-2 gap-y-1">
             <span class="font-mono">
               {clock(props.event.timestamp)}
@@ -58,7 +56,7 @@ export default function ExerciseCard(props: { event: TimelineEvent; isHighlighte
           <Show when={details().distance || duration()}>
             {(headline) => (
               <div class="flex items-baseline flex-wrap gap-x-2.5 gap-y-1 mt-1.5">
-                <span class={`${open() ? "text-3xl" : "text-2xl"} font-medium leading-none tracking-tight text-foreground`}>{headline()}</span>
+                <span class="workout-headline text-2xl font-medium leading-none tracking-tight text-foreground">{headline()}</span>
                 <Show when={duration()}>
                   {(time) => (
                     <span>
@@ -73,7 +71,7 @@ export default function ExerciseCard(props: { event: TimelineEvent; isHighlighte
             )}
           </Show>
           <Show when={details().steps || details().bpm || details().autoDetected}>
-            <div class="inline-flex items-center flex-wrap gap-x-3 gap-y-1 mt-2 mr-3">
+            <div class="flex items-center flex-wrap gap-x-3 gap-y-1 mt-2">
               <Show when={details().steps}>
                 {(steps) => <span><span class="font-medium text-foreground">{steps().toLocaleString()}</span> steps</span>}
               </Show>
@@ -88,18 +86,8 @@ export default function ExerciseCard(props: { event: TimelineEvent; isHighlighte
               <Show when={details().autoDetected}>Auto-detected</Show>
             </div>
           </Show>
-          <Show when={details().hasGps}>
-            <div class={open() ? "flex items-center flex-wrap gap-x-3 mt-2 pb-3" : "inline-flex items-center mt-1"}>
-              <button type="button" class="pointer-events-auto inline-flex items-center gap-1 py-1 text-primary hover:underline"
-                aria-expanded={open()}
-                onClick={() => setExpanded(id => id === props.event.id ? undefined : props.event.id)}>
-                <IconMap class="w-4 h-4" aria-hidden />
-                {open() ? "Hide route" : "Show route"}
-              </button>
-              <Show when={open() && props.event.id} keyed>
-                {id => <WorkoutMap id={id} />}
-              </Show>
-            </div>
+          <Show when={details().hasGps && props.event.id} keyed>
+            {id => <WorkoutMap id={id} />}
           </Show>
         </div>
       </div>
