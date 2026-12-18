@@ -648,6 +648,8 @@ Browsers can't play AMR, so on macOS each recording is also converted to AAC (`.
 
 Waveforms load automatically as call recordings come into view on the timeline, in a conversation or when you expand a call in **Recordings**. Click the waveform to seek, or select a marker to jump to keypad tones or likely ringing. These are estimates based on sound. A marker can be wrong, and Timeline never skips audio automatically. Keypad markers group nearby tones without identifying the keys.
 
+In **Recordings**, the transcript follows playback and highlights the current turn even when you scrub while paused. Scroll through the transcript to read at your own pace. Seek in the player or select a transcript timestamp to resume following. Timestamps show elapsed time. The clock beside the player shows the local time in the recording's time zone. Hover over a timestamp to see that turn's local time.
+
 Waveforms need Homebrew’s `ffmpeg` on the Mac running Timeline and a local AMR original up to two hours long. Timeline analyses the audio in memory without restoring it from backup, saving the waveform or sending it to a transcription service. If a waveform is unavailable, the player and transcript still work.
 
 Who a call was with comes from Timeline, never from the recorder. When a phone or WhatsApp recording's contact text is a phone number (dialling characters only, at least seven digits; Cube writes an international number's `+` as `_`, as in `phone_20260311-115151__447700900123.amr`), normalised as the call log's numbers are, the recording uses the same `phone:+44…` identity as the call log and messages. Without a number, a recording can take its caller from a single matching Timeline call. Contact text stays in raw data as a hint.

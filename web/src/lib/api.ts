@@ -2200,6 +2200,7 @@ export async function fetchTranscriptionStatus(signal: AbortSignal): Promise<Tra
 
 /** Mirrors `RecordingTranscript` in src/api/transcription.ts. */
 export interface RecordingTranscript {
+  timeZone: string;
   unavailable: string | null;
   /** Why the audio cannot be levelled first, or null when it can. */
   levellingUnavailable: string | null;

@@ -362,6 +362,7 @@ describe("asking for a transcription", () => {
     const res = await app.request(`/api/call-recordings/${eventId}/transcript`);
     const text = await res.text();
     expect(JSON.parse(text)).toEqual({
+      timeZone: "Europe/London",
       unavailable: null,
       levellingUnavailable: FFMPEG_MISSING,
       engines: ["elevenlabs/scribe_v3", "elevenlabs/scribe_v2"],

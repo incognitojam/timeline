@@ -1,7 +1,7 @@
 import { MAX_SCRIBE_SPEAKERS } from "@platforms/call-recordings/shared/recording";
 import VocabularyLists from "./VocabularyLists";
 import { KEYTERM_ERROR, splitTerms, validKeyterms } from "@shared/keyterms";
-import { createEffect, createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
+import { createEffect, createMemo, createSelector, createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
 import { estimateTranscription, fetchLevellingSuggestion } from "../../lib/api";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
 import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
@@ -9,6 +9,7 @@ import { formatShortDuration } from "../../lib/format";
 import { IconChevronDown } from "../../ui/icons";
 import Dialog from "../../ui/Dialog";
 import CompareTranscripts from "./CompareTranscripts";
+import type { RecordingPosition } from "./RecordingPlayer";
 
 /** Turns shown before "Show all". */
 const PREVIEW_TURNS = 6;
@@ -372,13 +373,18 @@ function ChangeSpeaker(props: { selection: SpeakerSelection; close: () => void }
   );
 }
 
-function TranscriptTurns(props: {
+interface PlaybackProps {
+  seek?: (seconds: number) => void;
+  position?: RecordingPosition;
+  clock?: (seconds: number) => string;
+}
+
+function TranscriptTurns(props: PlaybackProps & {
   call: boolean;
   eventId: number;
   /** The run the names are for. */
   runId: number;
   revision?: string;
-  seek?: (seconds: number) => void;
   turns: Turns;
   speakers: TranscriptSpeaker[];
   parties: Parties | null;
@@ -404,6 +410,46 @@ function TranscriptTurns(props: {
     });
   }
   const [expanded, setExpanded] = createSignal(false);
+  const starts = createMemo(() => props.position ? props.turns.map(turn => turn.start) : []);
+  const current = createMemo(() => {
+    const seconds = props.position?.seconds();
+    return seconds === undefined ? -1 : starts().findLastIndex(start => start <= seconds);
+  });
+  const isCurrent = createSelector(current);
+  const scrollable = () => expanded() || !!props.position;
+  let list: HTMLOListElement | undefined;
+  let followedTop = 0;
+  let followedSeek = 0;
+  let pausedAt: number | undefined;
+  function checkScroll() {
+    if (!list) return;
+    // Shorter content can force the browser to clamp the previous scroll position.
+    followedTop = Math.min(followedTop, Math.max(0, list.scrollHeight - list.clientHeight));
+    if (Math.abs(list.scrollTop - followedTop) > 1) pausedAt = props.position?.seekCount();
+  }
+  createEffect(() => {
+    const index = current();
+    const seeks = props.position?.seekCount();
+    // Playback can advance before the browser delivers a manual scroll event.
+    if (seeks === followedSeek) checkScroll();
+    if (!list || seeks === undefined || pausedAt === seeks) return;
+    if (index >= PREVIEW_TURNS && !expanded()) {
+      setExpanded(true);
+      return;
+    }
+    // Only scroll the transcript. scrollIntoView would also move the page.
+    const row = list.children[index];
+    if (index < 0) list.scrollTop = 0;
+    else if (row instanceof HTMLElement) {
+      const top = row.offsetTop;
+      if (top < list.scrollTop || top + row.offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = top - Math.max(0, (list.clientHeight - row.offsetHeight) / 2);
+      }
+    }
+    // A seek may have resumed following with the new turn already visible.
+    followedTop = list.scrollTop;
+    followedSeek = seeks;
+  });
   const [renaming, setRenaming] = createSignal(false);
   const shown = () => (expanded() ? props.turns : props.turns.slice(0, PREVIEW_TURNS));
   const anyNamed = () => props.speakers.some((speaker) => speaker.name !== null);
@@ -435,16 +481,21 @@ function TranscriptTurns(props: {
         )}
       </Show>
       <ol
-        class={`space-y-1.5 ${expanded() ? "mt-2 max-h-[32rem] overflow-y-auto pr-1" : "mt-2"}`}
+        ref={list}
+        class="relative mt-2 space-y-1.5"
+        classList={{ "max-h-[32rem] overflow-y-auto pr-1": scrollable() }}
         aria-label="Transcript"
-        tabindex={expanded() ? 0 : undefined}
+        tabindex={scrollable() ? 0 : undefined}
+        onScroll={checkScroll}
       >
         <For each={shown()}>
           {(turn, index) => (
-            <li class="grid grid-cols-[auto_1fr] gap-x-2 text-sm">
+            <li class="grid grid-cols-[auto_1fr] gap-x-2 text-sm" aria-current={isCurrent(index()) ? "true" : undefined}
+              classList={{ "rounded-sm border-l-2 border-transparent px-2 py-1 aria-[current=true]:border-primary aria-[current=true]:bg-primary/10": !!props.position }}>
               <Show when={props.seek} fallback={<span class="pt-0.5 font-mono text-xs text-muted-foreground">{turn.time}</span>}>
                 {(seek) => (
-                  <button type="button" class="self-start pt-0.5 font-mono text-xs text-primary hover:underline" onClick={() => seek()(turn.start)}>
+                  <button type="button" class="self-start pt-0.5 font-mono text-xs text-primary hover:underline"
+                    title={props.clock?.(turn.start)} onClick={() => seek()(turn.start)}>
                     {offset(turn.start)}
                   </button>
                 )}
@@ -470,7 +521,13 @@ function TranscriptTurns(props: {
         class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
       >
         <Show when={props.turns.length > PREVIEW_TURNS}>
-          <button type="button" class="hover:text-foreground hover:underline" onClick={() => setExpanded(!expanded())}>
+          <button type="button" class="hover:text-foreground hover:underline" onClick={() => {
+            if (expanded()) {
+              pausedAt = props.position?.seekCount();
+              if (list) list.scrollTop = 0;
+            }
+            setExpanded(!expanded());
+          }}>
             {expanded() ? "Show less" : `Show all ${props.turns.length} turns`}
           </button>
         </Show>
@@ -522,7 +579,13 @@ function ModelChoice(props: { id: string; engines: string[]; chosen: string | nu
 }
 
 /** The transcript of a recording, or what can be done to get one. */
-export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean; pixel?: boolean; seek?: (seconds: number) => void }) {
+export default function RecordingTranscript(props: PlaybackProps & {
+  eventId: number;
+  durationMs: number | null;
+  playable: boolean;
+  pixel?: boolean;
+  onTimeZone?: (zone: string) => void;
+}) {
   const query = useRecordingTranscript(() => props.eventId);
   const request = useRequestTranscription();
   const dismissing = useChooseTranscript();
@@ -536,6 +599,10 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
   const plan = useTranscriptionStatus(confirming);
 
   const transcript = () => query.data;
+  createEffect(() => {
+    const zone = transcript()?.timeZone;
+    if (zone !== undefined) props.onTimeZone?.(zone);
+  });
   const preparation = () => transcript()?.levellingUnavailable === null ? chosenPreparation() : "original";
   const run = () => transcript()?.run ?? null;
   const newVersion = () => transcript()?.newVersion ?? null;
@@ -648,6 +715,8 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                   <TranscriptTurns
                     call={!props.pixel}
                     seek={props.seek}
+                    position={props.position}
+                    clock={props.clock}
                     eventId={props.eventId}
                     runId={(run() as TranscriptRun).id}
                     revision={run()?.revision}

@@ -1051,11 +1051,11 @@ test("Memory scrolls the window and returns to where it was left", async ({ page
   expect(unexpectedRequests).toEqual([]);
 });
 
-/** One second of a mono 8 kHz 16-bit tone, as a WAV file. */
-function toneWav(): Buffer {
+/** A mono 8 kHz 16-bit tone, as a WAV file. */
+function toneWav(seconds = 1): Buffer {
   const rate = 8000;
-  const data = Buffer.alloc(rate * 2);
-  for (let i = 0; i < rate; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / rate) * 6000), i * 2);
+  const data = Buffer.alloc(rate * seconds * 2);
+  for (let i = 0; i < rate * seconds; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / rate) * 6000), i * 2);
   const header = Buffer.alloc(44);
   header.write("RIFF", 0);
   header.writeUInt32LE(36 + data.length, 4);
@@ -1183,6 +1183,7 @@ test("opens the matched call recording and returns to the day", async ({ page })
     if (url.pathname === `/api/call-recordings/${recording.id}/transcript` && route.request().method() === "GET") {
       transcriptRequested = true;
       await route.fulfill({ json: {
+        timeZone: "UTC",
         unavailable: null, estimate: { credits: 20, keyterms: ["Alice"], quote: "quote" }, possiblyCharged: false,
         run: null, engines: ["scribe_v2"], levellingUnavailable: "Unavailable",
       } });
@@ -1218,6 +1219,82 @@ test("opens the matched call recording and returns to the day", async ({ page })
   await page.goBack();
   await expect(page).toHaveURL(`/?date=${TEST_DATE}`);
   await expect(link).toBeVisible();
+  expect(unexpectedRequests).toEqual([]);
+  expect(browserErrors).toEqual([]);
+});
+
+test("follows a recording transcript until the listener scrolls away", async ({ page }) => {
+  const browserErrors: string[] = [];
+  page.on("pageerror", error => browserErrors.push(error.message));
+  const recording = {
+    id: 42, source: "call-recordings", timestamp: `${TEST_DATE}T15:00:00.000Z`, duration_ms: 40_000,
+    contacts: [{ id: 7, name: "Alice" }], app: "phone", playable: true, transcribed: true,
+  };
+  const turns = [
+    "Are we still on for Saturday?", "Yes, the forecast looks good.",
+    "Shall we take the train?", "That would be perfect.",
+    "There’s one at nine.", "When does it get in?",
+    "Just before ten.", "Plenty of time, then.",
+    "Should I book tickets?", "Yes, two returns please.",
+    "Do you have the trail map?", "I downloaded it yesterday.",
+    "Which route did you pick?", "The one along the river.",
+    "Is there a lunch stop?", "There’s a café by the bridge.",
+    "I’ll bring snacks too.", "Great, see you at the station.",
+    "By the ticket office?", "Yes, see you there!",
+  ].map((text, i) => ({ speaker: i % 2 ? "Bob" : "Alice", speakerId: null, time: "10:00", start: i * 2, text }));
+  const unexpectedRequests = await installApiMock(page, async (route, url) => {
+    if (url.pathname === "/api/recordings") {
+      await route.fulfill({ json: { recordings: [recording], nextCursor: null } });
+    } else if (url.pathname === `/api/call-recordings/${recording.id}/transcript`) {
+      await route.fulfill({ json: {
+        timeZone: "America/New_York", engines: ["elevenlabs/scribe_v3"], parties: null,
+        run: { id: 1, status: "done", engine: "elevenlabs/scribe_v3", requestedAt: recording.timestamp, turns },
+      } });
+    } else if (url.pathname === `/api/call-recordings/${recording.id}/waveform`) {
+      const peaks = Array.from({ length: 512 }, (_, i) => Math.abs(Math.sin(i) * Math.cos(i / 15)));
+      await route.fulfill({ json: { durationMs: recording.duration_ms, peaks, markers: [] } });
+    } else if (url.pathname === `/api/call-recordings/${recording.id}/audio`) {
+      const body = toneWav(recording.duration_ms / 1000);
+      await route.fulfill({ body, status: 206, contentType: "audio/wav", headers: {
+        "Accept-Ranges": "bytes", "Content-Range": `bytes 0-${body.length - 1}/${body.length}`,
+      } });
+    } else return false;
+    return true;
+  });
+
+  await page.setViewportSize({ width: 390, height: 980 });
+  await page.goto(`/recordings?id=${recording.id}`);
+  const list = page.getByRole("list", { name: "Transcript" });
+  const current = list.locator('li[aria-current="true"]');
+  const clock = page.getByLabel("Recording time");
+  const slider = page.getByRole("slider", { name: "Seek recording" });
+  const audio = page.locator("audio");
+  await expect(list.getByRole("listitem")).toHaveCount(6);
+  await slider.press("End");
+  await slider.press("ArrowLeft");
+  await expect(current).toContainText("0:36");
+  await expect(current).toBeInViewport({ ratio: 1 });
+  expect(await list.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await expect(clock).toHaveText("10:00:36");
+  await expect(audio).toHaveJSProperty("paused", true);
+  const stamp = list.getByRole("button", { name: "0:30", exact: true });
+  await expect(stamp).toHaveAttribute("title", "10:00:30");
+  await stamp.click();
+  await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime > 30 && el.currentTime < 36)).toBe(true);
+  await audio.evaluate((el: HTMLAudioElement) => { el.pause(); el.currentTime = 31; });
+  await expect(clock).toHaveText("10:00:31");
+  await expect(current).toContainText("0:30");
+
+  await list.hover();
+  await page.mouse.wheel(0, -1500);
+  await expect(list).toHaveJSProperty("scrollTop", 0);
+  await audio.evaluate((el: HTMLAudioElement) => el.play());
+  await expect(current).toContainText(/0:3[2468]/);
+  await expect(list).toHaveJSProperty("scrollTop", 0);
+  await audio.evaluate((el: HTMLAudioElement) => { el.pause(); el.currentTime = 35; });
+  await expect(current).toContainText("0:34");
+  await expect(current).toBeInViewport({ ratio: 1 });
+  await expect(slider).toBeInViewport();
   expect(unexpectedRequests).toEqual([]);
   expect(browserErrors).toEqual([]);
 });

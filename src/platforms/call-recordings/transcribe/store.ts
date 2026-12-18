@@ -33,7 +33,8 @@ import { pixelRecorderMeta } from "../../pixel-recorder/meta";
 import { type GoogleWord, googleText, passages } from "../../pixel-recorder/shared/transcript";
 import { MAX_SCRIBE_SPEAKERS, readRecording } from "../shared/recording";
 import { EVENT_SOURCE } from "../parser";
-import { labelledWords, wallClock, renderContent, renderTurns, turnBoundaries, type SpeakerNames, type Turn, type TurnSpeakers } from "./render";
+import { wallClock } from "../../../shared/recordings";
+import { labelledWords, renderContent, renderTurns, turnBoundaries, type SpeakerNames, type Turn, type TurnSpeakers } from "./render";
 import { LEVELLING_FILTER, type Preparation } from "./audio";
 import { SCRIBE_MODEL, type ScribeSettings } from "./scribe";
 /**

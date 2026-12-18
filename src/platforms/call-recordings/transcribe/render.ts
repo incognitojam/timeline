@@ -19,6 +19,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { wallClock } from "../../../shared/recordings";
 
 /** Names by speaker id, including locally added speakers. */
 export type SpeakerNames = Record<string, string>;
@@ -169,14 +170,6 @@ export function labelledWords(response: unknown, names: SpeakerNames = {}, fold 
     }
   }
   return labelled;
-}
-
-/** The recording's wall clock, as `HH:MM` or with `seconds` as `HH:MM:SS`. */
-export function wallClock(startedAt: string, timeZone: string, seconds = false): (offset: number) => string {
-  const format = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), hourCycle: "h23", timeZone });
-  const origin = Date.parse(startedAt);
-  if (Number.isNaN(origin)) throw new Error("The recording has no start time");
-  return (offset) => format.format(new Date(origin + offset * 1000));
 }
 
 /** Preserve the original turns even when adjacent turns now have the same speaker. */

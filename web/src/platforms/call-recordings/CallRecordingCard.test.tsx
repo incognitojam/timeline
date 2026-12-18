@@ -42,7 +42,7 @@ function render(ui: () => JSX.Element) {
 }
 
 function transcript(overrides: Partial<RecordingTranscript> = {}): RecordingTranscript {
-  return { unavailable: null, levellingUnavailable: null, engines: ["elevenlabs/scribe_v3", "elevenlabs/scribe_v2"], estimate: { credits: 58, keyterms: ["Alex"], quote: "quote-1" }, possiblyCharged: false, run: null, newVersion: null, previous: null, parties: null, ...overrides };
+  return { timeZone: "UTC", unavailable: null, levellingUnavailable: null, engines: ["elevenlabs/scribe_v3", "elevenlabs/scribe_v2"], estimate: { credits: 58, keyterms: ["Alex"], quote: "quote-1" }, possiblyCharged: false, run: null, newVersion: null, previous: null, parties: null, ...overrides };
 }
 
 const DONE: NonNullable<RecordingTranscript["run"]> = {
