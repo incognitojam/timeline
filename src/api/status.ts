@@ -15,7 +15,7 @@ import { stream } from "hono/streaming";
 import { bodyLimit } from "hono/body-limit";
 import { collectExport, collectionRequest, partWaitMs } from "../platforms/claude/collect";
 import { basename, join } from "path";
-import { loadConfig, parseInterval, resolveSourcePath } from "../config";
+import { loadConfig, resolveSourcePath } from "../config";
 import { getAppStateDb } from "../db/app-state";
 import type { ServiceConfig } from "../config/types";
 import { getInboxReloadError } from "./service-control";
@@ -30,7 +30,7 @@ import { overlappingInboxSources, withInboxSources } from "../inbox/sources-stor
 import { enqueueJob, listJobs } from "../jobs/store";
 import type { TimelineServiceStatus } from "../shared/version";
 import { SYNC_SOURCES } from "../sync/sources";
-import { loadSyncSourcesConfig } from "../sync/config";
+import { loadSyncSourcesConfig, resolveSyncIntervalMs } from "../sync/config";
 import { getRecentSyncLogs } from "../sync/log";
 import type { SyncLogEntry } from "../sync/types";
 import { foundNothingNew } from "../shared/sync-outcome";
@@ -213,10 +213,9 @@ export async function getSchedulerSourceStatuses(): Promise<SchedulerSourceStatu
     const sourceConfig = configuredSources[source];
     const state = statesBySource.get(source);
     const syncSource = SYNC_SOURCES.find((candidate) => candidate.name === source);
-    const intervalMs = state?.interval_ms ??
-      (sourceConfig.interval
-        ? parseInterval(sourceConfig.interval)
-        : parseInterval(syncSource?.defaultInterval ?? config.scheduler.default_interval));
+    const intervalMs = state && !syncSource?.liveInterval
+      ? state.interval_ms
+      : resolveSyncIntervalMs(sourceConfig, syncSource ?? {}, config.scheduler.default_interval, appDb);
     const enabled = sourceConfig.enabled !== false;
 
     return {

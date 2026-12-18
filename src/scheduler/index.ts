@@ -229,7 +229,7 @@ export class Scheduler {
       if (!syncSource) {
         throw new Error(`Registered sync source "${sourceName}" is missing from the scheduler`);
       }
-      const intervalMs = resolveSyncIntervalMs(sourceConfig, syncSource, this.config.scheduler.default_interval);
+      const intervalMs = resolveSyncIntervalMs(sourceConfig, syncSource, this.config.scheduler.default_interval, this.db);
 
       if (!syncSource.enabled) {
         this.updateSourceState(sourceName, intervalMs, false);
@@ -258,6 +258,24 @@ export class Scheduler {
     if (this.verbose) {
       console.log(`Scheduler: Started with ${this.timers.size} sources`);
     }
+  }
+
+  /**
+   * Change only this timer on a live connection transition. Shift the existing
+   * deadline so a queued or deferred tick still counts, even before the first
+   * completed run. Repeated transitions must not keep making it due immediately.
+   */
+  refreshInterval(sourceName: string): void {
+    if (!this.isStarted || !this.timers.has(sourceName)) return;
+    const state = this.getSourceState(sourceName);
+    const syncSource = this.syncSources.find((source) => source.name === sourceName);
+    if (!state?.next_run_at || !syncSource) return;
+    const sourceConfig = loadSyncSourcesConfig(this.db, new Set([sourceName]))[sourceName];
+    if (!sourceConfig || sourceConfig.enabled === false) return;
+    const intervalMs = resolveSyncIntervalMs(sourceConfig, syncSource, this.config.scheduler.default_interval, this.db);
+    if (intervalMs === state.interval_ms) return;
+    const due = Date.parse(state.next_run_at + "Z") + intervalMs - state.interval_ms;
+    this.scheduleSourceAt(sourceName, syncSource, sourceConfig, intervalMs, new Date(Math.max(Date.now(), due)));
   }
 
   /**
@@ -530,9 +548,9 @@ export class Scheduler {
     // Update next run time in database
     this.db
       .prepare(
-        "UPDATE scheduler_state SET next_run_at = ?, updated_at = datetime('now') WHERE source = ?"
+        "UPDATE scheduler_state SET next_run_at = ?, interval_ms = ?, updated_at = datetime('now') WHERE source = ?"
       )
-      .run(this.toSqliteTimestamp(nextRunAt), sourceName);
+      .run(this.toSqliteTimestamp(nextRunAt), intervalMs, sourceName);
 
     // Schedule the enqueue
     const timer = setTimeout(() => {
@@ -610,6 +628,7 @@ export class Scheduler {
           syncConfig.sources[sourceName],
           syncSource,
           this.config.scheduler.default_interval,
+          this.db,
         ),
         jobId,
         signal: abortController.signal,

@@ -6,6 +6,9 @@ import { randomUUID } from "node:crypto";
 import { wrapDatabase } from "../../db/pool";
 import { getDb, initDb } from "../../db/schema";
 import { runSourceOnce } from "../../sync/once";
+import { runSyncSource } from "../../sync/run";
+import { claimNextJob, enqueueJob } from "../../jobs/store";
+import { LIVE_STATE_KEY } from "./live";
 import { existingMediaManifest, mediaCopyUri } from "./existing-media";
 import { EVENT_SOURCE } from "./parser";
 import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
@@ -369,6 +372,52 @@ describe("google-messages sync source", () => {
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/exited with code 3: boom/);
     expect(state()).toBeNull();
+  });
+
+  it("defers a claimed catch-up during a stall and logs why recovery ran even on failure", async () => {
+    const appDb = getAppStateDb();
+    writeFileSync(join(dir, "session.json"), "{}");
+    const transitions = [{ state: "live", at: new Date().toISOString() }];
+    const claim = () => {
+      const { jobId } = enqueueJob({
+        kind: "sync", source: EVENT_SOURCE, trigger: "scheduler",
+        dedupeKey: `catch-up:${EVENT_SOURCE}`, payload: { catchUpReason: "phone_responding" },
+      });
+      expect(claimNextJob({ workerId: "test", leaseMs: 30_000, syncSource: EVENT_SOURCE })?.id).toBe(jobId);
+      return jobId;
+    };
+    const run = (jobId: number) => runSyncSource({
+      appDb, source: googleMessagesSyncSource, jobId, config: options().config, intervalMs: 3_600_000, scheduled: true,
+    });
+    const history = (jobId: number) => {
+      const row = appDb.query<{ metadata: string }, [string, number]>(
+        "SELECT metadata FROM sync_log WHERE source = ? AND job_id = ? ORDER BY id DESC LIMIT 1",
+      ).get(EVENT_SOURCE, jobId);
+      return JSON.parse(row!.metadata);
+    };
+    const metadata = { catchUpReason: "phone_responding", connectionTransitions: transitions };
+    appDb.prepare("DELETE FROM jobs WHERE source = ?").run(EVENT_SOURCE);
+    try {
+      const stalled = claim();
+      setSyncState(appDb, LIVE_STATE_KEY, { transitions, phoneUnresponsiveSince: Date.now() });
+      expect(await run(stalled)).toMatchObject({ ran: false, result: { success: true, skipped: true } });
+      expect(history(stalled)).toMatchObject({ ...metadata, skipReason: "Phone not responding" });
+      expect(existsSync(argsLog)).toBe(false);
+
+      setSyncState(appDb, LIVE_STATE_KEY, { transitions });
+      process.env.GMESSAGES_FAKE_FAIL = "1";
+      const failed = claim();
+      expect(await run(failed)).toMatchObject({ ran: true, result: { success: false } });
+      expect(history(failed)).toMatchObject(metadata);
+
+      delete process.env.GMESSAGES_FAKE_FAIL;
+      const recovered = claim();
+      expect(await run(recovered)).toMatchObject({ ran: true, result: { success: true } });
+      expect(history(recovered)).toMatchObject({ ...metadata, conversationsDone: 2 });
+    } finally {
+      deleteSyncState(appDb, LIVE_STATE_KEY);
+      appDb.prepare("DELETE FROM jobs WHERE source = ?").run(EVENT_SOURCE);
+    }
   });
 });
 

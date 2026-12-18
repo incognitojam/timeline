@@ -275,6 +275,7 @@ export async function runSourceOnce(
           config.sources[source.name],
           source,
           (await loadConfig()).scheduler.default_interval,
+          appDb,
         ),
         signal: options.signal,
         verbose: options.verbose,

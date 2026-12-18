@@ -1,12 +1,10 @@
 /**
  * Google Messages sync source.
  *
- * Runs the paired `timeline-gmessages` sidecar (tools/timeline-gmessages) as a
- * one-shot subprocess and imports its JSONL output. The sidecar owns the
- * Google session (`session.json` in the state directory); this source only
- * tracks cursors — one per conversation, persisted as each conversation
- * completes, so an interrupted run (network, sleep, restart) resumes where it
- * stopped instead of starting over. See docs/user/source-setup.md.
+ * Imports a pass over the paired sidecar's live connection or a one-shot
+ * dump when no listener is running. The sidecar owns the Google session.
+ * This source persists a cursor as each conversation completes so an
+ * interrupted pass resumes where it stopped. See docs/user/source-setup.md.
  */
 import { accessSync, constants, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +16,7 @@ import type { ConversationRefresh, SyncOptions, SyncResult, SyncSource } from ".
 import { EVENT_SOURCE, importGoogleMessages, type ImportStats } from "./parser";
 import { existingMediaManifest } from "./existing-media";
 import { DEFAULT_STATE_DIR, existingMediaPath, resolveGoogleMessagesConfig, SESSION_FILE } from "./sidecar";
-import { clearRepairNeeded, liveAuthStatus, readLiveStatus, runPass } from "./live";
+import { liveAuthStatus, liveSyncMetadata, passSucceeded, readLiveStatus, runPass } from "./live";
 
 /**
  * Re-fetch this far behind a conversation's cursor so messages that land with
@@ -91,6 +89,7 @@ export const googleMessagesSyncSource: SyncSource = {
   description: "Sync SMS, MMS and RCS messages and their attachments from Google Messages via the paired timeline-gmessages sidecar",
   enabled: true,
   defaultInterval: "30m",
+  liveInterval: "1h",
   configSchema: [
     {
       key: "account",
@@ -120,12 +119,27 @@ export const googleMessagesSyncSource: SyncSource = {
       type: "boolean",
       label: "Live updates",
       default: false,
-      description: "Stay connected and store messages as the phone sends them. Syncs still run on their interval.",
+      description: "Store messages as the phone sends them. Sync hourly while connected and every 30 minutes otherwise. A custom interval overrides both.",
     },
   ],
 
   authStatus: () => liveAuthStatus(),
   liveStatus: (appDb) => readLiveStatus(appDb),
+
+  jobGuard(jobId, appDb) {
+    // The phone can go quiet again after the runner claims a delayed catch-up.
+    const metadata = liveSyncMetadata(jobId, appDb);
+    if (!metadata.catchUpReason || !metadata.phoneUnresponsive) return null;
+    return {
+      source: EVENT_SOURCE,
+      success: true,
+      skipped: true,
+      eventsAdded: 0,
+      eventsUpdated: 0,
+      durationMs: 0,
+      metadata: { ...metadata, skipReason: "Phone not responding" },
+    };
+  },
 
   async canSync(config?: Record<string, unknown>): Promise<string | null> {
     const resolved = resolveGoogleMessagesConfig(config);
@@ -172,6 +186,7 @@ export const googleMessagesRefresh: ConversationRefresh = {
 async function syncMessages(options: SyncOptions, target?: { nativeId: string; conversationId: string }): Promise<SyncResult> {
   const nativeId = target?.nativeId;
   const startTime = Date.now();
+  const appState = getAppStateDb();
   const fail = (error: string, stats?: ImportStats): SyncResult => ({
     source: EVENT_SOURCE,
     success: false,
@@ -179,13 +194,12 @@ async function syncMessages(options: SyncOptions, target?: { nativeId: string; c
     eventsUpdated: stats?.reactionsUpdated ?? 0,
     error,
     durationMs: Date.now() - startTime,
-    ...(stats ? { metadata: metadataFor(stats) } : {}),
+    metadata: { ...liveSyncMetadata(options.jobId, appState), ...(stats ? metadataFor(stats) : {}) },
   });
 
   const resolved = resolveGoogleMessagesConfig(options.config.sources[EVENT_SOURCE]);
   if (typeof resolved === "string") return fail(resolved);
 
-  const appState = getAppStateDb();
   const state = loadState();
   const listUntil = nativeId ? undefined : listUntilFor(state, startTime);
   const cursors = nativeId
@@ -226,14 +240,14 @@ async function syncMessages(options: SyncOptions, target?: { nativeId: string; c
       if (listUntil === undefined) state.fullListingAt = startTime;
       setSyncState(appState, EVENT_SOURCE, state);
     }
-    clearRepairNeeded(appState);
+    passSucceeded(appState, startTime, !nativeId);
     return {
       source: EVENT_SOURCE,
       success: true,
       eventsAdded: stats.imported,
       eventsUpdated: stats.reactionsUpdated,
       durationMs: Date.now() - startTime,
-      metadata: { ...metadataFor(stats), resumedConversations: Object.keys(cursors).length },
+      metadata: { ...liveSyncMetadata(options.jobId, appState), ...metadataFor(stats), resumedConversations: Object.keys(cursors).length },
     };
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
