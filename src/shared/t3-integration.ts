@@ -1,6 +1,7 @@
 export const T3_API = "/api/integrations/t3";
 export const T3_CALLBACK = "/oauth/t3/callback";
 export const T3_AGENT_LABEL = "T3 Code (managed)";
+export const T3_LOCAL_MCP_URL = "http://127.0.0.1:3773/mcp";
 
 export function isLocalT3McpUrl(url: string): boolean {
   return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?\/mcp\/?$/.test(url) && URL.canParse(url);
@@ -17,6 +18,7 @@ export interface T3Integration {
   connection: {
     state: "disconnected" | "connected" | "expired";
     url?: string;
+    detectedUrl?: string;
     expiresAt?: number;
   };
   automatic: boolean;

@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, renameSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
 import { deleteSecret, setSecret } from "../config/secrets";
 import { getAppStateDb } from "../db/app-state";
-import { T3_AGENT_LABEL, T3_API, type T3Integration } from "../shared/t3-integration";
+import { T3_AGENT_LABEL, T3_API, T3_LOCAL_MCP_URL, type T3Integration } from "../shared/t3-integration";
 import { digest, publish } from "../workspaces/files";
 import { agentGrant, T3_AGENT_KEY } from "../workspaces/t3-grant";
 import type { t3Projects } from "../workspaces/t3-projects";
@@ -65,15 +65,44 @@ function setup() {
   return { ...start(), start, writes, root };
 }
 
-test("mounted T3 settings require owner login and same-origin writes", async () => {
+test("only the owner can discover T3, with one local public metadata request and no sign-in", async () => {
+  const issuer = new URL(T3_LOCAL_MCP_URL).origin;
+  using fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+    resource: T3_LOCAL_MCP_URL, authorization_servers: [issuer],
+  }));
   expect((await app.request(site + T3_API)).status).toBe(401);
-  const response = await app.request(site + T3_API, { headers });
+  expect(fetch).not.toHaveBeenCalled();
+  const response = await app.request(site + T3_API + "?url=https://example.com/mcp", { headers });
   expect(response.status).toBe(200);
   expect(response.headers.get("Cache-Control")).toContain("no-store");
-  expect(await response.json()).toMatchObject({ connection: { state: "disconnected" }, workspaces: [] });
+  expect(await response.json()).toMatchObject({
+    connection: { state: "disconnected", detectedUrl: T3_LOCAL_MCP_URL }, workspaces: [],
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith(issuer + "/.well-known/oauth-protected-resource/mcp", {
+    credentials: "omit", redirect: "error", signal: expect.any(AbortSignal),
+  });
+  expect(agentGrant()).toBeUndefined();
   expect((await app.request(site + T3_API + "/automatic", {
     method: "POST", headers: { ...headers, origin: "https://example.org" }, body: '{"enabled":true}',
   })).status).toBe(403);
+});
+
+test("unavailable, malformed, oversized or mismatched T3 metadata leaves manual setup available", async () => {
+  const issuer = new URL(T3_LOCAL_MCP_URL).origin;
+  const valid = { resource: T3_LOCAL_MCP_URL, authorization_servers: [issuer] };
+  using fetch = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
+  for (const reply of [
+    Response.json(valid, { status: 503 }), new Response("not json"),
+    Response.json({ ...valid, padding: "x".repeat(20_000) }),
+    Response.json({ ...valid, resource: "https://example.com/mcp" }),
+    Response.json({ ...valid, authorization_servers: ["https://example.com"] }), undefined,
+  ]) {
+    if (reply) fetch.mockResolvedValueOnce(reply);
+    const response = await app.request(site + T3_API, { headers });
+    expect(response.status).toBe(200);
+    expect((await response.json()).connection).toEqual({ state: "disconnected" });
+  }
 });
 
 test("only current published folders qualify, even if a folder is replaced after listing", async () => {
@@ -95,6 +124,7 @@ test("only current published folders qualify, even if a folder is replaced after
 });
 
 test("setup expiry and disconnect leave MCP intact, but revoking the agent requires explicit restoration", async () => {
+  using fetch = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
   const { update, get, post, publish, root } = setup();
   await update(personal);
   const ids = (await get()).workspaces.map(space => space.id);
@@ -111,8 +141,14 @@ test("setup expiry and disconnect leave MCP intact, but revoking the agent requi
   expect((await post("/restore", {})).status).toBe(200);
   const next = agentGrant()!.token;
   expect(mcpAccess(token)).toBeNull();
-  setSecret("t3-oauth", JSON.stringify({ ...connection, expiresAt: 1 }));
-  expect((await get()).connection.state).toBe("expired");
+  expect(fetch).not.toHaveBeenCalled();
+  const custom = "http://127.0.0.1:8123";
+  const url = custom + "/mcp";
+  setSecret("t3-oauth", JSON.stringify({ ...connection, url, expiresAt: 1 }));
+  fetch.mockResolvedValueOnce(Response.json({ resource: url, authorization_servers: [custom] }));
+  expect((await get()).connection).toMatchObject({ state: "expired", url, detectedUrl: url });
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual([custom + "/.well-known/oauth-protected-resource/mcp"]);
+  expect((await get()).connection).toEqual({ state: "expired", url, expiresAt: 1 });
   expect((await post("/add", { ids })).status).toBe(503);
   expect((await post("/disconnect", {})).status).toBe(200);
   expect((await get()).connection.state).toBe("disconnected");
