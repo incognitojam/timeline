@@ -15,8 +15,9 @@ matching neither schema are excluded. A recorder schema-read
 failure cannot prevent the original `close()` call; it is reported by the final
 check instead of being thrown into application code.
 
-The preload's final `afterAll` sends the deduplicated recording to a fresh process
-so suite mocks and old-schema fixtures cannot change the check's schemas. Replay
+The preload's final `afterAll` writes the recording. CI checks both backend
+shards together. Local runs check their own recording. The checker runs in a
+fresh process so suite mocks and old-schema fixtures cannot change the check's schemas. Replay
 only prepares EXPLAIN QUERY PLAN; it never executes recorded SQL. DDL, PRAGMA,
 transaction control and EXPLAIN statements are skipped. Batches are split outside
 strings, comments and trigger bodies.

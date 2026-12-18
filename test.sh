@@ -135,10 +135,19 @@ run_backend_tests() {
   elif [ "$(uname -s)" = Darwin ]; then
     echo "Skipping sqlite-vec tests: macOS's SQLite cannot load extensions. Install Homebrew's sqlite to run them." >&2
   fi
-  # The preload records application SQL and checks the combined plans in its final hook.
-  local full_query_plan_suite=0
-  if [ -n "${CI:-}" ]; then full_query_plan_suite=1; fi
-  TIMELINE_QUERY_PLAN_FULL_SUITE="$full_query_plan_suite" bun test --timeout 30000 --max-concurrency 4 || return "$?"
+  if [ -n "${CI:-}" ]; then
+    local first="$PWD/$log_dir/backend-1.json" second="$PWD/$log_dir/backend-2.json"
+    local pid failed=0
+    TIMELINE_QUERY_PLAN_FULL_SUITE=1 TIMELINE_QUERY_PLAN_OUTPUT="$first" bun test --shard=1/2 --timeout 30000 --max-concurrency 4 >"$first.log" 2>&1 &
+    pid=$!
+    TIMELINE_QUERY_PLAN_FULL_SUITE=1 TIMELINE_QUERY_PLAN_OUTPUT="$second" bun test --shard=2/2 --timeout 30000 --max-concurrency 4 >"$second.log" 2>&1 || failed=1
+    wait "$pid" || failed=1
+    cat "$first.log" "$second.log"
+    bun --no-env-file src/testing/query-plans/check.ts "$first" "$second" || failed=1
+    if [ "$failed" -ne 0 ]; then return 1; fi
+  else
+    TIMELINE_QUERY_PLAN_FULL_SUITE=0 bun test --timeout 30000 --max-concurrency 4 || return "$?"
+  fi
   # bunfig.toml pins discovery to src/, so scripts/ needs an explicit path.
   bun test --timeout 30000 ./scripts/
 }

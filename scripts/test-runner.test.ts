@@ -6,7 +6,7 @@ const repoRoot = resolve(import.meta.dir, "..");
 
 async function runSuite(
   args: string[],
-  options: { fail?: string; requireOverlap?: boolean; ignoreSnapshots?: boolean } = {},
+  options: { fail?: string; requireOverlap?: boolean; ci?: boolean; ignoreSnapshots?: boolean } = {},
 ) {
   const scratch = join(repoRoot, ".scratch");
   const ignored = Bun.spawnSync(["git", "check-ignore", "-q", ".scratch"], { cwd: repoRoot });
@@ -72,6 +72,7 @@ record("end");
       cwd: directory,
       env: {
         ...process.env,
+        CI: options.ci ? "1" : "",
         PATH: `${join(directory, "bin")}:/usr/bin:/bin`,
         RUNNER_TEST_BUN: process.execPath,
         RUNNER_TEST_STUB: stub,
@@ -116,10 +117,12 @@ describe("test suite runner", () => {
   });
 
   test("backend CI suite runs backend tests, script tests, and type checks", async () => {
-    const result = await runSuite(["backend"]);
+    const result = await runSuite(["backend"], { ci: true });
     expect(result.exitCode).toBe(0);
     expect(result.records.filter((record) => record.state === "end").map((record) => record.step).sort())
-      .toEqual(["backend", "install-root", "scripts", "types-root"]);
+      .toEqual(["backend", "backend", "install-root", "scripts", "src/testing/query-plans/check.ts", "types-root"]);
+    expect(result.records.filter(record => record.state === "start" && record.step === "backend")
+      .flatMap(record => record.args.filter(arg => arg.startsWith("--shard="))).sort()).toEqual(["--shard=1/2", "--shard=2/2"]);
   });
 
   test("frontend CI suite runs frontend tests and type checks without repeating the browser build", async () => {
