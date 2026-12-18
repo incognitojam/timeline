@@ -3,6 +3,7 @@ import { Show, For, Match, Switch, createSignal, createEffect, createMemo } from
 import type { Attachment } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { type EventGroupData, SOCIAL_SOURCES } from "@shared/grouping";
+import { recordingContacts } from "@shared/recording-contacts";
 import { sourceLabel } from "@shared/sources";
 import SocialConversationCard from "./SocialConversationCard";
 import TimelineEventCard from "./TimelineEventCard";
@@ -171,6 +172,17 @@ export default function EventGroup(props: Props) {
     return extractIdentifiers([call]).includes(peer) ? peer : null;
   };
 
+  const sharedCaller = createMemo(() => {
+    if (props.recordings?.length !== 1) return false;
+    const peer = callPeer();
+    if (!peer) return false;
+    const caller = getResolvedIdentity(peer);
+    if (!caller?.contactId || !caller.name || caller.isSelf) return false;
+    const [recording] = props.recordings;
+    const linked = recordingContacts(recording.people);
+    return linked.length ? linked.includes(caller.contactId) : extractIdentifiers([recording]).includes(peer);
+  });
+
   // Check if group contains highlighted event
   const containsHighlighted = () =>
     props.highlightEventId !== undefined &&
@@ -257,18 +269,22 @@ export default function EventGroup(props: Props) {
     }
     const participantNames = createMemo(() => (props.group.participants ?? []).map(getDisplayName));
     const participantsRepeatLabel = () => isConversation() && participantNames().join(", ") === props.group.label;
+    const title = () => getResolvedNameOr(callPeer(), props.group.label);
+    const time = () => loneCall()
+      ? formatTimeRange(props.group.timeRange.start, props.group.events[0].end_timestamp)
+      : formatTime(props.group.timeRange.start);
 
     return (
       <>
         <button
-          class="w-full p-3 flex items-start gap-2 hover:bg-accent/30 transition-colors rounded-t-lg text-left"
+          class="w-full items-start gap-2 hover:bg-accent/30 transition-colors rounded-t-lg text-left"
+          classList={{ "grid grid-cols-subgrid col-span-full px-3 pt-3": sharedCaller(), "flex p-3": !sharedCaller() }}
+          aria-label={sharedCaller() ? `${time()} ${sourceLabel(props.group.source)} ${loneCall()} ${title()}` : undefined}
           onClick={handleHeaderClick}
         >
           {/* Time */}
           <span class={`text-xs text-muted-foreground shrink-0 font-mono pt-0.5 ${loneCall() ? "min-w-12" : "w-12"}`}>
-            {loneCall()
-              ? formatTimeRange(props.group.timeRange.start, props.group.events[0].end_timestamp)
-              : formatTime(props.group.timeRange.start)}
+            {time()}
           </span>
 
           {/* Album art grid for spotify sessions */}
@@ -298,7 +314,9 @@ export default function EventGroup(props: Props) {
               </span>
             </div>
 
-            <p class="text-sm font-medium truncate">{getResolvedNameOr(callPeer(), props.group.label)}</p>
+            <Show when={!sharedCaller()}>
+              <p class="text-sm font-medium truncate">{title()}</p>
+            </Show>
 
             <Show when={!isSingleMessage()}>
               <div class="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
@@ -343,10 +361,14 @@ export default function EventGroup(props: Props) {
 
         <For each={props.recordings}>
           {(recording) => (
-            <div class="px-3 pb-3">
-              <RecordingContacts event={recording} />
-              <CallAudio call={props.group.events[0]} recording={recording} compact />
-            </div>
+            <>
+              <div class={sharedCaller() ? "col-start-2 col-end-4 pr-3" : "px-3"}>
+                <RecordingContacts event={recording} />
+              </div>
+              <div class="col-span-full px-3 pb-3">
+                <CallAudio call={props.group.events[0]} recording={recording} compact />
+              </div>
+            </>
           )}
         </For>
 
@@ -453,9 +475,11 @@ export default function EventGroup(props: Props) {
 
       {/* Group card — elevated surface marks it as openable */}
       <div
-        class={`rounded-lg bg-card transition-colors ${
-          containsHighlighted() ? "ring-2 ring-ring" : ""
-        }`}
+        class="rounded-lg bg-card transition-colors"
+        classList={{
+          "ring-2 ring-ring": containsHighlighted(),
+          "grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-2": sharedCaller(),
+        }}
       >
         {groupContent()}
       </div>
