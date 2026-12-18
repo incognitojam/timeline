@@ -42,7 +42,7 @@ export default function ExerciseCard(props: { event: TimelineEvent; isHighlighte
         </Show>
       </div>
       <div class={`@container relative isolate overflow-hidden rounded-lg text-xs text-muted-foreground ${props.isHighlighted ? "bg-accent" : "bg-card"}`}>
-        <div class="workout-summary flex flex-col justify-center p-3">
+        <div class="journey-summary p-3">
           <div class="flex items-baseline flex-wrap gap-x-2 gap-y-1">
             <span class="font-mono">
               {clock(props.event.timestamp)}
@@ -50,13 +50,15 @@ export default function ExerciseCard(props: { event: TimelineEvent; isHighlighte
                 {(end) => <>{" – "}{clock(end())}</>}
               </Show>
             </span>
-            <span class="font-medium source-label" style={colorStyle()}>{sourceLabel(props.event.source)}</span>
-            <span class="wrap-anywhere">{props.event.title}</span>
+            <div class="contents @[40rem]:flex flex-wrap items-baseline gap-x-2">
+              <span class="font-medium source-label" style={colorStyle()}>{sourceLabel(props.event.source)}</span>
+              <span class="wrap-anywhere">{props.event.title}</span>
+            </div>
           </div>
           <Show when={details().distance || duration()}>
             {(headline) => (
               <div class="flex items-baseline flex-wrap gap-x-2.5 gap-y-1 mt-1.5">
-                <span class="workout-headline text-2xl font-medium leading-none tracking-tight text-foreground">{headline()}</span>
+                <span class="text-2xl font-medium leading-none tracking-tight text-foreground">{headline()}</span>
                 <Show when={duration()}>
                   {(time) => (
                     <span>

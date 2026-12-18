@@ -207,6 +207,12 @@ async function fulfillTimelineReads(route: Route, url: URL, events: TimelineEven
 }
 
 test.describe("packaged map", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route("https://api.maptiler.com/resources/logo.svg", (route) => route.fulfill({
+      contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="90" height="24"/>',
+    }));
+  });
+
   test("loads its worker and displays a location marker", async ({ page }) => {
     const browserErrors: string[] = [];
     page.on("pageerror", (error) => browserErrors.push(error.message));
@@ -221,7 +227,7 @@ test.describe("packaged map", () => {
         }
       };
     });
-    await page.route("https://api.maptiler.com/**", (route) => route.fulfill({
+    await page.route("https://api.maptiler.com/maps/**", (route) => route.fulfill({
       json: {
         version: 8,
         sources: {
@@ -266,6 +272,89 @@ test.describe("packaged map", () => {
     await expect(page.locator(".maplibregl-marker")).toHaveCount(1);
     await page.getByTitle("Close map", { exact: true }).click();
     await expect(page.locator(".maplibregl-canvas")).toHaveCount(0);
+    expect(browserErrors).toEqual([]);
+    expect(unexpectedRequests).toEqual([]);
+  });
+
+  test("shares one map between the day's journeys and pins, only after opening it", async ({ page }) => {
+    // The middle pin fits the day but falls outside either individual route.
+    const visit = timelineEvent({
+      id: 103, source: "google-location", type: "location:visit", title: "Gallery",
+      timestamp: `${TEST_DATE}T08:30:00Z`, latitude: 0.02, longitude: 0.02,
+    });
+    const events = [
+      timelineEvent({
+        id: 101, source: "google-health", type: "exercise", title: "Walk", timestamp: `${TEST_DATE}T08:00:00Z`,
+        raw_data: JSON.stringify({ exercise: { exerciseMetadata: { hasGps: true } } }),
+      }),
+      visit,
+      timelineEvent({ id: 102, source: "comma", type: "drive", title: "2 mi", timestamp: `${TEST_DATE}T09:00:00Z` }),
+    ];
+    const browserErrors: string[] = [];
+    page.on("pageerror", (error) => browserErrors.push(error.message));
+    const mapRequests: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.hostname === "api.maptiler.com") mapRequests.push(url.pathname);
+    });
+    await page.route("https://api.maptiler.com/maps/**", (route) => route.fulfill({
+      json: { version: 8, sources: {}, layers: [] },
+    }));
+    const next = "2025-01-16";
+    const unexpectedRequests = await installApiMock(page, async (route, url) => {
+      if (url.pathname === "/api/day" && url.searchParams.get("date") === next) {
+        await route.fulfill({ json: { ...dayResponse([]), date: next, centerTimestamp: `${next}T12:00:00Z` } });
+        return true;
+      }
+      if (await fulfillTimelineReads(route, url, events)) return true;
+      if (url.pathname === "/api/events/101/workout-route") {
+        await route.fulfill({ json: { tracks: [[[0, 0], [0.005, 0.005]]] } });
+      } else if (url.pathname === "/api/events/102/drive-route") {
+        await route.fulfill({ json: { tracks: [[[0.03, 0.03], [0.04, 0.04]]] } });
+      } else if (url.pathname === `/api/map/day/${TEST_DATE}`) {
+        await route.fulfill({ json: { events: [visit], count: 1 } });
+      } else if (url.pathname === `/api/map/day/${next}`) {
+        await route.fulfill({ json: { events: [], count: 0 } });
+      } else if (url.pathname === `/api/day/${next}/health`) {
+        await route.fulfill({ json: { healthMetrics: {}, outOfRangeCount: 0, totalMetricCount: 0 } });
+      } else {
+        return false;
+      }
+      return true;
+    });
+
+    await page.goto(`/?date=${TEST_DATE}`);
+    const workout = page.getByRole("button", { name: "Show workout on map" });
+    const drive = page.getByRole("button", { name: "Show drive on map" });
+    await expect(workout).toBeVisible();
+    await expect(drive).toBeVisible();
+    expect(mapRequests).toEqual([]);
+
+    await page.getByRole("button", { name: "Show map", exact: true }).click();
+    const pin = page.locator(".maplibregl-marker");
+    await expect(page.getByText("1 pin · 2 journeys")).toBeVisible();
+    await expect(pin).toBeInViewport();
+    for (const journey of [workout, drive]) {
+      await journey.click();
+      await expect(pin).not.toBeInViewport();
+      await page.getByRole("button", { name: "All day" }).click();
+      await expect(pin).toBeInViewport();
+    }
+    const pinX = () => pin.evaluate((marker) => marker.getBoundingClientRect().x);
+    const start = await pinX();
+    await page.locator(".maplibregl-canvas").press("ArrowRight");
+    await expect.poll(pinX).toBeLessThan(start - 30);
+    await expect(page.getByText("1 pin · 2 journeys")).toBeVisible();
+
+    await drive.press("ArrowRight");
+    await expect(page.getByText("No events for this day")).toBeVisible();
+    const map = page.getByRole("region", { name: "Day map" });
+    await expect(map).toContainText("0 pins");
+    await expect(map).not.toContainText("journey");
+    await page.keyboard.press("ArrowLeft");
+    await expect(map).toContainText("1 pin · 2 journeys");
+    await expect(pin).toBeInViewport();
+    expect(mapRequests.filter((path) => path.endsWith("/style.json"))).toHaveLength(1);
     expect(browserErrors).toEqual([]);
     expect(unexpectedRequests).toEqual([]);
   });

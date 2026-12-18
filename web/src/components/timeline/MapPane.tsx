@@ -1,21 +1,27 @@
 import type { Map as MapLibreMap } from "maplibre-gl";
 import * as maplibregl from "maplibre-gl";
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { sourceLabel } from "@shared/sources";
 import type { MapEvent } from "../../lib/api";
 import { formatTime } from "../../lib/format";
+import { hiddenSources } from "../../lib/hiddenSourcesStore";
 import { useMapEventsForDay } from "../../lib/queries";
 import { getSourceCssColors } from "../../lib/source-styles";
 import { staleContentClass } from "../../lib/stale-content";
 import { createColorSchemeSignal } from "../../lib/theme";
 import { IconClose } from "../../ui/icons";
+import { drawJourneys, journeyBounds } from "../map/journeys";
+import type { Journey } from "../map/RouteOutline";
 import Map from "../map/Map";
 import { getMapStyle, getMarkerColor, HAS_MAP_TILES } from "../map/mapStyles";
 import SourceIcon from "../SourceIcon";
 
 interface Props {
   date: string;
+  journeys: Journey[];
+  focus?: { id: number };
+  onShowAll: () => void;
   onClose: () => void;
   onEventClick?: (eventId: number) => void;
 }
@@ -43,11 +49,20 @@ function getInitialFilters(): Set<string> {
 
 export default function MapPane(props: Props) {
   const [map, setMap] = createSignal<MapLibreMap | null>(null);
+  const [tileError, setTileError] = createSignal<"style" | "tiles">();
+  let pane: HTMLDivElement | undefined;
+  const focused = createMemo(() => props.journeys.find(item => item.id === props.focus?.id));
+  createEffect(on(() => props.focus, focus => {
+    if (!focus || !pane) return;
+    pane.focus({ preventScroll: true });
+    pane.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }));
   const [enabledTypes, setEnabledTypes] = createSignal<Set<string>>(getInitialFilters());
 
   // Track color scheme for map style
   const colorScheme = createColorSchemeSignal();
-  const mapStyle = () => getMapStyle(colorScheme());
+  createEffect(on(colorScheme, () => setTileError(undefined)));
+  const mapStyle = createMemo(() => getMapStyle(colorScheme(), tileError() === "style"));
 
   // Persist filter changes
   createEffect(on(enabledTypes, (types) => {
@@ -60,9 +75,11 @@ export default function MapPane(props: Props) {
   // Fetch map events for the selected date
   const eventsQuery = useMapEventsForDay(() => props.date, typesArray);
 
-  // Derived: events from query
-  const events = () => eventsQuery.data?.events ?? [];
   const mapEventsAreStale = () => eventsQuery.isPlaceholderData;
+  const events = createMemo(() => {
+    if (eventsQuery.isPending || eventsQuery.isLoadingError || mapEventsAreStale() || !enabledTypes().size) return [];
+    return eventsQuery.data?.events.filter(event => !hiddenSources().has(event.source)) ?? [];
+  });
 
   // Store markers for cleanup
   let markers: maplibregl.Marker[] = [];
@@ -77,27 +94,44 @@ export default function MapPane(props: Props) {
 
   onCleanup(clearMarkers);
 
-  // Key that should trigger refitting bounds — user-initiated changes only.
-  // We deliberately do NOT include `events` here: background refetches (every
-  // staleTime) can return updated data that would otherwise snap the map back
-  // to fit all markers, wiping the user's pan/zoom.
-  const fitKey = () => `${props.date}\0${[...enabledTypes()].sort().join(",")}`;
-  let lastFitKey: string | null = null;
+  createEffect(() => {
+    const instance = map();
+    if (instance) drawJourneys(instance, props.journeys, focused()?.id);
+  });
 
-  // Update markers when map is ready or events change. fitBounds runs only
-  // when `fitKey` changes (date or filter), not on background refetches.
-  createEffect(on([map, events, mapEventsAreStale], ([mapInstance, eventList, stale]) => {
-    if (!mapInstance) return;
-    if (stale) return;
+  // A new view request hands the camera back to automatic fitting. Loading
+  // another route, refreshing pins or reloading a style keeps a manual view.
+  const camera = createMemo(on([() => props.date, () => props.focus, enabledTypes, hiddenSources],
+    () => ({ manual: false, fitted: "" })));
+  createEffect(() => {
+    const instance = map();
+    if (!instance) return;
+    const selected = focused();
+    const routes = props.journeys;
+    const pins = events();
+    const view = camera();
+    const key = selected ? "selected" : JSON.stringify([routes.map(item => item.id).sort(), pins.length > 0]);
+    const bounds = selected ? journeyBounds([selected], []) : journeyBounds(routes, pins);
+    if (!bounds) {
+      view.fitted = "";
+      return;
+    }
+    const fit = () => {
+      const container = instance.getContainer();
+      if (view.manual || container.clientWidth < 110 || container.clientHeight < 110) return;
+      instance.fitBounds(bounds, { padding: 50, maxZoom: selected ? 17 : 15, duration: 0 });
+      view.fitted = key;
+    };
+    if (key !== view.fitted) fit();
+    // The pane animates in from zero width. Fit again as it grows unless
+    // the user has taken over the camera.
+    const resize = instance.on("resize", fit);
+    onCleanup(() => resize.unsubscribe());
+  });
 
-    // Clear existing markers
+  createEffect(on([map, events], ([mapInstance, eventList]) => {
     clearMarkers();
-
-    if (eventList.length === 0) return;
-
-    // Create markers for each event
-    const bounds = new maplibregl.LngLatBounds();
-
+    if (!mapInstance) return;
     for (const event of eventList) {
       const color = getMarkerColor(event.type);
 
@@ -131,18 +165,6 @@ export default function MapPane(props: Props) {
       el.style.cursor = "pointer";
 
       markers.push(marker);
-      bounds.extend([event.longitude, event.latitude]);
-    }
-
-    // Fit bounds only when the user-facing inputs change, not on every
-    // background refetch that produces a fresh events array.
-    const key = fitKey();
-    if (key !== lastFitKey) {
-      lastFitKey = key;
-      mapInstance.fitBounds(bounds, {
-        padding: { top: 50, bottom: 50, left: 50, right: 50 },
-        maxZoom: 15,
-      });
     }
   }));
 
@@ -160,7 +182,7 @@ export default function MapPane(props: Props) {
   };
 
   return (
-    <div class="h-full flex flex-col">
+    <div ref={pane} role="region" aria-label="Day map" tabIndex={-1} class="h-full flex flex-col outline-none">
       {/* Header with inline filters */}
       <div class="shrink-0 px-3 py-2 border-b border-border bg-card">
         <div class="flex items-center justify-between mb-2">
@@ -168,9 +190,16 @@ export default function MapPane(props: Props) {
             <h2 class="font-medium text-foreground text-sm">Map</h2>
             <span class="text-xs text-muted-foreground">
               <span class={staleContentClass(mapEventsAreStale())} aria-busy={mapEventsAreStale()}>
-                {events().length}
+                {events().length} {events().length === 1 ? "pin" : "pins"}
               </span>
+              <Show when={props.journeys.length}>
+                {" · "}{props.journeys.length} {props.journeys.length === 1 ? "journey" : "journeys"}
+              </Show>
             </span>
+            <Show when={focused()}>
+              <button type="button" class="px-2 py-1 rounded-md bg-accent text-xs text-primary hover:underline"
+                onClick={props.onShowAll}>All day</button>
+            </Show>
           </div>
           <button
             onClick={props.onClose}
@@ -213,11 +242,22 @@ export default function MapPane(props: Props) {
         <Map
           class="w-full h-full"
           style={mapStyle()}
+          center={focused()?.route.first}
+          zoom={focused() ? 13 : undefined}
           onMapReady={setMap}
+          onManualMove={() => { camera().manual = true; }}
+          onMapError={() => setTileError(error => error ?? (map() ? "tiles" : "style"))}
         />
-        <Show when={!HAS_MAP_TILES}>
+        <Show when={HAS_MAP_TILES && tileError() !== "style"}>
+          <a href="https://www.maptiler.com/" target="_blank" rel="noopener noreferrer"
+            class="absolute bottom-9 left-2">
+            <img src="https://api.maptiler.com/resources/logo.svg" alt="MapTiler" referrerpolicy="no-referrer" />
+          </a>
+        </Show>
+        <Show when={!HAS_MAP_TILES || tileError()}>
           <p class="absolute top-2 left-2 right-2 text-xs text-muted-foreground bg-card/90 border border-border rounded-sm px-2 py-1 pointer-events-none">
-            No map tiles: VITE_MAPTILER_API_KEY isn't set. Markers only.
+            {!HAS_MAP_TILES ? "No map tiles: VITE_MAPTILER_API_KEY isn't set." :
+              tileError() === "style" ? "Street map unavailable. Showing routes and pins only." : "Some map tiles could not load."}
           </p>
         </Show>
       </div>

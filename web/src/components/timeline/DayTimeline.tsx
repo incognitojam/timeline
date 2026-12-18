@@ -14,6 +14,7 @@ import { getAlbumArtUrl, getTrackUri } from "../../platforms/spotify/art";
 import { staleContentClass } from "../../lib/stale-content";
 import type { TimelineEvent } from "../../lib/types";
 import { IconAdd, IconAutoAwesome, IconChevronLeft, IconChevronRight, IconEditNote, IconMap, IconMenuBook, IconTrain } from "../../ui/icons";
+import { type DayMap, DayMapContext } from "../map/RouteOutline";
 import EventGroup from "./EventGroup";
 import { isBriefPlay } from "@platforms/jellyfin/shared/plays";
 import DayHealthPanel from "./DayHealthPanel";
@@ -28,6 +29,7 @@ interface Props {
   onDateChange?: (date: string) => void;
   onOpenDatePicker: () => void;
   // Map pane controls
+  dayMap?: DayMap;
   showMapToggle?: boolean;
   isMapOpen?: boolean;
   onToggleMap?: () => void;
@@ -154,6 +156,13 @@ export default function DayTimeline(props: Props) {
   const data = () => dayEventsQuery.data ?? null;
   const error = () => dayEventsQuery.error ? String(dayEventsQuery.error) : null;
   const dayEventsAreStale = () => dayEventsQuery.isPlaceholderData;
+  const dayMap = props.dayMap && {
+    ...props.dayMap,
+    current: (id: number) => {
+      const day = data();
+      return !dayEventsAreStale() && day?.date === props.date && day.events.some(event => event.id === id);
+    },
+  };
   const [expandedGroups, setExpandedGroups] = createSignal<Set<string>>(loadExpandedGroups());
   const [showHiddenDiscord, setShowHiddenDiscord] = createSignal(false);
   createEffect(on(() => props.date, () => setShowHiddenDiscord(false)));
@@ -497,7 +506,7 @@ export default function DayTimeline(props: Props) {
               ...day(),
               ...groupByPeriod(showHiddenDiscord() ? day().groups : day().filtered),
             }));
-            return <>
+            return <DayMapContext.Provider value={dayMap}>
             <Suspense fallback={null}>
               <DayHealthPanel date={props.date} />
             </Suspense>
@@ -634,7 +643,7 @@ export default function DayTimeline(props: Props) {
                 </div>
               </Show>
             </div>
-            </>;
+            </DayMapContext.Provider>;
           }}
         </Show>
         </Suspense>

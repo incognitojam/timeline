@@ -1,4 +1,4 @@
-import { createSignal, createEffect, onCleanup, For, Show } from "solid-js";
+import { createSignal, createEffect, createMemo, on, onCleanup, For, Show } from "solid-js";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { useScrollToAnchor } from "../lib/useScrollToAnchor";
 import { buildConversationUrl } from "../lib/routes";
@@ -6,6 +6,7 @@ import type { TimelineEvent, TimelineConversationPane } from "../lib/types";
 import DateSidebar from "./timeline/DateSidebar";
 import DayTimeline from "./timeline/DayTimeline";
 import ConversationPane from "./timeline/ConversationPane";
+import type { DayMap, Journey } from "./map/RouteOutline";
 import MapPane from "./timeline/MapPane";
 import SummaryPane from "./timeline/SummaryPane";
 import JournalPane from "./timeline/JournalPane";
@@ -27,10 +28,31 @@ export default function TimelineView() {
   const [searchParams, setSearchParams] = useSearchParams();
   const deleteManualEventMutation = useDeleteManualEvent();
 
-  const selectedDate = (): string => resolveTimelineDate(searchParams.date);
+  const selectedDate = createMemo(() => resolveTimelineDate(searchParams.date));
 
   // Map visibility from URL
   const showMapPane = () => searchParams.map === "true";
+
+  // Router transitions can keep the old cards alive while the next day
+  // renders. Their registration and disposal belong to that date alone.
+  const day = createMemo(on(selectedDate, () => {
+    const [journeys, setJourneys] = createSignal<Journey[]>([]);
+    const [focus, setFocus] = createSignal<{ id: number }>();
+    return { journeys, setJourneys, focus, setFocus };
+  }));
+  const dayMap: DayMap = {
+    register(journey) {
+      const { setJourneys } = day();
+      setJourneys(current => [...current.filter(item => item.id !== journey.id), journey]);
+      return () => setJourneys(current => current.filter(item => item !== journey));
+    },
+    open(id) {
+      day().setFocus({ id });
+      if (!showMapPane()) setSearchParams({ map: "true" }, { replace: true });
+    },
+  };
+
+  createEffect(on(showMapPane, open => { if (!open) day().setFocus(undefined); }));
 
   // Summary pane visibility from URL
   const showSummaryPane = () => searchParams.summary === "true";
@@ -222,6 +244,9 @@ export default function TimelineView() {
 
   // Keyboard navigation
   const handleKeyDown = (e: KeyboardEvent) => {
+    // MapLibre prevents default for panning but not for Shift+Arrow rotation.
+    if (e.defaultPrevented || (e.shiftKey && e.key.startsWith("Arrow") && e.target instanceof HTMLCanvasElement)) return;
+
     // Don't capture if user is typing in an input
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
       return;
@@ -296,6 +321,7 @@ export default function TimelineView() {
             onOpenInWorkspace={handleOpenInPane}
             onDateChange={handleDateChange}
             onOpenDatePicker={() => setShowGoToDateDialog(true)}
+            dayMap={dayMap}
             showMapToggle
             isMapOpen={showMapPane()}
             onToggleMap={toggleMapPane}
@@ -337,6 +363,9 @@ export default function TimelineView() {
           <div class="day-page-pane border-r border-border max-md:last:border-r-0 max-md:w-full max-md:shrink-0">
             <MapPane
               date={selectedDate()}
+              journeys={day().journeys()}
+              focus={day().focus()}
+              onShowAll={() => day().setFocus(undefined)}
               onClose={closeMapPane}
               onEventClick={handleMapEventClick}
             />

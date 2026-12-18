@@ -1,7 +1,8 @@
-import { fireEvent, render, within } from "@solidjs/testing-library";
+import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { createSignal, Suspense } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Journey } from "../map/RouteOutline";
 import DayTimeline from "./DayTimeline";
 import { fetchDayEvents, fetchDayHealth } from "../../lib/api";
 import { clearHiddenSources, toggleHiddenSource } from "../../lib/hiddenSourcesStore";
@@ -69,6 +70,61 @@ describe("DayTimeline", () => {
     // fallback), but the timeline content area shows a loading affordance.
     expect(queryByText(/\d+ events/)).not.toBeInTheDocument();
     expect(await findByText("Loading events...")).toBeInTheDocument();
+  });
+
+  it("only offers visible journeys from the current day, even while the next day loads", async () => {
+    const [date, setDate] = createSignal("2026-07-07");
+    const timestamp = `${date()}T10:00:00Z`;
+    const drive = {
+      id: 2, source: "comma", source_id: "example-drive", source_account: null, type: "drive",
+      timestamp, end_timestamp: null, duration_ms: null, title: "5 mi", content: null,
+      latitude: null, longitude: null, location_name: null, people: null, tags: null,
+      raw_data: "{}", imported_at: timestamp, import_batch: null, conversation_id: null,
+    };
+    const walk = {
+      ...drive, id: 1, source: "google-health", source_id: "example-walk", type: "exercise", title: "Walk",
+      raw_data: JSON.stringify({ exercise: { exerciseMetadata: { hasGps: true } } }),
+    };
+    const day = {
+      date: date(), centerTimestamp: timestamp, events: [walk, drive],
+      summary: { totalEvents: 2, bySource: [], byType: [], timeRange: { earliest: timestamp, latest: timestamp } },
+    };
+    const next = Promise.withResolvers<Awaited<ReturnType<typeof fetchDayEvents>>>();
+    vi.mocked(fetchDayEvents).mockResolvedValueOnce(day).mockReturnValueOnce(next.promise);
+    const load = vi.fn(async () => Response.json({ tracks: [[[1, 2], [3, 4]]] }));
+    vi.stubGlobal("fetch", load);
+    const journeys = new Set<Journey>();
+    const dayMap = {
+      open: vi.fn(),
+      register(item: Journey) {
+        journeys.add(item);
+        return () => journeys.delete(item);
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const view = render(() => (
+        <QueryClientProvider client={client}>
+          <DayTimeline date={date()} dayMap={dayMap} onOpenDatePicker={() => {}} />
+        </QueryClientProvider>
+      ));
+      fireEvent.click(await view.findByRole("button", { name: "Show workout on map" }));
+      fireEvent.click(await view.findByRole("button", { name: "Show drive on map" }));
+      expect(dayMap.open.mock.calls).toEqual([[1], [2]]);
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(journeys.size).toBe(2);
+      toggleHiddenSource("comma");
+      await waitFor(() => expect([...journeys].map(item => item.id)).toEqual([1]));
+      setDate("2026-07-08");
+      await waitFor(() => expect(journeys.size).toBe(0));
+      expect(view.getByRole("button", { name: "Show workout on map" })).toBeDisabled();
+      next.resolve({ ...day, date: date(), events: [] });
+      expect(await view.findByText("No events for this day")).toBeVisible();
+      expect(journeys.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      clearHiddenSources();
+    }
   });
 
   it("shows the day while vitals are loading and adds them when ready", async () => {

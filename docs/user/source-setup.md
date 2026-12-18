@@ -276,7 +276,7 @@ Google Health replaces the Fitbit Web API sync for current health metrics. Exist
 
 With location access the next scheduled sync starts with recent GPS workouts and fills in up to ten missing routes per run, including workouts already in Timeline. To stop new downloads, remove access in your Google account and reconnect without location. Previously synced coordinates remain in `app-state.db` and its backups even if you later withdraw access.
 
-Workout cards automatically draw saved route outlines in the browser. Only **Show streets** requests tiles from MapTiler, which can infer the area viewed.
+Workout cards automatically draw saved route outlines in the browser. Select an outline to zoom in on the [day map](#day-map).
 
 ## comma.ai Setup
 
@@ -290,6 +290,12 @@ Enabling this source stores precise GPS routes and Connect identifiers in Timeli
 Timeline checks the selected device every hour by default. Each sync looks back seven days for drives, including late uploads and corrections. A drive that crosses the cutoff keeps its original start time. Turning off sync or deleting a drive from comma.ai leaves imported drives and their GPS data in Timeline.
 
 Each drive shows its start, end, elapsed time and distance in miles when available. Route outlines are drawn locally and can fill in over several syncs. Timeline labels an endpoint when it matches an unambiguous local place within about 100 metres. No coordinates go to a geocoding service. **Open in Connect** takes you to the drive on comma.ai.
+
+## Day map
+
+Open **Map** on a day to see its location pins, Google Health workouts and comma.ai drives together. Workouts are teal and drives are amber. Select a route outline on a card to focus on that journey, then choose **All day** to see the rest. The day's source filters also apply to the map.
+
+Cards draw outlines locally. Only opening the map requests street tiles from MapTiler. Tile requests reveal the area viewed, while the GPS tracks stay in your browser and Timeline.
 
 ## Jellyfin Setup
 

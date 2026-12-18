@@ -762,7 +762,7 @@ export const queryOptions = {
   mapEventsForDay: (date: string, types: string[]) =>
     defineQueryOptions({
       queryKey: queryKeys.mapEventsForDay(date, types),
-      queryFn: ({ signal }) => fetchMapEventsForDay(date, types, signal),
+      queryFn: ({ signal }) => types.length ? fetchMapEventsForDay(date, types, signal) : { events: [], count: 0 },
       staleTime: MAP_EVENTS_REFETCH_INTERVAL_MS,
       refetchInterval: date === getToday() ? MAP_EVENTS_REFETCH_INTERVAL_MS : false,
       placeholderData: keepPreviousData,
@@ -893,6 +893,7 @@ const contactNameQueryRoots = [
 
 const contactMembershipQueryRoots = [
   queryKeys.dayEventsRoot(),
+  queryKeys.mapEventsRoot(),
   queryKeys.recordings(),
   queryKeys.contactsRoot(),
   queryKeys.contactRoot(),
