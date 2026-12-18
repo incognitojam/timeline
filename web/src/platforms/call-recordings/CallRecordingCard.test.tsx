@@ -263,7 +263,7 @@ describe("CallRecordingCard", () => {
       expect(audio?.getAttribute("preload")).toBe("none");
       expect(audio?.classList.contains("hidden")).toBe(true);
       const button = getByRole("button", { name: "Play recording, 13:26 long" });
-      expect(button.textContent).toBe("13:26");
+      expect(button.textContent).toBe("0:00 / 13:26");
       fireEvent.click(button);
       expect(play.mock.contexts).toEqual([audio]);
       expect(focus.mock.contexts).toEqual([audio]);
@@ -278,7 +278,7 @@ describe("CallRecordingCard", () => {
   it("shows whole seconds, as the controls do once playing", () => {
     for (const [ms, shown] of [[59_600, "0:59"], [3_599_600, "59:59"], [3_600_000, "1:00:00"]] as const) {
       const { getByRole, unmount } = render(() => <CallRecordingCard event={recordingEvent({ duration_ms: ms })} />);
-      expect(getByRole("button", { name: /^Play recording/ }).textContent).toBe(shown);
+      expect(getByRole("button", { name: /^Play recording/ }).textContent).toBe(`0:00 / ${shown}`);
       unmount();
     }
   });

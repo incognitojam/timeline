@@ -20,7 +20,7 @@ function Details(props: { row: RecordingSummary }) {
     <div class="min-w-0 px-3 pb-4 sm:pl-14">
       <RecordingContacts event={props.row} contacts={props.row.contacts} />
       <RecordingPlayer recording={props.row} playable={props.row.playable}
-        waveform={props.row.source === "call-recordings" ? "open" : undefined} onSeekReady={fn => { seek = fn; }} />
+        waveform={props.row.source === "call-recordings"} onSeekReady={fn => { seek = fn; }} />
       <ErrorBoundary fallback={<p role="alert">Could not load transcript.</p>}>
         <Suspense fallback={<p class="text-sm text-muted-foreground">Loading transcript…</p>}>
           <RecordingTranscript eventId={props.row.id} durationMs={props.row.duration_ms} playable={props.row.playable}

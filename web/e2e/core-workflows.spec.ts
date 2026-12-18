@@ -1005,14 +1005,16 @@ test("plays a call recording from its timeline card", async ({ page }) => {
       unplayable_reason: null,
     }),
   });
+  const second = { ...recording, id: 9_002, source_id: "event-9002", title: "Bob",
+    timestamp: `${TEST_DATE}T11:00:00.000Z`, end_timestamp: `${TEST_DATE}T11:00:01.000Z` };
   const audioRequests: string[] = [];
-  let waveformRequests = 0;
+  const waveformRequests: string[] = [];
   const unexpectedRequests = await installApiMock(page, async (route, url) => {
-    if (await fulfillTimelineReads(route, url, [recording])) return true;
-    if (url.pathname === `/api/call-recordings/${recording.id}/waveform`) {
-      waveformRequests++;
+    if (await fulfillTimelineReads(route, url, [recording, second])) return true;
+    if (url.pathname === `/api/call-recordings/${recording.id}/waveform` || url.pathname === `/api/call-recordings/${second.id}/waveform`) {
+      waveformRequests.push(url.pathname);
       await route.fulfill({ json: { durationMs: 1000, peaks: Array(512).fill(0.1),
-        markers: [{ kind: "keypad", startMs: 300, endMs: 500 }] } });
+        markers: url.pathname.includes(`/${second.id}/`) ? [] : [{ kind: "keypad", startMs: 300, endMs: 500 }] } });
       return true;
     }
     if (url.pathname === `/api/call-recordings/${recording.id}/audio`) {
@@ -1020,7 +1022,7 @@ test("plays a call recording from its timeline card", async ({ page }) => {
       await route.fulfill({ body: toneWav(), contentType: "audio/wav" });
       return true;
     }
-    if (url.pathname === `/api/call-recordings/${recording.id}/transcript`) {
+    if (url.pathname === `/api/call-recordings/${recording.id}/transcript` || url.pathname === `/api/call-recordings/${second.id}/transcript`) {
       await route.fulfill({
         json: { unavailable: "Too short to transcribe", estimate: { credits: 1, keyterms: [], quote: "quote" }, possiblyCharged: false, run: null },
       });
@@ -1030,16 +1032,16 @@ test("plays a call recording from its timeline card", async ({ page }) => {
   });
 
   await page.goto(`/?date=${TEST_DATE}`);
-  const play = page.getByRole("button", { name: "Play recording, 0:01 long" });
-  await expect(play).toBeVisible();
-  const audio = page.locator(`#event-${recording.id} audio`);
-  await expect(audio).toBeHidden();
-  expect(waveformRequests).toBe(0);
-  await page.getByRole("button", { name: "Waveform" }).click();
-  const slider = page.getByRole("slider", { name: "Seek recording" });
-  await expect(slider).toBeVisible();
-  await page.setViewportSize({ width: 320, height: 680 });
   const card = page.locator(`#event-${recording.id}`);
+  const play = card.getByRole("button", { name: "Play recording, 0:01 long" });
+  await expect(play).toBeVisible();
+  const audio = card.locator("audio");
+  await expect(audio).toBeHidden();
+  const slider = card.getByRole("slider", { name: "Seek recording" });
+  await expect(slider).toBeVisible();
+  await expect(page.locator(`#event-${second.id}`).getByRole("slider")).toBeVisible();
+  await expect(page.getByRole("button", { name: /waveform/i })).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 680 });
   expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.getByRole("button", { name: /Keypad tones/ }).click();
   await expect(slider).toHaveValue("300");
@@ -1050,6 +1052,6 @@ test("plays a call recording from its timeline card", async ({ page }) => {
   await play.click();
   await expect(audio).toBeVisible();
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0.4);
-  expect(waveformRequests).toBe(1);
+  expect(waveformRequests).toHaveLength(2);
   expect(unexpectedRequests).toEqual([]);
 });

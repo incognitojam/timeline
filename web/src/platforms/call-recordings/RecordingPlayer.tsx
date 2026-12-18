@@ -1,7 +1,6 @@
 import { Show, createMemo, createSignal, onMount } from "solid-js";
 import { readRecording } from "@platforms/call-recordings/shared/recording";
-import type { CallWaveform } from "@shared/call-waveform";
-import { fetchAuthStatus, fetchCallWaveform, signalAuthRequired } from "../../lib/api";
+import { fetchAuthStatus, signalAuthRequired } from "../../lib/api";
 import { formatPlaybackTime } from "../../lib/format";
 import type { TimelineEvent } from "../../lib/types";
 import { IconPlayArrow } from "../../ui/icons";
@@ -10,7 +9,7 @@ import RecordingWaveform from "./RecordingWaveform";
 interface PlayerProps {
   recording: Pick<TimelineEvent, "id" | "duration_ms"> & { raw_data?: string; unplayable?: string | null };
   playable?: boolean;
-  waveform?: "on-demand" | "open";
+  waveform?: boolean;
   onSeekReady?: (seek: (seconds: number) => void) => void;
 }
 
@@ -25,23 +24,8 @@ function Player(props: PlayerProps & { id: number }) {
   const [loadFailed, setLoadFailed] = createSignal(false);
   /** Set once played: until then a button shows the length, which the native controls can't know without loading the audio. */
   const [started, setStarted] = createSignal(false);
-  const [showWaveform, setShowWaveform] = createSignal<boolean>();
-  const expanded = () => props.waveform && (showWaveform() ?? (props.waveform === "open" || started()));
-  let cached: CallWaveform | undefined;
-  const loadWaveform = async (signal: AbortSignal) => {
-    if (cached) return cached;
-    const result = await fetchCallWaveform(props.id, signal);
-    signal.throwIfAborted();
-    if (!("error" in result)) cached = result;
-    else if (!result.retry && props.waveform === "on-demand" && showWaveform() === undefined) {
-      // Keep routine playback quiet. Explicit requests still explain why analysis is unavailable.
-      setShowWaveform(false);
-    }
-    return result;
-  };
   const [positionMs, setPositionMs] = createSignal(0);
   const length = () => props.recording.duration_ms || 0;
-  const width = () => props.waveform ? "min-w-0 flex-[1_1_11rem]" : "w-full";
   let audio: HTMLAudioElement | undefined;
   const seek = (ms: number) => {
     setPositionMs(ms);
@@ -97,50 +81,42 @@ function Player(props: PlayerProps & { id: number }) {
           </p>
         }
       >
-        <div class={props.waveform ? "flex flex-wrap items-center justify-between gap-x-3" : "contents"}>
-          <Show when={!started() && length()}>
-            {(ms) => (
-              <button
-                type="button"
-                class={`mt-2 flex h-8 ${width()} max-w-md items-center gap-1 rounded-full bg-muted px-2 text-sm tabular-nums text-muted-foreground hover:text-foreground`}
-                aria-label={`Play recording, ${formatPlaybackTime(ms())} long`}
-                onClick={() => play()}
-              >
-                <IconPlayArrow class="size-6 text-foreground" />
-                <Show when={expanded()}>{formatPlaybackTime(positionMs())} / </Show>
-                {formatPlaybackTime(ms())}
-              </button>
-            )}
-          </Show>
-          <audio
-            ref={(el) => {
-              audio = el;
-              onMount(() => {
-                // Solid clones this element from a template, so it starts out in the template's
-                // window-less document. Chromium refuses a source set there and doesn't retry
-                // once the element is on the page, so the source is set only now.
-                el.setAttribute("src", `/api/call-recordings/${props.id}/audio`);
-              });
-            }}
-            class={started() || !length() ? `mt-2 ${width()} max-w-md h-8` : "hidden"}
-            aria-label="Recording playback"
-            controls
-            // Loading even the length would read the whole file on the service, for every
-            // recording on the page, so the button shows the recording's own length until play.
-            preload="none"
-            onPlay={() => setStarted(true)}
-            onTimeUpdate={event => setPositionMs(event.currentTarget.currentTime * 1000)}
-            onError={audioFailed}
-          />
-          <Show when={props.waveform}>
-            <button type="button" class="mt-2 py-1 text-xs text-primary hover:underline" aria-expanded={expanded()}
-              onClick={() => setShowWaveform(!expanded())}>
-              {expanded() ? "Hide waveform" : "Waveform"}
+        <Show when={!started() && length()}>
+          {(ms) => (
+            <button
+              type="button"
+              class="mt-2 flex h-8 w-full max-w-md items-center gap-1 rounded-full bg-muted px-2 text-sm tabular-nums text-muted-foreground hover:text-foreground"
+              aria-label={`Play recording, ${formatPlaybackTime(ms())} long`}
+              onClick={() => play()}
+            >
+              <IconPlayArrow class="size-6 text-foreground" />
+              <Show when={props.waveform}>{formatPlaybackTime(positionMs())} / </Show>
+              {formatPlaybackTime(ms())}
             </button>
-          </Show>
-        </div>
-        <Show when={expanded()}>
-          <RecordingWaveform load={loadWaveform} positionMs={positionMs()} seek={seek} />
+          )}
+        </Show>
+        <audio
+          ref={(el) => {
+            audio = el;
+            onMount(() => {
+              // Solid clones this element from a template, so it starts out in the template's
+              // window-less document. Chromium refuses a source set there and doesn't retry
+              // once the element is on the page, so the source is set only now.
+              el.setAttribute("src", `/api/call-recordings/${props.id}/audio`);
+            });
+          }}
+          class={started() || !length() ? "mt-2 w-full max-w-md h-8" : "hidden"}
+          aria-label="Recording playback"
+          controls
+          // Loading even the length would read the whole file on the service, for every
+          // recording on the page, so the button shows the recording's own length until play.
+          preload="none"
+          onPlay={() => setStarted(true)}
+          onTimeUpdate={event => setPositionMs(event.currentTarget.currentTime * 1000)}
+          onError={audioFailed}
+        />
+        <Show when={props.waveform}>
+          <RecordingWaveform id={props.id} positionMs={positionMs()} seek={seek} />
         </Show>
       </Show>
     </Show>

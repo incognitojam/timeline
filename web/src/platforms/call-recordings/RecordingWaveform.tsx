@@ -1,6 +1,6 @@
-import type { CallMarker } from "@shared/call-waveform";
-import { createSignal, For, onCleanup, Show } from "solid-js";
-import type { WaveformResult } from "../../lib/api";
+import type { CallMarker, CallWaveform } from "@shared/call-waveform";
+import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { fetchCallWaveform } from "../../lib/api";
 import { formatPlaybackTime } from "../../lib/format";
 
 const markerStyles = {
@@ -20,32 +20,58 @@ function bars(peaks: number[]) {
   return path;
 }
 
+// The Timeline host decodes one call at a time, shared by all players.
+let pending = Promise.resolve();
+
 export default function RecordingWaveform(props: {
-  load: (signal: AbortSignal) => Promise<WaveformResult>;
+  id: number;
   positionMs: number;
   seek: (ms: number) => void;
 }) {
+  let container: HTMLDivElement | undefined;
+  const [visible, setVisible] = createSignal(false);
+  const [data, setData] = createSignal<CallWaveform | "failed" | "unavailable">();
   const controller = new AbortController();
+  const { signal } = controller;
   onCleanup(() => controller.abort());
-  const [data, setData] = createSignal<WaveformResult>();
-  async function load() {
-    setData(undefined);
-    try {
-      const result = await props.load(controller.signal);
-      if (!controller.signal.aborted) setData(result);
-    } catch {
-      if (!controller.signal.aborted) setData({ error: "Could not load waveform", retry: true });
-    }
-  }
-  void load();
+  let observer: IntersectionObserver | undefined;
+  onMount(() => {
+    if (!container || typeof IntersectionObserver === "undefined") return setVisible(true);
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) setVisible(entry.isIntersecting);
+    }, { rootMargin: "100px 0px" });
+    observer.observe(container);
+    onCleanup(() => observer?.disconnect());
+  });
+  let queued = false;
+  createEffect(() => {
+    if (!visible() || data() !== undefined || queued) return;
+    queued = true;
+    pending = pending.then(async () => {
+      try {
+        // Skip calls scrolled past in the queue, but finish a decode once started.
+        if (signal.aborted || !visible()) return;
+        const result = await fetchCallWaveform(props.id, signal);
+        if (!signal.aborted) {
+          observer?.disconnect();
+          setData(result ?? "unavailable");
+        }
+      } catch {
+        if (!signal.aborted) setData("failed");
+      } finally {
+        queued = false;
+      }
+    });
+  });
 
   return (
-    <div class="mt-2 text-xs text-muted-foreground tabular-nums">
-      <Show when={data()} keyed fallback={<p role="status">Loading waveform…</p>}>
+    <div ref={container} class="mt-2 text-xs text-muted-foreground tabular-nums empty:hidden">
+      <Show when={data()} keyed fallback={<div class="flex h-16 items-center" aria-busy="true">Loading waveform…</div>}>
         {result => {
-          if ("error" in result) return (
-            <p role="status">{result.error}.{" "}
-              <Show when={result.retry}><button type="button" class="text-primary hover:underline" onClick={load}>Retry</button></Show>
+          if (result === "unavailable") return null;
+          if (result === "failed") return (
+            <p role="status">Could not load waveform.{" "}
+              <button type="button" class="text-primary hover:underline" onClick={() => setData(undefined)}>Retry</button>
             </p>
           );
           const percent = (ms: number) => `${100 * ms / result.durationMs}%`;

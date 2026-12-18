@@ -640,7 +640,7 @@ Timeline reads everything else from the file name, `<app>_YYYYMMDD-HHMMSS_<conta
 
 Browsers can't play AMR, so on macOS each recording is also converted to AAC (`.m4a`) with the built-in `afconvert`. The day view and conversation show the player and transcript on the call itself. The call sets the time and duration. If the recording starts later, the player shows when it starts and how much audio is available. A recording with no visible call on that day keeps its own card. The AMR original is kept as well. Where conversion fails, and on Linux, which has no `afconvert`, the recording is still imported and its card says why it can't be played.
 
-Choose **Waveform** or start playback on a call card, or expand a call in **Recordings**. Click the waveform to seek, or select a marker to jump to keypad tones or likely ringing. These are estimates based on sound. A marker can be wrong, and Timeline never skips audio automatically. Keypad markers group nearby tones without identifying the keys.
+Waveforms load automatically as call recordings come into view on the timeline, in a conversation or when you expand a call in **Recordings**. Click the waveform to seek, or select a marker to jump to keypad tones or likely ringing. These are estimates based on sound. A marker can be wrong, and Timeline never skips audio automatically. Keypad markers group nearby tones without identifying the keys.
 
 Waveforms need Homebrew’s `ffmpeg` on the Mac running Timeline and a local AMR original up to two hours long. Timeline analyses the audio in memory without restoring it from backup, saving the waveform or sending it to a transcription service. If a waveform is unavailable, the player and transcript still work.
 
