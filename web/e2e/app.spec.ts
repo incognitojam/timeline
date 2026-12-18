@@ -2933,6 +2933,9 @@ test("Sync picker accepts Claude ZIPs together or singly and keeps other imports
   }
   expect(uploads).toEqual([]);
   await input.setInputFiles([part, file("conversations-000 (2).zip")]);
+  await expect(page.getByText("2 ZIPs selected")).toBeVisible();
+  await expect(page.getByText(part.name, { exact: true })).toBeVisible();
+  await expect(page.getByText("conversations-000 (2).zip")).toBeVisible();
   await page.getByRole("button", { name: "Import 2 ZIPs" }).click();
   await expect(page.getByText("Import complete")).toBeVisible();
   expect(uploads[0]).toContain("conversations-000.zip,projects-000.zip");
@@ -2944,10 +2947,21 @@ test("Sync picker accepts Claude ZIPs together or singly and keeps other imports
   await page.getByRole("button", { name: "Done" }).click();
   await search.clear();
   await page.getByRole("button", { name: "Import phone-sms" }).click();
-  await input.setInputFiles(file("sample.xml"));
+  const backup = file("sms-backup-20260131-123456.xml");
+  await input.setInputFiles(backup);
+  const name = page.getByText(backup.name, { exact: true });
+  await expect(name).toHaveCount(1);
+  expect(await name.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const picker = page.locator("label").filter({ has: input });
+  await expect(picker.getByText(`${backup.buffer.length} B`)).toBeVisible();
+  const choosing = page.waitForEvent("filechooser");
+  await picker.getByText("Change").click();
+  await (await choosing).setFiles(file("sample.xml"));
+  await expect(name).toHaveCount(0);
   await page.getByRole("button", { name: "Upload", exact: true }).click();
   await expect(page.getByText("Import complete")).toBeVisible();
   expect(uploads[2]).toContain("phone-sms");
+  expect(uploads[2]).toContain('filename="sample.xml"');
   await page.getByRole("button", { name: "View activity" }).click();
   await expect(page.getByText("Recent Activity")).toBeVisible();
   expect(unexpected).toEqual([]);
