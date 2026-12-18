@@ -6,7 +6,9 @@ import { LocalWorkGate } from "../../jobs/local-work";
 import { claimNextJob, completeJob, enqueueJob } from "../../jobs/store";
 import { runSourceOnce } from "../../sync/once";
 import { runSyncSource } from "../../sync/run";
-import { CHANNEL_TYPE, setDiscordClientSleepForTests } from "./client";
+import { CHANNEL_TYPE, resetDiscordRequestHoldForTests, setDiscordClientSleepForTests } from "./client";
+import { discordConversationRefresh } from "./refresh";
+import { discordServersSyncSource } from "./server-pass";
 import { discordDmsSyncSource } from "./dm-pass";
 import type { DiscordApiSyncState } from "./sync";
 
@@ -116,6 +118,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetDiscordRequestHoldForTests();
   globalThis.fetch = originalFetch;
   if (originalToken === undefined) delete process.env.DISCORD_TOKEN;
   else process.env.DISCORD_TOKEN = originalToken;
@@ -202,13 +205,42 @@ describe("Discord DM pass", () => {
     expect(cursors()?.[BUSY]).toBe(id(2));
   });
 
-  test("backs off after a 429 even when the retry succeeded, and resumes once the back-off ends", async () => {
+  test("a rejected DM listing stops later passes, a full sync and a conversation refresh", async () => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return calls.length === 1 ? Response.json({ id: "user-1", username: "alice" }) : new Response(null, { status: 401 });
+    }) as unknown as typeof fetch;
+    const state = { "discord-api": discordState({ [QUIET]: id(1) }) };
+    const first = await runSourceOnce("discord-dms", { state });
+    expect(first.result).toMatchObject({ success: false, error: expect.stringContaining("HTTP 401") });
+    const options = { config: { sources: {} }, intervalMs: 120_000, verbose: false };
+    const target = { account: "user-1", conversationId: QUIET };
+    for (const run of [
+      (await runSourceOnce("discord-dms")).result,
+      (await runSourceOnce("discord")).result,
+      await discordServersSyncSource.sync(options),
+      await discordConversationRefresh.run(target, options),
+    ]) {
+      expect(run).toMatchObject({ success: false, error: expect.stringContaining("HTTP 401") });
+    }
+    expect(calls).toHaveLength(2);
+    expect(cursors()?.[QUIET]).toBe(id(1));
+  });
+
+  test("a 429 defers other jobs and the DM pass keeps its own back-off", async () => {
     const calls = fakeDiscord({ [QUIET]: [id(1)] }, { listing429Once: true });
-    await runSourceOnce("discord-dms", { state: { "discord-api": discordState({ [QUIET]: id(1) }) } });
+    setSystemTime(new Date("2026-07-01T00:00:00Z"));
+    const report = await runSourceOnce("discord-dms", { state: { "discord-api": discordState({ [QUIET]: id(1) }) } });
+    expect(report.result).toMatchObject({ success: false, error: expect.stringContaining("HTTP 429") });
+    expect(calls).toHaveLength(2);
     const backoff = getSyncState<{ failures: number; retryAt: string }>(getAppStateDb(), "discord-dms");
     expect(backoff?.failures).toBe(1);
 
     calls.length = 0;
+    expect((await runSourceOnce("discord")).cannotSync).toContain("rate limited");
+    expect(await discordServersSyncSource.canSync()).toContain("rate limited");
+    setSystemTime(new Date(Date.now() + 1000));
     expect((await runSourceOnce("discord-dms")).result?.metadata?.skipReason).toBe("Backing off after a failed or rate-limited pass");
     expect(calls).toEqual([]);
 
@@ -275,7 +307,7 @@ describe("Discord DM pass", () => {
     expect(getSyncState<{ failures: number; retryAt: string }>(appDb, "discord-dms")).toEqual({ failures: 2, retryAt });
   });
 
-  test("backs off after a 429 even when the pass was cancelled during the retry", async () => {
+  test("backs off after a 429 even when the pass was cancelled on receipt", async () => {
     const controller = new AbortController();
     fakeDiscord({ [QUIET]: [id(1)] }, { listing429Once: true, on429: () => controller.abort() });
 

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { COUNT_POLL_VOTER_CANDIDATES, FIND_POLL_VOTER_CANDIDATES } from "./poll-voter-queries";
-import { DiscordAuthenticationError, PollVotersUnavailableError } from "./client";
+import { PollVotersUnavailableError } from "./client";
+import { DiscordRequestStoppedError } from "./request-hold";
 import type { StoredPollVoters, PollVoter } from "./shared/forward";
 
 export const POLL_VOTER_CAPTURE_LIMIT = 25;
@@ -79,7 +80,7 @@ export async function captureExpiredPollVoters(
       captured++;
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") throw err;
-      if (err instanceof DiscordAuthenticationError) throw err;
+      if (err instanceof DiscordRequestStoppedError) throw err;
       failed++;
       if (err instanceof PollVotersUnavailableError) {
         const voters: StoredPollVoters = {

@@ -5,6 +5,7 @@ import { conversationTypeClause } from "../../db/conversation-types";
 import { hiddenEventExclusionClause } from "../../db/events";
 import type { Database } from "../../db/sqlite";
 import { isThreadType, type ReactionUser, unicodeEmojiVariants } from "./client";
+import { DiscordRequestHold, DiscordRequestStoppedError, MAX_DISCORD_WAIT_MS } from "./request-hold";
 import type { BackfillStats } from "./shared/backfill";
 import { TIERS } from "./tier-rescan";
 
@@ -23,7 +24,7 @@ const reaction = z.object({
 
 type Scope = { account: string; guild: string; channels: string[]; before: string; excluded?: string[]; skipThreads?: boolean };
 type Candidate = { id: number; channel: string; message: string; slot: number; original: string };
-type Request = (url: string, init: RequestInit) => Promise<Response>;
+export type BotRequest = (url: string, init: RequestInit) => Promise<Response>;
 
 export function backfillCutoff() {
   return new Date(Date.now() - Math.max(...TIERS.map(t => t.durationMs))).toISOString().slice(0, 10);
@@ -55,52 +56,35 @@ export function plan(db: Database, scope: Scope) {
   return { scope, rows, stats };
 }
 
-async function retryDelay(response: Response) {
-  const limited = response.status === 429;
-  if (!limited && response.headers.get("X-RateLimit-Remaining") !== "0") return 0;
-  const retry = response.headers.get("Retry-After")?.trim();
-  const reset = response.headers.get("X-RateLimit-Reset-After")?.trim();
-  const waits = [Number(reset || NaN) * 1000];
-  if (retry) waits.push(Number.isFinite(Number(retry)) ? Number(retry) * 1000 : Math.max(0, Date.parse(retry) - Date.now()));
-  if (limited) {
-    const result = z.object({ retry_after: z.number().nonnegative() }).safeParse(await response.json().catch(() => null));
-    if (result.success) waits.push(result.data.retry_after * 1000);
-  }
-  const delay = Math.ceil(Math.max(...waits.filter(ms => Number.isFinite(ms) && ms >= 0)));
-  if (!Number.isFinite(delay)) {
-    if (!limited) return 1000;
-    throw new BackfillError("Missing Discord retry interval");
-  }
-  if (delay > 300_000) throw new BackfillError(`Discord rate limited. Resume after ${Math.ceil(delay / 1000)} seconds.`);
-  return Math.max(100, delay);
+export function createBotHold() {
+  return new DiscordRequestHold("Discord rejected the bot token. Check or replace it.");
 }
 
-function botApi(token: string, request: Request, sleep: (ms: number) => Promise<void>, signal: AbortSignal) {
+function botApi(
+  token: string, request: BotRequest, sleep: (ms: number) => Promise<void>, signal: AbortSignal, hold: DiscordRequestHold,
+) {
   if (!/^[A-Za-z0-9._-]{1,256}$/.test(token)) throw new BackfillError("Enter the bot token without a prefix.");
-  let delay = 0;
   return async (path: string) => {
     for (let retry = 0; ; retry++) {
-      if (delay) await sleep(delay);
+      const delay = hold.remainingMs();
+      if (delay > 0 && delay <= MAX_DISCORD_WAIT_MS) await sleep(delay);
       signal.throwIfAborted();
+      hold.check();
       const response = await request(`https://discord.com/api/v10/${path}`, {
         headers: { Authorization: `Bot ${token}`, "User-Agent": "DiscordBot (https://github.com/incognitojam/timeline, 1.0)" },
         redirect: "error",
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       });
-      if (response.status === 429 && retry < 4) {
-        delay = await retryDelay(response);
-        continue;
-      }
+      await hold.observe(response);
+      if (response.status === 429 && retry < 4) continue;
       // An emoji can disappear while the historical message remains accessible.
       if (!response.ok) {
         if (!response.bodyUsed) await response.body?.cancel();
-        if (response.status === 401) throw new BackfillError("Discord rejected the bot token. Check or replace it.");
         if (response.status === 403 || response.status === 404 || (response.status === 400 && path.includes("/reactions/"))) return response.status;
         throw new BackfillError(`Discord returned HTTP ${response.status}`);
       }
       try {
         const result: unknown = await response.json();
-        delay = await retryDelay(response);
         return result;
       } catch (error) {
         if (error instanceof SyntaxError && path.includes("/reactions/")) return null;
@@ -111,7 +95,7 @@ function botApi(token: string, request: Request, sleep: (ms: number) => Promise<
 }
 
 export async function checkBotAccess(
-  guild: string, token: string, options: { deadline?: number; signal?: AbortSignal; request?: Request } = {},
+  guild: string, token: string, options: { deadline?: number; signal?: AbortSignal; request?: BotRequest } = {}, hold = createBotHold(),
 ) {
   const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 15_000);
   const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
@@ -119,7 +103,7 @@ export async function checkBotAccess(
   const get = botApi(token, options.request ?? fetch, ms => {
     if (Date.now() + ms >= deadline) throw new BackfillError(`Discord rate limited. Check again in ${Math.ceil(ms / 1000)} seconds.`);
     return wait(ms, undefined, { signal });
-  }, signal);
+  }, signal, hold);
   try {
     if (deadline <= Date.now()) throw new BackfillError("Bot access check timed out. Check again.");
     const server = await get(`guilds/${snowflake.parse(guild)}`);
@@ -131,6 +115,7 @@ export async function checkBotAccess(
     return { joined: true } as const;
   } catch (error) {
     if (error instanceof BackfillError) throw error;
+    if (error instanceof DiscordRequestStoppedError) throw new BackfillError(error.message);
     if (timeout.aborted) throw new BackfillError("Bot access check timed out. Check again.");
     throw new BackfillError("Could not verify bot access with Discord. Check again.");
   }
@@ -192,9 +177,10 @@ async function lookupEmoji(get: ReturnType<typeof botApi>, row: Candidate, emoji
 
 export async function executeBackfill(
   db: Database, { scope, rows, stats }: ReturnType<typeof plan>, token: string, signal: AbortSignal,
-  gate?: LocalWorkGate, request: Request = fetch, sleep = (ms: number) => wait(ms, undefined, { signal }),
+  gate?: LocalWorkGate, request: BotRequest = fetch, sleep: (ms: number) => Promise<void> = ms => wait(ms, undefined, { signal }),
+  hold = createBotHold(),
 ) {
-  const get = botApi(token, request, sleep, signal);
+  const get = botApi(token, request, sleep, signal, hold);
   // Compare the exact slot on the current row. Preserve concurrent edits to unrelated fields.
   const save = db.prepare(`
     UPDATE events AS e SET raw_data = json_set(raw_data, ?, json(?), ?, ?)

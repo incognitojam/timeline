@@ -5,7 +5,6 @@ import { initDb } from "../../db/schema";
 import { Database } from "../../db/sqlite";
 import { LocalWorkGate } from "../../jobs/local-work";
 import { createReactionBackfill } from "./backfill-worker";
-import { executeBackfill } from "./reaction-backfill";
 import { BOT_SECRET } from "./shared/backfill";
 
 let state: Database;
@@ -64,19 +63,18 @@ test("preview is local, enforces channel exclusions and binds approval to accoun
 test("a stopped request cannot save, duplicate starts are refused and status never returns credentials", async () => {
   setSecret(BOT_SECRET.name, "synthetic-bot");
   const requested = Promise.withResolvers<void>();
-  const service = createReactionBackfill(new LocalWorkGate(), () => state, read, read, async (connection, batch, token, signal, gate) => {
-    expect(token).toBe("synthetic-bot");
-    return executeBackfill(connection, batch, token, signal, gate, async (url, options) => {
-      if (!url.includes("/messages/")) return Response.json({ type: 0, id: "33", guild_id: "22" });
-      requested.resolve();
-      await new Promise(resolve => options.signal!.addEventListener("abort", resolve, { once: true }));
-      return Response.json([{ id: "11", username: "Test" }]);
-    });
+  const service = createReactionBackfill(new LocalWorkGate(), () => state, read, read, async (url, options) => {
+    expect(options.headers).toMatchObject({ Authorization: "Bot synthetic-bot" });
+    if (!url.includes("/messages/")) return Response.json({ type: 0, id: "33", guild_id: "22" });
+    requested.resolve();
+    await new Promise(resolve => options.signal!.addEventListener("abort", resolve, { once: true }));
+    return Response.json([{ id: "11", username: "Test" }]);
   });
   const id = service.command(preview).preview!.id;
   const start = { action: "start", id } as const;
   expect(service.command(start).run?.state).toBe("running");
   await requested.promise;
+  await expect(service.access("22")).rejects.toThrow("already running");
   expect(() => service.command(start)).toThrow("already running");
   expect(() => service.command({ action: "stop", id: "wrong" })).toThrow("no longer active");
   service.command({ action: "stop", id });
@@ -99,11 +97,10 @@ test("removing the bot cancels a queued save without waiting for another importe
     queued.resolve();
     return run(work, signal);
   });
-  const service = createReactionBackfill(gate, () => state, read, read, (connection, batch, token, signal, local) =>
-    executeBackfill(connection, batch, token, signal, local, async url => {
-      if (!url.includes("/messages/")) return Response.json({ type: 0, id: "33", guild_id: "22" });
-      return Response.json(url.includes("type=1") ? [] : [{ id: "11", username: "Test" }]);
-    }));
+  const service = createReactionBackfill(gate, () => state, read, read, async url => {
+    if (!url.includes("/messages/")) return Response.json({ type: 0, id: "33", guild_id: "22" });
+    return Response.json(url.includes("type=1") ? [] : [{ id: "11", username: "Test" }]);
+  });
   try {
     const id = service.command(preview).preview!.id;
     service.command({ action: "start", id });
@@ -118,6 +115,76 @@ test("removing the bot cancels a queued save without waiting for another importe
     await importer;
   }
 });
+
+test("access checks block competing requests, share cooldowns and stop the rejected bot until replaced", async () => {
+  setSystemTime(new Date());
+  setSecret(BOT_SECRET.name, "synthetic");
+  const response = Promise.withResolvers<Response>();
+  let calls = 0;
+  const service = createReactionBackfill(new LocalWorkGate(), () => state, read, read, async () => {
+    if (++calls === 1) return response.promise;
+    if (calls === 2) return new Response(null, { status: 401 });
+    return Response.json({ id: "22" });
+  });
+  const start = { action: "start", id: service.command(preview).preview!.id } as const;
+  const check = service.access("22");
+  expect(() => service.command(start)).toThrow("access check is already running");
+  await expect(service.access("22")).rejects.toThrow("access check is already running");
+  response.resolve(Response.json({ retry_after: 60 }, { status: 429, headers: { "Retry-After": "20" } }));
+  await expect(check).rejects.toThrow("60 seconds");
+  setSystemTime(new Date(Date.now() + 59_999));
+  expect(() => service.command(start)).toThrow("rate limited");
+  await expect(service.access("22")).rejects.toThrow("rate limited");
+  expect(calls).toBe(1);
+
+  setSystemTime(new Date(Date.now() + 1));
+  await expect(service.access("22")).rejects.toThrow("rejected the bot token");
+  service.settingsChanged();
+  expect(() => service.command(start)).toThrow("rejected the bot token");
+  await expect(service.access("22")).rejects.toThrow("rejected the bot token");
+  expect(calls).toBe(2);
+  setSecret(BOT_SECRET.name, "replacement");
+  expect((await service.access("22")).access?.joined).toBe(true);
+  expect(calls).toBe(3);
+});
+
+for (const { reason, attempts, seconds, message } of [
+  { reason: "token rejection", attempts: 1, seconds: null, message: "rejected the bot token" },
+  { reason: "long cooldown", attempts: 1, seconds: 400, message: "400 seconds" },
+  { reason: "final retry", attempts: 5, seconds: 20, message: "20 seconds" },
+]) {
+  test(`a backfill's ${reason} also stops access checks and fresh starts`, async () => {
+    setSystemTime(new Date());
+    setSecret(BOT_SECRET.name, "synthetic");
+    const connection = read();
+    const closed = Promise.withResolvers<void>();
+    const close = connection.close.bind(connection);
+    spyOn(connection, "close").mockImplementation(() => { close(); closed.resolve(); });
+    let calls = 0;
+    const service = createReactionBackfill(new LocalWorkGate(), () => state, read, () => connection, async () => {
+      calls++;
+      if (seconds === null) return new Response(null, { status: 401 });
+      if (calls < attempts) return Response.json({ retry_after: 1 }, { status: 429 });
+      return Response.json({ retry_after: seconds }, {
+        status: 429, headers: { "Retry-After": "10" },
+      });
+    }, async ms => { setSystemTime(new Date(Date.now() + ms)); });
+    const start = () => service.command({ action: "start", id: service.command(preview).preview!.id });
+    const run = start().run!;
+    await closed.promise;
+    expect(run.state).toBe("failed");
+    expect(run.failure).toContain(reason === "final retry" ? "HTTP 429" : message);
+    await expect(service.access("22")).rejects.toThrow(message);
+    expect(start).toThrow(message);
+    if (seconds !== null) {
+      setSystemTime(new Date(Date.now() + 1));
+      setSecret(BOT_SECRET.name, "synthetic");
+      await expect(service.access("22")).rejects.toThrow("rate limited");
+      expect(start).toThrow("rate limited");
+    }
+    expect(calls).toBe(attempts);
+  });
+}
 
 test("server checks use the saved bot for enabled servers only and discard stale results", async () => {
   const service = createReactionBackfill(new LocalWorkGate(), () => state, read, read);

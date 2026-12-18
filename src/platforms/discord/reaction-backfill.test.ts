@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { initDb } from "../../db/schema";
 import { Database } from "../../db/sqlite";
-import { checkBotAccess, plan, executeBackfill } from "./reaction-backfill";
+import { type BotRequest, checkBotAccess, plan, executeBackfill } from "./reaction-backfill";
 
 const scope = { account: "11", guild: "22", channel: "33", before: "2026-01-01" };
 async function backfill(db: Database, selection: Omit<typeof scope, "channel"> & { channel?: string }, token?: string,
-  request?: Parameters<typeof executeBackfill>[5], sleep?: Parameters<typeof executeBackfill>[6]) {
+  request?: BotRequest, sleep?: (ms: number) => Promise<void>) {
   const preview = plan(db, { ...selection, channels: selection.channel ? [selection.channel] : ["33", "34"] });
   return token ? executeBackfill(db, preview, token, new AbortController().signal, undefined, request, sleep) : preview.stats;
 }
@@ -18,7 +18,14 @@ beforeEach(() => {
   db = new Database(":memory:");
   initDb(db);
 });
-afterEach(() => db.close());
+afterEach(() => {
+  setSystemTime();
+  db.close();
+});
+
+function advance(ms: number) {
+  setSystemTime(new Date(Date.now() + ms));
+}
 
 function insert(id: string, reactions: unknown[] = [first], channel = scope.channel, guild = scope.guild, account = scope.account) {
   db.prepare(`INSERT INTO events (source, source_account, source_id, type, timestamp, title, conversation_id, raw_data)
@@ -74,6 +81,7 @@ test("partial run resumes at the missing custom emoji and preserves stored users
 
 test("waits on rate limits, paginates and merges burst users", async () => {
   insert("1", [{ ...first, count: 102 }]);
+  advance(0);
   const delays: number[] = [];
   let requests = 0;
   const stats = await backfill(db, scope, "synthetic", async url => {
@@ -82,10 +90,10 @@ test("waits on rate limits, paginates and merges burst users", async () => {
     if (url.includes("type=1")) return Response.json([alice]);
     if (url.includes("after=100")) return Response.json([{ id: "101", username: "second" }]);
     return Response.json(Array.from({ length: 100 }, (_, i) => ({ id: String(i + 1), username: "sample" })));
-  }, async ms => { delays.push(ms); });
+  }, async ms => { delays.push(ms); advance(ms); });
   expect(stats.saved).toBe(1);
   expect(requests).toBe(5);
-  expect(delays).toEqual([2000, 200]);
+  expect(delays).toEqual([2000, 700]);
   expect(read("1").reactions[0].users).toHaveLength(101);
 });
 
@@ -118,7 +126,7 @@ test("malformed users, bot rejection and persistent throttling leave the stored 
     new Response(null, { status: 401 }))).rejects.toThrow("rejected the bot token");
   let retries = 0;
   await expect(backfill(db, scope, "synthetic", async () =>
-    Response.json({ retry_after: 0.5 }, { status: 429 }), async () => { retries++; })).rejects.toThrow("HTTP 429");
+    Response.json({ retry_after: 0.5 }, { status: 429 }), async ms => { retries++; advance(ms); })).rejects.toThrow("HTTP 429");
   expect(retries).toBe(4);
   expect(read("1").reactions).toEqual([first]);
 });
@@ -174,12 +182,13 @@ test("a matching normal count cannot hide an additional burst reaction", async (
 
 test("retries a plain-text rate limit and an omitted-ID unicode emoji without its selector", async () => {
   insert("1", [{ emoji: { name: "❤️" }, count: 1 }]);
+  advance(0);
   const delays: number[] = [];
   const result = await backfill(db, scope, "synthetic", async url => {
     if (!delays.length) return new Response("busy", { status: 429, headers: { "Retry-After": "1", "X-RateLimit-Reset-After": "bad" } });
     if (!url.includes("/messages/")) return Response.json(info);
     return Response.json(url.includes("%EF%B8%8F") || url.includes("type=1") ? [] : [alice]);
-  }, async ms => { delays.push(ms); });
+  }, async ms => { delays.push(ms); advance(ms); });
   expect(delays).toEqual([1000]);
   expect(result.saved).toBe(1);
 });
@@ -196,11 +205,12 @@ test("does not look up reactors in a thread whose parent is excluded", async () 
 
 test("a missing proactive reset header paces the next request without dropping valid results", async () => {
   insert("1");
+  advance(0);
   const delays: number[] = [];
   const result = await backfill(db, scope, "synthetic", async url => {
     if (!url.includes("/messages/")) return Response.json(info, { headers: { "X-RateLimit-Remaining": "0" } });
     return Response.json(url.includes("type=1") ? [] : [alice]);
-  }, async ms => { delays.push(ms); });
+  }, async ms => { delays.push(ms); advance(ms); });
   expect(delays).toEqual([1000]);
   expect(result.saved).toBe(1);
 });

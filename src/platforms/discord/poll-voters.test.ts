@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { initDb } from "../../db/schema";
 import { COUNT_POLL_VOTER_CANDIDATES, FIND_POLL_VOTER_CANDIDATES, PENDING_POLL_VOTERS_INDEX, PENDING_POLL_VOTERS_WHERE } from "./poll-voter-queries";
 import type { PollVoter } from "./shared/forward";
-import { DiscordClient, DiscordAuthenticationError, PollVotersUnavailableError } from "./client";
+import { DiscordClient, PollVotersUnavailableError, resetDiscordRequestHoldForTests } from "./client";
+import { DiscordAuthenticationError } from "./request-hold";
 import {
   captureExpiredPollVoters,
   POLL_VOTER_CAPTURE_LIMIT,
@@ -259,5 +260,5 @@ test("a rejected token stops the sweep without marking any polls", async () => {
     expect(requests).toBe(1);
     expect(storedVoters("first")).toBeNull(); expect(storedVoters("second")).toBeNull();
     expect(db.query("SELECT count(*) AS n FROM events WHERE json_extract(raw_data, '$.poll.voter_attempted_at') IS NOT NULL").get()).toEqual({n: 0});
-  } finally { globalThis.fetch = original; }
+  } finally { globalThis.fetch = original; resetDiscordRequestHoldForTests(); }
 });

@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { classifyDiscordRoute, DiscordClient, PollVotersUnavailableError, setDiscordClientSleepForTests } from "./client";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { classifyDiscordRoute, DiscordClient, PollVotersUnavailableError, resetDiscordRequestHoldForTests, setDiscordClientSleepForTests } from "./client";
 
 describe("classifyDiscordRoute", () => {
   test("sanitizes channel and message IDs", () => {
@@ -215,82 +215,111 @@ describe("DiscordClient message reconciliation signals", () => {
   });
 });
 
-describe("DiscordClient stats", () => {
-  test("tracks route status counts and uses Retry-After without padding", async () => {
-    const originalFetch = globalThis.fetch;
-    const responses = [
-      new Response(null, { status: 429, headers: { "Retry-After": "0.01" } }),
-      new Response(JSON.stringify({ id: "user-1", username: "alice" }), { status: 200 }),
-    ];
+describe("DiscordClient request holds", () => {
+  const original = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = original;
+    resetDiscordRequestHoldForTests();
+    setDiscordClientSleepForTests(null);
+    setSystemTime();
+  });
+
+  test("a 429 stops the job and blocks every client for the longest interval", async () => {
+    const start = Date.parse("2026-07-01T00:00:00Z");
+    setSystemTime(new Date(start));
+    let requests = 0;
     globalThis.fetch = (async () => {
-      const response = responses.shift();
-      if (!response) throw new Error("unexpected fetch");
-      return response;
+      if (++requests === 1) return Response.json({ retry_after: 5.25 }, {
+        status: 429, headers: { "Retry-After": "1", "X-RateLimit-Reset-After": "3" },
+      });
+      return Response.json({ id: "user-1", username: "alice" });
     }) as unknown as typeof fetch;
 
-    try {
-      const client = new DiscordClient("test-token");
-      const user = await client.getCurrentUser();
-      const stats = client.getStats();
-
-      expect(user).toEqual({ id: "user-1", username: "alice" });
-      expect(stats.totalRequests).toBe(2);
-      expect(stats.routeCounts["/users/@me"]).toBe(2);
-      expect(stats.routeDurationMs["/users/@me"]).toBeGreaterThan(0);
-      expect(stats.routeMaxDurationMs["/users/@me"]).toBeGreaterThan(0);
-      expect(stats.routeDurationMs["/users/@me"]).toBeGreaterThanOrEqual(
-        stats.routeMaxDurationMs["/users/@me"],
-      );
-      expect(stats.statusCounts["429"]).toBe(1);
-      expect(stats.statusCounts["200"]).toBe(1);
-      expect(stats.routeStatusCounts["/users/@me"]["429"]).toBe(1);
-      expect(stats.routeStatusCounts["/users/@me"]["200"]).toBe(1);
-      expect(stats.rateLimit429Count).toBe(1);
-      expect(stats.retrySleepCount).toBe(1);
-      expect(stats.retrySleepMs).toBeLessThan(250);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+    const client = new DiscordClient("test-token");
+    await expect(client.getCurrentUser()).rejects.toThrow("HTTP 429");
+    expect(client.getStats()).toMatchObject({
+      totalRequests: 1, rateLimit429Count: 1, retrySleepCount: 0, networkRetryCount: 0,
+      routeStatusCounts: { "/users/@me": { "429": 1 } },
+    });
+    const other = new DiscordClient("test-token");
+    setSystemTime(new Date(start + 5249));
+    setDiscordClientSleepForTests(async ms => {
+      expect(requests).toBe(1);
+      expect(ms).toBe(1);
+      setSystemTime(new Date(Date.now() + ms));
+    });
+    expect(await other.getCurrentUser()).toEqual({ id: "user-1", username: "alice" });
+    expect(Date.now()).toBe(start + 5250);
+    expect(requests).toBe(2);
   });
-});
 
-for (const status of [503, 429]) {
-  test(`terminal ${status} makes nine attempts but only eight retry waits`, async () => {
-    const original = globalThis.fetch;
+  test("a successful response with an exhausted bucket makes the next job wait without failing", async () => {
+    const start = Date.parse("2026-07-01T00:00:00Z");
+    setSystemTime(new Date(start));
+    const sent: number[] = [];
+    globalThis.fetch = (async () => {
+      sent.push(Date.now());
+      return Response.json({ id: "user-1", username: "alice" }, {
+        headers: { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset-After": "1" },
+      });
+    }) as unknown as typeof fetch;
+    setDiscordClientSleepForTests(async ms => { setSystemTime(new Date(Date.now() + ms)); });
+    const other = new DiscordClient("test-token");
+    await new DiscordClient("test-token").getCurrentUser();
+    expect(Date.now()).toBe(start);
+    expect(await other.getCurrentUser()).toMatchObject({ id: "user-1" });
+    expect(sent).toEqual([start, start + 1500]);
+    expect(other.getStats().proactiveRateLimitSleepMs).toBe(1500);
+  });
+
+  test("a 401 blocks another job already waiting to dispatch after a channel-local 403", async () => {
+    setSystemTime(new Date("2026-07-01T00:00:00Z"));
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    setDiscordClientSleepForTests(() => {
+      waiting.resolve();
+      return release.promise;
+    });
     let requests = 0;
-    const sleeps: number[] = [];
-    setDiscordClientSleepForTests(async ms => { sleeps.push(ms); });
-    globalThis.fetch = (async () => { requests++; return new Response(null, {status, headers:{"Retry-After":"3"}}); }) as unknown as typeof fetch;
-    try {
-      const client = new DiscordClient("test-token");
-      await expect(client.getCurrentUser()).rejects.toThrow("Max retries exceeded");
-      expect(requests).toBe(9);
-      expect(client.getStats().retrySleepCount).toBe(8);
-      expect(sleeps.filter(ms=>ms>=1000)).toEqual(status===503 ? [2000,3000,5000,9000,17000,33000,65000,129000] : Array(8).fill(3000));
-    } finally { globalThis.fetch = original; setDiscordClientSleepForTests(null); }
-  });
-}
+    globalThis.fetch = (async () => new Response(null, { status: ++requests === 1 ? 403 : 401 })) as unknown as typeof fetch;
 
-test("terminal rate-limit headers defer the next request instead of delaying failure", async () => {
-  const original = globalThis.fetch;
-  const sleeps: number[] = [];
-  let requests=0;
-  setDiscordClientSleepForTests(async ms => { sleeps.push(ms); });
-  globalThis.fetch = (async () => {
-    requests++;
-    if(requests===10) return Response.json({id:"user",username:"alice"});
-    return new Response(null,{status:503,headers:requests===9 ? {"X-RateLimit-Remaining":"0","X-RateLimit-Reset-After":"60"} : {}});
-  }) as unknown as typeof fetch;
-  try {
-    const client=new DiscordClient("test-token");
-    await expect(client.getCurrentUser()).rejects.toThrow("Max retries exceeded");
-    expect(client.getStats().proactiveRateLimitSleepCount).toBe(0);
-    sleeps.length=0;
-    await client.getCurrentUser();
-    expect(sleeps[0]).toBeGreaterThan(59000);
-    expect(sleeps[0]).toBeLessThanOrEqual(60500);
-  } finally {globalThis.fetch=original;setDiscordClientSleepForTests(null);}
+    const first = new DiscordClient("test-token");
+    expect(await first.getChannel("one")).toBeNull();
+    const pending = first.getChannel("two");
+    await waiting.promise;
+    await expect(new DiscordClient("test-token").fetchGuildChannels("guild")).rejects.toThrow("HTTP 401");
+    release.resolve();
+    await expect(pending).rejects.toThrow("HTTP 401");
+    expect(first.getStats().networkRetryCount).toBe(0);
+    expect(requests).toBe(2);
+  });
+
+  test("a terminal 503 preserves the exhausted window for the next job without an extra wait", async () => {
+    setSystemTime(new Date("2026-07-01T00:00:00Z"));
+    const sleeps: number[] = [];
+    let requests = 0;
+    setDiscordClientSleepForTests(async ms => { sleeps.push(ms); });
+    globalThis.fetch = (async () => {
+      requests++;
+      const headers = requests === 9 ? { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset-After": "60" } : undefined;
+      return new Response(null, { status: 503, headers });
+    }) as unknown as typeof fetch;
+
+    const client = new DiscordClient("test-token");
+    await expect(client.getCurrentUser()).rejects.toThrow("rate limited");
+    expect(client.getStats()).toMatchObject({ proactiveRateLimitSleepCount: 0, retrySleepCount: 8 });
+    expect(sleeps.filter(ms => ms >= 1000)).toEqual([2000, 3000, 5000, 9000, 17000, 33000, 65000, 129000]);
+    const controller = new AbortController();
+    setDiscordClientSleepForTests(async ms => {
+      expect(ms).toBe(60_500);
+      controller.abort();
+    });
+    await expect(new DiscordClient("test-token", controller.signal).getCurrentUser()).rejects.toThrow("aborted");
+    expect(requests).toBe(9);
+  });
 });
+
 for (const status of [400, 403, 404]) {
   test(`first-page ${status} reports unavailable rather than empty voters`, async () => {
     const original = globalThis.fetch;
@@ -302,15 +331,16 @@ for (const status of [400, 403, 404]) {
     } finally { globalThis.fetch = original; }
   });
 }
-for (const status of [429, 503]) {
-  test(`${status} is retried and never treated as unavailable`, async () => {
-    const original = globalThis.fetch;
-    let requests = 0;
-    setDiscordClientSleepForTests(async () => {});
-    globalThis.fetch = (async () => { requests++; return requests === 1 ? new Response(null, {status, headers: {"Retry-After": "0.01"}}) : Response.json({users: []}); }) as unknown as typeof fetch;
-    try {
-      expect(await new DiscordClient("test-token").fetchPollAnswerVoters("channel", "message", 1)).toEqual([]);
-      expect(requests).toBe(2);
-    } finally { globalThis.fetch = original; setDiscordClientSleepForTests(null); }
-  });
-}
+test("503 is retried and never treated as unavailable", async () => {
+  const original = globalThis.fetch;
+  let requests = 0;
+  setDiscordClientSleepForTests(async () => {});
+  globalThis.fetch = (async () => ++requests === 1 ? new Response(null, { status: 503 }) : Response.json({ users: [] })) as unknown as typeof fetch;
+  try {
+    expect(await new DiscordClient("test-token").fetchPollAnswerVoters("channel", "message", 1)).toEqual([]);
+    expect(requests).toBe(2);
+  } finally {
+    globalThis.fetch = original;
+    setDiscordClientSleepForTests(null);
+  }
+});

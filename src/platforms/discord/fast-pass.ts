@@ -21,7 +21,7 @@ import { getDb, initDb } from "../../db/schema";
 import { runLocalWork } from "../../jobs/local-work";
 import { listJobs } from "../../jobs/store";
 import type { SyncOptions, SyncResult } from "../../sync/types";
-import { type DiscordChannel, DiscordClient, MESSAGE_PAGE_SIZE } from "./client";
+import { type DiscordChannel, DiscordClient, discordRequestHold, MESSAGE_PAGE_SIZE } from "./client";
 import type { ChannelContext } from "./event-converter";
 import { createMessageStore, finishMessageStore, type MessageStore } from "./message-store";
 import { type DiscordApiSyncState, discordSyncSource, hasNoNewMessages, isForbiddenChannelCached } from "./sync";
@@ -80,6 +80,8 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
     return result({ success: false, error: `${pass.source} needs the schedule interval (SyncOptions.intervalMs)` });
   }
 
+  const rejection = discordRequestHold.rejection;
+  if (rejection) return result({ success: false, error: rejection.message });
   if (isFullSyncRunning(appDb)) return skipped("A full Discord sync is running");
   const backoff = getSyncState<Backoff>(appDb, pass.source);
   if (backoff && Date.parse(backoff.retryAt) > Date.now()) {
@@ -143,7 +145,7 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
     });
   }
 
-  // A pass that saw a 429 backs off even when its retry succeeded or it was cancelled.
+  // A pass that saw a 429 backs off even if it was cancelled.
   const http = client.getStats();
   if (!outcome.success || http.rateLimit429Count > 0) {
     const failures = (backoff?.failures ?? 0) + 1;

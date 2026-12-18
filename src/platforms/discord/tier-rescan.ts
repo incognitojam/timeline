@@ -28,6 +28,7 @@ import {
   type NormalizedReaction,
   snowflakeToDate,
 } from "./client";
+import { DiscordRequestStoppedError } from "./request-hold";
 import { upsertEmojiRefs } from "./emoji-downloader";
 import { type EmojiRef, extractEmojiRefs } from "./emoji-extractor";
 import { reconcileDiscordMessage, tombstoneDiscordMessage } from "./message-reconciliation";
@@ -443,6 +444,7 @@ export async function rescanReactionTiers(
           }
         }
       } catch (err) {
+        if (err instanceof DiscordRequestStoppedError) throw err;
         console.warn(
           `[discord] rescan ${tier.name} channel ${channelId}: ${err instanceof Error ? err.message : String(err)}`,
         );
