@@ -1,6 +1,7 @@
-import { fireEvent, render } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it, vi } from "vitest";
 import { groupEvents } from "@shared/grouping";
+import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearCache, populateCacheFromParticipants } from "../../lib/identities";
 import type { TimelineEvent } from "../../lib/types";
 import EventGroup from "./EventGroup";
@@ -271,11 +272,16 @@ describe("EventGroup conversation cards", () => {
 });
 
 describe("Google Health exercise cards", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
   const workout = makeMessage({
     source: "google-health", type: "exercise", source_id: "exercise:1", conversation_id: null,
     timestamp: "2026-01-30T12:14:00-08:00", end_timestamp: "2026-01-30T12:49:00-08:00",
     duration_ms: 2_100_000, people: null, content: null,
   });
+  const walk = { ...workout, title: "Walk", raw_data: JSON.stringify({
+    exercise: { exerciseType: "WALKING", exerciseMetadata: { hasGps: true } },
+  }) };
 
   it("shows a detected walk with local times and active minutes excluding pauses", () => {
     const [group] = groupEvents([{ ...workout, title: "Walk", raw_data: JSON.stringify({
@@ -285,40 +291,70 @@ describe("Google Health exercise cards", () => {
         metricsSummary: { distanceMillimeters: 2840000, steps: "3746", averageHeartRateBeatsPerMinute: "106" },
       },
     }) }]);
+    const load = vi.fn();
+    vi.stubGlobal("fetch", load);
     const { container } = render(() => <EventGroup group={group} />);
-    expect(container).not.toHaveTextContent("Show route");
+    expect(load).not.toHaveBeenCalled();
     for (const text of ["12:14 – 12:49", "Google Health", "Walk", "2.84 km", "30 min walking", "3,746 steps", "106 bpm avg", "Auto-detected"]) {
       expect(container).toHaveTextContent(text);
     }
   });
 
-  it("only loads a GPS route on expansion and recovers on reopen", async () => {
-    const [group] = groupEvents([{ ...workout, title: "Walk", raw_data: JSON.stringify({
-      exercise: { exerciseType: "WALKING", exerciseMetadata: { hasGps: true } },
-    }) }]);
-    const load = vi.fn().mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValueOnce(Response.json({ tracks: null }))
-      .mockResolvedValueOnce(Response.json({ tracks: [[[179.99, 0], [-179.99, 0]], [[-179.99, 0.01], [-179.98, 0.01]]] }));
+  it("draws the local GPS outline automatically without fetching street tiles or joining gaps", async () => {
+    const [group] = groupEvents([walk]);
+    const load = vi.fn().mockResolvedValue(Response.json({
+      tracks: [[[179.99, 0], [-179.99, 0]], [], [[-179.99, 0.01], [-179.98, 0.01]]],
+    }));
     vi.stubGlobal("fetch", load);
-    try {
-      const view = render(() => <EventGroup group={group} />);
-      const toggle = view.getByRole("button", { name: "Show route" });
-      expect(load).not.toHaveBeenCalled();
-      fireEvent.click(toggle);
-      await view.findByText(/Could not load route/);
-      fireEvent.click(toggle);
-      fireEvent.click(toggle);
-      await view.findByText(/Route unavailable/);
-      fireEvent.click(toggle);
-      fireEvent.click(toggle);
-      const outline = await view.findByRole("img", { name: /GPS route/ });
-      expect(outline.querySelector("path")?.getAttribute("d")).toMatch(/^M[^M]+M[^M]+$/);
-      expect(load).toHaveBeenCalledTimes(3);
-      fireEvent.click(toggle);
-      expect(outline).not.toBeInTheDocument();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    const view = render(() => <EventGroup group={group} />);
+    const outline = await view.findByRole("img", { name: /GPS route/ });
+    expect(outline.querySelector("path")?.getAttribute("d")).toMatch(/^M[^M]+M[^M]+$/);
+    expect(view.queryByRole("button", { name: /Show route|Hide route/ })).toBeNull();
+    expect(load).toHaveBeenCalledExactlyOnceWith("/api/events/1/workout-route", expect.objectContaining({ credentials: "include" }));
+  });
+
+  it("can retry a failed route request without reopening the workout", async () => {
+    const [group] = groupEvents([walk]);
+    const load = vi.fn().mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(Response.json({ tracks: [[[1, 2], [3, 4]]] }));
+    vi.stubGlobal("fetch", load);
+    const view = render(() => <EventGroup group={group} />);
+    fireEvent.click(await view.findByRole("button", { name: "Retry" }));
+    expect(await view.findByRole("img", { name: /GPS route/ })).toBeInTheDocument();
+    expect(view.queryByRole("status")).toBeNull();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [404, { error: "Workout not found" }],
+    [200, { tracks: null }],
+    [200, { tracks: [[], [[1, 2]]] }],
+  ] as const)("keeps missing or unusable routes compact without prompting to retry (%i)", async (status, data) => {
+    const [group] = groupEvents([walk]);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(data, { status })));
+    const view = render(() => <EventGroup group={group} />);
+    expect(view.getByRole("status")).toHaveTextContent("Loading route");
+    await waitFor(() => expect(view.queryByRole("status")).toBeNull());
+    expect(view.getByText("Walk")).toBeInTheDocument();
+    expect(view.queryByRole("button")).toBeNull();
+    expect(view.queryByRole("img")).toBeNull();
+  });
+
+  it("cancels requests when switching workouts", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const load = vi.fn().mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Response.json({ tracks: [[[1, 2], [3, 4]]] }));
+    vi.stubGlobal("fetch", load);
+    const [id, setId] = createSignal(1);
+    const view = render(() => <EventGroup group={groupEvents([{ ...walk, id: id() }])[0]} />);
+    setId(2);
+    expect(load.mock.calls[0][1].signal.aborted).toBe(true);
+    pending.resolve(Response.json({ tracks: [[[5, 6], [7, 8]]] }));
+    const outline = await view.findByRole("img", { name: /GPS route/ });
+    expect(view.container.querySelector("#event-2")).toContainElement(outline);
+    expect(view.queryByRole("status")).toBeNull();
+    view.unmount();
+    expect(load.mock.calls[1][1].signal.aborted).toBe(true);
   });
 
   it("shows elapsed time alone when a workout has no summary", () => {

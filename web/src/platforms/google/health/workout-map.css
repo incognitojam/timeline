@@ -1,5 +1,13 @@
-.workout-expanded:has(.workout-scene) {
-  padding-bottom: 8.5rem;
+.workout-summary:has(.workout-scene, .workout-loading) {
+  padding: 1rem 1rem 9.5rem;
+}
+
+.workout-summary:has(.workout-streets) {
+  pointer-events: none;
+}
+
+.workout-summary:has(.workout-scene, .workout-loading) .workout-headline {
+  font-size: var(--text-3xl);
 }
 
 .workout-scene {
@@ -14,10 +22,10 @@
 }
 
 @container (min-width: 32rem) {
-  .workout-expanded:has(.workout-scene) {
+  .workout-summary:has(.workout-scene, .workout-loading) {
     width: 19rem;
     min-height: 10rem;
-    padding-bottom: 0;
+    padding-bottom: 1rem;
   }
 
   .workout-scene {
