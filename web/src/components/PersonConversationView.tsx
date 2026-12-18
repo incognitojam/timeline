@@ -14,6 +14,7 @@ import { APP_NAME, buildContactsUrl, safeDecode } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import type { TimelineEvent } from "../lib/types";
 import CallAudio from "../platforms/call-recordings/CallAudio";
+import RecordingCaller from "../platforms/call-recordings/RecordingCaller";
 import { IconChevronLeft, IconPhone } from "../ui/icons";
 import { ConversationMessage } from "./conversation/ConversationMessage";
 import { ConversationTranscript } from "./conversation/ConversationTranscript";
@@ -28,7 +29,7 @@ function SourceBadge(props: { source: string }) {
   );
 }
 
-/** A call as a centred line, with each of its recordings and transcripts under it. */
+/** A call as a centred line, with each of its recordings under it. */
 function CallLine(props: { event: TimelineEvent; recordings: readonly TimelineEvent[]; sourceBadge: boolean }): JSX.Element {
   return (
     <div id={`event-${props.event.id}`} class="my-3 flex flex-col items-center gap-1">
@@ -43,6 +44,7 @@ function CallLine(props: { event: TimelineEvent; recordings: readonly TimelineEv
       <For each={props.recordings}>
         {(recording) => (
           <div class="w-full max-w-xl rounded-lg bg-card px-3 pb-3 pt-1">
+            <RecordingCaller context="conversation" event={recording} />
             <CallAudio call={props.event} recording={recording} />
           </div>
         )}

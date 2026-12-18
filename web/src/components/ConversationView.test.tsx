@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../lib/queries";
 import type { TimelineEvent } from "../lib/types";
 import ConversationView from "./ConversationView";
+import PersonConversationView from "./PersonConversationView";
 import ConversationsListView from "./ConversationsListView";
 import ConversationPane from "./timeline/ConversationPane";
 
@@ -52,6 +53,30 @@ describe("ConversationView", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps playback and the recording link on a person's call without fetching its transcript", async () => {
+    const call = { id: 41, type: "call:incoming", source: "phone", duration_ms: 60_000, timestamp: "2026-08-01T12:00:00Z" };
+    const recording = {
+      ...call, id: 42, source: "call-recordings", type: "recording:unknown", title: "Alice", people: null,
+      raw_data: JSON.stringify({ file: "phone_20260801-120000.amr", app: "phone", playable: true }),
+    };
+    const fetchMock = vi.fn(async () => Response.json({ title: "Alice", events: [call], callRecordings: { 41: [recording] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);
+    const history = createMemoryHistory();
+    history.set({ value: "/person/contact:7", replace: true });
+    const view = render(() => (
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter history={history}>
+          <Route path="/person/:key" component={PersonConversationView} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    ));
+    expect(await view.findByRole("link", { name: "Open recording →" })).toHaveAttribute("href", "/recordings?id=42");
+    expect(view.getByText("Alice")).toHaveRole("heading");
+    expect(view.getByLabelText("Recording playback")).toHaveAttribute("src", "/api/call-recordings/42/audio");
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("starts with the sidebar closed at phone width", () => {

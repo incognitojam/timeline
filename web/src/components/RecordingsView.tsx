@@ -1,8 +1,8 @@
 import { recordingAppLabel } from "@platforms/call-recordings/shared/recording";
-import type { RecordingSummary } from "@shared/recordings";
+import { parseRecordingId, type RecordingSummary } from "@shared/recordings";
 import { createInfiniteQuery, keepPreviousData } from "@tanstack/solid-query";
 import { useSearchParams } from "@solidjs/router";
-import { createMemo, createSignal, ErrorBoundary, For, onCleanup, Show, Suspense } from "solid-js";
+import { createMemo, createSignal, ErrorBoundary, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
 import { fetchRecordings } from "../lib/api";
 import { formatDateSeparator, formatPlaybackTime, formatTime } from "../lib/format";
 import { queryKeys } from "../lib/queries";
@@ -31,8 +31,8 @@ function Details(props: { row: RecordingSummary }) {
   );
 }
 
-function Library() {
-  const [expanded, setExpanded] = createSignal<number>();
+function Library(props: { id?: number }) {
+  const [expanded, setExpanded] = createSignal(props.id);
   const [search, setSearch] = createSignal("");
   const [source, setSource] = createSignal("");
   const [status, setStatus] = createSignal("");
@@ -40,6 +40,7 @@ function Library() {
   onCleanup(() => clearTimeout(debounce));
   const filters = createMemo(() => {
     const values: Record<string, string> = {};
+    if (props.id) values.id = String(props.id);
     if (source()) values.source = source();
     if (status()) values.status = status();
     if (search()) values.q = search();
@@ -54,32 +55,38 @@ function Library() {
     getNextPageParam: page => page.nextCursor,
     refetchInterval: query => query.state.data?.pages.some(page => page.recordings.some(row => row.transcribing)) ? 10_000 : false,
   }));
-  const rows = createMemo(() => query.data?.pages.flatMap(page => page.recordings) ?? []);
+  const rows = createMemo(() => query.isPending ? [] : query.data?.pages.flatMap(page => page.recordings) ?? []);
   return (
     <>
-      <div class="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-[1fr_auto_auto]">
-        <label class="relative col-span-2 sm:col-span-1">
-          <IconSearch class="absolute left-2.5 top-2 size-5 text-muted-foreground" aria-hidden />
-          <input class={`${field} w-full pl-9`} type="search" maxLength={200} aria-label="Search names and transcripts" placeholder="Search names and transcripts"
-            onInput={event => {
-              const value = event.currentTarget.value.trim();
-              clearTimeout(debounce);
-              debounce = setTimeout(() => setSearch(value), 250);
-            }} />
-        </label>
-        <select class={field} aria-label="Recording source" onChange={event => setSource(event.currentTarget.value)}>
-          <option value="">All sources</option>
-          <option value="call-recordings">Calls</option>
-          <option value="pixel-recorder">Pixel Recorder</option>
-        </select>
-        <select class={field} aria-label="Transcript status" onChange={event => setStatus(event.currentTarget.value)}>
-          <option value="">All statuses</option>
-          <option value="transcribed">Transcribed</option>
-          <option value="missing">No transcript</option>
-        </select>
-      </div>
+      <Show when={!props.id}>
+        <div class="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-[1fr_auto_auto]">
+          <label class="relative col-span-2 sm:col-span-1">
+            <IconSearch class="absolute left-2.5 top-2 size-5 text-muted-foreground" aria-hidden />
+            <input class={`${field} w-full pl-9`} type="search" maxLength={200} aria-label="Search names and transcripts" placeholder="Search names and transcripts"
+              onInput={event => {
+                const value = event.currentTarget.value.trim();
+                clearTimeout(debounce);
+                debounce = setTimeout(() => setSearch(value), 250);
+              }} />
+          </label>
+          <select class={field} aria-label="Recording source" onChange={event => setSource(event.currentTarget.value)}>
+            <option value="">All sources</option>
+            <option value="call-recordings">Calls</option>
+            <option value="pixel-recorder">Pixel Recorder</option>
+          </select>
+          <select class={field} aria-label="Transcript status" onChange={event => setStatus(event.currentTarget.value)}>
+            <option value="">All statuses</option>
+            <option value="transcribed">Transcribed</option>
+            <option value="missing">No transcript</option>
+          </select>
+        </div>
+      </Show>
       <Show when={query.isPending}><p role="status">Loading recordings…</p></Show>
-      <Show when={query.isSuccess && !query.isPlaceholderData && !rows().length}><p class="text-sm text-muted-foreground">{Object.keys(filters()).length ? "No recordings match these filters." : "No recordings yet."}</p></Show>
+      <Show when={query.isSuccess && !query.isPlaceholderData && !rows().length}>
+        <p class="text-sm text-muted-foreground">
+          {props.id ? "Recording not found." : Object.keys(filters()).length ? "No recordings match these filters." : "No recordings yet."}
+        </p>
+      </Show>
       <For each={rows().map(row => row.id)}>{(id, index) => {
         const row = () => rows()[index()];
         const day = () => formatDateSeparator(row().timestamp);
@@ -132,19 +139,25 @@ function Library() {
 }
 
 export default function RecordingsView() {
-  const [params, navigate] = useSearchParams<{ tab: string }>();
+  const [params, navigate] = useSearchParams();
+  const id = createMemo(() => parseRecordingId(params.id));
   const vocabulary = () => params.tab === "vocabulary";
+  const linked = () => !vocabulary() && id() !== undefined;
   return (
     <div class="mx-auto w-full max-w-3xl px-3 pt-6 pb-12 sm:px-5">
       <h1 class="mb-5 font-display text-2xl font-medium">Recordings</h1>
       <nav aria-label="Recordings" class="mb-5 flex gap-5 border-b border-border text-sm">
-        <For each={["Library", "Vocabulary lists"]}>{(label, index) => (
-          <button type="button" aria-current={vocabulary() === (index() === 1) ? "page" : undefined}
+        <For each={[linked() ? "All recordings" : "Library", "Vocabulary lists"]}>{(label, index) => (
+          <button type="button" aria-current={!linked() && vocabulary() === (index() === 1) ? "page" : undefined}
             class="-mb-px border-b-2 border-transparent pb-2.5 text-muted-foreground hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-primary"
-            onClick={() => navigate({ tab: index() === 1 ? "vocabulary" : undefined })}>{label}</button>
+            onClick={() => navigate({ tab: index() === 1 ? "vocabulary" : undefined, id: undefined })}>{label}</button>
         )}</For>
       </nav>
-      <Show when={vocabulary()} fallback={<Library />}><VocabularyLists /></Show>
+      <Switch fallback={<Library />}>
+        <Match when={vocabulary()}><VocabularyLists /></Match>
+        <Match when={id() === null}><p role="alert">Invalid recording link.</p></Match>
+        <Match when={id()} keyed>{id => <Library id={id} />}</Match>
+      </Switch>
     </div>
   );
 }

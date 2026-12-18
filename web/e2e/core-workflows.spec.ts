@@ -1111,12 +1111,6 @@ test("plays a call recording from its timeline card", async ({ page }) => {
       await route.fulfill({ body: toneWav(), contentType: "audio/wav" });
       return true;
     }
-    if (url.pathname === `/api/call-recordings/${recording.id}/transcript` || url.pathname === `/api/call-recordings/${second.id}/transcript`) {
-      await route.fulfill({
-        json: { unavailable: "Too short to transcribe", estimate: { credits: 1, keyterms: [], quote: "quote" }, possiblyCharged: false, run: null },
-      });
-      return true;
-    }
     return false;
   });
 
@@ -1124,6 +1118,8 @@ test("plays a call recording from its timeline card", async ({ page }) => {
   const card = page.locator(`#event-${recording.id}`);
   const play = card.getByRole("button", { name: "Play recording, 0:01 long" });
   await expect(play).toBeVisible();
+  await expect(card.getByRole("link", { name: /Open recording/ })).toHaveAttribute("href", `/recordings?id=${recording.id}`);
+  await expect(card.getByRole("button", { name: "Link to contact" })).toHaveCount(0);
   const audio = card.locator("audio");
   await expect(audio).toBeHidden();
   const slider = card.getByRole("slider", { name: "Seek recording" });
@@ -1143,4 +1139,85 @@ test("plays a call recording from its timeline card", async ({ page }) => {
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0.4);
   expect(waveformRequests).toHaveLength(2);
   expect(unexpectedRequests).toEqual([]);
+});
+
+test("opens the matched call recording and returns to the day", async ({ page }) => {
+  const browserErrors: string[] = [];
+  page.on("pageerror", error => browserErrors.push(error.message));
+  const details = { timestamp: `${TEST_DATE}T10:00:00.000Z`, duration_ms: 60_000, title: "Alice" };
+  const call = timelineEvent({
+    ...details, id: 41, source: "phone", type: "call:outgoing", conversation_id: "alice", people: '["phone:me","phone:alice"]',
+  });
+  const recording = timelineEvent({
+    ...details, id: 42, source: "call-recordings", type: "recording:unknown", people: '["phone:alice"]',
+    raw_data: JSON.stringify({ app: "phone", file: "example.amr", playable: true }),
+  });
+  const events = [call, recording];
+  let transcriptRequested = false;
+  const unexpectedRequests = await installApiMock(page, async (route, url) => {
+    if (url.pathname === "/api/day") {
+      await route.fulfill({ json: {
+        ...dayResponse(events), callLinks: { [recording.id]: [call] }, callRecordings: { [call.id]: [recording] },
+      } });
+      return true;
+    }
+    if (await fulfillTimelineReads(route, url, events)) return true;
+    if (url.pathname === "/api/identities/resolve") {
+      await route.fulfill({ json: { resolved: { "phone:alice": { name: "Alice", contactId: 7, isSelf: false, avatarUrl: null } } } });
+      return true;
+    }
+    if (url.pathname === `/api/call-recordings/${recording.id}/waveform`) {
+      await route.fulfill({ json: { durationMs: recording.duration_ms, peaks: [0.1, 0.3], markers: [] } });
+      return true;
+    }
+    if (url.pathname === "/api/recordings" && url.searchParams.get("id") === String(recording.id)) {
+      await route.fulfill({ json: {
+        recordings: [{
+          ...recording, contacts: [{ id: 7, name: "Alice" }], app: "phone", playable: true, unplayable: null,
+          transcribed: false, transcribing: false,
+        }],
+        nextCursor: null,
+      } });
+      return true;
+    }
+    if (url.pathname === `/api/call-recordings/${recording.id}/transcript` && route.request().method() === "GET") {
+      transcriptRequested = true;
+      await route.fulfill({ json: {
+        unavailable: null, estimate: { credits: 20, keyterms: ["Alice"], quote: "quote" }, possiblyCharged: false,
+        run: null, engines: ["scribe_v2"], levellingUnavailable: "Unavailable",
+      } });
+      return true;
+    }
+    if (url.pathname === "/api/transcription/status") {
+      await route.fulfill({ json: { balance: { remaining: 100 } } });
+      return true;
+    }
+    return false;
+  });
+
+  await page.goto(`/?date=${TEST_DATE}`);
+  const card = page.locator(`#event-${call.id}`);
+  const link = card.getByRole("link", { name: /Open recording/ });
+  await expect(card.getByRole("slider", { name: "Seek recording" })).toBeVisible();
+  await expect(card.getByRole("button", { name: /Change|Transcribe/ })).toHaveCount(0);
+  expect(transcriptRequested).toBe(false);
+  await link.click();
+  await expect(page).toHaveURL(`/recordings?id=${recording.id}`);
+  await expect(page.getByRole("button", { name: /Alice.*No transcript/ })).toHaveAttribute("aria-expanded", "true");
+  const tabs = page.getByRole("navigation", { name: "Recordings" });
+  await expect(tabs.getByText("All recordings")).toBeVisible();
+  await expect(tabs.getByText("Vocabulary lists")).toBeVisible();
+  await expect(page.getByRole("searchbox", { name: "Search names and transcripts" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Change", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Search contacts" })).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: /Transcribe · about/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Transcribe this recording?" });
+  await expect(dialog.getByLabel("Terms sent to Scribe")).toHaveValue("Alice");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.goBack();
+  await expect(page).toHaveURL(`/?date=${TEST_DATE}`);
+  await expect(link).toBeVisible();
+  expect(unexpectedRequests).toEqual([]);
+  expect(browserErrors).toEqual([]);
 });

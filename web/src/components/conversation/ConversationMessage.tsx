@@ -5,6 +5,7 @@ import { Dynamic } from "solid-js/web";
 import { sourceLabel } from "@shared/sources";
 import type { Attachment } from "../../lib/api";
 import CallAudio from "../../platforms/call-recordings/CallAudio";
+import RecordingCaller from "../../platforms/call-recordings/RecordingCaller";
 import {
   getConversationContent,
   getDiscordAttachments,
@@ -56,7 +57,7 @@ export interface ConversationMessageProps {
   event: TimelineEvent;
   conversationSource: string;
   attachments: Attachment[];
-  /** Recordings of this call, played under it with their transcripts. */
+  /** Recordings of this call, played under it. */
   recordings?: readonly TimelineEvent[];
   showSenderHeader: boolean;
   /** Shows the message's source beside its time, for a stream that mixes sources. */
@@ -91,8 +92,7 @@ function getShareInfo(event: TimelineEvent): ShareInfo | null {
   }
 }
 
-/** Controls in a recording's player and transcript. */
-const RECORDING_CONTROLS = "button, input, textarea, select, a, audio, form";
+const RECORDING_CONTROLS = "button, input, a, audio";
 
 function formatCallDuration(ms: number | null | undefined): string | null {
   if (ms === null || ms === undefined) return null;
@@ -351,6 +351,7 @@ export function ConversationMessage(props: ConversationMessageProps): JSX.Elemen
               {(recording) => (
                 // A control here acts on the recording; only a click elsewhere selects the message.
                 <div onClick={(event) => { if ((event.target as Element).closest(RECORDING_CONTROLS)) event.stopPropagation(); }}>
+                  <RecordingCaller context="conversation" event={recording} />
                   <CallAudio call={props.event} recording={recording} />
                 </div>
               )}

@@ -1,28 +1,18 @@
 import { useQueryClient } from "@tanstack/solid-query";
-import { createMemo, createSignal, For, type JSX, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { recordingContacts, recordingPerson } from "@shared/recording-contacts";
 import ContactSelector from "../../components/ContactSelector";
 import { editRecordingContacts } from "../../lib/api";
-import { extractIdentifiers, getResolvedIdentity, getResolvedNameOr } from "../../lib/identities";
+import { getResolvedNameOr } from "../../lib/identities";
 import { invalidateTimelineEventQueries, queryKeys } from "../../lib/queries";
 import { buildContactsUrl } from "../../lib/routes";
 import type { TimelineEvent } from "../../lib/types";
 
-export default function RecordingContacts(props: { event: Pick<TimelineEvent, "id" | "source" | "people">; contacts?: { id: number; name: string }[]; children?: JSX.Element }) {
+export default function RecordingContacts(props: { event: Pick<TimelineEvent, "id" | "source" | "people">; contacts?: { id: number; name: string }[] }) {
   const client = useQueryClient();
   const ids = createMemo(() => recordingContacts(props.event.people));
   const multiple = () => props.event.source === "pixel-recorder";
-  const matched = createMemo(() => {
-    if (multiple() || ids().length) return [];
-    if (props.contacts) return props.contacts;
-    const contacts = new Map<number, string>();
-    for (const person of extractIdentifiers([props.event])) {
-      const identity = getResolvedIdentity(person);
-      if (identity?.contactId && identity.name && !identity.isSelf) contacts.set(identity.contactId, identity.name);
-    }
-    return Array.from(contacts, ([id, name]) => ({ id, name }));
-  });
-  const singleMatchInLibrary = () => props.contacts !== undefined && matched().length === 1;
+  const matched = () => multiple() || ids().length ? [] : props.contacts ?? [];
   const retained = () => multiple() ? ids() : [];
   const label = (id: number) => props.contacts?.find(person => person.id === id)?.name ?? getResolvedNameOr(recordingPerson(id), "Linked contact");
   const [editing, setEditing] = createSignal(false);
@@ -53,16 +43,12 @@ export default function RecordingContacts(props: { event: Pick<TimelineEvent, "i
   return (
     <fieldset disabled={pending()} class="min-w-0 mb-1">
       <div class="flex items-center gap-x-2 gap-y-1 flex-wrap">
-        <Show when={!ids().length}>
-          <Show when={matched().length} fallback={props.children}>
-            <For each={matched()}>{contact => (
-              <a class={singleMatchInLibrary() ? "text-xs text-primary hover:underline" : "text-sm font-medium truncate hover:underline"}
-                href={buildContactsUrl({ id: contact.id })}>
-                {singleMatchInLibrary() ? "View contact" : contact.name}
-              </a>
-            )}</For>
-          </Show>
-        </Show>
+        <For each={matched()}>{contact => (
+          <a class={matched().length === 1 ? "text-xs text-primary hover:underline" : "text-sm font-medium truncate hover:underline"}
+            href={buildContactsUrl({ id: contact.id })}>
+            {matched().length === 1 ? "View contact" : contact.name}
+          </a>
+        )}</For>
         <For each={ids()}>{id => (
           <span class="inline-flex min-w-0 max-w-full items-center gap-1">
             <a class="text-sm font-medium truncate hover:underline" href={buildContactsUrl({ id })}>

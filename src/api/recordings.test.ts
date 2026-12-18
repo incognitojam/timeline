@@ -16,13 +16,15 @@ test("the library merges calls and Pixel recordings with stable paging and exclu
     return res.json();
   };
   try {
-    db.transaction(() => {
+    const deleted = db.transaction(() => {
       for (let n = 0; n < 41; n++) {
         insert.run("call-recordings", marker + n, "Call " + n, "[]", null, '{"app":"phone","playable":true}', marker);
       }
       insert.run("pixel-recorder", marker, "Pixel Recorder", JSON.stringify([`contact:${person}:recording`]),
         "Bluebells " + "x".repeat(100), '{"words":["private"]}', marker);
-      db.run("UPDATE events SET source_deleted_observed_at = timestamp WHERE import_batch = ? AND title = 'Call 39'", [marker]);
+      return db.query<{ id: number }, [string]>(
+        "UPDATE events SET source_deleted_observed_at = timestamp WHERE import_batch = ? AND title = 'Call 39' RETURNING id",
+      ).get(marker);
     })();
     db.run(`INSERT INTO call_transcripts(event_id, audio_sha256, engine, settings, status, credits_estimate, requested_at)
       SELECT id, 'test', 'test', '{}', 'sending', 1, timestamp FROM events WHERE import_batch = ? AND title = 'Call 40'`, [marker]);
@@ -36,6 +38,14 @@ test("the library merges calls and Pixel recordings with stable paging and exclu
     expect(page.nextCursor).toBeTruthy();
     const next = await read("cursor=" + encodeURIComponent(String(page.nextCursor)));
     expect(next.recordings[0]?.title).toBe("Call 0");
+    expect(await read("id=" + next.recordings[0]?.id)).toEqual({ recordings: [next.recordings[0]], nextCursor: null });
+    const other = insert.run("phone", marker, "Phone call", "[]", null, "{}", marker);
+    for (const id of [deleted?.id, other.lastInsertRowid]) {
+      expect((await read("id=" + id)).recordings).toEqual([]);
+    }
+    for (const value of ["", "0", "-1", "2.5", "7x", "1e2", "9007199254740992", "7&id=8"]) {
+      expect((await app.request("/api/recordings?id=" + value)).status).toBe(400);
+    }
     for (const query of ["q=rObIn", "q=Bluebells", "source=pixel-recorder&status=transcribed"]) {
       expect((await read(query)).recordings[0]?.id).toBe(pixel?.id);
     }
@@ -46,6 +56,7 @@ test("the library merges calls and Pixel recordings with stable paging and exclu
     expect((await app.request("/api/recordings?source=discord")).status).toBe(400);
     db.run("UPDATE contacts SET hidden = 1 WHERE id = ?", [person]);
     expect((await read()).recordings[0]?.title).toBe("Call 40");
+    expect((await read("id=" + pixel?.id)).recordings).toEqual([]);
     expect((await read("q=Bluebells")).recordings.some(row => row.id === pixel?.id)).toBe(false);
     expect((await app.request("/api/recordings?cursor=bad")).status).toBe(400);
   } finally {

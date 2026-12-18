@@ -85,7 +85,7 @@ function Player(props: PlayerProps & { id: number }) {
           {(ms) => (
             <button
               type="button"
-              class="mt-2 flex h-8 w-full max-w-md items-center gap-1 rounded-full bg-muted px-2 text-sm tabular-nums text-muted-foreground hover:text-foreground"
+              class="mt-2 flex h-8 w-full min-w-0 max-w-md flex-[1_1_11rem] items-center gap-1 rounded-full bg-muted px-2 text-sm tabular-nums text-muted-foreground hover:text-foreground"
               aria-label={`Play recording, ${formatPlaybackTime(ms())} long`}
               onClick={() => play()}
             >
@@ -105,7 +105,7 @@ function Player(props: PlayerProps & { id: number }) {
               el.setAttribute("src", `/api/call-recordings/${props.id}/audio`);
             });
           }}
-          class={started() || !length() ? "mt-2 w-full max-w-md h-8" : "hidden"}
+          class={started() || !length() ? "mt-2 w-full min-w-0 max-w-md flex-[1_1_11rem] h-8" : "hidden"}
           aria-label="Recording playback"
           controls
           // Loading even the length would read the whole file on the service, for every

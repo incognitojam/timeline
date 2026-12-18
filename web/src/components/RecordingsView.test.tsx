@@ -1,7 +1,8 @@
-import type { RecordingSummary } from "@shared/recordings";
-import { MemoryRouter, Route } from "@solidjs/router";
+import type { RecordingSummary, RecordingsPage } from "@shared/recordings";
+import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
+import { Suspense } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { editRecordingContacts, fetchCallWaveform, fetchRecordings, fetchRecordingTranscript, scribeVocabulary } from "../lib/api";
 import RecordingsView from "./RecordingsView";
@@ -23,14 +24,60 @@ const call: RecordingSummary = {
 };
 const pixel: RecordingSummary = { ...call, id: 8, source: "pixel-recorder", title: "The garden", people: null, contacts: [], transcribed: true };
 
-function mount() {
+function mount(path = "/recordings", component = RecordingsView) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(() => <QueryClientProvider client={client}><MemoryRouter><Route path="/" component={RecordingsView} /></MemoryRouter></QueryClientProvider>);
+  const history = createMemoryHistory();
+  history.set({ value: path, replace: true });
+  render(() => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter history={history}><Route path="/recordings" component={component} /></MemoryRouter>
+    </QueryClientProvider>
+  ));
+  return history;
 }
 
 afterEach(() => {
   vi.mocked(fetchRecordings).mockReset();
   vi.clearAllMocks();
+});
+
+it("opens a linked recording and replaces its player when the id changes", async () => {
+  const pending = Promise.withResolvers<RecordingsPage>();
+  vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [call], nextCursor: null })
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ recordings: [call, pixel], nextCursor: null });
+  const history = mount("/recordings?id=7", () => <Suspense fallback="Route fallback"><RecordingsView /></Suspense>);
+  expect(await screen.findByRole("button", { name: /Robin.*No transcript/ })).toHaveAttribute("aria-expanded", "true");
+  expect(fetchRecordings).toHaveBeenCalledWith({ id: "7" }, undefined, expect.anything());
+  expect(screen.getByRole("heading", { level: 2 })).toBeTruthy();
+  expect(screen.getByLabelText("Recording playback")).toHaveAttribute("src", "/api/call-recordings/7/audio");
+  expect(screen.queryByRole("searchbox")).toBeNull();
+
+  history.set({ value: "/recordings?id=8" });
+  await screen.findByText("Loading recordings…");
+  expect(fetchRecordings).toHaveBeenLastCalledWith({ id: "8" }, undefined, expect.anything());
+  expect(document.querySelector("audio")).toBeNull();
+  expect(screen.queryByText("Robin")).toBeNull();
+  pending.resolve({ recordings: [pixel], nextCursor: null });
+  expect(await screen.findByLabelText("Recording playback")).toHaveAttribute("src", "/api/call-recordings/8/audio");
+  expect(fetchCallWaveform).not.toHaveBeenCalledWith(8, expect.anything());
+
+  fireEvent.click(screen.getByRole("button", { name: "All recordings" }));
+  await screen.findByText("Robin");
+  expect(history.get()).toBe("/recordings");
+  expect(screen.getByRole("searchbox")).toBeTruthy();
+  expect(document.querySelector("audio")).toBeNull();
+});
+
+it("never defaults to the library for malformed or missing recording ids", async () => {
+  vi.mocked(fetchRecordings).mockResolvedValue({ recordings: [], nextCursor: null });
+  const history = mount("/recordings?id=");
+  await screen.findByText("Invalid recording link.");
+  expect(fetchRecordings).not.toHaveBeenCalled();
+  history.set({ value: "/recordings?id=404" });
+  await screen.findByText("Recording not found.");
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(fetchRecordingTranscript).not.toHaveBeenCalled();
 });
 
 it("lets either of two matched contacts be chosen as the caller", async () => {

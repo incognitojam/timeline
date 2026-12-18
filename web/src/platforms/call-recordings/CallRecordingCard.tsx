@@ -1,13 +1,12 @@
-import { For, Show, createMemo } from "solid-js";
+import { For, createMemo } from "solid-js";
 import { sourceLabel } from "@shared/sources";
 import { readRecording, recordingAppLabel } from "@platforms/call-recordings/shared/recording";
 import type { TimelineEvent } from "../../lib/types";
 import RecordingCard from "./RecordingCard";
-import { extractIdentifiers, getResolvedNameOr } from "../../lib/identities";
 import { callSummary } from "../../lib/calls";
 import SourceIcon from "../../components/SourceIcon";
 import CallAudio from "./CallAudio";
-import RecordingContacts from "./RecordingContacts";
+import RecordingCaller from "./RecordingCaller";
 
 interface Props {
   event: TimelineEvent;
@@ -21,15 +20,6 @@ interface Props {
 /** A recorded call: who, when, how long, and its audio. */
 export default function CallRecordingCard(props: Props) {
   const recording = createMemo(() => readRecording(props.event.raw_data));
-  /**
-   * A recording with a number holds just that caller. One placed by its call
-   * holds that call's people, the owner included, so its title names it instead.
-   */
-  const counterparty = () => {
-    const people = extractIdentifiers([props.event]);
-    return people.length === 1 ? (people[0] ?? null) : null;
-  };
-  const name = () => getResolvedNameOr(counterparty(), props.event.title ?? "Unknown caller");
   const callLabel = () => {
     const app = recording()?.app;
     return app ? `${recordingAppLabel(app)} call` : "Call";
@@ -37,22 +27,7 @@ export default function CallRecordingCard(props: Props) {
 
   return (
     <RecordingCard event={props.event} isHighlighted={props.isHighlighted} label={callLabel()}>
-      <RecordingContacts event={props.event}>
-        <Show
-          when={counterparty()}
-          fallback={<p class="text-sm font-medium truncate">{name()}</p>}
-        >
-          {(identifier) => (
-            <button
-              type="button"
-              class="text-sm font-medium truncate hover:text-primary hover:underline text-left block"
-              onClick={(e) => props.onPersonClick?.(identifier(), props.event.source, e)}
-            >
-              {name()}
-            </button>
-          )}
-        </Show>
-      </RecordingContacts>
+      <RecordingCaller context="standalone" event={props.event} onPersonClick={props.onPersonClick} />
 
       <For each={props.linkedCalls ?? []}>
         {(call) => (
