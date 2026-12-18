@@ -203,11 +203,13 @@ describe("DayTimeline", () => {
     ];
     const [date, setDate] = createSignal("2026-07-07");
     const [highlight, setHighlight] = createSignal<number>();
+    const nextDay = Promise.withResolvers<void>();
     vi.mocked(fetchDayEvents).mockImplementation(async ({ date = "" }) => {
+      if (date === "2026-07-08") await nextDay.promise;
       const rows = date === "2026-07-07" ? events : [{ ...message(13, "Next day"), timestamp: `${date}T10:00:00Z` }];
       return {
         date, centerTimestamp: `${date}T12:00:00Z`, events: rows, discordTimeline: { "10": "participating", "20": "never" },
-        summary: { totalEvents: rows.length, bySource: [], byType: [], timeRange: { earliest: null, latest: null } },
+        summary: { totalEvents: rows.length, bySource: [{ source: "discord", count: rows.length }], byType: [], timeRange: { earliest: null, latest: null } },
       };
     });
     vi.mocked(fetchDayHealth).mockResolvedValue({
@@ -232,23 +234,39 @@ describe("DayTimeline", () => {
       expect(container.querySelector("#event-9")).toBeInTheDocument();
       expect(queryByText("Thread")).toBeNull();
       expect(queryByText("Muted")).toBeNull();
-      fireEvent.click(getByRole("button", { name: "Show 4 hidden Discord conversations" }));
+      expect(queryByText(/hidden Discord/)).toBeNull();
+      const filter = getByRole("button", { name: /^Filter sources/ });
+      expect(filter).toHaveAccessibleDescription("Include 4 hidden Discord chats");
+      fireEvent.click(filter);
+      expect(getByText("This day only")).toBeInTheDocument();
+      const include = getByRole("menuitemcheckbox", { name: "Include 4 hidden Discord chats" });
+      expect(include).toHaveAttribute("aria-checked", "false");
+      fireEvent.click(include);
+      expect(include).toHaveAttribute("aria-checked", "true");
+      expect(filter).not.toHaveAttribute("aria-description");
       expect(getByText("Muted")).toBeInTheDocument();
       expect(getAllByText("General")).toHaveLength(3);
       expect(general).toBeInTheDocument();
-      fireEvent.click(getByRole("button", { name: "Hide extra Discord conversations" }));
+      fireEvent.click(include);
       expect(queryByText("Thread")).toBeNull();
       setHighlight(5);
       expect(getByRole("button", { name: /Thread, 2 messages/ })).toBeInTheDocument();
       expect(fetchDayEvents).toHaveBeenCalledOnce();
-      fireEvent.click(getByRole("button", { name: "Show 3 hidden Discord conversations" }));
+      fireEvent.click(getByRole("menuitemcheckbox", { name: "Include 3 hidden Discord chats" }));
       setDate("2026-07-08");
-      const reveal = await findByRole("button", { name: "Show 1 hidden Discord conversation" });
+      await vi.waitFor(() => expect(include).toBeDisabled());
+      nextDay.resolve();
+      const reveal = await findByRole("button", { name: "Show 1 hidden Discord chat" });
+      expect(getByRole("menuitemcheckbox", { name: "Include 1 hidden Discord chat" })).toHaveAttribute("aria-checked", "false");
       expect(queryByText("Next day")).toBeNull();
       expect(queryByText("No events for this day")).toBeNull();
       fireEvent.click(reveal);
       expect(getByText("Next day")).toBeInTheDocument();
-      toggleHiddenSource("discord");
+      expect(queryByText("Show 1 hidden Discord chat")).toBeNull();
+      fireEvent.click(filter);
+      expect(getByRole("menuitemcheckbox", { name: "Include 1 hidden Discord chat" })).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(getByRole("menuitemcheckbox", { name: /^Discord/ }));
+      expect(queryByText("This day only")).toBeNull();
       expect(queryByText("Next day")).toBeNull();
       expect(getByText("No events for this day")).toBeInTheDocument();
     } finally {

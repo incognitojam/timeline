@@ -11,6 +11,12 @@ import SourceIcon from "../SourceIcon";
 
 interface BaseProps {
   bySource: { source: string; count: number }[] | undefined;
+  dayFilter?: {
+    label: string;
+    checked: boolean;
+    disabled: boolean;
+    onToggle: () => void;
+  };
   /** Shown when no source has any events; defaults to the day-timeline copy. */
   emptyMessage?: string;
   /** Sizes the trigger down to sit inline with other filter controls. */
@@ -89,6 +95,7 @@ export default function SourceFilterButton(props: Props) {
   });
 
   const hiddenCount = () => hidden().size;
+  const hiddenForDay = () => props.dayFilter && !props.dayFilter.checked;
 
   return (
     <div class="relative" ref={menuRef}>
@@ -103,6 +110,7 @@ export default function SourceFilterButton(props: Props) {
         }`}
         onClick={() => setShowMenu(!showMenu())}
         aria-label={hiddenCount() > 0 ? `Filter sources, ${hiddenCount()} hidden` : "Filter sources"}
+        aria-description={hiddenForDay() ? props.dayFilter?.label : undefined}
         aria-expanded={showMenu()}
         aria-haspopup="menu"
         title={
@@ -112,15 +120,40 @@ export default function SourceFilterButton(props: Props) {
         }
       >
         <IconFilterList class="h-5 w-5" aria-hidden />
+        <Show when={hiddenForDay()}>
+          <span aria-hidden class="absolute right-2.5 top-2.5 size-1.5 rounded-full bg-muted-foreground" />
+        </Show>
       </button>
 
       <Show when={showMenu()}>
         <div
-          class={`absolute top-full z-20 mt-1 max-h-[70vh] min-w-[260px] overflow-auto rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-lg ${
+          class={`absolute top-full z-20 mt-1 max-h-[70vh] overflow-auto rounded-xl border border-border bg-popover py-1 text-popover-foreground shadow-lg ${
+            props.dayFilter ? "w-[min(260px,calc(100vw-2rem))]" : "min-w-[260px]"
+          } ${
             props.align === "left" ? "left-0" : "right-0"
           }`}
           role="menu"
         >
+          <Show when={props.dayFilter}>
+            {(filter) => (
+              <div class="mb-1 border-b border-border pb-1">
+                <div class="px-3 py-1.5 text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                  This day only
+                </div>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={filter().checked}
+                  disabled={filter().disabled}
+                  class="flex min-h-12 w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
+                  onClick={() => filter().onToggle()}
+                >
+                  <input type="checkbox" checked={filter().checked} tabIndex={-1} class="pointer-events-none" readOnly />
+                  {filter().label}
+                </button>
+              </div>
+            )}
+          </Show>
           <div class="px-3 py-1.5 text-xs font-medium text-muted-foreground uppercase tracking-wide">
             Hide sources
           </div>

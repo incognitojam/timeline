@@ -168,7 +168,7 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
   - `off` - Not synced and no Refresh button; everything already synced stays. Reactions on messages synced before it was turned off keep updating for up to a week, as they age past the rescan tiers. Turning it back on catches up on the messages sent meanwhile.
 - `skip_discovery = true` - Skip thread discovery for guilds where you don't care about threads.
 
-**Day timeline** defaults to **All conversations**. **When I post** keeps the whole conversation card for a channel or thread when you sent a message in that exchange. Mentions and reactions alone don't count. **Never** hides that server's cards. The shortcut applies **When I post** once to Normal servers that still show all conversations. You can reveal hidden cards for a day. These preferences leave sync, search and direct messages unchanged.
+**Day timeline** defaults to **All conversations**. **When I post** keeps the whole conversation card for a channel or thread when you sent a message in that exchange. Mentions and reactions alone don't count. **Never** hides that server's cards. The shortcut applies **When I post** once to Normal servers that still show all conversations. To reveal hidden cards for a day, open **Filter sources** and select **Include hidden Discord chats** under **This day only**. These preferences leave sync, search and direct messages unchanged.
 
 **Data synced:**
 - DM and group messages (auto-discovered)
