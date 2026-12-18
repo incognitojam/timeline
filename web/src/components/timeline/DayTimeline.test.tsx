@@ -1,4 +1,4 @@
-import { fireEvent, render } from "@solidjs/testing-library";
+import { fireEvent, render, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { createSignal, Suspense } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -140,18 +140,29 @@ describe("DayTimeline", () => {
     ));
     try {
       const play = await findByRole("button", { name: "Play recording, 15:00 long" });
-      const call = container.querySelector("#event-2");
+      const call = container.querySelector<HTMLElement>("#event-2");
+      if (!call) throw new Error("Missing call card");
       expect(call).toContainElement(play);
       expect(call).toContainElement(await findByRole("button", { name: "Link to contact" }));
-      expect(call?.querySelector(".ring-ring")).not.toBeNull();
+      expect(call.querySelector(".ring-ring")).not.toBeNull();
       expect(call).toHaveTextContent(summary);
       expect(call).toHaveTextContent("Alice");
       expect(call).not.toHaveTextContent("owner");
       expect(call).toHaveTextContent(formatTime(callEvent.timestamp));
       expect(call).toHaveTextContent(`Recording starts at ${formatTime(recordingEvent.timestamp)}`);
-      expect(call?.querySelector("audio")).toHaveAttribute("src", "/api/call-recordings/1/audio");
+      const audio = call.querySelector("audio");
+      expect(audio).toHaveAttribute("src", "/api/call-recordings/1/audio");
       expect(container.querySelector("#event-1")).toBeNull();
-      fireEvent.click(await findByRole("button", { name: /45m/ }));
+      populateCacheFromParticipants({
+        "phone:+447700900123": { name: "Alice", contactId: 7, avatarUrl: null, isSelf: false },
+      });
+      const card = within(call);
+      expect(card.getByText("Alice")).toHaveAttribute("href", "/contacts?id=7");
+      fireEvent.click(card.getByRole("button", { name: "Change" }));
+      fireEvent.click(card.getByRole("button", { name: "Cancel" }));
+      expect(open).not.toHaveBeenCalled();
+      expect(call.querySelector("audio")).toBe(audio);
+      fireEvent.click(card.getByRole("button", { name: /45m.*Alice/ }));
       expect(open).toHaveBeenCalledWith(callEvent);
 
       toggleHiddenSource(source);
@@ -164,6 +175,19 @@ describe("DayTimeline", () => {
       expect(queryByText(summary)).toBeInTheDocument();
 
       toggleHiddenSource("call-recordings");
+      populateCacheFromParticipants({
+        "contact:9:recording": { name: "Bob", contactId: 9, avatarUrl: null, isSelf: false },
+      });
+      const corrected = { ...recordingEvent, people: JSON.stringify(["phone:+447700900123", "contact:9:recording"]) };
+      queryClient.setQueryData(queryKeys.dayEvents({ date: day.date }), {
+        ...day, events: [callEvent, corrected], callRecordings: { 2: [corrected] },
+      });
+      const unlink = await findByRole("button", { name: "Unlink Bob" });
+      const correctedCard = unlink.closest<HTMLElement>("#event-2");
+      if (!correctedCard) throw new Error("Missing corrected call card");
+      expect(within(correctedCard).getByText("Alice")).toBeVisible();
+      expect(within(correctedCard).getByText("Bob")).toHaveAttribute("href", "/contacts?id=9");
+
       const second = { ...callEvent, id: 4, timestamp: "2026-07-07T11:35:00.000Z" };
       queryClient.setQueryData(queryKeys.dayEvents({ date: day.date }), {
         ...day, events: [callEvent, second, recordingEvent], callRecordings: {}, callLinks: { 1: [callEvent, second] },
