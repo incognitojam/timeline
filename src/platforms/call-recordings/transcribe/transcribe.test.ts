@@ -153,6 +153,18 @@ async function getTranscript(eventId: number) {
   return (await app.request(`/api/call-recordings/${eventId}/transcript`)).json();
 }
 
+function submitTerms(eventId: number, suffix: "" | "/estimate", body: unknown) {
+  return app.request(`/api/call-recordings/${eventId}/transcribe${suffix}`, {
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body),
+  });
+}
+
+async function requestWithTerms(eventId: number, terms: string[]): Promise<number> {
+  const estimate = await (await submitTerms(eventId, "/estimate", terms)).json();
+  expect((await submitTerms(eventId, "", estimate)).status).toBe(202);
+  return latestRunId(db, eventId)!;
+}
+
 function patchSpeakers(eventId: number, body: object) {
   return app.request(`/api/call-recordings/${eventId}/transcript`, {
     method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body),
@@ -372,22 +384,30 @@ describe("asking for a transcription", () => {
     expect(jobsFor(id)).toEqual([]);
   });
 
-  for (const terms of [[], ["Project Finch"]]) {
+  for (const terms of [[], ["Project Finch", "Calendula"]]) {
     test(`only confirmed terms reach the worker (${terms.length})`, async () => {
       const id = await recording(90);
-      const post = (suffix: string, body: unknown) => app.request(`/api/call-recordings/${id}/transcribe${suffix}`, {
-        method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body),
-      });
-      expect((await post("/estimate", ["a", "a"])).status).toBe(400);
-      const { quote, credits } = await (await post("/estimate", terms)).json();
+      expect((await submitTerms(id, "/estimate", ["a", "a"])).status).toBe(400);
+      const { quote, credits } = await (await submitTerms(id, "/estimate", terms)).json();
       expect(credits).toBe(terms.length ? 35 : 29);
-      expect((await post("", { quote, keyterms: ["Other"] })).status).toBe(409);
-      expect((await post("", { quote, keyterms: terms })).status).toBe(202);
+      expect((await submitTerms(id, "", { quote, keyterms: ["Other"] })).status).toBe(409);
+      expect((await submitTerms(id, "", { quote, keyterms: terms })).status).toBe(202);
       const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
       await runTranscribeJob(db, runs(id)[0]!.id, new AbortController().signal, { fetch: scribe.fetch });
       if (terms.length) expect(scribe.sent[0]?.fields.keyterms).toEqual(terms);
       else expect(scribe.sent[0]?.fields.keyterms).toBeUndefined();
       finishJobs(id);
+      const result = await app.request(`/api/call-recordings/${id}/transcript`);
+      expect(result.headers.get("Cache-Control")).toBe("private, no-store");
+      const { estimate } = await result.json();
+      expect(estimate).toMatchObject({ credits, keyterms: terms });
+      db.run("UPDATE contacts SET hidden = 1 WHERE display_name = ?", [CALLER]);
+      try {
+        expect((await getTranscript(id)).estimate.keyterms).toEqual([]);
+        expect((await submitTerms(id, "", estimate)).status).toBe(409);
+      } finally {
+        db.run("UPDATE contacts SET hidden = 0 WHERE display_name = ?", [CALLER]);
+      }
     });
   }
 
@@ -627,11 +647,11 @@ describe("the transcribe job", () => {
 
   test("a request that may have been charged needs a second confirmation", async () => {
     const eventId = await recording(90);
-    const runId = await requestRun(eventId);
+    const runId = await requestWithTerms(eventId, ["Juniper"]);
     const scribe = fakeScribe(() => new Response("upstream gone", { status: 503 }));
     expect(await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch })).toEqual({ status: "interrupted" });
     finishJobs(eventId);
-    expect(await getTranscript(eventId)).toMatchObject({ possiblyCharged: true, run: { status: "interrupted", canRetry: true } });
+    expect(await getTranscript(eventId)).toMatchObject({ possiblyCharged: true, run: { status: "interrupted", canRetry: true }, estimate: { keyterms: ["Juniper"] } });
     const unconfirmed = await postTranscribe(eventId, await quoteFor(eventId));
     expect(unconfirmed.status).toBe(409);
     expect((await unconfirmed.json()).error).toContain("may have been charged");
@@ -1030,7 +1050,7 @@ describe("naming the speakers", () => {
       expect(await suggested()).toBe(false);
       const transcript = await getTranscript(id);
       expect(transcript.parties.others).toEqual(["Robin Example"]);
-      expect(transcript.estimate.keyterms).toEqual([OWNER]);
+      expect(transcript.estimate.keyterms).toEqual([OWNER, CALLER]);
       const library = await (await app.request("/api/recordings?q=Robin")).json();
       expect(library.recordings).toContainEqual(expect.objectContaining({ id, contacts: await contacts() }));
       expect(content(id)).toBe(original);
@@ -1337,6 +1357,42 @@ describe("new versions", () => {
     });
   }
 
+  test("regeneration follows the chosen version, including an empty list, and falls back for legacy settings", async () => {
+    const { eventId, firstId } = await transcribedOnce();
+    const second = await requestWithTerms(eventId, []);
+    const scribe = fakeScribe(() => Response.json(LEVELLED_VERSION));
+    await runTranscribeJob(db, second, new AbortController().signal, { fetch: scribe.fetch });
+    finishJobs(eventId);
+    expect(scribe.sent[0]?.fields.keyterms).toBeUndefined();
+    expect((await getTranscript(eventId)).estimate.keyterms).toEqual([OWNER, CALLER]);
+    expect((await (await choose(eventId, second, firstId)).json()).estimate).toMatchObject({ credits: 29, keyterms: [] });
+    expect((await (await choose(eventId, firstId, second)).json()).estimate).toMatchObject({ credits: 35, keyterms: [OWNER, CALLER] });
+    for (const settings of [{}, { keyterms: ["bad\u0000term"] }]) {
+      db.run("UPDATE call_transcripts SET settings = ? WHERE id = ?", [JSON.stringify(settings), firstId]);
+      expect((await getTranscript(eventId)).estimate.keyterms).toEqual([OWNER, CALLER]);
+    }
+  });
+
+  test("only visible names survive on hidden or source-deleted calls, but hiding self alone keeps custom terms", async () => {
+    const id = await recording();
+    const runId = await requestWithTerms(id, [OWNER, "Juniper", CALLER]);
+    const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
+    await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch });
+    finishJobs(id);
+    try {
+      db.run("UPDATE contacts SET hidden = 1 WHERE display_name = ?", [OWNER]);
+      expect((await getTranscript(id)).estimate.keyterms).toEqual(["Juniper", CALLER]);
+      db.run("UPDATE contacts SET hidden = 0 WHERE display_name = ?", [OWNER]);
+      db.run("UPDATE contacts SET hidden = 1 WHERE display_name = ?", [CALLER]);
+      expect((await getTranscript(id)).estimate.keyterms).toEqual([OWNER]);
+    } finally {
+      db.run("UPDATE contacts SET hidden = 0 WHERE display_name IN (?, ?)", [OWNER, CALLER]);
+    }
+    expect((await getTranscript(id)).estimate.keyterms).toEqual([OWNER, "Juniper", CALLER]);
+    db.run("UPDATE events SET source_deleted_observed_at = timestamp WHERE id = ?", [id]);
+    expect((await getTranscript(id)).estimate.keyterms).toEqual([OWNER, CALLER]);
+  });
+
   test("compares a corrected call with an identical two-speaker transcript and restores the edits on switch-back", async () => {
     const eventId = await recording(90);
     const { runId: auto } = await runJob(eventId, FIRST_VERSION);
@@ -1567,14 +1623,19 @@ describe("new versions", () => {
   test("a failed new version leaves the transcript alone, says why, and can be dismissed", async () => {
     const { eventId, firstId } = await transcribedOnce();
     const before = content(eventId);
-    const { runId, result } = await runJob(eventId, null, () => new Response("upstream gone", { status: 503 }));
+    const runId = await requestWithTerms(eventId, ["Juniper"]);
+    const scribe = fakeScribe(() => new Response("upstream gone", { status: 503 }));
+    const result = await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch });
+    finishJobs(eventId);
     expect(result).toEqual({ status: "interrupted" });
     const failed = await getTranscript(eventId);
     expect(failed).toMatchObject({ possiblyCharged: true, run: { id: firstId, status: "done" }, newVersion: { id: runId, status: "interrupted", canRetry: true } });
     expect(failed.newVersion.error).toContain("may have charged");
+    expect(failed.estimate.keyterms).toEqual(["Juniper"]);
     expect(content(eventId)).toBe(before);
     expect((await choose(eventId, runId, firstId)).status).toBe(404);
-    expect((await (await choose(eventId, firstId, firstId)).json()).newVersion).toBeNull();
+    expect(await (await choose(eventId, firstId, firstId)).json()).toMatchObject({ newVersion: null, estimate: { keyterms: [OWNER, CALLER] } });
+    expect((await submitTerms(eventId, "", { ...failed.estimate, acceptPossibleCharge: true })).status).toBe(409);
   });
 
   test("a version is not chosen over text that something else wrote", async () => {
@@ -2191,22 +2252,24 @@ test("a visible recording participant suggests a list, independently of Scribe d
     const suggested = (await read(pixel)).lists[0];
     expect(suggested.suggested).toBe(true);
     expect((await getTranscript(pixel)).estimate.keyterms).toEqual([]);
-    const submit = (suffix: string, body: unknown) => app.request(`/api/call-recordings/${pixel}/transcribe${suffix}`, {
-      method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body),
-    });
-    const { quote } = await (await submit("/estimate", suggested.terms)).json();
-    expect((await submit("", { quote, keyterms: suggested.terms })).status).toBe(202);
+    const runId = await requestWithTerms(pixel, suggested.terms);
     const scribe = fakeScribe(() => Response.json(SCRIBE_RESPONSE));
-    const job = jobsFor(pixel).find(job => job.status === "queued")!;
-    const { runId } = JSON.parse(job.payload);
     await runTranscribeJob(db, runId, new AbortController().signal, { fetch: scribe.fetch });
     const fields = scribe.sent[0]!.fields;
     expect(fields.keyterms).toEqual(["Calendula"]);
     expect(fields.num_speakers).toBeUndefined();
     expect(JSON.stringify(fields)).not.toMatch(/Local label|Rowan/);
     finishJobs(pixel);
+    const current = await getTranscript(pixel);
+    expect(current.estimate.keyterms).toEqual([]);
+    const chosen = await app.request(`/api/call-recordings/${pixel}/transcript/current`, {
+      method: "PUT", headers: JSON_HEADERS,
+      body: JSON.stringify({ runId, currentRunId: current.run.id, newVersion: { id: runId, status: "done" } }),
+    });
+    expect((await chosen.json()).estimate.keyterms).toEqual(["Calendula"]);
 
     db.run("UPDATE contacts SET hidden = 1 WHERE id = ?", [person.id]);
+    expect((await getTranscript(pixel)).estimate.keyterms).toEqual([]);
     expect(await read(first)).toEqual({ lists: [], contacts: [] });
     db.run("UPDATE contacts SET is_self = 0 WHERE display_name = ?", [OWNER]);
     db.run("UPDATE contacts SET hidden = 0, is_self = 1 WHERE id = ?", [person.id]);

@@ -24,8 +24,9 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { isKeyterm, MAX_KEYTERMS } from "../../../shared/keyterms";
+import { isKeyterm, MAX_KEYTERMS, validKeyterms } from "../../../shared/keyterms";
 import { getAppStateDb } from "../../../db/app-state";
+import { hiddenEventExclusionClause } from "../../../db/events";
 import { recordingContactId } from "../../../shared/recording-contacts";
 import { parseIdentifier } from "../../../db/identities";
 import { pixelRecorderMeta } from "../../pixel-recorder/meta";
@@ -189,6 +190,23 @@ export function keytermsFor(parties: ReturnType<typeof partiesFor>): string[] {
     if (terms.length === MAX_KEYTERMS) break;
   }
   return terms;
+}
+
+export function runKeyterms(db: Database, run: RunRow | null, suggestions: string[]): string[] {
+  if (!run || run.engine === GOOGLE_ENGINE) return suggestions;
+  const { keyterms } = JSON.parse(run.settings) as Partial<ScribeSettings>;
+  if (!validKeyterms(keyterms)) return suggestions;
+  // Direct links can open hidden or source-deleted recordings. Saved terms
+  // have no contact IDs, so only reuse names already visible there.
+  const shared = keyterms.filter(term => suggestions.includes(term));
+  if (shared.length === keyterms.length) return keyterms;
+  const visible = db.query<{ hiddenOwner: string | null }, [string, number]>(
+    `SELECT CASE WHEN e.source = ? THEN (SELECT display_name FROM contacts WHERE is_self = 1 AND hidden = 1) END AS hiddenOwner
+     FROM events e WHERE e.id = ? AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}`
+  ).get(EVENT_SOURCE, run.event_id);
+  if (!visible) return shared;
+  const hiddenOwner = partyName(visible.hiddenOwner);
+  return hiddenOwner ? keyterms.filter(term => term !== hiddenOwner) : keyterms;
 }
 
 /** Register the embedded version on first use, including recordings imported before version support. */
