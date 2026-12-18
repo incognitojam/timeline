@@ -1,6 +1,6 @@
 import type { QueryExecutor } from "./pool";
 import type { TimelineEvent } from "./schema";
-import { buildHiddenEventClause, transformEvents } from "./events";
+import { buildHiddenEventClause, hiddenEventExclusionClause, transformEvents } from "./events";
 
 /**
  * Search events by location
@@ -83,6 +83,8 @@ export async function getMapEventsForDay(
     WHERE timestamp >= ? AND timestamp < ?
       AND latitude IS NOT NULL
       AND longitude IS NOT NULL
+      AND source_deleted_observed_at IS NULL
+      AND ${hiddenEventExclusionClause("events")}
   `;
   const params: (string | number)[] = [dayStart, dayEnd];
 

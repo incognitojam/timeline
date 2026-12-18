@@ -1594,6 +1594,7 @@ app.post("/api/journal/:date/reflection", async (c) => {
 
 // Map endpoints
 app.get("/api/map/day/:date", async (c) => {
+  c.header("Cache-Control", "private, no-store");
   const date = c.req.param("date");
   const query = c.req.query();
 

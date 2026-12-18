@@ -78,7 +78,6 @@ const exempt = {
   "/api/jobs/:id": "Returns background-job metadata only.",
   "/api/journal/:date": "Journal-specific access is outside contact filtering.",
   "/api/location": "Location filtering is a documented later audit.",
-  "/api/map/day/:date": "Map filtering is a documented later audit.",
   "/api/mcp/checkpoints": "Returns get_updates checkpoint names and positions only.",
   "/api/mcp/sessions": "Returns MCP session metadata only.",
   "/api/mcp/tokens": "Returns MCP token metadata only.",
@@ -172,6 +171,22 @@ describe("hidden contacts", () => {
     insertEvent.run(SOURCE, "hidden-group-event-b", "message:group", `${DATE}T10:30:00Z`, "Shared group thread", "Visible speaker reply", JSON.stringify(["discord:visible-test-person"]), "hidden-group", "{}");
     insertEvent.run(SOURCE, "hidden-plain-event", "test:event", `${DATE}T11:00:00Z`, `${MARKER} plain`, `${MARKER} plain content`, JSON.stringify(["discord:hidden-test-person"]), null, "{}");
     insertEvent.run(SOURCE, "visible-dm-event", "message:dm", `${DATE}T12:00:00Z`, "Visible control", "Visible control content", JSON.stringify(["discord:visible-test-person"]), "visible-dm", "{}");
+    db.prepare(`
+      INSERT INTO events (source, source_id, type, timestamp, title, latitude, longitude, people, source_deleted_observed_at, raw_data)
+      VALUES
+        (?1, 'linked-pin', 'location:visit', ?2 || 'T09:00:00Z', ?3, 1, 2, '["discord:hidden-test-person"]', NULL, '{}'),
+        (?1, 'deleted-pin', 'location:visit', ?2 || 'T10:00:00Z', 'Deleted', 3, 4, NULL, ?2 || 'T11:00:00Z', '{}'),
+        (?1, 'visit-pin', 'location:visit', ?2 || 'T12:00:00Z', 'Park', 5, 6, NULL, NULL, '{}'),
+        (?1, 'note-pin', 'note', ?2 || 'T13:00:00Z', 'Note', 7, 8, NULL, NULL, '{}')
+    `).run(SOURCE, DATE, MARKER);
+    async function expectPins(types: string, titles: string[]) {
+      const response = await app.request(`/api/map/day/${DATE}?types=${types}`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      const body = (await response.json()) as { count: number; events: { title: string }[] };
+      expect(body.events.map(event => event.title)).toEqual(titles);
+      expect(body.count).toBe(titles.length);
+    }
     insertEvent.run("spotify-friends", "hidden-friend-listen", "listen:track:friend", `${DATE}T13:00:00Z`, `${MARKER} track`, null, JSON.stringify(["spotify:hidden-test-spotify"]), null, "{}");
     insertEvent.run("spotify-friends", "visible-friend-listen", "listen:track:friend", `${DATE}T14:00:00Z`, "Visible control track", null, JSON.stringify(["spotify:visible-test-spotify"]), null, "{}");
     // Discord guild channel: hidden speaker + visible speaker. Populates
@@ -210,6 +225,7 @@ describe("hidden contacts", () => {
       await app.request("/api/discord/servers");
 
       await expectRoutes(200);
+      await expectPins("location", [MARKER, "Park"]);
       const hide = await app.request(`/api/contacts/${hiddenContact}`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
@@ -217,11 +233,14 @@ describe("hidden contacts", () => {
       });
       expect(hide.status).toBe(200);
       await expectRoutes(404);
+      await expectPins("location", ["Park"]);
+      await expectPins("location:visit,note", ["Park", "Note"]);
 
       // Aggregate surfaces — MARKER must not appear anywhere in the body.
       const coveredSweep: Record<string, string> = {
         "/api/day": `/api/day?date=${DATE}`,
         "/api/events": `/api/events?date=${DATE}&source=${SOURCE}`,
+        "/api/map/day/:date": `/api/map/day/${DATE}`,
         "/api/music/friends/latest": "/api/music/friends/latest",
         "/api/recordings": "/api/recordings",
         "/api/recent": `/api/recent?source=${SOURCE}`,
@@ -336,6 +355,7 @@ describe("hidden contacts", () => {
       });
       expect(unhide.status).toBe(200);
       await expectRoutes(200);
+      await expectPins("location", [MARKER, "Park"]);
       expect(await (await app.request("/api/transcription/vocabulary")).text()).toContain(MARKER);
 
       const unhiddenDay = await app.request(`/api/day?date=${DATE}`);
