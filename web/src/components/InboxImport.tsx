@@ -152,6 +152,10 @@ export default function InboxImport(props: {
     const item = selection();
     return item instanceof File ? [item] : item?.files ?? [];
   };
+  const single = () => {
+    const files = chosen();
+    return files.length === 1 ? files[0] : undefined;
+  };
 
   return (
     <section class="max-w-2xl mx-auto text-sm"
@@ -196,17 +200,22 @@ export default function InboxImport(props: {
             </>
           }>
             <IconAttachFile class="shrink-0 size-5 text-primary" />
-            <span class="truncate">{manifest()?.name ?? (chosen().length === 1 ? chosen()[0].name : `${chosen().length} ZIPs selected`)}</span>
-            <span class="ml-auto text-primary">Change</span>
+            <span class="wrap-anywhere">{(manifest() ?? single())?.name ?? `${chosen().length} ZIPs selected`}</span>
+            <Show when={single()}>
+              {file => <span class="shrink-0 text-muted-foreground">{formatFileSize(file().size)}</span>}
+            </Show>
+            <span class="ml-auto shrink-0 text-primary">Change</span>
           </Show>
         </label>
         <Show when={selection()}>
-          <For each={chosen()}>{file => (
-            <div class="flex justify-between gap-3 border-b border-border py-3 text-muted-foreground">
-              <span class="break-all">{file.name}</span><span class="shrink-0">{formatFileSize(file.size)}</span>
-            </div>
-          )}</For>
-          <Show when={chosen().length > 1}><p class="mt-3 text-muted-foreground">Check that all parts are from the same export.</p></Show>
+          <Show when={chosen().length > 1}>
+            <For each={chosen()}>{file => (
+              <div class="flex justify-between gap-3 border-b border-border py-3 text-muted-foreground">
+                <span class="break-all">{file.name}</span><span class="shrink-0">{formatFileSize(file.size)}</span>
+              </div>
+            )}</For>
+            <p class="mt-3 text-muted-foreground">Check that all parts are from the same export.</p>
+          </Show>
           <button type="button" class="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50"
             disabled={uploadBusy()} onClick={() => handleUpload(selection())}>
             {chosen().length > 1 ? `Import ${chosen().length} ZIPs` : claude() ? "Import ZIP" : "Upload"}
