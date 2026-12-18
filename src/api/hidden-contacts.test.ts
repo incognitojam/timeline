@@ -229,6 +229,7 @@ describe("hidden contacts", () => {
         "/api/transcription/vocabulary": "/api/transcription/vocabulary",
       };
       const coveredCustom = {
+        "/api/call-recordings/:id/waveform": true, // call-waveform.test.ts checks hiding before and during analysis.
         "/api/contacts/:id/photo": true,
         "/api/contacts/:id/photos": true,
         "/api/contacts/:id/photos/:photoId": true,

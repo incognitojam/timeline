@@ -1,4 +1,5 @@
 import type { RecordingsPage } from "@shared/recordings";
+import type { CallWaveform } from "@shared/call-waveform";
 import type { VocabularyChange, Vocabulary } from "@shared/keyterms";
 import { BACKFILL_PATH, type BackfillCommand, type BackfillResponse } from "@platforms/discord/shared/backfill";
 import { GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
@@ -2277,6 +2278,18 @@ export interface TranscriptSpeaker {
 export async function fetchLevellingSuggestion(eventId: number, signal: AbortSignal): Promise<boolean> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/levelling`, { signal });
   return res.ok && (await res.json()) === true;
+}
+
+export type WaveformResult = CallWaveform | { error: string; retry: boolean };
+
+export async function fetchCallWaveform(eventId: number, signal: AbortSignal): Promise<WaveformResult> {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/waveform`, { signal });
+  if ([404, 413, 415, 503].includes(res.status)) {
+    const { error } = await res.json();
+    if (typeof error !== "string") throw new Error("Invalid waveform response");
+    return { error, retry: res.status === 503 && res.headers.has("Retry-After") };
+  }
+  return parseApiJson<CallWaveform>(res, "Could not load waveform");
 }
 
 export async function fetchRecordingTranscript(eventId: number, signal: AbortSignal): Promise<RecordingTranscript> {

@@ -1,0 +1,99 @@
+import type { CallMarker } from "@shared/call-waveform";
+import { createSignal, For, onCleanup, Show } from "solid-js";
+import type { WaveformResult } from "../../lib/api";
+import { formatPlaybackTime } from "../../lib/format";
+
+const markerStyles = {
+  ringing: { label: "Likely ringing", color: "text-teal-700 dark:text-teal-300" },
+  keypad: { label: "Keypad tones", color: "text-amber-700 dark:text-amber-300" },
+} satisfies Record<CallMarker["kind"], { label: string; color: string }>;
+
+// One SVG path. Keep the taller peak in each pair so brief sounds remain visible.
+function bars(peaks: number[]) {
+  const maximum = Math.max(0.01, ...peaks);
+  let path = "";
+  for (let i = 0; i < peaks.length; i += 2) {
+    const peak = Math.max(peaks[i], peaks[i + 1] ?? 0);
+    const height = Math.max(1, Math.round(27 * Math.sqrt(peak / maximum)));
+    path += `M${i + 1} ${30 - height}v${2 * height}`;
+  }
+  return path;
+}
+
+export default function RecordingWaveform(props: {
+  load: (signal: AbortSignal) => Promise<WaveformResult>;
+  positionMs: number;
+  seek: (ms: number) => void;
+}) {
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  const [data, setData] = createSignal<WaveformResult>();
+  async function load() {
+    setData(undefined);
+    try {
+      const result = await props.load(controller.signal);
+      if (!controller.signal.aborted) setData(result);
+    } catch {
+      if (!controller.signal.aborted) setData({ error: "Could not load waveform", retry: true });
+    }
+  }
+  void load();
+
+  return (
+    <div class="mt-2 text-xs text-muted-foreground tabular-nums">
+      <Show when={data()} keyed fallback={<p role="status">Loading waveform…</p>}>
+        {result => {
+          if ("error" in result) return (
+            <p role="status">{result.error}.{" "}
+              <Show when={result.retry}><button type="button" class="text-primary hover:underline" onClick={load}>Retry</button></Show>
+            </p>
+          );
+          const percent = (ms: number) => `${100 * ms / result.durationMs}%`;
+          const position = () => Math.min(props.positionMs, result.durationMs);
+          const jump = (event: KeyboardEvent) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            event.preventDefault();
+            const step = Math.min(5000, result.durationMs / 10);
+            const ms = position() + (event.key === "ArrowRight" ? step : -step);
+            props.seek(Math.min(result.durationMs, Math.max(0, ms)));
+          };
+          return (
+            <>
+              <div class="relative h-16 overflow-hidden rounded-sm focus-within:ring-2 focus-within:ring-ring">
+                <For each={result.markers}>{marker =>
+                  <span aria-hidden="true" class={`absolute inset-y-0 min-w-1 rounded-sm border-b-3 bg-current/15 ${markerStyles[marker.kind].color}`}
+                    style={{ left: percent(marker.startMs), width: percent(marker.endMs - marker.startMs) }} />
+                }</For>
+                <svg aria-hidden="true" class="absolute inset-0 size-full" viewBox={`0 0 ${result.peaks.length} 60`} preserveAspectRatio="none">
+                  <path d={bars(result.peaks)} stroke="currentColor" stroke-opacity=".82" stroke-width="1.4" stroke-linecap="round" />
+                </svg>
+                <span aria-hidden="true" class="absolute inset-y-0 w-0.5 rounded-full bg-foreground"
+                  style={{ left: `min(${percent(position())}, 100% - 2px)` }} />
+                <input onKeyDown={jump} type="range" min="0" max={result.durationMs} step="100" value={position()}
+                  class="absolute inset-0 size-full cursor-pointer appearance-none opacity-0 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-px [&::-moz-range-thumb]:w-px"
+                  aria-label="Seek recording" aria-valuetext={`${formatPlaybackTime(position())} of ${formatPlaybackTime(result.durationMs)}`}
+                  onInput={event => props.seek(event.currentTarget.valueAsNumber)} />
+              </div>
+              <div class="flex max-h-24 flex-wrap gap-x-4 overflow-y-auto">
+                <For each={result.markers}>{marker => {
+                  const { label, color } = markerStyles[marker.kind];
+                  return (
+                    <button type="button" class="flex items-center gap-1.5 py-2 hover:underline focus-visible:outline-offset-[-2px]"
+                      aria-label={`Jump to ${label} ${formatPlaybackTime(marker.startMs)}`}
+                      title={`${formatPlaybackTime(marker.startMs)} – ${formatPlaybackTime(marker.endMs)}`}
+                      onClick={() => props.seek(marker.startMs)}>
+                      <span aria-hidden="true" class={`size-2 rounded-xs bg-current ${color}`} />
+                      <span class="font-medium text-foreground">{label}</span>
+                      {formatPlaybackTime(marker.startMs)}
+                    </button>
+                  );
+                }}</For>
+              </div>
+            </>
+          );
+        }}
+      </Show>
+    </div>
+  );
+}

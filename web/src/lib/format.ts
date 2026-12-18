@@ -26,6 +26,14 @@ export function formatShortDuration(ms: number): string {
   return ms < 60_000 ? `${Math.round(ms / 1000)}s` : formatDuration(ms);
 }
 
+/** A length as media controls show it, in whole seconds as they do: "0:42", "13:26", "1:11:54". */
+export function formatPlaybackTime(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  const mm = `${Math.floor((s % 3600) / 60)}`;
+  const ss = `${s % 60}`.padStart(2, "0");
+  return s >= 3600 ? `${Math.floor(s / 3600)}:${mm.padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
+}
+
 /** Clock time in the viewer's locale ("08:52", "08:52 AM"). Empty for null. */
 export function formatTime(ts: string | Date | null): string {
   if (!ts) return "";

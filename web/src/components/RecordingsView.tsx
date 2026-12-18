@@ -4,11 +4,11 @@ import { createInfiniteQuery, keepPreviousData } from "@tanstack/solid-query";
 import { useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, ErrorBoundary, For, onCleanup, Show, Suspense } from "solid-js";
 import { fetchRecordings } from "../lib/api";
-import { formatDateSeparator, formatTime } from "../lib/format";
+import { formatDateSeparator, formatPlaybackTime, formatTime } from "../lib/format";
 import { queryKeys } from "../lib/queries";
 import { getSourceColorValue } from "../lib/source-styles";
 import RecordingContacts from "../platforms/call-recordings/RecordingContacts";
-import RecordingPlayer, { clock } from "../platforms/call-recordings/RecordingPlayer";
+import RecordingPlayer from "../platforms/call-recordings/RecordingPlayer";
 import RecordingTranscript from "../platforms/call-recordings/RecordingTranscript";
 import { IconChevronDown, IconSearch } from "../ui/icons";
 import VocabularyLists from "../platforms/call-recordings/VocabularyLists";
@@ -19,7 +19,8 @@ function Details(props: { row: RecordingSummary }) {
   return (
     <div class="min-w-0 px-3 pb-4 sm:pl-14">
       <RecordingContacts event={props.row} contacts={props.row.contacts} />
-      <RecordingPlayer recording={props.row} playable={props.row.playable} onSeekReady={fn => { seek = fn; }} />
+      <RecordingPlayer recording={props.row} playable={props.row.playable}
+        waveform={props.row.source === "call-recordings" ? "open" : undefined} onSeekReady={fn => { seek = fn; }} />
       <ErrorBoundary fallback={<p role="alert">Could not load transcript.</p>}>
         <Suspense fallback={<p class="text-sm text-muted-foreground">Loading transcript…</p>}>
           <RecordingTranscript eventId={props.row.id} durationMs={props.row.duration_ms} playable={props.row.playable}
@@ -109,7 +110,7 @@ function Library() {
                 </span>
                 <span class="flex shrink-0 flex-col-reverse items-end gap-0.5 text-xs sm:flex-row sm:items-center sm:gap-5">
                   <span class={row().transcribed ? "text-primary" : "text-muted-foreground"}>{row().transcribed ? "Transcribed" : "No transcript"}</span>
-                  <span class="tabular-nums sm:w-14 sm:text-right">{row().duration_ms ? clock(row().duration_ms ?? 0) : "—"}</span>
+                  <span class="tabular-nums sm:w-14 sm:text-right">{row().duration_ms ? formatPlaybackTime(row().duration_ms ?? 0) : "—"}</span>
                 </span>
                 <IconChevronDown aria-hidden class="size-4 shrink-0 text-muted-foreground" classList={{ "rotate-180": open() }} />
               </button>

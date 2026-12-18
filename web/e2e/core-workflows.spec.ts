@@ -1006,8 +1006,15 @@ test("plays a call recording from its timeline card", async ({ page }) => {
     }),
   });
   const audioRequests: string[] = [];
+  let waveformRequests = 0;
   const unexpectedRequests = await installApiMock(page, async (route, url) => {
     if (await fulfillTimelineReads(route, url, [recording])) return true;
+    if (url.pathname === `/api/call-recordings/${recording.id}/waveform`) {
+      waveformRequests++;
+      await route.fulfill({ json: { durationMs: 1000, peaks: Array(512).fill(0.1),
+        markers: [{ kind: "keypad", startMs: 300, endMs: 500 }] } });
+      return true;
+    }
     if (url.pathname === `/api/call-recordings/${recording.id}/audio`) {
       audioRequests.push(url.pathname);
       await route.fulfill({ body: toneWav(), contentType: "audio/wav" });
@@ -1027,10 +1034,22 @@ test("plays a call recording from its timeline card", async ({ page }) => {
   await expect(play).toBeVisible();
   const audio = page.locator(`#event-${recording.id} audio`);
   await expect(audio).toBeHidden();
-  // preload="none": nothing is fetched until the recording is played.
+  expect(waveformRequests).toBe(0);
+  await page.getByRole("button", { name: "Waveform" }).click();
+  const slider = page.getByRole("slider", { name: "Seek recording" });
+  await expect(slider).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 680 });
+  const card = page.locator(`#event-${recording.id}`);
+  expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.getByRole("button", { name: /Keypad tones/ }).click();
+  await expect(slider).toHaveValue("300");
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveValue("400");
+  // preload="none": inspecting the waveform doesn't fetch or play the audio.
   expect(audioRequests).toEqual([]);
   await play.click();
   await expect(audio).toBeVisible();
-  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0);
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0.4);
+  expect(waveformRequests).toBe(1);
   expect(unexpectedRequests).toEqual([]);
 });
