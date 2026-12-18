@@ -2,6 +2,7 @@ import { Database } from "../../db/sqlite";
 import { join } from "node:path";
 import { importT3Code } from "./parser";
 import type { SeedSource } from "../../seed/context";
+import type { T3ProjectIcon } from "./shared/project-icon";
 import { HOME_DIR } from "../../seed/persona";
 import type { Rng } from "../../seed/rng";
 import { anthropicToolUse, CODING_ACCOUNT, codingScreenshot, iso, planCodingSessions, type ToolCall } from "../../seed/sources/coding-data";
@@ -13,7 +14,7 @@ const PROVIDERS = [
 ] as const;
 
 /** Icons set in T3's project settings, one of each kind; northwind-ingest has none. */
-const PROJECT_ICONS: Record<string, object> = {
+const PROJECT_ICONS: Record<string, T3ProjectIcon> = {
   trailhead: { kind: "lucide", name: "mountain-snow", color: "emerald" },
   "garden-sensors": { kind: "lucide", name: "sprout", color: "lime" },
   "pocket-ledger": { kind: "emoji", emoji: "🪙" },

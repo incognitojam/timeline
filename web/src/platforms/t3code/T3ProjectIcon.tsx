@@ -33,7 +33,12 @@ async function loadLucideSvg(name: string): Promise<{ viewBox: string; body: str
     import("@iconify-json/lucide"),
     import("@iconify/utils"),
   ]);
-  const data = getIconData(icons, name) ?? getIconData(icons, FALLBACK_LUCIDE);
+  // T3 saves the name kebab-cased from Lucide's export, which splits
+  // `Grid2x2` into `grid-2x-2`; Iconify names it `grid-2x2`.
+  const data =
+    getIconData(icons, name) ??
+    getIconData(icons, name.replace(/(\d)x-(\d)/g, "$1x$2")) ??
+    getIconData(icons, FALLBACK_LUCIDE);
   if (!data) throw new Error(`Lucide icon set has no ${FALLBACK_LUCIDE}`);
   const svg = iconToSVG(data);
   return { viewBox: svg.attributes.viewBox, body: svg.body };
@@ -95,8 +100,11 @@ export function T3ProjectIconGlyph(props: { icon: Icon; class?: string }): JSX.E
       </Match>
       <Match when={props.icon.kind === "emoji" && props.icon}>
         {(icon) => (
-          <span class={`${size()} shrink-0 inline-flex items-center justify-center leading-none`} aria-hidden="true">
-            {icon().emoji}
+          <span
+            class={`${size()} shrink-0 inline-flex items-center justify-center leading-none [container-type:size]`}
+            aria-hidden="true"
+          >
+            <span class="text-[length:80cqh] leading-none">{icon().emoji}</span>
           </span>
         )}
       </Match>
@@ -110,13 +118,13 @@ export function T3ProjectIconGlyph(props: { icon: Icon; class?: string }): JSX.E
 /**
  * A coding project's icon from T3 Code, or the monogram T3 would generate for
  * it when it has none. Shows nothing until the icons load, or if they fail
- * to, so a generated monogram never stands in for an icon that is set.
+ * to load.
  */
 export function CodingProjectIcon(props: { project: string; class?: string }): JSX.Element {
   const icons = useCodingProjectIcons();
-  const icon = () => {
-    const loaded = icons.data;
-    return loaded ? (loaded.icons[props.project] ?? deriveT3ProjectIcon(props.project)) : null;
-  };
+  // `data` suspends the route while the query is pending; read it only once
+  // the query has succeeded.
+  const icon = () =>
+    icons.isSuccess ? (icons.data.icons[props.project] ?? deriveT3ProjectIcon(props.project)) : null;
   return <Show when={icon()}>{(resolved) => <T3ProjectIconGlyph icon={resolved()} class={props.class} />}</Show>;
 }

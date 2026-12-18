@@ -584,7 +584,7 @@ function* readT3CodeV1Events(t3Db: Database, stats: ImportStats): Generator<Plan
         worktree_path: row.worktree_path,
         project_title: row.project_title,
         workspace_root: row.workspace_root,
-        ...projectIconRaw(row.project_icon_json, row.project_title),
+        ...projectIconRaw(row.project_icon_json),
       },
     };
   };

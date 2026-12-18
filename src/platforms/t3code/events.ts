@@ -37,14 +37,15 @@ export function projectIconSelect(t3Db: Database): string {
 /**
  * `{ project_icon }` for spreading into raw_data: the stored icon JSON,
  * unvalidated. Projects without an icon get no key, so their events' raw_data
- * is unchanged.
+ * is unchanged. JSON that doesn't parse is kept as its text, which reads as
+ * no icon, so one bad icon can't stop the import.
  */
-export function projectIconRaw(json: string | null, projectTitle: string | null): { project_icon?: unknown } {
+export function projectIconRaw(json: string | null): { project_icon?: unknown } {
   if (json === null) return {};
   try {
     return { project_icon: JSON.parse(json) };
-  } catch (error) {
-    throw new Error(`T3 Code project ${projectTitle ?? "(untitled)"} has malformed project_icon_json: ${(error as Error).message}`);
+  } catch {
+    return { project_icon: json };
   }
 }
 

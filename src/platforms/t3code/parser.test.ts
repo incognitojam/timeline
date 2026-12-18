@@ -524,6 +524,21 @@ describe("importT3Code", () => {
     ]);
   });
 
+  it("copies the project icon into raw_data, keeping JSON that doesn't parse as text", async () => {
+    const t3Db = new Database(t3DbPath);
+    t3Db.run("ALTER TABLE projection_projects ADD COLUMN project_icon_json TEXT");
+    t3Db.run(`UPDATE projection_projects SET project_icon_json = '{"kind":"emoji","emoji":"🧵"}'`);
+    t3Db.close();
+    await importT3Code(db, t3DbPath, "alice");
+    expect(JSON.parse(getEvent("thread-1:msg-1").raw_data).project_icon).toEqual({ kind: "emoji", emoji: "🧵" });
+
+    const broken = new Database(t3DbPath);
+    broken.run(`UPDATE projection_projects SET project_icon_json = '{"kind":'`);
+    broken.close();
+    await importT3Code(db, t3DbPath, "alice", { refreshRawData: true });
+    expect(JSON.parse(getEvent("thread-1:msg-1").raw_data).project_icon).toBe('{"kind":');
+  });
+
   it("refreshes existing rows when refreshRawData is set", async () => {
     await importT3Code(db, t3DbPath, "alice");
 

@@ -254,7 +254,7 @@ function loadThreads(t3Db: Database, drivers: Map<string, string>): Map<string, 
         worktree_path: asString(payload.worktreePath),
         project_title: row.project_title,
         workspace_root: row.workspace_root,
-        ...projectIconRaw(row.project_icon_json, row.project_title),
+        ...projectIconRaw(row.project_icon_json),
         // Provider-native conversations (Claude Code session, Codex rollout,
         // ...) this thread drove; their own transcripts duplicate it.
         provider_sessions: nativeSessions.get(row.thread_id) ?? [],

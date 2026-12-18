@@ -72,26 +72,24 @@ export async function getCodingProjectConversations(
  * recently active T3 Code conversation. Projects without one are left out.
  */
 export async function getCodingProjectIcons(db: QueryExecutor): Promise<Record<string, T3ProjectIcon>> {
-  const rows = await db.query<{ project: string; icon: string | null }>(`
-    SELECT latest.project, json_extract(e.raw_data, '$.project_icon') AS icon
+  const rows = await db.query<{ project: string; icon: string }>(`
+    SELECT latest.project, e.raw_data -> '$.project_icon' AS icon
     FROM (
       SELECT
         cac.project,
         cs.latest_title_event_id AS event_id,
-        ROW_NUMBER() OVER (PARTITION BY cac.project ORDER BY cs.last_message DESC) AS recency
-      FROM coding_agent_conversations cac
-      JOIN conversation_summaries cs
-        ON cs.source = cac.source
-       AND cs.source_account_key = cac.source_account_key
-       AND cs.conversation_id = cac.conversation_id
-      WHERE cac.source = 't3code' AND cac.project IS NOT NULL AND ${notSupersededClause("cs")}
+        ROW_NUMBER() OVER (
+          PARTITION BY cac.project
+          ORDER BY cs.last_message DESC, cs.latest_title_event_id DESC
+        ) AS recency
+      ${visibleProjectConversations} AND cac.source = 't3code' AND cac.project IS NOT NULL
     ) latest
     JOIN events e ON e.id = latest.event_id
     WHERE latest.recency = 1 AND icon IS NOT NULL
   `);
   const icons: Record<string, T3ProjectIcon> = {};
   for (const row of rows) {
-    const icon = parseT3ProjectIcon(row.icon === null ? null : JSON.parse(row.icon));
+    const icon = parseT3ProjectIcon(JSON.parse(row.icon));
     if (icon) icons[row.project] = icon;
   }
   return icons;
