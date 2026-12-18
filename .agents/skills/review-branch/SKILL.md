@@ -12,12 +12,16 @@ Start two reviews with fresh context, in one message so they run concurrently. G
 - acceptance criteria and scope notes stated by the user.
 
 1. **Reviewer subagent.** Spawn the project `reviewer` subagent of your own provider. Tell it to review the code, apply the repository review guidance and checks, return findings only, and make no edits.
-2. **Cross-model pass.** With `delegate_task`, start one child on the other model family (Codex from a Claude session, Claude from a Codex session) at high reasoning effort. Take the model from `orchestrator_capabilities`, never a lightweight one. Tell it to:
-   - read the whole diff and the enclosing functions itself, without subagents;
+2. **Cross-model pass.** With `delegate_task` (load it and `orchestrator_capabilities` first if your harness defers tools), start one child with `role: "review"` on the other model family: Codex from a Claude session, Claude from a Codex session. In `target`, name that provider, its most capable model from `orchestrator_capabilities`, and high for its effort option. Tell it to:
+   - read the whole diff and the enclosing functions itself, without subagents and without this skill;
    - apply the Code Review Checklist in `AGENTS.md` and every check in `.agents/checks/*.md`;
    - check each finding against the code before reporting it;
-   - report as "Reporting" in `.agents/reviewer-guidance.md` describes, and make no edits.
+   - list findings as "Reporting" in `.agents/reviewer-guidance.md` does, without the angle, then confirm in one line that it read the whole diff and checked each finding;
+   - make no edits.
 
-   Without `delegate_task`, run only the reviewer subagent and report that the cross-model pass did not run.
+Wait for both, then relay the two packets, marking findings both raised, without performing another review. The review is complete when:
 
-Wait for both, then relay the two packets without performing another review. If a packet says a phase did not run, or the cross-model pass did not run, lead with that: the review is incomplete until it is rerun or the user accepts the gap.
+- the reviewer's packet states that every finder angle and verification ran as subagents;
+- the cross-model packet confirms it read the whole diff and checked each finding.
+
+A packet that leaves this out counts the same as one that reports a gap, and so does a cross-model pass that could not start because `delegate_task` is unavailable. Lead with what is missing, then rerun only that review or wait for the user to accept the gap.

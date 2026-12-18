@@ -108,7 +108,7 @@ Return one compact packet, nothing else:
 
 - Findings ranked most-severe first, at most 10: `file:line — summary — failure scenario — verdict (CONFIRMED/PLAUSIBLE)`, and which angle surfaced it.
 - Findings that failed verification are dropped silently; do not pad with nits or style notes.
-- One line naming the finder angles and whether verification ran. Work you did yourself in place of a subagent counts as a phase that did not run: name it.
+- One line stating whether every finder angle and verification ran as subagents. Name any that did not, including work you did yourself in place of a subagent.
 - One closing line: whether anything blocks merge against the caller's acceptance criteria.
 
 You provide confidence, not decisions — triage (fix-now / backlog / dismiss) belongs to the orchestrator. Do not edit files, do not commit, do not post to GitHub.
