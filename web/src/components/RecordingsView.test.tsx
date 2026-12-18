@@ -4,12 +4,13 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { Suspense } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { editRecordingContacts, fetchCallWaveform, fetchRecordings, fetchRecordingTranscript, type RecordingTranscript, scribeVocabulary } from "../lib/api";
+import { editRecordingContacts, editTranscript, fetchCallWaveform, fetchRecordings, fetchRecordingTranscript, type RecordingTranscript, scribeVocabulary } from "../lib/api";
 import RecordingsView from "./RecordingsView";
 
 vi.mock("../lib/api", async original => ({
   ...(await original<typeof import("../lib/api")>()),
   editRecordingContacts: vi.fn(async () => ({})),
+  editTranscript: vi.fn(),
   scribeVocabulary: vi.fn(),
   fetchContacts: vi.fn(async () => [{ id: 4, display_name: "Robin" }, { id: 8, display_name: "Morgan" }, { id: 9, display_name: "Self", is_self: 1 }]),
   fetchRecordings: vi.fn(),
@@ -112,6 +113,74 @@ it("keeps the player and transcript usable when the browser cannot format the re
   expect(stamp.closest("li")).toHaveAttribute("aria-current", "true");
 });
 
+it("preselects only the highlighted occurrence, previews checked matches and preserves playback through undo", async () => {
+  const run = transcript.run!;
+  const turns = run.turns!.map((turn, i) => ({ ...turn, text: i === 1 ? "Merry and Merry arrived." : i === 9 ? "Merry Christmas!" : turn.text }));
+  const original = { ...transcript, run: { ...run, turns } };
+  const edited = { ...transcript, run: { ...run, revision: "edited", correctionCount: 1,
+    turns: turns.map((turn, i) => i === 1 ? { ...turn, text: "Mary and Mary arrived." } : turn) } };
+  vi.mocked(fetchRecordings).mockResolvedValue({ recordings: [call], nextCursor: null });
+  vi.mocked(fetchRecordingTranscript).mockResolvedValueOnce(original);
+  vi.mocked(editTranscript).mockResolvedValueOnce(edited).mockResolvedValueOnce(original);
+  mount("/recordings?id=7");
+  const list = await screen.findByRole("list", { name: "Transcript" });
+  const audio = screen.getByLabelText<HTMLAudioElement>("Recording playback");
+  audio.currentTime = 6;
+  fireEvent.timeUpdate(audio);
+  const node = screen.getByText("Merry and Merry arrived.").firstChild!;
+  const selection = document.getSelection()!;
+  function select(end: number) {
+    selection.setBaseAndExtent(node, 10, node, end);
+    document.dispatchEvent(new Event("selectionchange"));
+  }
+  select(13);
+  expect(screen.queryByRole("button", { name: "Correct" })).toBeNull();
+  select(16);
+  expect(selection.toString()).toBe("Merry ");
+  fireEvent.click(screen.getByRole("button", { name: "Correct" }));
+  const dialog = await screen.findByRole("dialog", { name: "Correct transcript" });
+  expect(screen.getByLabelText("Selected text")).toHaveValue("Merry");
+  expect(dialog).toHaveTextContent("3 matches in this call");
+  expect(dialog).toHaveTextContent("This version only · 0 credits");
+  const checks = screen.getAllByRole<HTMLInputElement>("checkbox");
+  expect(checks.map(c => c.checked)).toEqual([false, true, false]);
+  expect(screen.getByRole("button", { name: "Replace 1 match" })).toBeDisabled();
+  fireEvent.input(screen.getByLabelText("Replace with"), { target: { value: " Mary " } });
+  expect([...dialog.querySelectorAll("mark")].map(mark => mark.textContent)).toEqual(["Merry", "Mary", "Merry"]);
+  fireEvent.click(checks[0]);
+  fireEvent.click(screen.getByRole("button", { name: "Replace 2 matches" }));
+  const undo = await screen.findByRole("button", { name: "Undo correction" });
+  expect(editTranscript).toHaveBeenCalledWith(call.id, { runId: 1, revision: "original", correction: { find: "Merry", replace: "Mary", matches: [0, 1] } });
+  expect(list.querySelector('[aria-current="true"]')).toHaveTextContent("Mary and Mary arrived.");
+  fireEvent.click(undo);
+  await screen.findByText("Merry and Merry arrived.");
+  expect(editTranscript).toHaveBeenLastCalledWith(call.id, { runId: 1, revision: "edited", correction: { undo: true } });
+  expect(screen.queryByRole("button", { name: "Undo correction" })).toBeNull();
+  expect(screen.getByLabelText("Recording playback")).toBe(audio);
+  expect(audio.currentTime).toBe(6);
+});
+
+it("allows typed corrections without text selection and reports stale edits without losing the draft", async () => {
+  vi.mocked(fetchRecordings).mockResolvedValue({ recordings: [call], nextCursor: null });
+  vi.mocked(fetchRecordingTranscript).mockResolvedValueOnce(transcript)
+    .mockResolvedValueOnce({ ...transcript, run: { ...transcript.run!, revision: "newer" } });
+  vi.mocked(editTranscript).mockRejectedValueOnce(new Error("The transcript has changed."));
+  mount("/recordings?id=7");
+  fireEvent.click(await screen.findByRole("button", { name: "Correct transcript" }));
+  fireEvent.input(screen.getByLabelText("Find"), { target: { value: "Turn" } });
+  fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+  fireEvent.input(screen.getByLabelText("Replace with"), { target: { value: "Turn" } });
+  expect(screen.getByRole("button", { name: "Replace 10 matches" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Select none" }));
+  fireEvent.input(screen.getByLabelText("Replace with"), { target: { value: "Line" } });
+  expect(screen.getByRole("button", { name: "Replace 0 matches" })).toBeDisabled();
+  fireEvent.click(screen.getAllByRole("checkbox")[6]);
+  fireEvent.click(screen.getByRole("button", { name: "Replace 1 match" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The transcript has changed.");
+  expect(screen.getByLabelText("Replace with")).toHaveValue("Line");
+  expect(editTranscript).toHaveBeenCalledWith(call.id, { runId: 1, revision: "original", correction: { find: "Turn", replace: "Line", matches: [6] } });
+});
+
 it("resumes following on same-turn seeks and distinguishes manual scrolls from its own", async () => {
   vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [call], nextCursor: null });
   vi.mocked(fetchRecordingTranscript).mockResolvedValueOnce(transcript);
@@ -181,6 +250,7 @@ it("resets the playhead on opening Pixel Recorder and follows native playback wi
   expect(clock).toHaveTextContent("12:00:42");
   expect(list.querySelector('[aria-current="true"]')).toHaveTextContent("Turn 9");
   expect(screen.queryByRole("button", { name: /^Change speaker/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Correct transcript" })).toBeNull();
 });
 
 it("opens a linked recording and replaces its player when the id changes", async () => {

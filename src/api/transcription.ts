@@ -66,7 +66,7 @@ import {
   holdsRunText,
   TEXT_CHANGED,
   settleOrphans,
-  setSpeakerNames,
+  editTranscript,
   startRun,
 } from "../platforms/call-recordings/transcribe/store";
 import type { SyncSourceSecret } from "../sync/types";
@@ -79,8 +79,7 @@ export const TRANSCRIPTION_SECRET: SyncSourceSecret = {
 };
 
 const BALANCE_TIMEOUT_MS = 10_000;
-/** A naming request: a few names and the ones they replace. */
-const NAMING_MAX_BYTES = 32 * 1024;
+const EDIT_MAX_BYTES = 32 * 1024;
 /** A request to choose a version: two run ids and perhaps a few names. */
 const CHOICE_MAX_BYTES = 32 * 1024;
 
@@ -123,6 +122,8 @@ export interface TranscriptRunView {
   /** Null for a version other than the current one, which the card shows only by comparing. */
   turns: Turn[] | null;
   revision?: string;
+  /** Saved word replacement batches available to undo on this version. */
+  correctionCount?: number;
   /** Each of the transcript's speakers, in the order they first speak, once done. */
   speakers: SpeakerView[] | null;
 }
@@ -240,6 +241,7 @@ function runView(run: RunRow, recording: Recording, full = true): TranscriptRunV
     olderInputs: olderInputs(run),
     turns,
     revision: turns && recording.source === EVENT_SOURCE ? speakerRevision(run, turns) : undefined,
+    correctionCount: turns ? turnSpeakers(run)?.batches?.length : undefined,
     speakers: turns ? speakerViews(run, turns) : null,
   };
 }
@@ -400,16 +402,16 @@ export function createTranscriptionRoutes(db: Database) {
       }
     })
 
-    // Names the speakers and re-renders the event's text from the saved response; sends nothing.
+    // Re-render the event's text locally from the saved response and its edits.
     .patch(
       "/api/call-recordings/:id/transcript",
-      bodyLimit({ maxSize: NAMING_MAX_BYTES, onError: (c) => c.json({ error: "Too many names" }, 413) }),
+      bodyLimit({ maxSize: EDIT_MAX_BYTES, onError: (c) => c.json({ error: "Transcript edit too large" }, 413) }),
       async (c) => {
         const recording = recordingFor(db, c.req.param("id"));
         if (!recording) return c.json({ error: "Recording not found" }, 404);
-        const body = await c.req.json().catch(() => null) as Parameters<typeof setSpeakerNames>[2] | null;
+        const body = await c.req.json().catch(() => null) as Parameters<typeof editTranscript>[2] | null;
         try {
-          setSpeakerNames(db, recording.eventId, body ?? {});
+          editTranscript(db, recording.eventId, body ?? {});
         } catch (error) {
           if (error instanceof NamingRefused) return c.json({ error: error.message }, error.status);
           throw error;

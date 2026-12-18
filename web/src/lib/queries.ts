@@ -71,11 +71,11 @@ import {
   fetchTranscriptionStatus,
   fetchRecordingTranscript,
   requestTranscription,
-  nameTranscriptSpeakers,
+  editTranscript,
   fetchTranscriptComparison,
   chooseTranscript,
   type SeenVersion,
-  type SpeakerChange,
+  type TranscriptChange,
   fetchReleaseStatus,
   fetchContact,
   fetchContactConversations,
@@ -2658,21 +2658,21 @@ export function useRequestTranscription() {
   }));
 }
 
-export function useNameTranscriptSpeakers() {
+export function useEditTranscript() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
-    mutationFn: ({ eventId, ...change }: SpeakerChange & { eventId: number }) => nameTranscriptSpeakers(eventId, change),
+    mutationFn: ({ eventId, ...change }: TranscriptChange & { eventId: number }) => editTranscript(eventId, change),
     onSuccess: async (transcript, request) => {
-      // A load already in flight would put the names from before back.
+      // A load already in flight would put the old transcript back.
       await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
       queryClient.invalidateQueries({ queryKey: [...queryKeys.recordingTranscript(request.eventId), "compare"] });
-      // Search results hold the event's text, which now carries the new names.
+      // Search results hold the event's text.
       queryClient.invalidateQueries({ queryKey: queryKeys.recordings() });
       queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
     },
     onError: (_error, request) => {
-      // A refusal for a stale view: show the names as they are now.
+      // A stale edit was refused. Show the latest transcript.
       queryClient.invalidateQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
     },
   }));

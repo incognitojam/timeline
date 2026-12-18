@@ -1,3 +1,4 @@
+import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
 import type { CallWaveform } from "@shared/call-waveform";
 import type { VocabularyChange, Vocabulary } from "@shared/keyterms";
@@ -2236,6 +2237,7 @@ export interface TranscriptRun {
   /** What a new run would make differently: the default model, or the levelling settings, have changed since. */
   olderInputs: "model" | "levelling" | null;
   revision?: string;
+  correctionCount?: number;
   /** Null for a version other than the current one. */
   turns: { originalSpeakerId?: string; speakerId: string | null; speaker: string; start: number; time: string; text: string }[] | null;
   speakers: TranscriptSpeaker[] | null;
@@ -2322,21 +2324,19 @@ export async function fetchRecordingTranscript(eventId: number, signal: AbortSig
   return parseApiJson<RecordingTranscript>(res, "Failed to load the transcript");
 }
 
-export type SpeakerChange = {
-  previous: Record<string, string>;
-  runId: number;
-} & (
-  | { names: Record<string, string>; revision?: string }
-  | { edit: { from: number; through: number; target: { id: string } | { name: string } | null }; revision: string }
+export type TranscriptChange = { runId: number } & (
+  | { correction: TranscriptCorrection; revision: string }
+  | { names: Record<string, string>; previous: Record<string, string>; revision?: string }
+  | { edit: { from: number; through: number; target: { id: string } | { name: string } | null }; previous: Record<string, string>; revision: string }
 );
 
-export async function nameTranscriptSpeakers(eventId: number, change: SpeakerChange): Promise<RecordingTranscript> {
+export async function editTranscript(eventId: number, change: TranscriptChange): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(change),
   });
-  return parseApiJson<RecordingTranscript>(res, "Failed to name the speakers");
+  return parseApiJson<RecordingTranscript>(res, "Failed to edit the transcript");
 }
 
 /** Where the current transcript and the version `runId` differ. Sends nothing to ElevenLabs. */

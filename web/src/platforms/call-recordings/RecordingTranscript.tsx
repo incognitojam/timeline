@@ -4,11 +4,12 @@ import { KEYTERM_ERROR, splitTerms, validKeyterms } from "@shared/keyterms";
 import { createEffect, createMemo, createSelector, createSignal, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
 import { estimateTranscription, fetchLevellingSuggestion } from "../../lib/api";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
-import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
+import { useChooseTranscript, useEditTranscript, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
 import { formatShortDuration } from "../../lib/format";
 import { IconChevronDown } from "../../ui/icons";
 import Dialog from "../../ui/Dialog";
 import CompareTranscripts from "./CompareTranscripts";
+import CorrectTranscript, { type CorrectionDraft, offset, selectedText } from "./CorrectTranscript";
 import type { RecordingPosition } from "./RecordingPlayer";
 
 /** Turns shown before "Show all". */
@@ -228,7 +229,7 @@ function SpeakerNames(props: {
   /** Where focus goes once no question is left to answer. */
   onAnswered: () => void;
 }) {
-  const naming = useNameTranscriptSpeakers();
+  const naming = useEditTranscript();
   let panel: HTMLDivElement | undefined;
   // Keyed by id, so a saved answer re-renders a question in place rather than replacing the focused button.
   const active = () => props.speakers.filter(speaker => speaker.turnCount > 0);
@@ -296,10 +297,6 @@ function SpeakerNames(props: {
   );
 }
 
-function offset(seconds: number) {
-  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`;
-}
-
 interface SpeakerSelection {
   eventId: number;
   runId: number;
@@ -311,7 +308,7 @@ interface SpeakerSelection {
 }
 
 function ChangeSpeaker(props: { selection: SpeakerSelection; close: () => void }) {
-  const save = useNameTranscriptSpeakers();
+  const save = useEditTranscript();
   const [through, setThrough] = createSignal(props.selection.from);
   const [choice, setChoice] = createSignal("");
   const [name, setName] = createSignal("");
@@ -385,6 +382,7 @@ function TranscriptTurns(props: PlaybackProps & {
   /** The run the names are for. */
   runId: number;
   revision?: string;
+  correctionCount?: number;
   turns: Turns;
   speakers: TranscriptSpeaker[];
   parties: Parties | null;
@@ -418,6 +416,27 @@ function TranscriptTurns(props: PlaybackProps & {
   const isCurrent = createSelector(current);
   const scrollable = () => expanded() || !!props.position;
   let list: HTMLOListElement | undefined;
+  const [text, setText] = createSignal<CorrectionDraft["selection"]>();
+  const [draft, setDraft] = createSignal<CorrectionDraft>();
+  const undo = useEditTranscript();
+  createEffect(() => {
+    setText(undefined);
+    if (!props.call || !props.revision || draft()) return;
+    const read = () => setText(list && selectedText(list));
+    document.addEventListener("selectionchange", read);
+    onCleanup(() => document.removeEventListener("selectionchange", read));
+  });
+  function correct(selection?: CorrectionDraft["selection"]) {
+    if (!props.revision) return;
+    setDraft({
+      eventId: props.eventId, runId: props.runId, revision: props.revision, selection,
+      turns: props.turns.map(({ text, start }) => ({ text, start })),
+    });
+  }
+  function undoCorrection() {
+    if (!props.revision) return;
+    undo.mutate({ eventId: props.eventId, runId: props.runId, revision: props.revision, correction: { undo: true } });
+  }
   let followedTop = 0;
   let followedSeek = 0;
   let pausedAt: number | undefined;
@@ -500,22 +519,28 @@ function TranscriptTurns(props: PlaybackProps & {
                   </button>
                 )}
               </Show>
-              <p class="min-w-0">
+              <p class="relative min-w-0">
                 <Show when={props.call && props.revision && turn.speakerId !== null}
                   fallback={<span class="text-xs font-medium text-muted-foreground">{turn.speaker}</span>}>
-                  <button type="button" class="inline-flex max-w-full items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+                  <button type="button" class="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+                    classList={{ "max-w-[calc(100%-5rem)]": text()?.turn === index(), "max-w-full": text()?.turn !== index() }}
                     aria-label={`Change speaker at ${offset(turn.start)}, ${turn.speaker}`} onClick={() => changeSpeaker(index())}>
                     <span class="truncate">{turn.speaker}</span>
                     <IconChevronDown class="size-3 shrink-0" />
                   </button>
                 </Show>
-                <span class="block whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.text}</span>
+                <Show when={text()?.turn === index()}>
+                  <button type="button" class="absolute right-0 top-0 rounded-sm bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground"
+                    onPointerDown={e => e.preventDefault()} onClick={() => correct(text())}>Correct</button>
+                </Show>
+                <span data-turn={index()} class="block whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.text}</span>
               </p>
             </li>
           )}
         </For>
       </ol>
       <Show keyed when={selection()}>{selected => <ChangeSpeaker selection={selected} close={() => setSelection(undefined)} />}</Show>
+      <Show keyed when={draft()}>{edit => <CorrectTranscript draft={edit} close={() => setDraft(undefined)} />}</Show>
       <div
         data-transcript-footer
         class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
@@ -532,6 +557,13 @@ function TranscriptTurns(props: PlaybackProps & {
           </button>
         </Show>
         <CopyTranscript turns={props.turns} />
+        <Show when={props.call && props.revision}>
+          <button type="button" class="hover:text-foreground hover:underline" onClick={() => correct()}>Correct transcript</button>
+          <Show when={props.correctionCount}>
+            <button type="button" class="hover:text-foreground hover:underline" disabled={undo.isPending} onClick={undoCorrection}>Undo correction</button>
+            <Show when={undo.error}>{error => <span role="alert" class="text-destructive">{error().message}</span>}</Show>
+          </Show>
+        </Show>
         <Show when={props.parties && anyNamed() && !renaming()}>
           <button type="button" ref={renameButton} class="hover:text-foreground hover:underline" onClick={startRenaming}>Rename speakers</button>
         </Show>
@@ -720,6 +752,7 @@ export default function RecordingTranscript(props: PlaybackProps & {
                     eventId={props.eventId}
                     runId={(run() as TranscriptRun).id}
                     revision={run()?.revision}
+                    correctionCount={run()?.correctionCount}
                     turns={turns()}
                     speakers={run()?.speakers ?? []}
                     parties={current().parties}
