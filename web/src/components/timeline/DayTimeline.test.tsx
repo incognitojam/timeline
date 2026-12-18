@@ -188,7 +188,6 @@ describe("DayTimeline", () => {
     vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
       if (url === "/api/contacts?") return Response.json({ contacts: [] });
       if (url === "/api/identities/resolve") return Response.json({ resolved: {} });
-      if (url === "/api/call-recordings/1/transcript") return Response.json({ run: null, unavailable: "No transcript" });
       if (url === "/api/call-recordings/1/waveform") {
         return Response.json({ durationMs: recordingEvent.duration_ms, peaks: [0.1, 0.5], markers: [] });
       }
@@ -209,7 +208,9 @@ describe("DayTimeline", () => {
       if (!call) throw new Error("Missing call card");
       expect(call).toContainElement(play);
       expect(call).toContainElement(await findByRole("slider", { name: "Seek recording" }));
-      expect(call).toContainElement(await findByRole("button", { name: "Link to contact" }));
+      const card = within(call);
+      expect(card.getByRole("link", { name: "Open recording →" })).toHaveAttribute("href", "/recordings?id=1");
+      expect(card.queryByText(/Link to contact|Transcribe|Transcript/)).toBeNull();
       expect(call.querySelector(".ring-ring")).not.toBeNull();
       expect(call).toHaveTextContent(summary);
       expect(call).toHaveTextContent("Alice");
@@ -222,10 +223,8 @@ describe("DayTimeline", () => {
       populateCacheFromParticipants({
         "phone:+447700900123": { name: "Alice", contactId: 7, avatarUrl: null, isSelf: false },
       });
-      const card = within(call);
       expect(card.getByText("Alice")).toHaveAttribute("href", "/contacts?id=7");
-      fireEvent.click(card.getByRole("button", { name: "Change" }));
-      fireEvent.click(card.getByRole("button", { name: "Cancel" }));
+      expect(card.queryByText("Change")).toBeNull();
       expect(open).not.toHaveBeenCalled();
       expect(call.querySelector("audio")).toBe(audio);
       fireEvent.click(card.getByRole("button", { name: /45m.*Alice/ }));
@@ -249,11 +248,12 @@ describe("DayTimeline", () => {
       queryClient.setQueryData(queryKeys.dayEvents({ date: day.date }), {
         ...day, events: [callEvent, corrected], callRecordings: { 2: [corrected] },
       });
-      const unlink = await findByRole("button", { name: "Unlink Bob" });
-      const correctedCard = unlink.closest<HTMLElement>("#event-2");
+      const bob = await findByRole("link", { name: "Bob" });
+      const correctedCard = bob.closest<HTMLElement>("#event-2");
       if (!correctedCard) throw new Error("Missing corrected call card");
       expect(within(correctedCard).getByText("Alice")).toBeVisible();
-      expect(within(correctedCard).getByText("Bob")).toHaveAttribute("href", "/contacts?id=9");
+      expect(bob).toHaveAttribute("href", "/contacts?id=9");
+      expect(within(correctedCard).queryByText(/Change|Unlink/)).toBeNull();
 
       const second = { ...callEvent, id: 4, timestamp: "2026-07-07T11:35:00.000Z" };
       queryClient.setQueryData(queryKeys.dayEvents({ date: day.date }), {

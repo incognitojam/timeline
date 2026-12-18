@@ -65,7 +65,7 @@ export default function RecordingWaveform(props: {
   });
 
   return (
-    <div ref={container} class="mt-2 text-xs text-muted-foreground tabular-nums empty:hidden">
+    <div ref={container} class="order-last mt-2 w-full text-xs text-muted-foreground tabular-nums empty:hidden">
       <Show when={data()} keyed fallback={<div class="flex h-16 items-center" aria-busy="true">Loading waveform…</div>}>
         {result => {
           if (result === "unavailable") return null;

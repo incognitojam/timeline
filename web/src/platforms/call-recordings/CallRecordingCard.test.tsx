@@ -17,7 +17,7 @@ import {
 } from "../../lib/api";
 import type { TimelineEvent } from "../../lib/types";
 import { clearCache, populateCache } from "../../lib/identities";
-import CallAudio from "./CallAudio";
+import RecordingTranscriptView from "./RecordingTranscript";
 import CallRecordingCard from "./CallRecordingCard";
 
 const authStatus = vi.hoisted(() => ({ authenticated: true, authEnabled: true }));
@@ -83,16 +83,6 @@ function named(names: Record<string, string>): RecordingTranscript {
   });
 }
 
-beforeEach(() => {
-  vi.mocked(fetchLevellingSuggestion).mockReset().mockResolvedValue(false);
-  vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript());
-  vi.mocked(fetchTranscriptionStatus).mockResolvedValue({
-    key: { name: "ELEVENLABS_API_KEY", label: "Key", source: "store", updatedAt: "2026-12-01T00:00:00.000Z", origin: null },
-    balance: { remaining: 88_000, limit: 100_000, resetsAt: null },
-    balanceError: null,
-  });
-});
-
 function recordingEvent(overrides: Partial<TimelineEvent> = {}, record: Record<string, unknown> = {}): TimelineEvent {
   return {
     id: 1,
@@ -131,85 +121,29 @@ function recordingEvent(overrides: Partial<TimelineEvent> = {}, record: Record<s
 }
 
 describe("CallRecordingCard", () => {
-  afterEach(() => {
-    clearCache();
-    vi.mocked(requestTranscription).mockReset();
-    vi.mocked(nameTranscriptSpeakers).mockReset();
-  });
+  afterEach(clearCache);
 
   it("shows the call, who it was with, and the app it was in", () => {
     populateCache({ "phone:+447700900123": { name: "John Doe", username: null, contactId: 7, avatarUrl: null, isSelf: false } });
     const { getByText, container } = render(() => <CallRecordingCard event={recordingEvent()} />);
     expect(container.textContent).toContain("Phone call • 2m");
     expect(getByText("John Doe", { selector: "a" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Change" })).toBeTruthy();
-    expect(screen.queryByText("Link to contact")).toBeNull();
-    expect(screen.queryByText("Unlink")).toBeNull();
+    expect(screen.getByRole("link", { name: "Open recording →" })).toHaveAttribute("href", "/recordings?id=1");
+    expect(screen.queryByText(/Change|Link to contact|Unlink|Transcript|Transcribe/)).toBeNull();
+    expect(fetchRecordingTranscript).not.toHaveBeenCalled();
   });
 
   it("requires a real contact match and updates when the identity resolves", () => {
     const id = "phone:example";
     const identity = { name: "Robin", username: null, contactId: null, avatarUrl: null, isSelf: false };
     populateCache({ [id]: identity });
-    render(() => <CallRecordingCard event={recordingEvent({ people: JSON.stringify([id]) })} />);
-    expect(screen.getByText("Link to contact")).toBeTruthy();
+    const onPersonClick = vi.fn();
+    render(() => <CallRecordingCard event={recordingEvent({ people: JSON.stringify([id]) })} onPersonClick={onPersonClick} />);
+    fireEvent.click(screen.getByRole("button", { name: "Robin" }));
+    expect(onPersonClick).toHaveBeenCalledWith(id, "call-recordings", expect.any(MouseEvent));
     populateCache({ [id]: { ...identity, contactId: 4 } });
     expect(screen.getByRole("link", { name: "Robin" })).toBeTruthy();
-    expect(screen.getByText("Change")).toBeTruthy();
-    expect(screen.queryByText("Link to contact")).toBeNull();
-  });
-
-  it("copies list terms once, keeping private labels and later edits out of the saved copy", async () => {
-    const list = { id: 1, revision: 1, contactId: null, suggested: false, title: "Garden club", terms: ["Alex", "Cosmos"] };
-    vi.mocked(scribeVocabulary).mockResolvedValueOnce({ lists: [], contacts: [] })
-      .mockResolvedValue({ lists: [list], contacts: [] });
-    vi.mocked(estimateTranscription).mockResolvedValue({ credits: 58, keyterms: list.terms, quote: "garden" });
-    render(() => <CallRecordingCard event={recordingEvent()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
-    fireEvent.click(await screen.findByText("Vocabulary lists"));
-    await screen.findByText(/Use Manage lists to create/);
-    window.dispatchEvent(new Event("focus"));
-    const add = await screen.findByText("Add terms");
-    expect(screen.queryByText("+ New list")).toBeNull();
-    expect(screen.queryByText("Edit")).toBeNull();
-    expect(screen.getByRole("link", { name: /Manage lists/ })).toHaveAttribute("href", "/recordings?tab=vocabulary");
-    fireEvent.click(add);
-    const terms = await screen.findByRole("textbox");
-    await waitFor(() => expect(terms).toHaveValue("Alex\nCosmos"));
-    await waitFor(() => expect(estimateTranscription).toHaveBeenCalledWith(1, ["Alex", "Cosmos"], expect.anything()));
-    fireEvent.input(terms, { target: { value: "Alex" } });
-    expect(list.terms).toEqual(["Alex", "Cosmos"]);
-    expect(vi.mocked(scribeVocabulary).mock.calls.every(([, , change]) => !change)).toBe(true);
-  });
-
-  it("leaves terms alone if a suggested participant is unlinked while choosing a list", async () => {
-    const contact = { id: 8, name: "Morgan" };
-    const list = { id: 1, revision: 1, title: "Garden club", terms: ["Yarrow"], contactId: contact.id, contact, suggested: true };
-    vi.mocked(scribeVocabulary)
-      .mockResolvedValueOnce({ contacts: [contact], lists: [list] })
-      .mockResolvedValueOnce({ contacts: [], lists: [{ ...list, suggested: false }] });
-    render(() => <CallRecordingCard event={recordingEvent()} />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
-    fireEvent.click(await screen.findByText("Vocabulary lists"));
-    expect(await screen.findByText("Suggested for Morgan")).toBeTruthy();
-    fireEvent.click(screen.getByText("Add terms"));
-    await screen.findByText(/This list or its contact changed/);
-    expect(screen.queryByText("Suggested for Morgan")).toBeNull();
-    fireEvent.click(within(screen.getByRole("dialog", { name: "Vocabulary lists" })).getByLabelText("Close"));
-    expect(await screen.findByRole("textbox")).toHaveValue("Alex");
-  });
-
-  it("waits for a new quote after clearing the proposed name", async () => {
-    vi.mocked(estimateTranscription).mockResolvedValue({ credits: 48, keyterms: [], quote: "empty" });
-    render(() => <CallRecordingCard event={recordingEvent({ duration_ms: 150000 })} />);
-    fireEvent.click((await screen.findByText(/about 58 credits/)).closest("button") as HTMLButtonElement);
-    const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByRole("textbox")).toHaveProperty("value", "Alex");
-    fireEvent.click(dialog.getByText("Clear"));
-    expect(dialog.getByText("Transcribe")).toHaveProperty("disabled", true);
-    await dialog.findByText("about 48 credits");
-    fireEvent.click(dialog.getByText("Transcribe"));
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "empty", [], false, "original", "elevenlabs/scribe_v3", null));
+    expect(screen.queryByText(/Change|Link to contact|Unlink/)).toBeNull();
   });
 
   it("gives a recording under a minute in seconds", () => {
@@ -252,6 +186,7 @@ describe("CallRecordingCard", () => {
       <CallRecordingCard event={recordingEvent({}, { playable: false, unplayable_reason: "afconvert is only available on macOS" })} />
     ));
     expect(amrOnly.container.querySelector("audio")).toBeNull();
+    expect(amrOnly.getByRole("link", { name: "Open recording →" })).toHaveAttribute("href", "/recordings?id=1");
     expect(amrOnly.container.textContent).toContain("Can't be played in a browser: afconvert is only available on macOS");
   });
 
@@ -322,11 +257,85 @@ describe("CallRecordingCard", () => {
       authStatus.authenticated = true;
     }
   });
+});
+
+function FullTranscript(props: { id?: number; durationMs?: number }) {
+  return <RecordingTranscriptView eventId={props.id ?? 1} durationMs={props.durationMs ?? 150_000} playable />;
+}
+
+describe("RecordingTranscript", () => {
+  beforeEach(() => {
+    vi.mocked(fetchLevellingSuggestion).mockReset().mockResolvedValue(false);
+    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript());
+    vi.mocked(fetchTranscriptionStatus).mockResolvedValue({
+      key: { name: "ELEVENLABS_API_KEY", label: "Key", source: "store", updatedAt: "2026-12-01T00:00:00.000Z", origin: null },
+      balance: { remaining: 88_000, limit: 100_000, resetsAt: null },
+      balanceError: null,
+    });
+  });
+
+  afterEach(() => {
+    vi.mocked(requestTranscription).mockReset();
+    vi.mocked(nameTranscriptSpeakers).mockReset();
+  });
+
+  it("copies list terms once, keeping private labels and later edits out of the saved copy", async () => {
+    const list = { id: 1, revision: 1, contactId: null, suggested: false, title: "Garden club", terms: ["Alex", "Cosmos"] };
+    vi.mocked(scribeVocabulary).mockResolvedValueOnce({ lists: [], contacts: [] })
+      .mockResolvedValue({ lists: [list], contacts: [] });
+    vi.mocked(estimateTranscription).mockResolvedValue({ credits: 58, keyterms: list.terms, quote: "garden" });
+    render(() => <FullTranscript />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    fireEvent.click(await screen.findByText("Vocabulary lists"));
+    await screen.findByText(/Use Manage lists to create/);
+    window.dispatchEvent(new Event("focus"));
+    const add = await screen.findByText("Add terms");
+    expect(screen.queryByText("+ New list")).toBeNull();
+    expect(screen.queryByText("Edit")).toBeNull();
+    expect(screen.getByRole("link", { name: /Manage lists/ })).toHaveAttribute("href", "/recordings?tab=vocabulary");
+    fireEvent.click(add);
+    const terms = await screen.findByRole("textbox");
+    await waitFor(() => expect(terms).toHaveValue("Alex\nCosmos"));
+    await waitFor(() => expect(estimateTranscription).toHaveBeenCalledWith(1, ["Alex", "Cosmos"], expect.anything()));
+    fireEvent.input(terms, { target: { value: "Alex" } });
+    expect(list.terms).toEqual(["Alex", "Cosmos"]);
+    expect(vi.mocked(scribeVocabulary).mock.calls.every(([, , change]) => !change)).toBe(true);
+  });
+
+  it("leaves terms alone if a suggested participant is unlinked while choosing a list", async () => {
+    const contact = { id: 8, name: "Morgan" };
+    const list = { id: 1, revision: 1, title: "Garden club", terms: ["Yarrow"], contactId: contact.id, contact, suggested: true };
+    vi.mocked(scribeVocabulary)
+      .mockResolvedValueOnce({ contacts: [contact], lists: [list] })
+      .mockResolvedValueOnce({ contacts: [], lists: [{ ...list, suggested: false }] });
+    render(() => <FullTranscript />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
+    fireEvent.click(await screen.findByText("Vocabulary lists"));
+    expect(await screen.findByText("Suggested for Morgan")).toBeTruthy();
+    fireEvent.click(screen.getByText("Add terms"));
+    await screen.findByText(/This list or its contact changed/);
+    expect(screen.queryByText("Suggested for Morgan")).toBeNull();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Vocabulary lists" })).getByLabelText("Close"));
+    expect(await screen.findByRole("textbox")).toHaveValue("Alex");
+  });
+
+  it("waits for a new quote after clearing the proposed name", async () => {
+    vi.mocked(estimateTranscription).mockResolvedValue({ credits: 48, keyterms: [], quote: "empty" });
+    render(() => <FullTranscript />);
+    fireEvent.click((await screen.findByText(/about 58 credits/)).closest("button") as HTMLButtonElement);
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("textbox")).toHaveProperty("value", "Alex");
+    fireEvent.click(dialog.getByText("Clear"));
+    expect(dialog.getByText("Transcribe")).toHaveProperty("disabled", true);
+    await dialog.findByText("about 48 credits");
+    fireEvent.click(dialog.getByText("Transcribe"));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "empty", [], false, "original", "elevenlabs/scribe_v3", null));
+  });
 
   it("suggests levelling only on opening and leaves the choice to the user", async () => {
     vi.mocked(fetchLevellingSuggestion).mockResolvedValue(true);
     vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE }));
-    render(() => <CallRecordingCard event={recordingEvent()} />);
+    render(() => <FullTranscript />);
     const button = await screen.findByRole("button", { name: /^Transcribe/ });
     expect(fetchLevellingSuggestion).not.toHaveBeenCalled();
     fireEvent.click(button);
@@ -340,7 +349,7 @@ describe("CallRecordingCard", () => {
 
   it("skips analysis when levelling is unavailable for a first run", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ levellingUnavailable: "Needs ffmpeg" }));
-    render(() => <CallRecordingCard event={recordingEvent()} />);
+    render(() => <FullTranscript />);
     fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
     expect(await screen.findByRole("radio", { name: /^Level the volume/ })).toBeDisabled();
     expect(fetchLevellingSuggestion).not.toHaveBeenCalled();
@@ -351,7 +360,7 @@ describe("CallRecordingCard", () => {
     let finish = (_value: boolean) => {};
     vi.mocked(fetchLevellingSuggestion).mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockRejectedValueOnce(new Error("offline"));
     const [id, setId] = createSignal(1);
-    render(() => <CallRecordingCard event={recordingEvent({ id: id() })} />);
+    render(() => <FullTranscript id={id()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^Transcribe/ }));
     const dialog = within(await screen.findByRole("dialog"));
     fireEvent.input(dialog.getByRole("textbox"), { target: { value: "Private draft" } });
@@ -371,7 +380,7 @@ describe("CallRecordingCard", () => {
 
   it("transcribes after a confirmation that shows the estimate and the balance", async () => {
     vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: { ...DONE, status: "sending", turns: null, finishedAt: null } }));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     const button = (await view.findByText(/about 58 credits/)).closest("button") as HTMLButtonElement;
     expect(button.textContent).toBe("Transcribe · about 58 credits");
     expect(fetchTranscriptionStatus).not.toHaveBeenCalled();
@@ -389,29 +398,15 @@ describe("CallRecordingCard", () => {
   });
 
   it("gives a recording under a minute in seconds", async () => {
-    render(() => <CallRecordingCard event={recordingEvent({ duration_ms: 40_000 })} />);
+    render(() => <FullTranscript durationMs={40_000} />);
     fireEvent.click((await screen.findByText(/about \d+ credits/)).closest("button") as HTMLButtonElement);
     const dialog = await screen.findByRole("dialog", { name: "Transcribe this recording?" });
     expect(dialog.textContent).toContain("The audio (40s) goes to ElevenLabs Scribe.");
   });
 
-  it("keeps transcript actions inside the day card disclosure without hiding playback", async () => {
-    vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, previous: { ...DONE, id: 2 } }));
-    const view = render(() => <CallAudio recording={recordingEvent()} compact />);
-    const toggle = await view.findByRole("button", { name: /^Transcript/ });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(view.queryByRole("list", { name: "Transcript" })).toBeNull();
-    fireEvent.click(toggle);
-    expect(view.getByRole("list", { name: "Transcript" })).toHaveTextContent("Yes, go ahead.");
-    expect(view.getByRole("button", { name: "Compare with previous" })).toBeInTheDocument();
-    fireEvent.click(toggle);
-    expect(view.queryByRole("button", { name: "Copy transcript" })).toBeNull();
-    expect(view.getByRole("button", { name: /^Play recording/ })).toBeInTheDocument();
-  });
-
   it("shows a finished transcript with its engine and date", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     const list = await view.findByRole("list", { name: "Transcript" });
     expect(list.textContent).toContain("Hi, it's Alex. Is now a good time?");
     expect(list.textContent).toContain("Speaker 2");
@@ -424,7 +419,7 @@ describe("CallRecordingCard", () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: { ...DONE, turns } }));
     const writeText = vi.fn(async (_text: string) => {});
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     await view.findByRole("list", { name: "Transcript" });
     expect(view.container.textContent).not.toContain("Line 8 of the call.");
 
@@ -438,7 +433,7 @@ describe("CallRecordingCard", () => {
   it("says when the browser refuses to copy", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
     Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => { throw new DOMException("Denied", "NotAllowedError"); }) }, configurable: true });
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     fireEvent.click(await view.findByRole("button", { name: "Copy transcript" }));
     expect((await view.findByRole("alert")).textContent).toBe("Could not copy. Select the transcript and copy it instead.");
     expect(view.getByRole("button", { name: "Copy transcript" })).toBeTruthy();
@@ -447,7 +442,7 @@ describe("CallRecordingCard", () => {
   it("suggests the other speaker and waits for confirmation before saving their name", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(named({}));
     vi.mocked(nameTranscriptSpeakers).mockImplementation(async (_id, names) => named(names));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     const ask = await view.findByRole("group", { name: "Name Speaker 1" });
     expect(ask.textContent).toContain("Who is Speaker 1?");
     expect(ask.textContent).toContain("“Hi, it's Alex. Is now a good time?”");
@@ -471,7 +466,7 @@ describe("CallRecordingCard", () => {
   it.each(["Voicemail", "Automated system"])("saves Me without attributing %s to the caller", async label => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(named({}));
     vi.mocked(nameTranscriptSpeakers).mockImplementation(async (_id, names) => named(names));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     fireEvent.click(await view.findByRole("button", { name: "Me" }));
     const next = await view.findByRole("group", { name: "Name Speaker 2" });
     expect(nameTranscriptSpeakers).toHaveBeenCalledWith(1, { speaker_0: "Alex Rivera" }, {}, 1);
@@ -483,7 +478,7 @@ describe("CallRecordingCard", () => {
   it("takes someone else's name, then asks about the other speaker", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(named({}));
     vi.mocked(nameTranscriptSpeakers).mockImplementation(async (_id, names) => named(names));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     fireEvent.click(await view.findByRole("button", { name: "Someone else…" }));
     // Escape goes back to the choices, with focus where it was.
     fireEvent.keyDown(view.getByLabelText("Name of Speaker 1"), { key: "Escape" });
@@ -502,7 +497,7 @@ describe("CallRecordingCard", () => {
     if (!one.run) throw new Error("no run");
     one.run.speakers = one.run.speakers?.slice(0, 1) ?? null;
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(one);
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     const ask = await view.findByRole("group", { name: "Name Speaker 1" });
     expect(ask.textContent).toContain("Scribe heard one voice, so perhaps only one side was recorded.");
     expect(ask.querySelectorAll("button")[0]?.textContent).toBe("Me");
@@ -510,7 +505,7 @@ describe("CallRecordingCard", () => {
 
   it("offers no Me when Timeline has no name for the owner, so no pronoun is stored", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue({ ...named({}), parties: { self: null, others: ["Linda Rivera"], allOthers: true } });
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     const ask = await view.findByRole("group", { name: "Name Speaker 1" });
     expect([...ask.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Linda Rivera", "Voicemail", "Automated system", "Someone else…"]);
   });
@@ -518,7 +513,7 @@ describe("CallRecordingCard", () => {
   it("renames only the selected speaker and clears the names", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(named({ speaker_0: "Alex Rivera", speaker_1: "Linda Rivera" }));
     vi.mocked(nameTranscriptSpeakers).mockImplementation(async (_id, names) => named(names));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     fireEvent.click(await view.findByRole("button", { name: "Rename speakers" }));
     const first = view.getByRole("group", { name: "Name Speaker 1" });
     expect(first.textContent).toContain("Speaker 1 is Alex Rivera");
@@ -539,7 +534,7 @@ describe("CallRecordingCard", () => {
   it("closes the name field once a typed rename is saved", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(named({ speaker_0: "Alex Rivera", speaker_1: "Linda Rivera" }));
     vi.mocked(nameTranscriptSpeakers).mockImplementation(async (_id, names) => named(names));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     fireEvent.click(await view.findByRole("button", { name: "Rename speakers" }));
     const second = view.getByRole("group", { name: "Name Speaker 2" });
     fireEvent.click(within(second).getByRole("button", { name: "Someone else…" }));
@@ -556,7 +551,7 @@ describe("CallRecordingCard", () => {
     vi.mocked(nameTranscriptSpeakers).mockReturnValue(reply.promise);
     const view = render(() => (
       <>
-        <CallRecordingCard event={recordingEvent()} />
+        <FullTranscript />
         <button type="button">Elsewhere</button>
       </>
     ));
@@ -573,7 +568,7 @@ describe("CallRecordingCard", () => {
 
   it("does not suggest a remaining name when a participant is hidden", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue({ ...named({ speaker_0: "Alex Rivera" }), parties: { ...PARTIES, allOthers: false } });
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     const next = await view.findByRole("group", { name: "Name Speaker 2" });
     expect(within(next).queryByText("Suggested")).toBeNull();
   });
@@ -584,7 +579,7 @@ describe("CallRecordingCard", () => {
     vi.mocked(nameTranscriptSpeakers).mockReturnValue(reply.promise);
     const view = render(() => (
       <>
-        <CallRecordingCard event={recordingEvent()} />
+        <FullTranscript />
         <button type="button">Elsewhere</button>
       </>
     ));
@@ -605,7 +600,7 @@ describe("CallRecordingCard", () => {
   it("shows why naming was refused", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(named({}));
     vi.mocked(nameTranscriptSpeakers).mockRejectedValue(new Error("The recording's text has changed since it was transcribed, so it was left as it was"));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     fireEvent.click(await view.findByRole("button", { name: "Me" }));
     expect((await view.findByRole("alert")).textContent).toBe("The recording's text has changed since it was transcribed, so it was left as it was");
   });
@@ -616,7 +611,7 @@ describe("CallRecordingCard", () => {
       run: { ...DONE, speakerLimit: 4, status: "interrupted", turns: null, canRetry: true, error: "The service stopped while sending; ElevenLabs may have charged for it" },
     }));
     vi.mocked(requestTranscription).mockRejectedValue(new Error("What would be sent or charged has changed; check it and confirm again"));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     expect((await view.findByRole("alert")).textContent).toContain("may have charged");
     fireEvent.click(view.getByRole("button", { name: /Try again/ }));
     const dialog = await screen.findByRole("dialog");
@@ -629,7 +624,7 @@ describe("CallRecordingCard", () => {
 
   it("says why a recording cannot be transcribed, without a button", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ unavailable: "Transcription needs the macOS service" }));
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     await waitFor(() => expect(view.container.textContent).toContain("Transcription needs the macOS service."));
     expect(view.queryByRole("button", { name: /Transcribe/ })).toBeNull();
   });
@@ -637,7 +632,7 @@ describe("CallRecordingCard", () => {
   it("keeps the card in place while the dialog loads the balance, and refuses an estimate the plan cannot cover", async () => {
     const balance = Promise.withResolvers<Awaited<ReturnType<typeof fetchTranscriptionStatus>>>();
     vi.mocked(fetchTranscriptionStatus).mockReturnValue(balance.promise);
-    const view = render(() => <CallRecordingCard event={recordingEvent()} />);
+    const view = render(() => <FullTranscript />);
     const button = (await view.findByText(/about 58 credits/)).closest("button") as HTMLButtonElement;
     fireEvent.click(button);
     const dialog = await screen.findByRole("dialog");
@@ -684,7 +679,7 @@ describe("CallRecordingCard", () => {
     it("offers a new version from the footer, saying the current transcript stays", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
       vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE, newVersion: { ...NEW, status: "sending", words: null, finishedAt: null } }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       fireEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
       const dialog = await screen.findByRole("dialog", { name: "Make a new version of this transcript?" });
       expect(dialog.textContent).toContain("The current transcript stays until you choose the new one.");
@@ -701,7 +696,7 @@ describe("CallRecordingCard", () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
       vi.mocked(fetchTranscriptComparison).mockResolvedValue(COMPARISON);
       vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: { ...DONE, id: 2 }, previous: DONE }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       expect(await screen.findByText(/A new version is ready, with 18 more words\./)).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Compare" }));
       const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
@@ -726,7 +721,7 @@ describe("CallRecordingCard", () => {
 
     it("offers neither another version nor a switch back while a ready one waits", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW, previous: { ...NEW, id: 3 } }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       expect(await screen.findByText(/A new version is ready/)).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Regenerate…" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Compare with previous" })).toBeNull();
@@ -740,7 +735,7 @@ describe("CallRecordingCard", () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
       vi.mocked(fetchTranscriptComparison).mockResolvedValue(carried);
       vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: { ...DONE, id: 2 }, previous: DONE }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
       const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
       const keep = await within(dialog).findByRole("checkbox", { name: /^Keep the names/ });
@@ -763,7 +758,7 @@ describe("CallRecordingCard", () => {
         carriedNames: [{ speakerId: "speaker_0", label: "Speaker 1", name: "Alex Rivera" }],
       });
       vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: { ...DONE, id: 2 }, previous: DONE }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
       const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
       expect(await within(dialog).findByRole("checkbox", { name: /^Keep the names/ })).toHaveProperty("checked", false);
@@ -777,7 +772,7 @@ describe("CallRecordingCard", () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
       vi.mocked(fetchTranscriptComparison).mockResolvedValue({ ...COMPARISON, carriedNames: [{ speakerId: "speaker_0", label: "Speaker 1", name: "Alex Rivera" }] });
       vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: { ...DONE, id: 2 }, previous: DONE }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
       const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
       fireEvent.click(await within(dialog).findByRole("checkbox", { name: /^Keep the names/ }));
@@ -789,7 +784,7 @@ describe("CallRecordingCard", () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
       vi.mocked(fetchTranscriptComparison).mockResolvedValue(COMPARISON);
       vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: DONE }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
       const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
       fireEvent.click(await within(dialog).findByRole("button", { name: "Keep current" }));
@@ -800,7 +795,7 @@ describe("CallRecordingCard", () => {
     it("defaults to levelled audio each time regeneration opens", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
       vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE, newVersion: { ...NEW, status: "sending", preparation: "levelled", words: null, finishedAt: null } }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       fireEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
       const first = await screen.findByRole("dialog");
       expect(within(first).getByRole("radio", { name: /^Level the volume/ })).toHaveProperty("checked", true);
@@ -819,7 +814,7 @@ describe("CallRecordingCard", () => {
     it("sends the model chosen, and says when a newer one is available", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: { ...DONE, engine: "elevenlabs/scribe_v2", olderInputs: "model" } }));
       vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE }));
-      const { container } = render(() => <CallRecordingCard event={recordingEvent()} />);
+      const { container } = render(() => <FullTranscript />);
       await screen.findByRole("button", { name: "Regenerate…" });
       expect(container.textContent).toContain("Scribe v3 is available");
       fireEvent.click(screen.getByRole("button", { name: "Regenerate…" }));
@@ -839,7 +834,7 @@ describe("CallRecordingCard", () => {
     it("falls back to original when a refused request refreshes levelling availability", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE }));
       vi.mocked(requestTranscription).mockRejectedValueOnce(new Error("Levelling unavailable")).mockResolvedValue(transcript({ run: DONE }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       fireEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
       const dialog = within(await screen.findByRole("dialog"));
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, levellingUnavailable: "Missing ffmpeg" }));
@@ -853,7 +848,7 @@ describe("CallRecordingCard", () => {
     it("says what levelling needs where it is not available", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, levellingUnavailable: "Levelling needs ffmpeg on the Timeline host (brew install ffmpeg)" }));
       vi.mocked(requestTranscription).mockResolvedValue(transcript({ run: DONE }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       fireEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
       const dialog = await screen.findByRole("dialog");
       const level = within(dialog).getByRole("radio", { name: /^Level the volume/ });
@@ -867,7 +862,7 @@ describe("CallRecordingCard", () => {
     it("names a levelled version on the card and in the comparison", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: { ...DONE, preparation: "levelled" }, newVersion: { ...NEW, preparation: "levelled" } }));
       vi.mocked(fetchTranscriptComparison).mockResolvedValue(COMPARISON);
-      const { container } = render(() => <CallRecordingCard event={recordingEvent()} />);
+      const { container } = render(() => <FullTranscript />);
       expect(await screen.findByText(/A levelled version is ready/)).toBeTruthy();
       expect(container.textContent).toMatch(/Scribe v3 · levelled · /);
       fireEvent.click(screen.getByRole("button", { name: "Compare" }));
@@ -879,7 +874,7 @@ describe("CallRecordingCard", () => {
       const error = "ElevenLabs returned an error (HTTP 503); ElevenLabs may have charged for it";
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: { ...NEW, status: "interrupted", words: null, error, canRetry: true } }));
       vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: DONE }));
-      render(() => <CallRecordingCard event={recordingEvent()} />);
+      render(() => <FullTranscript />);
       expect((await screen.findByRole("alert")).textContent).toBe(`The new version failed: ${error} The transcript above is unchanged. `);
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
       await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "interrupted" }, undefined));

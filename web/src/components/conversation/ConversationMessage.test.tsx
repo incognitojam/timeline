@@ -1,5 +1,5 @@
+import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen } from "@solidjs/testing-library";
-import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchRecordingTranscript } from "../../lib/api";
 import { clearCache } from "../../lib/identities";
@@ -9,6 +9,7 @@ import { ConversationMessage } from "./ConversationMessage";
 vi.mock("../../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/api")>()),
   fetchRecordingTranscript: vi.fn(),
+  fetchCallWaveform: vi.fn(async () => ({ durationMs: 300_000, peaks: [0.1, 0.5], markers: [] })),
 }));
 
 function makeEvent(overrides: Partial<TimelineEvent> = {}): TimelineEvent {
@@ -284,22 +285,10 @@ describe("ConversationMessage", () => {
     );
   });
 
-  it("plays a call's recording under it, with its transcript", async () => {
-    const turn = (index: number) => ({ speakerId: "a", speaker: "Speaker 1", start: index, time: "09:00", text: `Turn ${index + 1}` });
-    vi.mocked(fetchRecordingTranscript).mockResolvedValue({
-      unavailable: null,
-      levellingUnavailable: null,
-      engines: ["elevenlabs/scribe_v3"],
-      estimate: { credits: 5, keyterms: [], quote: "quote" },
-      possiblyCharged: false,
-      parties: null,
-      newVersion: null,
-      previous: null,
-      run: {
-        id: 1, words: 16, olderInputs: null, preparation: "original", status: "done", engine: "elevenlabs/scribe_v2", requestedAt: "2026-07-14T10:00:00.000Z", finishedAt: "2026-07-14T10:01:00.000Z",
-        creditsEstimate: 5, error: null, canRetry: false, turns: Array.from({ length: 8 }, (_, index) => turn(index)), speakers: [],
-      },
-    });
+  it("opens each recording without selecting the call or fetching transcripts", async () => {
+    vi.mocked(fetch).mockResolvedValue(Response.json({ resolved: {
+      "contact:9:recording": { name: "Bob", contactId: 9, isSelf: false },
+    } }));
     const call = makeEvent({ source: "phone", type: "call:outgoing", content: "5m 0s", duration_ms: 300_000 });
     const recording = makeEvent({
       id: 7,
@@ -307,36 +296,45 @@ describe("ConversationMessage", () => {
       type: "recording:unknown",
       raw_data: JSON.stringify({ file: "phone_20260714-090005.amr", app: "phone", playable: true, unplayable_reason: null }),
     });
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const corrected = { ...recording, id: 8, people: '["contact:9:recording"]' };
     const onMessageClick = vi.fn();
+    const history = createMemoryHistory();
     const { container } = render(() => (
-      <QueryClientProvider client={client}>
-        <ConversationMessage
-          event={call}
-          conversationSource="phone"
-          attachments={[]}
-          recordings={[recording]}
-          showSenderHeader
-          density="full"
-          highlighted={false}
-          rangeMode
-          onMessageClick={onMessageClick}
-          onPersonClick={() => undefined}
-          onReplyJump={() => false}
-        />
-      </QueryClientProvider>
+      <MemoryRouter history={history}>
+        <Route path="/" component={() => (
+          <ConversationMessage
+            event={call}
+            conversationSource="phone"
+            attachments={[]}
+            recordings={[recording, corrected]}
+            showSenderHeader
+            density="full"
+            highlighted={false}
+            rangeMode
+            onMessageClick={onMessageClick}
+            onPersonClick={() => undefined}
+            onReplyJump={() => false}
+          />
+        )} />
+        <Route path="/recordings" component={() => <p>Recordings</p>} />
+      </MemoryRouter>
     ));
-    expect(container.querySelector("audio")?.getAttribute("src")).toBe("/api/call-recordings/7/audio");
-    // Collapsed to its first turns, as on the recording card.
-    expect(await screen.findByText("Turn 6")).toBeInTheDocument();
-    expect(screen.queryByText("Turn 7")).toBeNull();
-    // In export range mode the transcript's controls work and leave the selection alone.
-    fireEvent.click(screen.getByRole("button", { name: "Show all 8 turns" }));
-    expect(screen.getByText("Turn 8")).toBeInTheDocument();
+    expect([...container.querySelectorAll("audio")].map(audio => audio.getAttribute("src"))).toEqual([
+      "/api/call-recordings/7/audio", "/api/call-recordings/8/audio",
+    ]);
+    expect(await screen.findByRole("link", { name: "Bob" })).toHaveAttribute("href", "/contacts?id=9");
+    const links = screen.getAllByRole("link", { name: "Open recording →" });
+    expect(links.map(link => link.getAttribute("href"))).toEqual(["/recordings?id=7", "/recordings?id=8"]);
+    expect(fetchRecordingTranscript).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Change|Link to contact|Unlink/)).toBeNull();
+    expect(screen.queryByText("Test conversation")).toBeNull();
+    fireEvent.click(screen.getByText("5m 0s"));
+    expect(onMessageClick).toHaveBeenCalledOnce();
+    onMessageClick.mockClear();
+    fireEvent.click((await screen.findAllByRole("slider", { name: "Seek recording" }))[0]);
+    fireEvent.click(links[1]);
+    await screen.findByText("Recordings");
+    expect(history.get()).toBe("/recordings?id=8");
     expect(onMessageClick).not.toHaveBeenCalled();
-    // A click on the transcript's text still selects the call.
-    fireEvent.click(screen.getByText("Turn 8"));
-    expect(onMessageClick).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(fetchRecordingTranscript).mock.calls[0]?.[0]).toBe(7);
   });
 });

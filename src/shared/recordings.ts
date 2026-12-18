@@ -1,3 +1,13 @@
+/** An absent id opens the library. An invalid id must never do that. */
+export function parseRecordingId(value: string | string[] | undefined) {
+  if (value === undefined) return undefined;
+  if (Array.isArray(value) && value.length !== 1) return null;
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
 export interface RecordingSummary {
   id: number;
   source: "call-recordings" | "pixel-recorder";

@@ -6,7 +6,6 @@ import { estimateTranscription, fetchLevellingSuggestion } from "../../lib/api";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
 import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
 import { formatShortDuration } from "../../lib/format";
-import { IconChevronDown } from "../../ui/icons";
 import Dialog from "../../ui/Dialog";
 import CompareTranscripts from "./CompareTranscripts";
 
@@ -302,7 +301,7 @@ function TranscriptTurns(props: {
   turns: Turns;
   speakers: TranscriptSpeaker[];
   parties: Parties | null;
-  footer?: string;
+  footer: string;
   /** Why a new version might come out differently, or null. */
   hint: string | null;
   /** Offered when a new version can be asked for. */
@@ -327,7 +326,7 @@ function TranscriptTurns(props: {
     queueMicrotask(() => firstChoice(root)?.focus());
   }
   return (
-    <div ref={root} class={props.footer ? "mt-3 border-t border-border pt-2" : "mt-1"}>
+    <div ref={root} class="mt-3 border-t border-border pt-2">
       <Show when={props.parties}>
         {(parties) => (
           <SpeakerNames
@@ -369,7 +368,6 @@ function TranscriptTurns(props: {
       <div
         data-transcript-footer
         class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
-        classList={{ "border-t border-border pt-1 [&_button]:min-h-8": !props.footer }}
       >
         <Show when={props.turns.length > PREVIEW_TURNS}>
           <button type="button" class="hover:text-foreground hover:underline" onClick={() => setExpanded(!expanded())}>
@@ -387,7 +385,7 @@ function TranscriptTurns(props: {
         }>
           <span role="status">{props.making === "levelled" ? "Making a new version, levelled…" : "Making a new version…"}</span>
         </Show>
-        <Show when={props.footer}>{(label) => <span>{label()}</span>}</Show>
+        <span>{props.footer}</span>
         <Show when={props.hint}>{(hint) => <span>{hint()}</span>}</Show>
         <Show when={props.onComparePrevious}>
           {(compare) => <button type="button" class="hover:text-foreground hover:underline" onClick={() => compare()()}>Compare with previous</button>}
@@ -424,11 +422,10 @@ function ModelChoice(props: { id: string; engines: string[]; chosen: string | nu
 }
 
 /** The transcript of a recording, or what can be done to get one. */
-export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean; compact?: boolean; pixel?: boolean; seek?: (seconds: number) => void }) {
+export default function RecordingTranscript(props: { eventId: number; durationMs: number | null; playable: boolean; pixel?: boolean; seek?: (seconds: number) => void }) {
   const query = useRecordingTranscript(() => props.eventId);
   const request = useRequestTranscription();
   const dismissing = useChooseTranscript();
-  const [showTranscript, setShowTranscript] = createSignal(false);
   const [openedFor, setOpenedFor] = createSignal<number>();
   const confirming = () => openedFor() === props.eventId;
   const [chosenPreparation, setPreparation] = createSignal<AudioPreparation>("original");
@@ -548,45 +545,27 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
             <Match when={run()?.status === "done" && run()?.turns}>
               {(turns) => (
                 <>
-                  <Show when={props.compact}>
-                    <button
-                      type="button"
-                      class="mt-2 flex w-full items-center gap-2 border-t border-border pt-2 text-xs text-muted-foreground hover:text-foreground"
-                      aria-expanded={showTranscript()}
-                      onClick={() => setShowTranscript(!showTranscript())}
-                    >
-                      <IconChevronDown class={`size-4 ${showTranscript() ? "rotate-180" : ""}`} />
-                      <span class="font-medium text-foreground">Transcript</span>
-                      <span>{turns().length} {turns().length === 1 ? "turn" : "turns"}</span>
-                      <span class="ml-auto text-right">{versionLabel(run() as TranscriptRun)}</span>
-                    </button>
-                  </Show>
-                  <Show when={props.compact && !showTranscript() && newVersion()?.status === "sending"}>
-                    <p role="status" class="mt-2 text-xs text-muted-foreground">Making a new version…</p>
-                  </Show>
-                  <Show when={!props.compact || showTranscript()}>
-                    <TranscriptTurns
-                      call={!props.pixel}
-                      seek={props.seek}
-                      eventId={props.eventId}
-                      runId={(run() as TranscriptRun).id}
-                      turns={turns()}
-                      speakers={run()?.speakers ?? []}
-                      parties={current().parties}
-                      footer={props.compact ? undefined : versionLabel(run() as TranscriptRun)}
-                      hint={olderInputsHint(run() as TranscriptRun, current().engines)}
-                      making={newVersion()?.status === "sending" ? (newVersion()?.preparation ?? null) : null}
-                      onRegenerate={canRegenerate() ? open : undefined}
-                      onComparePrevious={comparePrevious()}
-                    />
-                    <Show when={!pending()}>
-                      <For each={current().saved}>{other => (
-                        <button type="button" class="mr-3 text-xs text-primary hover:underline"
-                          onClick={() => setComparing({ run: run() as TranscriptRun, other, isNew: false, newVersion: seenVersion(newVersion()) })}>
-                          Compare with {versionLabel(other)}
-                        </button>
-                      )}</For>
-                    </Show>
+                  <TranscriptTurns
+                    call={!props.pixel}
+                    seek={props.seek}
+                    eventId={props.eventId}
+                    runId={(run() as TranscriptRun).id}
+                    turns={turns()}
+                    speakers={run()?.speakers ?? []}
+                    parties={current().parties}
+                    footer={versionLabel(run() as TranscriptRun)}
+                    hint={olderInputsHint(run() as TranscriptRun, current().engines)}
+                    making={newVersion()?.status === "sending" ? (newVersion()?.preparation ?? null) : null}
+                    onRegenerate={canRegenerate() ? open : undefined}
+                    onComparePrevious={comparePrevious()}
+                  />
+                  <Show when={!pending()}>
+                    <For each={current().saved}>{other => (
+                      <button type="button" class="mr-3 text-xs text-primary hover:underline"
+                        onClick={() => setComparing({ run: run() as TranscriptRun, other, isNew: false, newVersion: seenVersion(newVersion()) })}>
+                        Compare with {versionLabel(other)}
+                      </button>
+                    )}</For>
                   </Show>
                   <Show when={props.pixel && current().unavailable}>
                     {(reason) => <p class="mt-1 text-xs text-muted-foreground">{reason()}</p>}

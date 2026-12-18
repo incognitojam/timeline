@@ -12,7 +12,7 @@ import JournalCard from "./JournalCard";
 import RecallCard from "../../platforms/recall/RecallCard";
 import RecallSessionCard from "../../platforms/recall/RecallSessionCard";
 import CallAudio from "../../platforms/call-recordings/CallAudio";
-import RecordingContacts from "../../platforms/call-recordings/RecordingContacts";
+import RecordingCaller from "../../platforms/call-recordings/RecordingCaller";
 import CallRecordingCard from "../../platforms/call-recordings/CallRecordingCard";
 import PixelRecordingCard from "../../platforms/pixel-recorder/PixelRecordingCard";
 import { callRecordingsMeta } from "@platforms/call-recordings/meta";
@@ -363,10 +363,10 @@ export default function EventGroup(props: Props) {
           {(recording) => (
             <>
               <div class={sharedCaller() ? "col-start-2 col-end-4 pr-3" : "px-3"}>
-                <RecordingContacts event={recording} />
+                <RecordingCaller context="timeline" event={recording} />
               </div>
               <div class="col-span-full px-3 pb-3">
-                <CallAudio call={props.group.events[0]} recording={recording} compact />
+                <CallAudio call={props.group.events[0]} recording={recording} />
               </div>
             </>
           )}

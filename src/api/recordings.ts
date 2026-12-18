@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { createCursor, hiddenEventExclusionClause, parseCursor } from "../db/events";
 import type { QueryExecutor } from "../db/pool";
-import type { RecordingSummary, RecordingsPage } from "../shared/recordings";
+import { parseRecordingId, type RecordingSummary, type RecordingsPage } from "../shared/recordings";
 
 const PAGE = 40;
 const sources = ["call-recordings", "pixel-recorder"] as const;
@@ -24,7 +24,8 @@ type Row = Omit<RecordingSummary, "contacts" | "transcribing" | "transcribed" | 
 export function recordingsRoutes(db: QueryExecutor) {
   return new Hono().get("/api/recordings", async c => {
     const parsed = filters.safeParse(c.req.query());
-    if (!parsed.success) return c.json({ error: "Invalid recording filters" }, 400);
+    const id = parseRecordingId(c.req.queries("id"));
+    if (!parsed.success || id === null) return c.json({ error: "Invalid recording filters" }, 400);
     const { source, status, q } = parsed.data;
     const selected = source ? [source] : sources;
     const after = c.req.query("cursor");
@@ -35,6 +36,7 @@ export function recordingsRoutes(db: QueryExecutor) {
     // can contain every word of the recording.
     const select = `SELECT e.id, e.timestamp FROM events e
       WHERE e.source = ? AND e.source_deleted_observed_at IS NULL AND e.timestamp IS NOT NULL
+        ${id ? "AND e.id = ?" : ""}
         ${cursor ? "AND (e.timestamp, e.id) < (?, ?)" : ""}
         AND ${hiddenEventExclusionClause("e")}
         ${status ? `AND ${transcribed} = ${status === "transcribed" ? 1 : 0}` : ""}
@@ -54,7 +56,7 @@ export function recordingsRoutes(db: QueryExecutor) {
       (SELECT json_group_array(DISTINCT json_object('id', c.id, 'name', c.display_name))
         FROM ${recordingParticipants}) contacts
     FROM page JOIN events e ON e.id = page.id ORDER BY page.timestamp DESC, page.id DESC`,
-      ...selected.flatMap(id => [id, ...bounds, ...(q ? [q, q, q] : [])]), PAGE + 1);
+      ...selected.flatMap(source => [source, ...(id ? [id] : []), ...bounds, ...(q ? [q, q, q] : [])]), PAGE + 1);
     const last = rows[PAGE - 1];
     c.header("Cache-Control", "private, no-store");
     return c.json({
