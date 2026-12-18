@@ -907,15 +907,47 @@ describe("RecordingTranscript", () => {
       expect(await within(dialog).findByText(/^New · levelled · /)).toBeTruthy();
     });
 
-    it("says why a new version failed, and dismisses it", async () => {
+    it("restores the current transcript's empty terms after dismissing a failed version", async () => {
       const error = "ElevenLabs returned an error (HTTP 503); ElevenLabs may have charged for it";
-      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: { ...NEW, status: "interrupted", words: null, error, canRetry: true } }));
-      vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: DONE }));
+      const current = transcript({
+        run: { ...DONE, creditsEstimate: 48 },
+        possiblyCharged: true,
+        estimate: { credits: 48, keyterms: [], quote: "current" },
+      });
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue({
+        ...current,
+        newVersion: { ...NEW, status: "interrupted", words: null, error, canRetry: true },
+        estimate: { credits: 58, keyterms: ["Yarrow", "Garden club"], quote: "retry" },
+      });
+      vi.mocked(chooseTranscript).mockResolvedValue(current);
       render(() => <FullTranscript />);
       expect((await screen.findByRole("alert")).textContent).toBe(`The new version failed: ${error} The transcript above is unchanged. `);
+      fireEvent.click(screen.getByRole("button", { name: "Regenerate…" }));
+      const retry = within(await screen.findByRole("dialog"));
+      const terms = retry.getByLabelText("Terms sent to Scribe");
+      expect(terms).toHaveValue("Yarrow\nGarden club");
+      expect(retry.getByText("about 58 credits")).toBeVisible();
+      fireEvent.input(terms, { target: { value: "Unsaved draft" } });
+      expect(retry.getByRole("button", { name: "Pay again" })).toBeDisabled();
+      fireEvent.click(retry.getByText("Cancel"));
+      expect(requestTranscription).not.toHaveBeenCalled();
+
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
       await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 1, 1, { id: 2, status: "interrupted" }, undefined));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      fireEvent.click(screen.getByRole("button", { name: "Regenerate…" }));
+      const regenerate = within(await screen.findByRole("dialog"));
+      expect(regenerate.getByLabelText("Terms sent to Scribe")).toHaveValue("");
+      expect(regenerate.getByText("about 48 credits")).toBeVisible();
+      const sending: RecordingTranscript = {
+        ...current,
+        newVersion: { ...NEW, status: "sending", preparation: "levelled", creditsEstimate: 48, words: null, finishedAt: null },
+      };
+      vi.mocked(requestTranscription).mockResolvedValue(sending);
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(sending);
+      fireEvent.click(regenerate.getByRole("button", { name: "Pay again" }));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "current", [], true, "levelled", "elevenlabs/scribe_v3", null));
+      expect(await screen.findByText("Making a new version, levelled…")).toBeVisible();
     });
   });
 });

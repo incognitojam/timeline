@@ -53,6 +53,7 @@ import {
   readRecordingEvent,
   reservedCredits,
   RunChanged,
+  runKeyterms,
   runPreparation,
   type RunRow,
   runTurns,
@@ -271,8 +272,8 @@ function namingChoices(parties: ReturnType<typeof partiesFor>): RecordingTranscr
 /** Signs quotes; a restart only makes an open confirmation ask again. */
 const QUOTE_SECRET = randomBytes(32);
 
-function quote(recording: Recording, credits: number, keyterms: readonly string[], defaults: string[], run: RunRow | null, latest: number | null, charged: boolean): string {
-  const terms = JSON.stringify([recording.eventId, recording.audioSha256, credits, keyterms, defaults, SCRIBE_MODELS, LEVELLING_FILTER, run?.id ?? null, run?.status ?? null, latest, charged]);
+function quote(recording: Recording, credits: number, keyterms: readonly string[], defaults: string[], suggestions: string[], run: RunRow | null, latest: number | null, charged: boolean): string {
+  const terms = JSON.stringify([recording.eventId, recording.audioSha256, credits, keyterms, defaults, suggestions, SCRIBE_MODELS, LEVELLING_FILTER, run?.id ?? null, run?.status ?? null, latest, charged]);
   return createHmac("sha256", QUOTE_SECRET).update(terms).digest("base64url");
 }
 
@@ -286,7 +287,8 @@ function readTranscript(db: Database, recording: Recording, selected?: string[])
   const previous = !pixel && run?.status === "done" ? previousRun(db, run) : null;
   const saved = pixel ? savedRuns(db, recording.eventId) : undefined;
   const parties = partiesFor(db, recording);
-  const defaults = keytermsFor(parties);
+  const suggestions = keytermsFor(parties);
+  const defaults = runKeyterms(db, newVersion && canRetry(newVersion) ? newVersion : run, suggestions);
   const keyterms = selected ?? defaults;
   const credits = estimateCredits(recording.durationMs, keyterms);
   const charged = possiblyCharged(db, recording.eventId);
@@ -295,7 +297,7 @@ function readTranscript(db: Database, recording: Recording, selected?: string[])
     unavailable: unavailableReason(db, recording, run, newVersion),
     levellingUnavailable: audioTools()?.level ? null : FFMPEG_MISSING,
     engines: SCRIBE_MODELS.map((model) => `elevenlabs/${model}`),
-    estimate: { credits, keyterms, quote: quote(recording, credits, keyterms, defaults, run, latest, charged) },
+    estimate: { credits, keyterms, quote: quote(recording, credits, keyterms, defaults, suggestions, run, latest, charged) },
     possiblyCharged: charged,
     run: run ? runView(run, recording) : null,
     newVersion: newVersion ? runView(newVersion, recording, false) : null,
@@ -373,6 +375,7 @@ export function createTranscriptionRoutes(db: Database) {
     .get("/api/call-recordings/:id/transcript", (c) => {
       const recording = recordingFor(db, c.req.param("id"));
       if (!recording) return c.json({ error: "Recording not found" }, 404);
+      c.header("Cache-Control", "private, no-store");
       return c.json(readTranscript(db, recording).transcript);
     })
 
