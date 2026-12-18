@@ -34,6 +34,7 @@ import { JobRunner, type JobHandler } from "../jobs/runner";
 import { LocalWorkGate } from "../jobs/local-work";
 import { refreshContactPhoto } from "../media/contact-photos";
 import { GoogleMessagesLive } from "../platforms/google-messages/live";
+import { googleMessagesSyncSource } from "../platforms/google-messages/sync";
 import type { Job, JobKind } from "../jobs/types";
 import { syncJobResult } from "./job-result";
 import { startSyncAlerts } from "./sync-alerts";
@@ -182,7 +183,10 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
       if (scheduler) {
         stopSyncAlerts = startSyncAlerts(getAppStateDb(), process.env.TIMELINE_SYNC_ALERT_WEBHOOK);
         // Its pushes are sync work, and its catch-up passes are sync jobs.
-        googleMessagesLive = new GoogleMessagesLive({ localWork });
+        googleMessagesLive = new GoogleMessagesLive({
+          localWork,
+          onConnectionChange: () => scheduler?.refreshInterval(googleMessagesSyncSource.name),
+        });
         googleMessagesLive.start();
       }
     }

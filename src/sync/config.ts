@@ -85,21 +85,30 @@ export async function loadSyncConfig(
   };
 }
 
-/**
- * A source's schedule interval: its stored interval, else the source's
- * defaultInterval, else the scheduler's default_interval.
- */
+type SourceSchedule = Pick<SyncSource, "defaultInterval" | "liveInterval" | "liveStatus">;
+
+export function getDefaultSyncInterval(
+  source: SourceSchedule,
+  settings: Record<string, unknown> | undefined,
+  appDb: Database,
+): string | undefined {
+  if (source.liveInterval && settings?.live === true && settings.enabled !== false && source.liveStatus?.(appDb)?.state === "live") {
+    return source.liveInterval;
+  }
+  return source.defaultInterval;
+}
+
 export function resolveSyncIntervalMs(
   sourceConfig: SyncSourceConfig | undefined,
-  syncSource: Pick<SyncSource, "defaultInterval">,
+  syncSource: SourceSchedule,
   schedulerDefaultInterval: string,
+  appDb: Database,
 ): number {
   // Defaults are parsed even when overridden, so an invalid one fails at
   // startup rather than when the setting that hides it is cleared.
   const schedulerDefaultMs = parseInterval(schedulerDefaultInterval);
-  const sourceDefaultInterval = syncSource.defaultInterval
-    ? parseInterval(syncSource.defaultInterval)
-    : schedulerDefaultMs;
+  const sourceDefault = getDefaultSyncInterval(syncSource, sourceConfig, appDb);
+  const sourceDefaultInterval = sourceDefault ? parseInterval(sourceDefault) : schedulerDefaultMs;
   const intervalMs = sourceConfig?.interval ? parseInterval(sourceConfig.interval) : sourceDefaultInterval;
   if (intervalMs <= 0 || !isValidTimeoutDelay(intervalMs)) {
     throw new Error("Scheduler interval must be greater than 0ms and within the timer delay limit");

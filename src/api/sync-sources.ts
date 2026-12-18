@@ -6,6 +6,7 @@ import { getPackagedResourceRoot } from "../runtime-paths";
 import { SYNC_SOURCES } from "../sync/sources";
 import type { SyncSource } from "../sync/types";
 import {
+  getDefaultSyncInterval,
   getSyncSourceRow,
   parseSyncSourceSettings,
   type SyncSourceRow,
@@ -50,14 +51,15 @@ function serializeSource(source: string, schedulerDefaultInterval: string) {
   if (!registered) return null;
 
   const row = getSyncSourceRow(source, appDb);
-  const defaultInterval = registered.defaultInterval ?? schedulerDefaultInterval;
-  const effectiveInterval = row?.interval ?? defaultInterval;
   const settings = row ? parseSyncSourceSettings(row) : {};
+  const enabled = isEffectivelyEnabled(registered, row);
+  const defaultInterval = getDefaultSyncInterval(registered, { ...settings, enabled }, appDb) ?? schedulerDefaultInterval;
+  const effectiveInterval = row?.interval ?? defaultInterval;
   return {
     name: registered.name,
     description: registered.description,
     configured: row !== null,
-    enabled: isEffectivelyEnabled(registered, row),
+    enabled,
     interval: row?.interval ?? null,
     effectiveInterval,
     effectiveIntervalMs: parseInterval(effectiveInterval),

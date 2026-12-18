@@ -2,6 +2,7 @@ import { formatInterval } from "../config/types";
 import type { Database } from "../db/sqlite";
 import { PLATFORMS } from "../platforms";
 import { describeLiveStatus } from "../shared/live-status";
+import { getDefaultSyncInterval, parseSyncSourceSettings } from "../sync/config";
 import { isRemoteAgentTarget } from "../sync/remote-agents";
 import type { SyncSource } from "../sync/types";
 
@@ -16,13 +17,14 @@ export function sourceFeed(source: string) {
 }
 
 function schedule(db: Database, job: SyncSource) {
-  const config = db.query<{ enabled: number; interval: string | null; interval_ms: number | null }, [string]>(`
-    SELECT c.enabled, c.interval, s.interval_ms FROM sync_sources c
+  const config = db.query<{ enabled: number; interval: string | null; settings: string; interval_ms: number | null }, [string]>(`
+    SELECT c.enabled, c.interval, c.settings, s.interval_ms FROM sync_sources c
     LEFT JOIN scheduler_state s USING (source) WHERE c.source = ?
   `).get(job.name);
   if (!config) return "unconfigured";
   if (!job.enabled || !config.enabled) return "disabled";
-  const interval = config.interval ?? job.defaultInterval ?? (config.interval_ms ? formatInterval(config.interval_ms) : undefined);
+  const settings = job.liveInterval ? parseSyncSourceSettings({ source: job.name, settings: config.settings }) : undefined;
+  const interval = config.interval ?? getDefaultSyncInterval(job, settings, db) ?? (config.interval_ms ? formatInterval(config.interval_ms) : undefined);
   return interval ? `enabled every ${interval}` : "enabled";
 }
 

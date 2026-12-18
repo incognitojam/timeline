@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { deleteSyncState, getAppStateDb, setSyncState } from "../db/app-state";
 import { getDb } from "../db/schema";
+import { sourceFreshness } from "../mcp/freshness";
 import { upsertSyncSourcePatch } from "../sync/config";
 import { recordSkippedSync } from "../sync/log";
 import { seed } from "../testing/seed";
@@ -211,6 +212,35 @@ describe("/status.md live sources", () => {
     const appDb = getAppStateDb();
     appDb.prepare("DELETE FROM sync_sources WHERE source = 'google-messages'").run();
     deleteSyncState(appDb, "google-messages:live");
+  });
+
+  it("reports the live default, stale heartbeat fallback and custom interval even between scheduler ticks", async () => {
+    setServiceComponents({ schedulerEnabled: true });
+    const db = getAppStateDb();
+    const name = "google-messages";
+    upsertSyncSourcePatch(name, { enabled: true, interval: null, settings: { live: true } }, db);
+    const now = Date.now();
+    const check = async (expected: string, intervalMs: number) => {
+      const { sources } = await (await app.request("/api/sync/sources")).json();
+      expect(sources.find((s: { name: string }) => s.name === name)).toMatchObject({
+        effectiveInterval: expected, effectiveIntervalMs: intervalMs,
+      });
+      const { scheduler } = await (await app.request("/api/status")).json();
+      expect(scheduler.sources.find((s: { source: string }) => s.source === name).intervalMs).toBe(intervalMs);
+      expect(sourceFreshness(db, name)).toContain(`enabled every ${expected}`);
+    };
+    setSyncState(db, "google-messages:live", { connection: { state: "live", since: now }, heartbeatAt: now });
+    await check("1h", 3_600_000);
+    db.run("INSERT INTO scheduler_state(source, interval_ms) VALUES (?, 3600000)", [name]);
+    try {
+      const stale = now - 600_000;
+      setSyncState(db, "google-messages:live", { connection: { state: "live", since: stale }, heartbeatAt: stale });
+      await check("30m", 1_800_000);
+      upsertSyncSourcePatch(name, { interval: "45m" }, db);
+      await check("45m", 2_700_000);
+    } finally {
+      db.run("DELETE FROM scheduler_state WHERE source = ?", [name]);
+    }
   });
 
   it("says how a live source's connection is doing, and nothing once it is gone", async () => {

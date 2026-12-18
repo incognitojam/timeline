@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import { getDb, initDb } from "../../db/schema";
 import { LocalWorkGate } from "../../jobs/local-work";
+import { claimNextJob, enqueueJob, getJob, listJobs } from "../../jobs/store";
 import { upsertSyncSourcePatch } from "../../sync/config";
 import { getSchedulerSourceStatuses } from "../../api/status";
 import { sourceFreshness } from "../../mcp/freshness";
-import { GoogleMessagesLive, LIVE_STATE_KEY, liveAuthStatus, readLiveStatus } from "./live";
+import { GoogleMessagesLive, LIVE_STATE_KEY, liveAuthStatus, liveSyncMetadata, readLiveStatus } from "./live";
 import { EVENT_SOURCE } from "./parser";
 import { googleMessagesRefresh, googleMessagesSyncSource, type GoogleMessagesSyncState } from "./sync";
 
@@ -205,6 +206,7 @@ describe("google-messages live listener", () => {
     return live;
   };
   const connected = () => waitFor("serve to connect", () => catchUps.includes("connected"));
+  const queued = () => listJobs({ source: EVENT_SOURCE, kind: "sync", status: "queued" });
 
   beforeEach(() => {
     dir = join(tmpdir(), `gmessages-live-${randomUUID()}`);
@@ -393,17 +395,111 @@ describe("google-messages live listener", () => {
     expect(sessions().map((line) => line.split(" ").slice(1, 3).join(" "))).toEqual(["start serve", "end serve", "start dump", "end dump", "start serve"]);
   });
 
-  it("asks for a catch-up pass on connect, on reconnect and after a stall", async () => {
+  it("spaces catch-ups on connect, on reconnect and after a gap", async () => {
     configure(true);
     startLive();
     await connected();
     inject({ status: "reconnecting" }, { status: "connected" }, { status: "catch_up", reason: "reconnected" });
-    inject({ status: "phone_not_responding" }, { status: "phone_responding" }, { status: "catch_up", reason: "gap" });
+    inject({ status: "catch_up", reason: "gap" });
     await waitFor("both catch-ups", () => catchUps.length === 3);
     expect(catchUps).toEqual(["connected", "reconnected", "gap"]);
     // A flapping connection gets a pass every five minutes, not one per reconnect.
     expect(catchUpTimes[1] - catchUpTimes[0]).toBeGreaterThanOrEqual(5 * 60_000);
     expect(catchUpTimes[2] - catchUpTimes[1]).toBeGreaterThanOrEqual(5 * 60_000);
+  });
+
+  it("waits through transport reconnects, then catches up once on phone recovery", async () => {
+    configure(true);
+    const changes: (string | undefined)[] = [];
+    startLive({ requestCatchUp: undefined, onConnectionChange: () => changes.push(readLiveStatus()?.state) });
+    await waitFor("initial catch-up", () => queued()[0]);
+    const claim = () => claimNextJob({ workerId: "test", leaseMs: 30_000, syncSource: EVENT_SOURCE });
+    expect(claim()?.payload).toEqual({ catchUpReason: "connected" });
+    inject({ status: "catch_up", reason: "reconnected" });
+    const delayed = await waitFor("delayed catch-up", () => queued()[0]);
+    expect(claim()).toBeNull();
+    inject(
+      { status: "catch_up", reason: "gap" },
+      { status: "phone_not_responding" },
+      { status: "reconnecting" },
+      { status: "connected" },
+      { status: "catch_up", reason: "reconnected" },
+      { status: "catch_up", reason: "gap" },
+    );
+    await waitFor("transport reconnect", () => changes.length >= 5);
+    expect(changes).toEqual([
+      "connecting", "live", "phone_not_responding", "reconnecting", "phone_not_responding",
+    ]);
+    expect(getJob(delayed.id)?.status).toBe("cancelled");
+    expect(queued()).toEqual([]);
+    inject({ status: "phone_responding" });
+    await waitFor("phone recovery", () => readLiveStatus()?.state === "live");
+    const recovery = claim();
+    expect(recovery?.payload).toEqual({ catchUpReason: "phone_responding" });
+    expect(liveSyncMetadata(recovery?.id)).toMatchObject({ catchUpReason: "phone_responding" });
+    // The first pass has already left the queue when the paired gap arrives.
+    inject({ status: "catch_up", reason: "gap" }, { status: "phone_responding" }, { status: "reconnecting" });
+    await waitFor("statuses to drain", () => readLiveStatus()?.state === "reconnecting");
+    expect(queued()).toEqual([]);
+  });
+
+  it("clears a prior phone stall when a replacement serve completes its own session check", async () => {
+    configure(true);
+    startLive();
+    await connected();
+    inject({ status: "phone_not_responding" });
+    await waitFor("phone stall", () => readLiveStatus()?.state === "phone_not_responding");
+    inject("EXIT 1");
+    await waitFor("replacement serve to request a catch-up", () => catchUps.length === 2);
+    expect(catchUps).toEqual(["connected", "connected"]);
+    expect(readLiveStatus()?.state).toBe("live");
+    expect(liveSyncMetadata().phoneUnresponsive).toBeUndefined();
+  });
+
+  it("keeps a regular sync queued while the phone stalls and lets it cover recovery", async () => {
+    configure(true);
+    startLive({ requestCatchUp: undefined });
+    await waitFor("initial catch-up", () => queued()[0]);
+    const regular = enqueueJob({ kind: "sync", source: EVENT_SOURCE, dedupeKey: `sync:${EVENT_SOURCE}`, trigger: "manual" });
+    inject({ status: "phone_not_responding" });
+    await waitFor("phone stall", () => readLiveStatus()?.state === "phone_not_responding");
+    expect(queued().map((job) => job.id)).toEqual([regular.jobId]);
+    inject({ status: "phone_responding" });
+    await waitFor("phone recovery", () => readLiveStatus()?.state === "live");
+    expect(queued().map((job) => job.id)).toEqual([regular.jobId]);
+    expect(getJob(regular.jobId)?.trigger).toBe("manual");
+  });
+
+  it("uses a successful safety pass as phone recovery without asking for another", async () => {
+    configure(true);
+    setFake({ passRecords: [conversation("c1"), { kind: "conversation_done", id: "c1", messages: 0 }] });
+    startLive();
+    await connected();
+    inject({ status: "phone_not_responding" });
+    await waitFor("phone stall", () => readLiveStatus()?.state === "phone_not_responding");
+    const refresh = await googleMessagesRefresh.run({ account: "Owner", conversationId: "+447700900001", nativeId: "c1" }, options());
+    expect(refresh.success).toBe(true);
+    expect(readLiveStatus()?.state).toBe("phone_not_responding");
+    expect((await googleMessagesSyncSource.sync(options())).success).toBe(true);
+    expect(readLiveStatus()?.state).toBe("live");
+    inject({ status: "phone_responding" }, { status: "catch_up", reason: "gap" }, { status: "reconnecting" });
+    await waitFor("statuses to drain", () => readLiveStatus()?.state === "reconnecting");
+    expect(catchUps).toEqual(["connected"]);
+  });
+
+  it("retains a bounded history of state changes and only known catch-up reasons", async () => {
+    configure(true);
+    startLive();
+    await connected();
+    for (let i = 0; i < 8; i++) inject({ status: "reconnecting" }, { status: "connected" }, { status: "connected" });
+    inject({ status: "catch_up", reason: "synthetic-unexpected-text" });
+    await waitFor("last status", () => catchUps.includes("unknown"));
+    const transitions = liveSyncMetadata().connectionTransitions;
+    expect(transitions).toHaveLength(12);
+    expect(transitions?.map(({ state }) => state)).toEqual(Array(6).fill(["reconnecting", "live"]).flat());
+    for (const transition of transitions ?? []) {
+      expect(transition).toEqual({ state: expect.any(String), at: new Date(transition.at).toISOString() });
+    }
   });
 
   it("does not push the next catch-up back for a request that joined a queued one", async () => {
@@ -423,8 +519,8 @@ describe("google-messages live listener", () => {
     const jobs = () =>
       getAppStateDb().query("SELECT kind, dedupe_key, trigger FROM jobs WHERE source = ? AND status = 'queued'").all(EVENT_SOURCE);
     await waitFor("a queued job", () => jobs().length > 0);
-    inject({ status: "catch_up", reason: "gap" });
-    await Bun.sleep(100);
+    inject({ status: "catch_up", reason: "gap" }, { status: "reconnecting" });
+    await waitFor("statuses to drain", () => readLiveStatus()?.state === "reconnecting");
     // The second request joins the queued one, under a key of its own.
     expect(jobs()).toEqual([{ kind: "sync", dedupe_key: `catch-up:${EVENT_SOURCE}`, trigger: "scheduler" }]);
   });

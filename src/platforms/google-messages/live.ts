@@ -29,7 +29,7 @@ import { createInterface } from "node:readline";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import { getDb, initDb } from "../../db/schema";
 import type { LocalWorkGate } from "../../jobs/local-work";
-import { enqueueJob } from "../../jobs/store";
+import { cancelJob, enqueueJob, getJob } from "../../jobs/store";
 import { backgroundCommand } from "../../lib/background-priority";
 import type { OAuthAuthStatus } from "../../lib/oauth-tokens";
 import type { LiveStatus } from "../../shared/live-status";
@@ -56,8 +56,16 @@ export const LIVE_MEDIA_DIR = "media-live";
 let active: GoogleMessagesLive | null = null;
 
 type ConnectionState = Exclude<LiveStatus["state"], "repair_needed">;
+type Transition = { state: LiveStatus["state"] | "stopped"; at: string };
+const TRANSITION_LIMIT = 12;
+const CATCH_UP_KEY = `catch-up:${EVENT_SOURCE}`;
+const CATCH_UP_REASONS = new Set(["connected", "reconnected", "phone_responding", "gap", "push_failed", "push_overflow", "status_overflow"]);
 
-/** Times are Unix ms. */
+function catchUpReason(value: unknown): string {
+  return typeof value === "string" && CATCH_UP_REASONS.has(value) ? value : "unknown";
+}
+
+/** Timestamps are Unix ms except for the transition history used in run metadata. */
 interface LiveState {
   /**
    * When serve reported the pairing rejected. Only a pass that completes
@@ -65,7 +73,10 @@ interface LiveState {
    * cannot tell a new pairing from an old one.
    */
   repairNeededAt?: number;
+  /** The long poll can reconnect even while the phone is still unreachable. */
+  phoneUnresponsiveSince?: number;
   connection?: { state: ConnectionState; since: number };
+  transitions?: Transition[];
   /** Written on every reconcile, so a service that died leaves a stale row. */
   heartbeatAt?: number;
   lastPushAt?: number;
@@ -80,6 +91,16 @@ function liveState(appDb: Database): LiveState {
 
 function updateLiveState(appDb: Database, update: (state: LiveState) => LiveState): void {
   setSyncState(appDb, LIVE_STATE_KEY, update(liveState(appDb)));
+}
+
+export function liveSyncMetadata(jobId?: number | null, appDb = getAppStateDb()) {
+  const job = jobId == null ? null : getJob(jobId, appDb);
+  const { transitions, phoneUnresponsiveSince } = liveState(appDb);
+  return {
+    ...(job?.dedupeKey === CATCH_UP_KEY ? { catchUpReason: catchUpReason(job.payload.catchUpReason) } : {}),
+    ...(phoneUnresponsiveSince !== undefined ? { phoneUnresponsive: true } : {}),
+    ...(transitions?.length ? { connectionTransitions: transitions } : {}),
+  };
 }
 
 /** The listener's state for the status pages, or null while it is not running. */
@@ -101,17 +122,17 @@ export function isRepairNeeded(appDb: Database): boolean {
   return liveState(appDb).repairNeededAt !== undefined;
 }
 
-function markRepairNeeded(appDb: Database): void {
-  updateLiveState(appDb, ({ connection: _closed, ...state }) => ({ ...state, repairNeededAt: Date.now() }));
-}
-
-/** A pass that completed proves the pairing works again. */
-export function clearRepairNeeded(appDb: Database): void {
+/** A full pass started after a stall can confirm recovery even if we missed the status. */
+export function passSucceeded(appDb: Database, startedAt: number, fullPass: boolean): void {
   const state = liveState(appDb);
-  if (state.repairNeededAt === undefined) return;
-  const { repairNeededAt: _cleared, ...rest } = state;
-  setSyncState(appDb, LIVE_STATE_KEY, rest);
-  void active?.reconcile();
+  const recovered = fullPass && state.phoneUnresponsiveSince !== undefined && startedAt >= state.phoneUnresponsiveSince;
+  if (recovered) delete state.phoneUnresponsiveSince;
+  const repaired = state.repairNeededAt !== undefined;
+  if (repaired) delete state.repairNeededAt;
+  if (!recovered && !repaired) return;
+  setSyncState(appDb, LIVE_STATE_KEY, state);
+  if (recovered) active?.passRecovered();
+  if (repaired) void active?.reconcile();
 }
 
 function configuredSettings(appDb: Database): { enabled: boolean; settings: Record<string, unknown> } | null {
@@ -388,7 +409,9 @@ export interface LiveListenerOptions {
    * `notBefore`; false when the request joined one already queued.
    */
   requestCatchUp?: (reason: string, notBefore: Date) => boolean;
-  /** Catch-up passes are at least this far apart. */
+  /** Re-evaluate the schedule after the persisted connection changes. */
+  onConnectionChange?: () => void;
+  /** Minimum spacing for repeated catch-ups during flapping. */
   catchUpSpacingMs?: number;
 }
 
@@ -403,10 +426,21 @@ const DEFAULTS = {
   catchUpSpacingMs: 5 * 60_000,
 };
 
-function enqueueCatchUp(_reason: string, notBefore: Date): boolean {
+function queuedSync(appDb: Database, key: string) {
+  return appDb.query<{ id: number; ready: number }, [string]>(`
+    SELECT id, not_before <= datetime('now') AS ready
+    FROM jobs WHERE kind = 'sync' AND dedupe_key = ? AND status = 'queued'
+  `).get(key);
+}
+
+function enqueueCatchUp(appDb: Database, reason: string, notBefore: Date): boolean {
+  if (queuedSync(appDb, `sync:${EVENT_SOURCE}`)?.ready) return false;
   // Its own key: a merge never moves not_before earlier, so sharing the
   // scheduler's would hold back a scheduled or manual sync.
-  return !enqueueJob({ kind: "sync", source: EVENT_SOURCE, dedupeKey: `catch-up:${EVENT_SOURCE}`, trigger: "scheduler", notBefore }).deduped;
+  return !enqueueJob({
+    kind: "sync", source: EVENT_SOURCE, dedupeKey: CATCH_UP_KEY, trigger: "scheduler",
+    payload: { catchUpReason: reason }, notBefore: notBefore.getTime() > Date.now() ? notBefore : null,
+  }, appDb).deduped;
 }
 
 /**
@@ -426,8 +460,10 @@ export class GoogleMessagesLive {
   private readonly batchMs: number;
   private readonly stopTimeoutMs: number;
   private readonly requestCatchUp: (reason: string, notBefore: Date) => boolean;
+  private readonly onConnectionChange?: () => void;
   private readonly catchUpSpacingMs: number;
   private lastCatchUpAt = Number.NEGATIVE_INFINITY;
+  private lastRecoveryAt = Number.NEGATIVE_INFINITY;
 
   private started = false;
   private proc: ServeProcess | null = null;
@@ -458,7 +494,8 @@ export class GoogleMessagesLive {
     this.reconcileEveryMs = options.reconcileEveryMs ?? DEFAULTS.reconcileEveryMs;
     this.batchMs = options.batchMs ?? DEFAULTS.batchMs;
     this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULTS.stopTimeoutMs;
-    this.requestCatchUp = options.requestCatchUp ?? enqueueCatchUp;
+    this.requestCatchUp = options.requestCatchUp ?? ((reason, at) => enqueueCatchUp(this.appDb, reason, at));
+    this.onConnectionChange = options.onConnectionChange;
     this.catchUpSpacingMs = options.catchUpSpacingMs ?? DEFAULTS.catchUpSpacingMs;
   }
 
@@ -535,13 +572,27 @@ export class GoogleMessagesLive {
   }
 
   /** Record a change of connection state; null when no serve is wanted. */
-  private setConnection(state: ConnectionState | null): void {
+  private setConnection(state: LiveStatus["state"] | null, current = liveState(this.appDb)): void {
     const now = Date.now();
-    updateLiveState(this.appDb, ({ connection, heartbeatAt: _beat, ...rest }) =>
-      state === null
-        ? rest
-        : { ...rest, heartbeatAt: now, connection: connection?.state === state ? connection : { state, since: now } },
-    );
+    const stale = current.heartbeatAt === undefined || now - current.heartbeatAt > STALE_AFTER_MS;
+    if (state === "live" && current.phoneUnresponsiveSince !== undefined) state = "phone_not_responding";
+    const changed = (current.connection?.state ?? null) !== state;
+    if (state === null || state === "repair_needed") {
+      delete current.connection;
+      delete current.heartbeatAt;
+      if (state === "repair_needed") current.repairNeededAt = now;
+    } else {
+      current.heartbeatAt = now;
+      if (changed) current.connection = { state, since: now };
+    }
+    if (changed) {
+      const transition: Transition = { state: state ?? "stopped", at: new Date(now).toISOString() };
+      current.transitions = [...(current.transitions ?? []), transition].slice(-TRANSITION_LIMIT);
+    }
+    setSyncState(this.appDb, LIVE_STATE_KEY, current);
+    if (changed || (state !== null && stale)) {
+      this.guarded("refreshing the sync schedule", () => this.onConnectionChange?.());
+    }
   }
 
   /** Start or stop serve to match the settings; called on a timer and on settings changes. */
@@ -551,10 +602,8 @@ export class GoogleMessagesLive {
     try {
       const want = this.desiredConfig();
       const proc = this.proc;
-      if (liveState(this.appDb).connection) {
-        if (!want && !proc) this.setConnection(null);
-        else updateLiveState(this.appDb, (state) => ({ ...state, heartbeatAt: Date.now() }));
-      }
+      const current = liveState(this.appDb);
+      if (current.connection) this.setConnection(want || proc ? current.connection.state : null, current);
       if (proc) {
         const changed = want === null || want.binary !== proc.config.binary || want.stateDir !== proc.config.stateDir || want.account !== proc.config.account;
         // A pass in progress finishes first; the next reconcile stops serve.
@@ -615,21 +664,43 @@ export class GoogleMessagesLive {
 
   private onStatus(proc: ServeProcess, status: string, reason: string | undefined, first: boolean): void {
     if (proc !== this.proc) return;
-    console.log(`[google-messages live] ${status}${reason ? ` (${reason})` : ""}`);
-    if (status === "connected" || status === "phone_responding") this.setConnection("live");
-    else if (status === "reconnecting" || status === "phone_not_responding") this.setConnection(status);
-    if (first) {
-      // Read what arrived while no serve was connected.
-      this.catchUp("connected");
-    } else if (status === "catch_up") {
-      this.catchUp(reason ?? "unknown");
+    console.log(`[google-messages live] ${status}${reason ? ` (${catchUpReason(reason)})` : ""}`);
+    const current = liveState(this.appDb);
+    if (status === "phone_not_responding") {
+      current.phoneUnresponsiveSince ??= Date.now();
+      this.setConnection(status, current);
+      const queued = queuedSync(this.appDb, CATCH_UP_KEY);
+      if (queued) cancelJob(queued.id, this.appDb);
+    } else if (status === "phone_responding" && current.phoneUnresponsiveSince !== undefined) {
+      delete current.phoneUnresponsiveSince;
+      this.setConnection("live", current);
+      this.catchUp("phone_responding");
+    } else if (status === "connected") {
+      // Only the first connection passes the sidecar's session readiness
+      // check. A new process cannot report recovery for the old one's ping.
+      if (first) delete current.phoneUnresponsiveSince;
+      this.setConnection("live", current);
+      if (first) this.catchUp("connected");
+    } else if (status === "reconnecting") {
+      this.setConnection(status, current);
+    } else if (status === "catch_up" && current.phoneUnresponsiveSince === undefined) {
+      // libgm also reports a gap just after the phone starts responding.
+      if (reason === "gap" && Date.now() - this.lastRecoveryAt < this.catchUpSpacingMs) return;
+      this.catchUp(catchUpReason(reason));
     }
   }
 
+  passRecovered(): void {
+    this.lastRecoveryAt = this.lastCatchUpAt = Date.now();
+    if (liveState(this.appDb).connection?.state === "phone_not_responding") this.setConnection("live");
+  }
+
   private catchUp(reason: string): void {
-    const at = Math.max(Date.now(), this.lastCatchUpAt + this.catchUpSpacingMs);
+    const recovery = reason === "phone_responding";
+    const at = Math.max(Date.now(), (recovery ? this.lastRecoveryAt : this.lastCatchUpAt) + this.catchUpSpacingMs);
     // A request that joined a queued pass is covered by it, so the next is not pushed back.
     if (this.requestCatchUp(reason, new Date(at))) this.lastCatchUpAt = at;
+    if (recovery) this.lastRecoveryAt = Date.now();
   }
 
   private onExit(proc: ServeProcess, code: number | null): void {
@@ -645,7 +716,7 @@ export class GoogleMessagesLive {
       this.guarded("removing serve's media directory", () => rmSync(proc.mediaDir, { recursive: true, force: true })),
     );
     if (proc.repairNeeded || code === EXIT_REPAIR_NEEDED) {
-      markRepairNeeded(this.appDb);
+      this.setConnection("repair_needed");
       console.error("[google-messages live] the pairing was rejected; serve stays stopped until a sync succeeds");
     } else if (proc.stopRequested) {
       console.log("[google-messages live] serve stopped");

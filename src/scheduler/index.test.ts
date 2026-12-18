@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ServiceConfig } from "../config";
-import { getAppStateDb, setBlockedNetworks } from "../db/app-state";
+import { deleteSyncState, getAppStateDb, setBlockedNetworks, setSyncState } from "../db/app-state";
+import { LIVE_STATE_KEY } from "../platforms/google-messages/live";
+import { googleMessagesSyncSource } from "../platforms/google-messages/sync";
 import { listJobs } from "../jobs/store";
 import { LocalWorkGate } from "../jobs/local-work";
 import { workerTestHooks } from "./worker";
@@ -121,6 +123,66 @@ describe("scheduler", () => {
 
     // No stored interval: the scheduler default, unless the source declares its own.
     expect(seen).toEqual([20 * 60 * 1000, 4 * 60 * 60 * 1000]);
+  });
+
+  test("Google Messages changes its running timer with live health and respects stored intervals", async () => {
+    const source = "scheduler-test-live";
+    const db = getAppStateDb();
+    const minute = 60_000;
+    const last = Date.now() - 40 * minute;
+    const status = (state: string, heartbeatAt = Date.now()) =>
+      setSyncState(db, LIVE_STATE_KEY, { connection: { state, since: last }, heartbeatAt });
+    db.prepare(`INSERT INTO sync_sources (source, enabled, settings) VALUES (?, 1, '{"live":true}')`).run(source);
+    db.prepare(`INSERT INTO scheduler_state (source, interval_ms, enabled, last_run_at, next_run_at)
+      VALUES (?, ?, 1, ?, ?)`).run(source, 60 * minute, sqliteTimestamp(new Date(last)), sqliteTimestamp(new Date(last + 60 * minute)));
+    status("live");
+    const scheduler = new Scheduler(testConfig(source), {
+      verbose: true,
+      syncSources: [{
+        ...googleMessagesSyncSource, name: source,
+        canSync: async () => null,
+        sync: async ({ intervalMs }) => {
+          expect(intervalMs).toBe(60 * minute);
+          return { source, success: true, eventsAdded: 0, eventsUpdated: 0, durationMs: 0 };
+        },
+      }],
+    });
+    const task = () => scheduler.getStatus()[0];
+    const tick = nextTickDecision(source);
+    try {
+      await scheduler.start();
+      expect(task().intervalMs).toBe(60 * minute);
+      status("phone_not_responding");
+      scheduler.refreshInterval(source);
+      expect(task().intervalMs).toBe(30 * minute);
+      expect(await tick.decision).toStartWith(`Scheduler: enqueued ${source} `);
+
+      status("live");
+      scheduler.refreshInterval(source);
+      await scheduler.runNow(source, null, undefined, "scheduler");
+      const completed = task().lastRunAt!.getTime();
+      expect(task().nextRunAt!.getTime()).toBe(completed + 60 * minute);
+      status("live", last);
+      scheduler.refreshInterval(source);
+      expect(task().nextRunAt!.getTime()).toBe(completed + 30 * minute);
+
+      status("live");
+      db.prepare("UPDATE sync_sources SET interval = '45m' WHERE source = ?").run(source);
+      await scheduler.reloadSyncConfig();
+      const overridden = task();
+      expect(overridden.intervalMs).toBe(45 * minute);
+      status("reconnecting");
+      scheduler.refreshInterval(source);
+      expect(task().nextRunAt).toEqual(overridden.nextRunAt);
+      status("live");
+      db.prepare(`UPDATE sync_sources SET interval = NULL, settings = '{"live":false}' WHERE source = ?`).run(source);
+      await scheduler.reloadSyncConfig();
+      expect(task().intervalMs).toBe(30 * minute);
+    } finally {
+      scheduler.stop();
+      tick.restore();
+      deleteSyncState(db, LIVE_STATE_KEY);
+    }
   });
 
   test("worker dispatch passes local ownership through the scheduler to the source", async () => {

@@ -7,6 +7,7 @@ import type { QueryExecutor } from "../db/pool";
 export interface SyncOptions {
   verbose: boolean;
   config: SyncConfig;
+  jobId?: number;
   signal?: AbortSignal;
   localWork?: LocalWorkGate;
   /** The source's resolved schedule interval (see resolveSyncIntervalMs). */
@@ -85,6 +86,9 @@ export interface SyncSource {
   /** Interval when none is stored for this source, instead of `scheduler.default_interval`. */
   defaultInterval?: string;
 
+  /** Replaces the default while live updates are enabled and connected. */
+  liveInterval?: string;
+
   /** Editable per-source settings exposed by the API and web UI. */
   configSchema?: SyncSourceConfigField[];
 
@@ -113,6 +117,9 @@ export interface SyncSource {
    * @param config - Optional source config from config.toml
    */
   canSync(config?: Record<string, unknown>): Promise<string | null>;
+
+  /** Defer a queued job whose trigger no longer applies, preserving the regular schedule. */
+  jobGuard?: (jobId: number, appDb: import("bun:sqlite").Database) => SyncResult | null;
 
   /**
    * Run the sync operation.

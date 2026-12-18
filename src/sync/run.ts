@@ -57,7 +57,7 @@ export async function runSyncSource(input: SyncRunInput): Promise<SyncRunOutcome
 
   // A guard runs after canSync because a guard in canSync returns before
   // startSyncLog and would leave no record of the deferral.
-  const skip = input.guard ? await input.guard() : null;
+  const skip = (await input.guard?.()) ?? (jobId !== null ? source.jobGuard?.(jobId, appDb) : null);
   if (skip) {
     recordSkippedSync(appDb, jobId, skip, input.scheduled);
     report(skip);
@@ -71,6 +71,7 @@ export async function runSyncSource(input: SyncRunInput): Promise<SyncRunOutcome
     result = await source.sync({
       verbose: input.verbose ?? false,
       config,
+      jobId: jobId ?? undefined,
       signal: input.signal,
       localWork: input.localWork,
       intervalMs: input.intervalMs,
