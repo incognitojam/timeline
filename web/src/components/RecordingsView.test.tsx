@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { Suspense } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
-import { editRecordingContacts, fetchCallWaveform, fetchRecordings, fetchRecordingTranscript, scribeVocabulary } from "../lib/api";
+import { editRecordingContacts, fetchCallWaveform, fetchRecordings, fetchRecordingTranscript, type RecordingTranscript, scribeVocabulary } from "../lib/api";
 import RecordingsView from "./RecordingsView";
 
 vi.mock("../lib/api", async original => ({
@@ -24,6 +24,20 @@ const call: RecordingSummary = {
 };
 const pixel: RecordingSummary = { ...call, id: 8, source: "pixel-recorder", title: "The garden", people: null, contacts: [], transcribed: true };
 
+const transcript: RecordingTranscript = {
+  timeZone: "Pacific/Auckland", unavailable: null, levellingUnavailable: null, engines: [],
+  estimate: { credits: 0, keyterms: [], quote: "" }, possiblyCharged: false,
+  newVersion: null, previous: null, parties: null,
+  run: {
+    id: 1, status: "done", engine: "elevenlabs/scribe_v3", preparation: "original", requestedAt: call.timestamp,
+    finishedAt: call.timestamp, creditsEstimate: 0, error: null, canRetry: false, words: null, olderInputs: null,
+    speakers: [], revision: "original",
+    turns: Array.from({ length: 10 }, (_, i) => ({
+      speaker: "Robin", speakerId: "a", start: 0.5 + i * 5, time: "01:00", text: `Turn ${i + 1}`,
+    })),
+  },
+};
+
 function mount(path = "/recordings", component = RecordingsView) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const history = createMemoryHistory();
@@ -39,6 +53,134 @@ function mount(path = "/recordings", component = RecordingsView) {
 afterEach(() => {
   vi.mocked(fetchRecordings).mockReset();
   vi.clearAllMocks();
+});
+
+it("seeks without playing, follows fractional turn starts and keeps speaker editing available", async () => {
+  vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [call], nextCursor: null });
+  vi.mocked(fetchRecordingTranscript).mockResolvedValueOnce(transcript);
+  vi.mocked(fetchCallWaveform).mockResolvedValueOnce({
+    durationMs: 60500, peaks: [0.5, 0.3], markers: [{ kind: "keypad", startMs: 40500, endMs: 41000 }],
+  });
+  mount("/recordings?id=7");
+  const list = await screen.findByRole("list", { name: "Transcript" });
+  const slider = await screen.findByRole("slider");
+  const audio = screen.getByLabelText<HTMLAudioElement>("Recording playback");
+  audio.play = vi.fn().mockResolvedValue(undefined);
+  const clock = screen.getByLabelText("Recording time");
+  const current = () => list.querySelector('[aria-current="true"]');
+  expect(current()).toBeNull();
+  expect(clock).toHaveTextContent("01:00:00");
+  expect(clock).toHaveAttribute("title", transcript.timeZone);
+  expect(list.children).toHaveLength(6);
+  expect(list).toHaveAttribute("tabindex", "0");
+  slider.focus();
+  fireEvent.input(slider, { target: { value: "40400" } });
+  expect(slider).toHaveFocus();
+  expect(list.children).toHaveLength(10);
+  expect(current()).toHaveTextContent("Turn 8");
+  expect(clock).toHaveTextContent("01:00:40");
+  expect(clock).toHaveAttribute("datetime", "01:00:40");
+  fireEvent.click(screen.getByRole("button", { name: /Jump to Keypad/ }));
+  expect(current()).toHaveTextContent("Turn 9");
+  expect(audio.currentTime).toBe(40.5);
+  expect(audio.play).not.toHaveBeenCalled();
+
+  const stamp = screen.getByRole("button", { name: "0:15" });
+  expect(stamp).toHaveAttribute("title", "01:00:15");
+  stamp.focus();
+  fireEvent.click(stamp);
+  expect(stamp).toHaveFocus();
+  expect(audio.currentTime).toBe(15.5);
+  expect(audio.play).toHaveBeenCalledOnce();
+  expect(current()).toHaveTextContent("Turn 4");
+  fireEvent.click(screen.getByRole("button", { name: "Change speaker at 0:15, Robin" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("Turn 4");
+});
+
+it("keeps the player and transcript usable when the browser cannot format the recording zone", async () => {
+  vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [call], nextCursor: null });
+  vi.mocked(fetchRecordingTranscript).mockResolvedValueOnce({ ...transcript, timeZone: "Invalid/Zone" });
+  mount("/recordings?id=7");
+  await screen.findByText("Recording time unavailable");
+  const audio = screen.getByLabelText<HTMLAudioElement>("Recording playback");
+  audio.play = vi.fn().mockResolvedValue(undefined);
+  const stamp = screen.getByRole("button", { name: "0:15" });
+  expect(stamp).not.toHaveAttribute("title");
+  fireEvent.click(stamp);
+  expect(audio.currentTime).toBe(15.5);
+  expect(audio.play).toHaveBeenCalledOnce();
+  expect(stamp.closest("li")).toHaveAttribute("aria-current", "true");
+});
+
+it("resumes following on same-turn seeks and distinguishes manual scrolls from its own", async () => {
+  vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [call], nextCursor: null });
+  vi.mocked(fetchRecordingTranscript).mockResolvedValueOnce(transcript);
+  mount("/recordings?id=7");
+  fireEvent.click(await screen.findByRole("button", { name: "Show all 10 turns" }));
+  const list = screen.getByRole("list", { name: "Transcript" });
+  const audio = screen.getByLabelText<HTMLAudioElement>("Recording playback");
+  Object.defineProperty(list, "clientHeight", { value: 100 });
+  let contentHeight = 525;
+  Object.defineProperty(list, "scrollHeight", { get: () => contentHeight });
+  Array.from(list.children).forEach((row, i) => Object.defineProperties(row, {
+    offsetTop: { value: i * 50 }, offsetHeight: { value: 50 },
+  }));
+  list.scrollTop = 100;
+  fireEvent.scroll(list);
+  audio.currentTime = 48;
+  fireEvent.timeUpdate(audio);
+  expect(list.querySelector('[aria-current="true"]')).toHaveTextContent("Turn 10");
+  expect(list.scrollTop).toBe(100);
+  fireEvent.seeking(audio);
+  const followed = list.scrollTop;
+  expect(followed).toBeGreaterThanOrEqual(400);
+  fireEvent.scroll(list);
+  contentHeight = 450;
+  list.scrollTop = contentHeight - list.clientHeight;
+  fireEvent.scroll(list);
+  audio.currentTime = 0;
+  fireEvent.timeUpdate(audio);
+  expect(list.querySelector('[aria-current="true"]')).toBeNull();
+  expect(list.scrollTop).toBe(0);
+
+  // A seek to an already visible turn still resumes following at the reader's position.
+  contentHeight = 525;
+  list.scrollTop = 100;
+  fireEvent.scroll(list);
+  audio.currentTime = 12;
+  fireEvent.seeking(audio);
+  list.scrollTop = 0;
+  audio.currentTime = 48;
+  fireEvent.timeUpdate(audio);
+  fireEvent.scroll(list);
+  expect(list.scrollTop).toBe(0);
+  fireEvent.seeking(audio);
+  expect(list.scrollTop).toBe(followed);
+  fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+  expect(list.children).toHaveLength(6);
+  fireEvent.seeking(audio);
+  expect(list.children).toHaveLength(10);
+});
+
+it("resets the playhead on opening Pixel Recorder and follows native playback without a waveform", async () => {
+  vi.mocked(fetchRecordings).mockResolvedValueOnce({ recordings: [call, pixel], nextCursor: null });
+  vi.mocked(fetchRecordingTranscript).mockResolvedValueOnce(transcript).mockResolvedValueOnce({ ...transcript, timeZone: "UTC" });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /Robin.*No transcript/ }));
+  fireEvent.input(await screen.findByRole("slider"), { target: { value: "37000" } });
+  expect(await screen.findByLabelText("Recording time")).toHaveTextContent("01:00:37");
+  fireEvent.click(screen.getByRole("button", { name: /The garden.*Transcribed/ }));
+  const clock = await screen.findByLabelText("Recording time");
+  expect(clock).toHaveTextContent("12:00:00");
+  expect(screen.queryByRole("slider")).toBeNull();
+  const list = screen.getByRole("list", { name: "Transcript" });
+  expect(list.children).toHaveLength(6);
+  const audio = screen.getByLabelText<HTMLAudioElement>("Recording playback");
+  audio.currentTime = 42;
+  fireEvent.timeUpdate(audio);
+  expect(clock).toHaveTextContent("12:00:42");
+  expect(list.querySelector('[aria-current="true"]')).toHaveTextContent("Turn 9");
+  expect(screen.queryByRole("button", { name: /^Change speaker/ })).toBeNull();
 });
 
 it("opens a linked recording and replaces its player when the id changes", async () => {

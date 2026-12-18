@@ -1,4 +1,4 @@
-import { Show, createMemo, createSignal, onMount } from "solid-js";
+import { Show, batch, createMemo, createSignal, onMount } from "solid-js";
 import { readRecording } from "@platforms/call-recordings/shared/recording";
 import { fetchAuthStatus, signalAuthRequired } from "../../lib/api";
 import { formatPlaybackTime } from "../../lib/format";
@@ -6,11 +6,17 @@ import type { TimelineEvent } from "../../lib/types";
 import { IconPlayArrow } from "../../ui/icons";
 import RecordingWaveform from "./RecordingWaveform";
 
+export interface RecordingPosition {
+  seconds: () => number;
+  seekCount: () => number;
+}
+
 interface PlayerProps {
   recording: Pick<TimelineEvent, "id" | "duration_ms"> & { raw_data?: string; unplayable?: string | null };
   playable?: boolean;
   waveform?: boolean;
-  onSeekReady?: (seek: (seconds: number) => void) => void;
+  clock?: { zone: string; format: (seconds: number) => string } | null;
+  onSeekReady?: (seek: (seconds: number) => void, position: RecordingPosition) => void;
 }
 
 /** A recording's audio player, or why it can't play. */
@@ -25,10 +31,17 @@ function Player(props: PlayerProps & { id: number }) {
   /** Set once played: until then a button shows the length, which the native controls can't know without loading the audio. */
   const [started, setStarted] = createSignal(false);
   const [positionMs, setPositionMs] = createSignal(0);
+  const [seekCount, setSeekCount] = createSignal(0);
+  const seconds = () => positionMs() / 1000;
   const length = () => props.recording.duration_ms || 0;
   let audio: HTMLAudioElement | undefined;
-  const seek = (ms: number) => {
+  const sought = (ms: number) => batch(() => {
     setPositionMs(ms);
+    setSeekCount(n => n + 1);
+  });
+  const seek = (ms: number) => {
+    // With preload="none", a seek before play doesn't fire a native seeking event.
+    sought(ms);
     if (audio) audio.currentTime = ms / 1000;
   };
   const play = (seconds?: number) => {
@@ -39,7 +52,7 @@ function Player(props: PlayerProps & { id: number }) {
     else audio.focus();
     void audio.play().catch(() => {}); // Load failures show through onError.
   };
-  props.onSeekReady?.(play);
+  props.onSeekReady?.(play, { seconds, seekCount });
   const retry = () => {
     setStarted(true);
     setLoadFailed(false);
@@ -112,9 +125,21 @@ function Player(props: PlayerProps & { id: number }) {
           // recording on the page, so the button shows the recording's own length until play.
           preload="none"
           onPlay={() => setStarted(true)}
+          onSeeking={event => sought(event.currentTarget.currentTime * 1000)}
           onTimeUpdate={event => setPositionMs(event.currentTarget.currentTime * 1000)}
           onError={audioFailed}
         />
+        <Show when={props.clock === null}>
+          <span class="mt-2 text-xs text-muted-foreground">Recording time unavailable</span>
+        </Show>
+        <Show when={props.clock?.format(seconds())}>
+          {time => (
+            <time class="mt-2 font-mono text-sm tabular-nums text-muted-foreground" aria-label="Recording time"
+              title={props.clock?.zone} datetime={time()}>
+              {time()}
+            </time>
+          )}
+        </Show>
         <Show when={props.waveform}>
           <RecordingWaveform id={props.id} positionMs={positionMs()} seek={seek} />
         </Show>

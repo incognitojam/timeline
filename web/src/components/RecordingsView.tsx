@@ -1,5 +1,5 @@
 import { recordingAppLabel } from "@platforms/call-recordings/shared/recording";
-import { parseRecordingId, type RecordingSummary } from "@shared/recordings";
+import { parseRecordingId, type RecordingSummary, wallClock } from "@shared/recordings";
 import { createInfiniteQuery, keepPreviousData } from "@tanstack/solid-query";
 import { useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, ErrorBoundary, For, Match, onCleanup, Show, Suspense, Switch } from "solid-js";
@@ -8,7 +8,7 @@ import { formatDateSeparator, formatPlaybackTime, formatTime } from "../lib/form
 import { queryKeys } from "../lib/queries";
 import { getSourceColorValue } from "../lib/source-styles";
 import RecordingContacts from "../platforms/call-recordings/RecordingContacts";
-import RecordingPlayer from "../platforms/call-recordings/RecordingPlayer";
+import RecordingPlayer, { type RecordingPosition } from "../platforms/call-recordings/RecordingPlayer";
 import RecordingTranscript from "../platforms/call-recordings/RecordingTranscript";
 import { IconChevronDown, IconSearch } from "../ui/icons";
 import VocabularyLists from "../platforms/call-recordings/VocabularyLists";
@@ -16,14 +16,30 @@ import SourceIcon from "./SourceIcon";
 
 function Details(props: { row: RecordingSummary }) {
   let seek: ((seconds: number) => void) | undefined;
+  const [position, setPosition] = createSignal<RecordingPosition>();
+  const [timeZone, setTimeZone] = createSignal<string>();
+  const clock = createMemo(() => {
+    const zone = timeZone();
+    if (zone === undefined) return;
+    try {
+      return { zone, format: wallClock(props.row.timestamp, zone, true) };
+    } catch (error) {
+      // The browser may not recognise a time zone supported by the importer.
+      if (!(error instanceof RangeError)) throw error;
+      return null;
+    }
+  });
   return (
     <div class="min-w-0 px-3 pb-4 sm:pl-14">
       <RecordingContacts event={props.row} contacts={props.row.contacts} />
-      <RecordingPlayer recording={props.row} playable={props.row.playable}
-        waveform={props.row.source === "call-recordings"} onSeekReady={fn => { seek = fn; }} />
+      <div class="flex flex-wrap items-center gap-x-3">
+        <RecordingPlayer recording={props.row} playable={props.row.playable} clock={clock()}
+          waveform={props.row.source === "call-recordings"} onSeekReady={(fn, current) => { seek = fn; setPosition(current); }} />
+      </div>
       <ErrorBoundary fallback={<p role="alert">Could not load transcript.</p>}>
         <Suspense fallback={<p class="text-sm text-muted-foreground">Loading transcript…</p>}>
           <RecordingTranscript eventId={props.row.id} durationMs={props.row.duration_ms} playable={props.row.playable}
+            position={props.row.playable ? position() : undefined} clock={clock()?.format} onTimeZone={setTimeZone}
             pixel={props.row.source === "pixel-recorder"} seek={props.row.playable ? seconds => seek?.(seconds) : undefined} />
         </Suspense>
       </ErrorBoundary>

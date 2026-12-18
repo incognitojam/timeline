@@ -27,3 +27,11 @@ export interface RecordingsPage {
   recordings: RecordingSummary[];
   nextCursor: string | null;
 }
+
+/** The recording's wall clock, as `HH:MM` or with `seconds` as `HH:MM:SS`. */
+export function wallClock(startedAt: string, timeZone: string, seconds = false): (offset: number) => string {
+  const format = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}), hourCycle: "h23", timeZone });
+  const origin = Date.parse(startedAt);
+  if (Number.isNaN(origin)) throw new Error("The recording has no start time");
+  return (offset) => format.format(new Date(origin + offset * 1000));
+}

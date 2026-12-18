@@ -12,7 +12,8 @@ import { MAX_SCRIBE_SPEAKERS } from "../platforms/call-recordings/shared/recordi
 import { EVENT_SOURCE } from "../platforms/call-recordings/parser";
 import { audioTools, FFMPEG_MISSING, LEVELLING_FILTER, preparationFor } from "../platforms/call-recordings/transcribe/audio";
 import { carriedNames, compareTranscripts, type Stretch } from "../platforms/call-recordings/transcribe/compare";
-import { type Turn, wallClock } from "../platforms/call-recordings/transcribe/render";
+import type { Turn } from "../platforms/call-recordings/transcribe/render";
+import { wallClock } from "../shared/recordings";
 import {
   balance,
   type Balance,
@@ -164,6 +165,7 @@ function speakerViews(run: RunRow, turns: Turn[]): SpeakerView[] {
 }
 
 export interface RecordingTranscript {
+  timeZone: string;
   /** Why it cannot be transcribed now, or null when it can. */
   unavailable: string | null;
   /** Why the audio cannot be levelled first, or null when it can. */
@@ -294,6 +296,7 @@ function readTranscript(db: Database, recording: Recording, selected?: string[])
   const charged = possiblyCharged(db, recording.eventId);
   const latest = latestRunId(db, recording.eventId);
   const transcript: RecordingTranscript = {
+    timeZone: recording.timeZone,
     unavailable: unavailableReason(db, recording, run, newVersion),
     levellingUnavailable: audioTools()?.level ? null : FFMPEG_MISSING,
     engines: SCRIBE_MODELS.map((model) => `elevenlabs/${model}`),

@@ -24,6 +24,7 @@ function renderRecording(withGoogle: boolean, people: string | null = null) {
     import_batch: null, conversation_id: null,
   };
   vi.mocked(fetchRecordingTranscript).mockResolvedValue({
+    timeZone: "UTC",
     unavailable: null,
     levellingUnavailable: null,
     engines: ["elevenlabs/scribe_v3"],
