@@ -260,9 +260,9 @@ export default function DayTimeline(props: Props) {
     await navigateToIdentity(navigate, identifier, source);
   };
 
-  // Read data() under the event list's Suspense boundary. Creating a memo
-  // here would tie the fetch to the route boundary and suspend the whole page.
-  const groupedDay = () => {
+  // Share the groups with the header without suspending the route on initial load.
+  const groupedDay = createMemo(() => {
+    if (dayEventsQuery.isPending || dayEventsQuery.isLoadingError) return null;
     const d = data();
     if (!d) return null;
     const hidden = hiddenSources();
@@ -278,6 +278,11 @@ export default function DayTimeline(props: Props) {
     const modes = d.discordTimeline;
     const filtered = modes ? groups.filter(group => !hideDiscordConversation(group, modes, props.highlightEventId)) : groups;
     return { groups, filtered, hiddenCount: groups.length - filtered.length, recordings, standaloneLinks };
+  });
+
+  const hiddenChats = () => {
+    const count = groupedDay()?.hiddenCount;
+    return count ? `${count} hidden Discord chat${count === 1 ? "" : "s"}` : undefined;
   };
 
   // Navigate to previous/next day
@@ -456,7 +461,15 @@ export default function DayTimeline(props: Props) {
           {/* Source filter button */}
           <div class={staleContentClass(dayEventsAreStale())} aria-busy={dayEventsAreStale()}>
             <Suspense fallback={<SourceFilterButton bySource={undefined} />}>
-              <SourceFilterButton bySource={data()?.summary.bySource} />
+              <SourceFilterButton
+                bySource={data()?.summary.bySource}
+                dayFilter={hiddenChats() ? {
+                  label: `Include ${hiddenChats()}`,
+                  checked: showHiddenDiscord(),
+                  disabled: dayEventsAreStale(),
+                  onToggle: () => setShowHiddenDiscord(value => !value),
+                } : undefined}
+              />
             </Suspense>
           </div>
         </div>
@@ -476,7 +489,7 @@ export default function DayTimeline(props: Props) {
           <div class="text-center py-8 text-red-500">Error: {error()}</div>
         </Show>
 
-        <Show when={groupedDay()}>
+        <Show when={data() && groupedDay()}>
           {(day) => {
             // Reuse the original group objects so revealing conversations doesn't
             // remount the other cards (including playing recordings).
@@ -490,18 +503,6 @@ export default function DayTimeline(props: Props) {
             </Suspense>
 
             <div class={staleContentClass(dayEventsAreStale())} aria-busy={dayEventsAreStale()}>
-              <Show when={day().hiddenCount > 0}>
-                <button
-                  type="button"
-                  class="mb-3 text-sm text-primary hover:underline"
-                  aria-expanded={showHiddenDiscord()}
-                  disabled={dayEventsAreStale()}
-                  onClick={() => setShowHiddenDiscord(value => !value)}
-                >
-                  {showHiddenDiscord() ? "Hide extra Discord conversations" :
-                    `Show ${day().hiddenCount} hidden Discord conversation${day().hiddenCount === 1 ? "" : "s"}`}
-                </button>
-              </Show>
               {/* Night Section (12am-6am) */}
               <Show when={p().night.length > 0}>
                 <TimeSection label="Night">
@@ -612,14 +613,24 @@ export default function DayTimeline(props: Props) {
 
               {/* Empty state */}
               <Show when={
-                day().hiddenCount === 0 &&
                 p().morning.length === 0 &&
                 p().afternoon.length === 0 &&
                 p().evening.length === 0 &&
                 p().night.length === 0
               }>
                 <div class="text-center py-8 text-muted-foreground">
-                  No events for this day
+                  <Show when={hiddenChats()} fallback="No events for this day">
+                    {(label) => (
+                      <button
+                        type="button"
+                        class="min-h-12 text-sm text-primary hover:underline"
+                        disabled={dayEventsAreStale()}
+                        onClick={() => setShowHiddenDiscord(true)}
+                      >
+                        Show {label()}
+                      </button>
+                    )}
+                  </Show>
                 </div>
               </Show>
             </div>
