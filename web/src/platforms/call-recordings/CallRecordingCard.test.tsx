@@ -47,6 +47,7 @@ function transcript(overrides: Partial<RecordingTranscript> = {}): RecordingTran
 
 const DONE: NonNullable<RecordingTranscript["run"]> = {
   id: 1,
+  speakerLimit: null,
   words: 13,
   olderInputs: null,
   preparation: "original",
@@ -208,7 +209,7 @@ describe("CallRecordingCard", () => {
     expect(dialog.getByText("Transcribe")).toHaveProperty("disabled", true);
     await dialog.findByText("about 48 credits");
     fireEvent.click(dialog.getByText("Transcribe"));
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "empty", [], false, "original", "elevenlabs/scribe_v3"));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "empty", [], false, "original", "elevenlabs/scribe_v3", null));
   });
 
   it("gives a recording under a minute in seconds", () => {
@@ -334,7 +335,7 @@ describe("CallRecordingCard", () => {
     expect(screen.getByRole("radio", { name: /^Original/ })).toBeChecked();
     fireEvent.click(screen.getByRole("radio", { name: /^Level the volume/ }));
     fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "levelled", "elevenlabs/scribe_v3"));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "levelled", "elevenlabs/scribe_v3", null));
   });
 
   it("skips analysis when levelling is unavailable for a first run", async () => {
@@ -383,7 +384,7 @@ describe("CallRecordingCard", () => {
     expect(dialog.textContent).toContain("Terms sent to Scribe");
     fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
 
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "original", "elevenlabs/scribe_v3"));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "original", "elevenlabs/scribe_v3", null));
     await waitFor(() => expect(view.getByRole("status").textContent).toBe("Transcribing…"));
   });
 
@@ -612,7 +613,7 @@ describe("CallRecordingCard", () => {
   it("warns before paying again after an interrupted attempt", async () => {
     vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({
       possiblyCharged: true,
-      run: { ...DONE, status: "interrupted", turns: null, canRetry: true, error: "The service stopped while sending; ElevenLabs may have charged for it" },
+      run: { ...DONE, speakerLimit: 4, status: "interrupted", turns: null, canRetry: true, error: "The service stopped while sending; ElevenLabs may have charged for it" },
     }));
     vi.mocked(requestTranscription).mockRejectedValue(new Error("What would be sent or charged has changed; check it and confirm again"));
     const view = render(() => <CallRecordingCard event={recordingEvent()} />);
@@ -620,8 +621,9 @@ describe("CallRecordingCard", () => {
     fireEvent.click(view.getByRole("button", { name: /Try again/ }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Pay to transcribe again?");
+    expect(within(dialog).getByLabelText("Speaker limit")).toHaveValue("4");
     fireEvent.click(screen.getByRole("button", { name: "Pay again" }));
-    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], true, "original", "elevenlabs/scribe_v3"));
+    await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], true, "original", "elevenlabs/scribe_v3", 4));
     await waitFor(() => expect(dialog.textContent).toContain("What would be sent or charged has changed"));
   });
 
@@ -688,7 +690,7 @@ describe("CallRecordingCard", () => {
       expect(dialog.textContent).toContain("The current transcript stays until you choose the new one.");
       fireEvent.click(within(dialog).getByRole("radio", { name: /^Original audio/ }));
       fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
-      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "original", "elevenlabs/scribe_v3"));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "original", "elevenlabs/scribe_v3", null));
       expect(await screen.findByText("Making a new version…")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Regenerate…" })).toBeNull();
       // The current transcript stays on the card meanwhile.
@@ -751,6 +753,26 @@ describe("CallRecordingCard", () => {
       }));
     });
 
+    it("shows a changed speaker limit and leaves copying names off when a voice splits", async () => {
+      vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
+      vi.mocked(fetchTranscriptComparison).mockResolvedValue({
+        ...COMPARISON,
+        current: { ...COMPARISON.current, speakerLimit: 2 },
+        other: { ...COMPARISON.other, words: DONE.words, speakerCount: 3 },
+        stretches: [{ start: 0, end: 10, from: "12:11:35", to: "12:11:45", changed: 0, current: [], other: [] }],
+        carriedNames: [{ speakerId: "speaker_0", label: "Speaker 1", name: "Alex Rivera" }],
+      });
+      vi.mocked(chooseTranscript).mockResolvedValue(transcript({ run: { ...DONE, id: 2 }, previous: DONE }));
+      render(() => <CallRecordingCard event={recordingEvent()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Compare" }));
+      const dialog = await screen.findByRole("dialog", { name: "Compare transcripts" });
+      expect(await within(dialog).findByRole("checkbox", { name: /^Keep the names/ })).toHaveProperty("checked", false);
+      expect(dialog.textContent).toContain("The words match, but the speakers differ.");
+      expect(dialog.textContent).toContain("2 speakers (limit 2) now and 3 speakers (auto) in the other");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Use new version" }));
+      await waitFor(() => expect(chooseTranscript).toHaveBeenCalledWith(1, 2, 1, { id: 2, status: "done" }, undefined));
+    });
+
     it("chooses without names when the owner unticks them", async () => {
       vi.mocked(fetchRecordingTranscript).mockResolvedValue(transcript({ run: DONE, newVersion: NEW }));
       vi.mocked(fetchTranscriptComparison).mockResolvedValue({ ...COMPARISON, carriedNames: [{ speakerId: "speaker_0", label: "Speaker 1", name: "Alex Rivera" }] });
@@ -782,6 +804,7 @@ describe("CallRecordingCard", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
       const first = await screen.findByRole("dialog");
       expect(within(first).getByRole("radio", { name: /^Level the volume/ })).toHaveProperty("checked", true);
+      fireEvent.change(within(first).getByLabelText("Speaker limit"), { target: { value: "2" } });
       fireEvent.click(within(first).getByRole("radio", { name: /^Original audio/ }));
       fireEvent.click(within(first).getByRole("button", { name: "Cancel" }));
       expect(requestTranscription).not.toHaveBeenCalled();
@@ -789,7 +812,7 @@ describe("CallRecordingCard", () => {
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByRole("radio", { name: /^Level the volume/ })).toHaveProperty("checked", true);
       fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
-      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "levelled", "elevenlabs/scribe_v3"));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "levelled", "elevenlabs/scribe_v3", null));
       expect(await screen.findByText("Making a new version, levelled…")).toBeTruthy();
     });
 
@@ -805,9 +828,12 @@ describe("CallRecordingCard", () => {
       const model = within(dialog).getByRole("combobox", { name: "Model" }) as HTMLSelectElement;
       expect([...model.options].map((option) => option.textContent)).toEqual(["Scribe v3", "Scribe v2"]);
       expect(model.value).toBe("elevenlabs/scribe_v3");
+      const limit = within(dialog).getByLabelText("Speaker limit") as HTMLSelectElement;
+      expect(limit.selectedOptions[0]?.textContent).toBe("Auto");
+      fireEvent.change(limit, { target: { value: "4" } });
       fireEvent.change(model, { target: { value: "elevenlabs/scribe_v2" } });
       fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
-      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "levelled", "elevenlabs/scribe_v2"));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "levelled", "elevenlabs/scribe_v2", 4));
     });
 
     it("falls back to original when a refused request refreshes levelling availability", async () => {
@@ -821,7 +847,7 @@ describe("CallRecordingCard", () => {
       await dialog.findByText("Missing ffmpeg");
       expect(dialog.getByRole("radio", { name: /^Original audio/ })).toHaveProperty("checked", true);
       fireEvent.click(dialog.getByRole("button", { name: "Generate" }));
-      await waitFor(() => expect(requestTranscription).toHaveBeenLastCalledWith(1, "quote-1", ["Alex"], false, "original", "elevenlabs/scribe_v3"));
+      await waitFor(() => expect(requestTranscription).toHaveBeenLastCalledWith(1, "quote-1", ["Alex"], false, "original", "elevenlabs/scribe_v3", null));
     });
 
     it("says what levelling needs where it is not available", async () => {
@@ -835,7 +861,7 @@ describe("CallRecordingCard", () => {
       expect(level.closest("label")?.textContent).toContain("Levelling needs ffmpeg on the Timeline host (brew install ffmpeg)");
       expect(within(dialog).getByRole("radio", { name: /^Original audio/ })).toHaveProperty("checked", true);
       fireEvent.click(within(dialog).getByRole("button", { name: "Generate" }));
-      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "original", "elevenlabs/scribe_v3"));
+      await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(1, "quote-1", ["Alex"], false, "original", "elevenlabs/scribe_v3", null));
     });
 
     it("names a levelled version on the card and in the comparison", async () => {

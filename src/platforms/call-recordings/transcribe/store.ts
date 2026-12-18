@@ -29,7 +29,7 @@ import { recordingContactId } from "../../../shared/recording-contacts";
 import { parseIdentifier } from "../../../db/identities";
 import { pixelRecorderMeta } from "../../pixel-recorder/meta";
 import { type GoogleWord, googleText, passages } from "../../pixel-recorder/shared/transcript";
-import { readRecording } from "../shared/recording";
+import { MAX_SCRIBE_SPEAKERS, readRecording } from "../shared/recording";
 import { EVENT_SOURCE } from "../parser";
 import { labelledWords, wallClock, renderContent, renderTurns, type SpeakerNames, type Turn } from "./render";
 import { LEVELLING_FILTER, type Preparation } from "./audio";
@@ -479,6 +479,15 @@ function googleWords(run: RunRow): GoogleWord[] {
   return JSON.parse(run.response);
 }
 
+/** Runs made before automatic detection stored a limit of two. */
+export function speakerLimit(run: RunRow): number | null {
+  return (JSON.parse(run.settings) as ScribeSettings).num_speakers ?? null;
+}
+
+function foldStraySpeakers(run: RunRow, recording: Recording): boolean {
+  return recording.source === EVENT_SOURCE && speakerLimit(run) === 2;
+}
+
 export function comparisonWords(run: RunRow, recording: Recording) {
   if (run.engine === GOOGLE_ENGINE) {
     return googleWords(run).map(({ text, start, end }, i) => ({
@@ -487,7 +496,7 @@ export function comparisonWords(run: RunRow, recording: Recording) {
     }));
   }
   if (!run.response) throw new Error("Missing transcription response");
-  return labelledWords(JSON.parse(run.response), speakerNames(run), recording.source === EVENT_SOURCE);
+  return labelledWords(JSON.parse(run.response), speakerNames(run), foldStraySpeakers(run, recording));
 }
 
 /** The run's turns, from its saved response, with `names` (by default the run's own). */
@@ -499,7 +508,7 @@ export function runTurns(run: RunRow, recording: Recording, names: SpeakerNames 
       speakerId: null, label: "", speaker: "", start: start / 1000, time: clock(start / 1000), text,
     }));
   }
-  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names, fold && recording.source === EVENT_SOURCE);
+  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names, fold && foldStraySpeakers(run, recording));
 }
 
 /** Why naming speakers was refused. The message is fixed text, never a name. */
@@ -511,8 +520,6 @@ export class NamingRefused extends Error {
 }
 
 const MAX_NAME_LENGTH = 80;
-/** More names than any call has speakers is refused before any is read. */
-const MAX_NAMES = 32;
 
 /** A name as stored: trimmed, single-spaced, and safe in a `HH:MM Name: text` line. */
 function cleanName(value: unknown): string {
@@ -555,7 +562,7 @@ function storedNamesStrict(run: RunRow): SpeakerNames {
 function readNames(input: unknown, clean: (value: unknown) => string): SpeakerNames {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new NamingRefused("Names must be a map of speakers to names", 400);
   const entries = Object.entries(input);
-  if (entries.length > MAX_NAMES) throw new NamingRefused("Too many names", 400);
+  if (entries.length > MAX_SCRIBE_SPEAKERS) throw new NamingRefused("Too many names", 400);
   const names: SpeakerNames = Object.create(null);
   for (const [id, value] of entries) names[id] = clean(value);
   return names;

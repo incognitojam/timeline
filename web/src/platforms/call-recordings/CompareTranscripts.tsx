@@ -26,6 +26,11 @@ function speakers(comparison: TranscriptComparison): string {
     const count = a || b;
     return `only the ${a ? "current" : "other"} version labels speakers (${count})`;
   }
+  if (comparison.current.speakerLimit !== comparison.other.speakerLimit) {
+    const result = (run: TranscriptComparison["current"]) =>
+      `${run.speakerCount} ${run.speakerCount === 1 ? "speaker" : "speakers"} (${run.speakerLimit == null ? "auto" : `limit ${run.speakerLimit}`})`;
+    return `${result(comparison.current)} now and ${result(comparison.other)} in the other`;
+  }
   if (a === b) return a === 1 ? "both found 1 speaker" : `both found ${a} speakers`;
   return `${a} and ${b} speakers`;
 }
@@ -74,7 +79,10 @@ export default function CompareTranscripts(props: {
   const comparison = useTranscriptComparison(() => props.eventId, () => props.currentRunId, () => props.otherRunId);
   const choosing = useChooseTranscript();
   const [all, setAll] = createSignal(false);
-  const [carryNames, setCarryNames] = createSignal(true);
+  const [keepNames, setKeepNames] = createSignal<boolean>();
+  // A single speaker in one version might represent several voices in the other.
+  const carryNames = (data: TranscriptComparison) => keepNames() ??
+    (data.current.speakerLimit === undefined || (data.current.speakerLimit === data.other.speakerLimit && data.current.speakerCount === data.other.speakerCount));
   const [playing, setPlaying] = createSignal<number | null>(null);
   const [audioFailed, setAudioFailed] = createSignal(false);
   let audio: HTMLAudioElement | undefined;
@@ -95,7 +103,7 @@ export default function CompareTranscripts(props: {
   /** The names to give the other version, as the owner left the choice. */
   function names(runId: number): { names: Record<string, string>; namesFrom: Record<string, string> } | undefined {
     const data = comparison.data;
-    if (!data || runId !== props.otherRunId || !carryNames() || data.carriedNames.length === 0) return undefined;
+    if (!data || runId !== props.otherRunId || !carryNames(data) || data.carriedNames.length === 0) return undefined;
     return { names: Object.fromEntries(data.carriedNames.map((each) => [each.speakerId, each.name])), namesFrom: data.currentNames };
   }
 
@@ -130,7 +138,9 @@ export default function CompareTranscripts(props: {
           {(data) => (
             <div class="space-y-3 text-sm">
               <p class="text-muted-foreground">
-                <Show when={data().stretches.length > 0} fallback="The two versions have the same words. ">Where the two differ most. </Show>
+                <Show when={data().stretches.length > 0} fallback="The two versions have the same words. ">
+                  {data().stretches.every(stretch => !stretch.changed) ? "The words match, but the speakers differ. " : "Where the two differ most. "}
+                </Show>
                 {words(data().current.words)} now, {words(data().other.words)} in the other; {speakers(data())}.
               </p>
               <Show when={audioFailed()}>
@@ -171,7 +181,7 @@ export default function CompareTranscripts(props: {
               </Show>
               <Show when={data().carriedNames.length > 0}>
                 <label class="flex items-start gap-2 text-xs text-muted-foreground">
-                  <input type="checkbox" class="mt-0.5 accent-primary" checked={carryNames()} onChange={(event) => setCarryNames(event.currentTarget.checked)} />
+                  <input type="checkbox" class="mt-0.5 accent-primary" checked={carryNames(data())} onChange={(event) => setKeepNames(event.currentTarget.checked)} />
                   <span>
                     Keep the names, by who was talking at the same time:{" "}
                     {data().carriedNames.map((each) => `${each.label} as ${each.name}`).join(", ")}.

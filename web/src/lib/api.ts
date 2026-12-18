@@ -2225,6 +2225,7 @@ export interface TranscriptRun {
   status: "sending" | "done" | "failed" | "interrupted";
   engine: string;
   preparation: AudioPreparation;
+  speakerLimit?: number | null;
   requestedAt: string;
   finishedAt: string | null;
   creditsEstimate: number;
@@ -2399,11 +2400,12 @@ export async function requestTranscription(
   acceptPossibleCharge: boolean,
   preparation: AudioPreparation,
   engine: string,
+  speakerLimit: number | null,
 ): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcribe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ quote, keyterms, acceptPossibleCharge, preparation, engine }),
+    body: JSON.stringify({ quote, keyterms, acceptPossibleCharge, preparation, engine, speakerLimit }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to start transcribing");
 }

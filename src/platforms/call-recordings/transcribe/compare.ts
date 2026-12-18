@@ -149,7 +149,7 @@ function comparedTurns(words: readonly { word: LabelledWord }[], changed: Readon
 }
 
 /** The stretches where `other` differs most from `current`, in time order. */
-export function compareTranscripts(current: readonly LabelledWord[], other: readonly LabelledWord[]): Stretch[] {
+export function compareTranscripts(current: readonly LabelledWord[], other: readonly LabelledWord[], compareSpeakers = false): Stretch[] {
   const a = timed(current);
   const b = timed(other);
   const last = Math.max(a.at(-1)?.at ?? 0, b.at(-1)?.at ?? 0);
@@ -173,6 +173,28 @@ export function compareTranscripts(current: readonly LabelledWord[], other: read
   for (let window = 0; window < count; window++) {
     const { changedLeft, changedRight } = changedIn(window, window + 1);
     if (changedLeft.size + changedRight.size > 0) differs.push(window);
+  }
+
+  // With identical text, show the first place the voices split differently.
+  // Labels follow order of appearance, independent of saved names and Scribe ids.
+  if (compareSpeakers && !differs.length) {
+    const spoken = (side: typeof a) => side.filter(({ word }) => word.isWord && token(word.text));
+    const left = spoken(a);
+    const right = spoken(b);
+    if (left.length === right.length && left.every(({ word }, i) => token(word.text) === token(right[i]?.word.text ?? ""))) {
+      const first = left.find(({ word }, i) => word.label !== right[i]?.word.label);
+      if (first) {
+        const start = Math.max(0, Math.floor(first.at - WINDOW_SECONDS / 2));
+        const finish = Math.max(last, a.at(-1)?.word.end ?? 0, b.at(-1)?.word.end ?? 0);
+        const end = Math.min(start + WINDOW_SECONDS, Math.floor(finish) + 1);
+        const unchanged = new Set<number>();
+        return [{
+          start, end, changed: 0,
+          current: comparedTurns(between(a, start, end), unchanged),
+          other: comparedTurns(between(b, start, end), unchanged),
+        }];
+      }
+    }
   }
 
   const spans: [from: number, to: number][] = [];

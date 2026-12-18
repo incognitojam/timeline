@@ -99,6 +99,7 @@ it("seeks Google passages and shows the cost before sending audio", async () => 
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain("ElevenLabs Scribe");
   expect(dialog.textContent).toContain("4 credits");
+  expect(within(dialog).queryByLabelText("Speaker limit")).toBeNull();
   expect(dialog.textContent).toContain("separate speakers automatically");
   expect(requestTranscription).not.toHaveBeenCalled();
 });
@@ -119,9 +120,10 @@ it("offers a first transcription only after confirming the quote when Google ret
   expect(dialog.textContent).toContain("Transcribe this recording?");
   expect(await within(dialog).findByText(/Levelling may help/)).toBeTruthy();
   expect(dialog.textContent).toContain("4 credits");
+  expect(within(dialog).queryByLabelText("Speaker limit")).toBeNull();
   expect(requestTranscription).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "Transcribe" }));
-  await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(42, "quote", [], false, "original", "elevenlabs/scribe_v3"));
+  await waitFor(() => expect(requestTranscription).toHaveBeenCalledWith(42, "quote", [], false, "original", "elevenlabs/scribe_v3", null));
 });
 
 it("removes only the chosen participant and keeps both links on a failed save", async () => {
