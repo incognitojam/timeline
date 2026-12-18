@@ -82,11 +82,9 @@ quote the exact rule and the exact line that breaks it — no style preferences,
 no vague "spirit of the doc" inferences. In the finding, name the source file
 and quote the rule so the report can cite it.
 
-**Codex second opinion** — in parallel with the finders, run `codex exec review -m gpt-5.6-sol --base <base branch from the caller's diff target>` from the worktree via Bash with a generous timeout — pin the model (no `-m` silently falls back to the config default) and the base (no `--base` reviews a default scope, wrong for stacked PRs). Treat its findings as one more angle's candidates — they go through the same dedup and verification, no special authority.
-
 ## Phase 2 — verification
 
-Dedup candidates across angles, then spawn verifier subagents (`model: "sonnet"`, all in one message so they run concurrently) to check each candidate against the actual code: does the failure scenario hold on this branch as written? Verdicts:
+Dedup candidates across angles, then spawn verifier subagents (`model: "opus"`, all in one message so they run concurrently) to check each candidate against the actual code: does the failure scenario hold on this branch as written? Verdicts:
 
 - **CONFIRMED** — can name the inputs/state that trigger it and the wrong
   output or crash. Quote the line.
@@ -108,8 +106,9 @@ Drop REFUTED findings silently.
 
 Return one compact packet, nothing else:
 
-- Findings ranked most-severe first, at most 10: `file:line — summary — failure scenario — verdict (CONFIRMED/PLAUSIBLE)`, and which angle/source surfaced it (mark Codex-sourced ones).
+- Findings ranked most-severe first, at most 10: `file:line — summary — failure scenario — verdict (CONFIRMED/PLAUSIBLE)`, and which angle surfaced it.
 - Findings that failed verification are dropped silently; do not pad with nits or style notes.
+- One line naming the finder angles and whether verification ran. Work you did yourself in place of a subagent counts as a phase that did not run: name it.
 - One closing line: whether anything blocks merge against the caller's acceptance criteria.
 
 You provide confidence, not decisions — triage (fix-now / backlog / dismiss) belongs to the orchestrator. Do not edit files, do not commit, do not post to GitHub.
