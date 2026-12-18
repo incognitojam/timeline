@@ -137,7 +137,7 @@ function BlockRow(props: {
       // metadata placeholder, so a pasted screenshot appears where it was.
       if (inline) {
         return (
-          <div class="max-w-sm my-1">
+          <div class="max-w-sm my-1 in-[.coding-prompt]:ml-auto in-[.coding-prompt]:w-fit">
             <ImageWithPlaceholder attachment={inline} />
           </div>
         );

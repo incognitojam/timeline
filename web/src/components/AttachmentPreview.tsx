@@ -101,10 +101,10 @@ function FileCard(props: { attachment: Attachment }) {
   );
 }
 
-export default function AttachmentPreview(props: { attachments: Attachment[] }) {
+export default function AttachmentPreview(props: { attachments: Attachment[]; alignEnd?: boolean }) {
   return (
     <Show when={props.attachments.length > 0}>
-      <div class="flex flex-wrap gap-2 mt-2">
+      <div class="flex flex-wrap gap-2 mt-2" classList={{ "justify-end": props.alignEnd }}>
         <For each={props.attachments}>
           {(attachment) => (
             <Show

@@ -74,6 +74,18 @@ function renderRow(
 }
 
 describe("AIEventRow", () => {
+  it("aligns an image-only coding prompt without an empty bubble and keeps replies on the left", () => {
+    const image = makeAttachment({ source_id: "upload" });
+    const event = makeEvent([]);
+    const prompt = renderRow([image], event);
+    expect(prompt.container.querySelector(".justify-end img")).toBe(prompt.getByAltText("image-1.png"));
+    expect(prompt.container.querySelector(".coding-prompt")).toBeNull();
+    prompt.unmount();
+
+    const reply = renderRow([image], { ...event, type: "claude-code:message:assistant" });
+    expect(reply.getByAltText("image-1.png")).toBeInTheDocument();
+    expect(reply.container.querySelector(".justify-end")).toBeNull();
+  });
 
   it("renders a top-level stored image inline once, not in a trailing group", () => {
     const { getAllByAltText, queryByText } = renderRow([makeAttachment()]);
@@ -81,7 +93,9 @@ describe("AIEventRow", () => {
     // No metadata placeholder for the inlined block.
     expect(queryByText("Image (image/png)")).toBeNull();
     // Rendered exactly once (inline, not duplicated in the trailing group).
-    expect(getAllByAltText("image-1.png")).toHaveLength(1);
+    const images = getAllByAltText("image-1.png");
+    expect(images).toHaveLength(1);
+    expect(images[0].closest(".coding-prompt")).not.toBeNull();
   });
 
   it("keeps a nested (dotted source_id) attachment in the trailing group while a top-level one renders inline", () => {
