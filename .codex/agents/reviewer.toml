@@ -11,10 +11,8 @@ adaptations:
   the same finder, verifier, and output phases. Give each subagent the worktree
   path, diff target, acceptance criteria, scope notes, assigned angle, and a
   strict no-edits boundary.
-- Replace the Opus/Sonnet pins with the current high-reasoning model for
-  correctness finders and a capable non-lightweight model for cleanup,
-  altitude, conventions, and verifiers.
-- Replace the nested `codex exec review` command with your own independent
-  complete-diff pass while the finder agents run. Mark findings from this pass
-  as Codex-sourced.
+- Replace each Opus pin with the current high-reasoning model and each Sonnet
+  pin with a capable non-lightweight model.
+- When the session cannot run every finder at once, launch them in batches.
+  Still run every angle, and keep verification in separate subagents.
 """
