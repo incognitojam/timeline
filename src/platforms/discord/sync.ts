@@ -29,6 +29,7 @@ import {
   type DiscordChannel,
   DiscordClient,
   type DiscordClientStats,
+  discordRequestHold,
   getChannelTypeName,
   isThreadType,
   snowflakeToDate,
@@ -578,7 +579,8 @@ export const discordSyncSource: SyncSource = {
     if (!token) {
       return "DISCORD_TOKEN environment variable not set";
     }
-    return null;
+    // Auth failures count towards sync alerts even while requests are blocked.
+    return discordRequestHold.rejection ? null : discordRequestHold.cooldown;
   },
 
   async sync(options: SyncOptions): Promise<SyncResult> {

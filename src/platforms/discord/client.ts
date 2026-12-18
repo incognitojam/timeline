@@ -2,27 +2,22 @@
  * Discord API Client
  *
  * Native Discord API client extracted from an earlier local importer.
- * - Rate limiting with exponential backoff
+ * - Shared rate limits and authentication failures
  * - Snowflake <-> Date conversion
  * - Message fetching with pagination
  * - Thread discovery
  * - AbortSignal support for graceful cancellation
  */
 
+import { setTimeout as wait } from "node:timers/promises";
+import { DiscordRequestHold, DiscordRequestStoppedError, MAX_DISCORD_WAIT_MS } from "./request-hold";
 import type { DiscordPoll, PollVoter } from "./shared/forward";
 
 const API_BASE = "https://discord.com/api/v10";
 const DISCORD_EPOCH = 1420070400000n; // 2015-01-01 00:00:00 UTC
 
-const realSleep = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
-// Injectable so tests never await a real rate-limit/backoff timer. A real
-// Discord Cloudflare 429 returns `Retry-After: 3600`, which fetchWithRetry would
-// otherwise honour with an uninterruptible one-hour setTimeout — if a real
-// request ever escaped a test's fetch mock (cross-test shared-state), the sync
-// would hang for exactly one hour. Production keeps the real timer.
-let sleep: (ms: number) => Promise<void> = realSleep;
+const realSleep = (ms: number, signal?: AbortSignal): Promise<void> => wait(ms, undefined, { signal });
+let sleep = realSleep;
 
 /**
  * Test-only seam: override the retry/rate-limit sleep (e.g. with an instant
@@ -35,11 +30,13 @@ export function setDiscordClientSleepForTests(
   sleep = fn ?? realSleep;
 }
 
-export class DiscordAuthenticationError extends Error {
-  constructor() {
-    super("Discord token rejected (HTTP 401)");
-    this.name = "DiscordAuthenticationError";
-  }
+// The service reads DISCORD_TOKEN once on startup. Every job in the worker
+// shares this hold, even when the job constructs a new client.
+const REJECTION = "Discord token rejected (HTTP 401). Check the configured token and restart the service.";
+export let discordRequestHold = new DiscordRequestHold(REJECTION);
+
+export function resetDiscordRequestHoldForTests(): void {
+  discordRequestHold = new DiscordRequestHold(REJECTION);
 }
 
 export class PollVotersUnavailableError extends Error {
@@ -611,11 +608,10 @@ export const MESSAGE_PAGE_SIZE = 100;
 export class DiscordClient {
   private headers: Record<string, string>;
   private lastRequestTime = 0;
-  private retryNotBefore = 0;
   private signal?: AbortSignal;
   private stats = createStats();
 
-  constructor(private token: string, signal?: AbortSignal) {
+  constructor(token: string, signal?: AbortSignal) {
     this.headers = {
       Authorization: token,
       "Content-Type": "application/json",
@@ -647,24 +643,33 @@ export class DiscordClient {
 
   private async trackedSleep(ms: number): Promise<number> {
     const startedAt = Date.now();
-    await sleep(ms);
+    try {
+      await sleep(ms, this.signal);
+    } catch (error) {
+      this.checkAborted();
+      throw error;
+    }
     return Date.now() - startedAt;
   }
 
   private async rateLimit() {
-    const cooldown = this.retryNotBefore - Date.now();
-    if (cooldown > 0) {
-      this.stats.proactiveRateLimitSleepCount++;
-      this.stats.proactiveRateLimitSleepMs += await this.trackedSleep(cooldown);
-    }
-    this.retryNotBefore = 0;
     const now = Date.now();
     const elapsed = now - this.lastRequestTime;
     if (elapsed < 100) {
       this.stats.throttleSleepCount++;
       this.stats.throttleSleepMs += await this.trackedSleep(100 - elapsed);
     }
-    this.lastRequestTime = Date.now();
+
+    // Another job can extend the cooldown while this one waits.
+    let budget = MAX_DISCORD_WAIT_MS;
+    while (!discordRequestHold.rejection) {
+      const delay = discordRequestHold.remainingMs();
+      if (!delay || delay > budget) break;
+      budget -= delay;
+      this.stats.proactiveRateLimitSleepCount++;
+      this.stats.proactiveRateLimitSleepMs += await this.trackedSleep(delay);
+      this.checkAborted();
+    }
   }
 
   private async fetchWithRetry(url: string, maxRetries = 8): Promise<Response> {
@@ -676,7 +681,10 @@ export class DiscordClient {
 
       try {
         await this.rateLimit();
+        this.checkAborted();
+        discordRequestHold.check();
         requestStartedAt = Date.now();
+        this.lastRequestTime = requestStartedAt;
         this.stats.totalRequests++;
         incrementCounter(this.stats.routeCounts, route);
         const res = await fetch(url, {
@@ -688,49 +696,19 @@ export class DiscordClient {
         const routeStatusCounts = (this.stats.routeStatusCounts[route] ??= {});
         incrementCounter(routeStatusCounts, status);
 
-        // A terminal failure has no next attempt to wait for. Keep server cooldowns
-        // for the next request on this client instead of delaying the error.
-        if (attempt === maxRetries && (res.status === 429 || res.status >= 500 || res.status === 408)) {
-          const reset = res.headers.get("X-RateLimit-Remaining") === "0"
-            ? Number.parseFloat(res.headers.get("X-RateLimit-Reset-After") ?? "") : NaN;
-          const retry = res.status === 429 ? Number.parseFloat(res.headers.get("Retry-After") ?? "1") : 0;
-          const cooldown = Math.max(Number.isFinite(reset) ? reset * 1000 + 500 : 0,
-            Number.isFinite(retry) ? retry * 1000 : 1000);
-          this.retryNotBefore = Date.now() + cooldown;
-          if (res.status === 429) this.stats.rateLimit429Count++;
-          throw new Error("Max retries exceeded");
-        }
-
-        // Handle rate limit headers proactively
-        const remaining = res.headers.get("X-RateLimit-Remaining");
-        const resetAfter = res.headers.get("X-RateLimit-Reset-After");
-        if (remaining === "0" && resetAfter) {
-          const resetAfterSeconds = Number.parseFloat(resetAfter);
-          if (Number.isFinite(resetAfterSeconds)) {
-            this.stats.proactiveRateLimitSleepCount++;
-            this.stats.proactiveRateLimitSleepMs += await this.trackedSleep(
-              (resetAfterSeconds + 0.5) * 1000,
-            );
-          }
-        }
-
+        if (res.status === 429) this.stats.rateLimit429Count++;
+        await discordRequestHold.observe(res);
         if (res.status === 429) {
-          const retryAfter = Number.parseFloat(res.headers.get("Retry-After") || "1");
-          const retryAfterSeconds = Number.isFinite(retryAfter) ? retryAfter : 1;
-          this.stats.rateLimit429Count++;
-          this.stats.retrySleepCount++;
-          console.error(`Rate limited, waiting ${retryAfterSeconds}s...`);
-          this.stats.retrySleepMs += await this.trackedSleep(retryAfterSeconds * 1000);
-          recordRouteDuration(
-            this.stats.routeDurationMs,
-            this.stats.routeMaxDurationMs,
-            route,
-            Date.now() - requestStartedAt,
-          );
-          continue;
+          this.checkAborted();
+          throw new DiscordRequestStoppedError(`Discord returned HTTP 429. ${discordRequestHold.cooldown ?? ""}`.trim());
         }
 
         if (res.status >= 500 || res.status === 408) {
+          void res.body?.cancel().catch(() => {});
+          if (attempt === maxRetries) {
+            discordRequestHold.check();
+            throw new Error("Max retries exceeded");
+          }
           const delay = Math.pow(2, attempt) + 1;
           this.stats.serverRetryCount++;
           this.stats.retrySleepCount++;
@@ -755,7 +733,7 @@ export class DiscordClient {
       } catch (e) {
         // Re-throw abort errors immediately
         if (e instanceof DOMException && e.name === "AbortError") throw e;
-        if (attempt === maxRetries) {
+        if (e instanceof DiscordRequestStoppedError || attempt === maxRetries) {
           if (requestStartedAt > 0) {
             recordRouteDuration(
               this.stats.routeDurationMs,
@@ -1067,8 +1045,6 @@ export class DiscordClient {
 
   async fetchGuildChannels(guildId: string): Promise<DiscordChannel[]> {
     const res = await this.fetchWithRetry(`${API_BASE}/guilds/${guildId}/channels`);
-    // A revoked token fails the whole sync; a server that can't be listed is skipped.
-    if (res.status === 401) throw new Error("Discord rejected the token (401) listing a server's channels");
     if (!res.ok) return [];
     return res.json() as Promise<DiscordChannel[]>;
   }
@@ -1207,7 +1183,6 @@ export class DiscordClient {
       const url = `${API_BASE}/channels/${channelId}/polls/${messageId}/answers/${answerId}?${params}`;
       const res = await this.fetchWithRetry(url);
       if (!res.ok) {
-        if (res.status === 401) throw new DiscordAuthenticationError();
         if ([400, 403, 404].includes(res.status)) throw new PollVotersUnavailableError(res.status);
         throw new Error(`Failed to fetch poll answer voters: ${res.status}`);
       }

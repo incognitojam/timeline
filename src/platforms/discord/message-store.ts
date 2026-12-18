@@ -9,6 +9,7 @@ import { type UpsertIdentityOptions, upsertIdentities } from "../../db/identitie
 import { onImportComplete } from "../../db/import-hooks";
 import { downloadAndStoreAttachments } from "./attachment-downloader";
 import type { DiscordClient, NormalizedMessage } from "./client";
+import { DiscordRequestStoppedError } from "./request-hold";
 import { upsertEmojiRefs } from "./emoji-downloader";
 import { extractEmojiRefs } from "./emoji-extractor";
 import { type ChannelContext, convertMessage, getMessageAttachments } from "./event-converter";
@@ -88,6 +89,9 @@ export function createMessageStore(args: {
         totals.added++;
         const eventId = Number(result.lastInsertRowid);
 
+        // Record pending assets before any network call can end the job.
+        upsertEmojiRefs(db, extractEmojiRefs(event.rawData));
+
         // Record initial reaction observation if the message had any
         // reactions at first sync. Provides a baseline for measuring drift
         // captured by later tier re-fetches. The observation records counts
@@ -115,10 +119,7 @@ export function createMessageStore(args: {
             !signal?.aborted &&
             ageMs < INITIAL_AUTHOR_CAPTURE_MAX_AGE_MS
           ) {
-            // Isolate hard failures like the attachment path does: author
-            // enrichment is best-effort, and one bad fetch must not abort
-            // the rest of the sync run. The counts are already stored; a
-            // count change at the 1h/6h/24h tiers re-attempts the capture.
+            // A message-specific failure leaves counts for a later rescan.
             try {
               const enriched = await client.fetchAllReactionUsers(
                 channelCtx.id,
@@ -127,6 +128,7 @@ export function createMessageStore(args: {
               );
               updateReactions.run(JSON.stringify(enriched), msg.id, userId);
             } catch (err) {
+              if (err instanceof DiscordRequestStoppedError) throw err;
               if (err instanceof DOMException && err.name === "AbortError") throw err;
               console.warn(
                 `[discord] initial author capture failed for ${msg.id}: ${err instanceof Error ? err.message : String(err)}`,
@@ -149,11 +151,6 @@ export function createMessageStore(args: {
           totals.attachments.stored += attResult.stored;
           totals.attachments.failed += attResult.failed;
         }
-
-        // Cheap: record any custom-emoji refs as 'pending' rows so we can
-        // download them in a single deduped pass at the end of the sync.
-        const emojiRefs = extractEmojiRefs(event.rawData);
-        if (emojiRefs.length > 0) upsertEmojiRefs(db, emojiRefs);
       } else {
         // Sparse context and overlapping discovery paths often re-fetch an
         // already indexed message. Reconcile those observations for free.

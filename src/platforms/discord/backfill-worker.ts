@@ -6,7 +6,8 @@ import { openReadonlyTimelineDb } from "../../db/readonly";
 import { conversationSourceAccountKey, getDb } from "../../db/schema";
 import type { Database } from "../../db/sqlite";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
-import { backfillCutoff, BackfillError, checkBotAccess, executeBackfill, plan, snowflake } from "./reaction-backfill";
+import { backfillCutoff, BackfillError, type BotRequest, checkBotAccess, createBotHold, executeBackfill, plan, snowflake } from "./reaction-backfill";
+import { DiscordRequestStoppedError } from "./request-hold";
 import { BOT_SECRET, type BackfillChannel, type BackfillCommand, type BackfillResponse, type BackfillRun } from "./shared/backfill";
 import { parseGuildConfigs } from "./sync";
 
@@ -67,7 +68,8 @@ function availableChannels(
 // Keep the exact preview in the scheduler worker. Neither credentials nor work
 // that could silently restart after an update belong in the persistent job queue.
 export function createReactionBackfill(
-  gate: LocalWorkGate, appDb = getAppStateDb, read = openReadonlyTimelineDb, write = getDb, execute = executeBackfill,
+  gate: LocalWorkGate, appDb = getAppStateDb, read = openReadonlyTimelineDb, write = getDb,
+  request?: BotRequest, sleep?: (ms: number) => Promise<void>,
 ) {
   let pending: {
     id: string; selection: string; channel: string; channelName?: string; batch: ReturnType<typeof plan>; expires: number;
@@ -75,7 +77,23 @@ export function createReactionBackfill(
   let run: BackfillRun | undefined;
   let controller: AbortController | undefined;
   let settled = Promise.resolve();
+  let checking = false;
+  let bot: { revision: string | null; hold: ReturnType<typeof createBotHold> } | undefined;
   let stillAllowed: (() => boolean) | undefined;
+
+  function ensureIdle() {
+    if (controller) throw new BackfillError("A backfill is already running. Check progress first.");
+    if (checking) throw new BackfillError("A bot access check is already running.");
+  }
+
+  function botHold(revision: string | null) {
+    const cooldown = bot?.hold.cooldown;
+    if (cooldown) throw new BackfillError(cooldown);
+    if (bot?.revision !== revision) bot = { revision, hold: createBotHold() };
+    const rejection = bot.hold.rejection;
+    if (rejection) throw new BackfillError(rejection.message);
+    return bot.hold;
+  }
 
   function settingsChanged() {
     if (!stillAllowed) return;
@@ -95,10 +113,13 @@ export function createReactionBackfill(
   }
 
   async function access(guild: string, options?: Parameters<typeof checkBotAccess>[2]): Promise<BackfillResponse> {
+    ensureIdle();
     const target = selection(appDb(), guild);
     const token = getSecret(BOT_SECRET.name);
     if (!token) throw new BackfillError("Save a Discord bot token first.");
-    const result = await checkBotAccess(guild, token, options);
+    const hold = botHold(target.botRevision);
+    checking = true;
+    const result = await checkBotAccess(guild, token, { request, ...options }, hold).finally(() => { checking = false; });
     if (token !== getSecret(BOT_SECRET.name)) throw new BackfillError("Bot token changed. Check again.");
     if (JSON.stringify(target) !== JSON.stringify(selection(appDb(), guild))) {
       throw new BackfillError("Discord settings changed. Check again.");
@@ -119,18 +140,20 @@ export function createReactionBackfill(
       stop();
       return { run };
     }
-    if (controller) throw new BackfillError("A backfill is already running. Check progress first.");
+    ensureIdle();
     if (cmd.action === "start") {
       const preview = pending;
       if (!preview || preview.id !== cmd.id || Date.now() >= preview.expires) {
         throw new BackfillError("Preview expired or replaced. Preview again.");
       }
       const { scope, stats } = preview.batch;
-      if (!stats.candidates || JSON.stringify(selection(appDb(), scope.guild)) !== preview.selection) {
+      const target = selection(appDb(), scope.guild);
+      if (!stats.candidates || JSON.stringify(target) !== preview.selection) {
         throw new BackfillError("Discord settings changed or no work remains. Preview again.");
       }
       const token = getSecret(BOT_SECRET.name);
       if (!token) throw new BackfillError("Save a Discord bot token first.");
+      const hold = botHold(target.botRevision);
       const db = write();
       stillAllowed = () => JSON.stringify(selection(appDb(), scope.guild)) === preview.selection && getSecret(BOT_SECRET.name) === token;
       pending = undefined;
@@ -141,11 +164,12 @@ export function createReactionBackfill(
         channelName: preview.channelName, before: scope.before, stats,
       };
       run = current;
-      settled = execute(db, preview.batch, token, signal, gate).then(() => {
+      settled = executeBackfill(db, preview.batch, token, signal, gate, request, sleep, hold).then(() => {
         current.state = signal.aborted ? "stopped" : "complete";
       }, error => {
         current.state = signal.aborted ? "stopped" : "failed";
-        if (!signal.aborted) current.failure = error instanceof BackfillError ? error.message : "Backfill interrupted. Preview again to resume.";
+        if (!signal.aborted) current.failure = error instanceof BackfillError || error instanceof DiscordRequestStoppedError
+          ? error.message : "Backfill interrupted. Preview again to resume.";
       }).finally(() => {
         stillAllowed = undefined;
         controller = undefined;

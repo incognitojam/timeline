@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { NormalizedMessage } from "./client";
+import { DiscordRequestStoppedError } from "./request-hold";
 
 export const DISCORD_CALL_DETAIL_REFRESH_LIMIT = 25;
 
@@ -114,6 +115,7 @@ export async function refreshIncompleteCallDetails(
         stats.pending++;
       }
     } catch (error) {
+      if (error instanceof DiscordRequestStoppedError) throw error;
       if (error instanceof DOMException && error.name === "AbortError") throw error;
       stats.failed++;
       console.warn(

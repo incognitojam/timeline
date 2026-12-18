@@ -14,6 +14,7 @@ import {
 import { FIND_ATTACHMENT_RETRY_CANDIDATES } from "./attachment-retry-index";
 import { downloadAndStoreAttachments } from "./attachment-downloader";
 import type { DiscordClient, NormalizedMessage } from "./client";
+import { DiscordRequestStoppedError } from "./request-hold";
 import {
   getMessageAttachments,
   getStickerAttachment,
@@ -237,6 +238,7 @@ export async function retryDiscordAttachments(
       result.failed += downloadResult.failed;
       throwIfAborted(signal);
     } catch (error) {
+      if (error instanceof DiscordRequestStoppedError) throw error;
       if (error instanceof DOMException && error.name === "AbortError") throw error;
       result.failed++;
       console.error(

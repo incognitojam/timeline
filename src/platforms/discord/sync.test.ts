@@ -22,6 +22,7 @@ import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../.
 import {
   CHANNEL_TYPE,
   dateToSnowflake,
+  resetDiscordRequestHoldForTests,
   setDiscordClientSleepForTests,
 } from "./client";
 import { getDb, initDb } from "../../db/schema";
@@ -29,12 +30,6 @@ import { Database } from "../../db/sqlite";
 
 const HOUR_MS = 60 * 60 * 1000;
 
-// Sync tests fully mock fetch, so the DiscordClient's retry/rate-limit backoff
-// should never fire. But if a real request ever escapes the mock (cross-test
-// shared globalThis.fetch state), a real Discord 429 carries `Retry-After: 3600`
-// and fetchWithRetry would block on a one-hour setTimeout. Neutralise that timer
-// for the whole file so no sync test can ever await a real hour-scale sleep;
-// this changed a CI run that hung for 3604905ms into a fast, deterministic run.
 beforeAll(() => setDiscordClientSleepForTests(async () => {}));
 afterAll(() => setDiscordClientSleepForTests(null));
 
@@ -788,6 +783,8 @@ describe("discord full guild thread discovery gates", () => {
 });
 
 describe("discordSyncSource auth telemetry", () => {
+  afterEach(resetDiscordRequestHoldForTests);
+
   test("includes phase and HTTP metadata when current user fetch fails", async () => {
     const originalFetch = globalThis.fetch;
     const originalToken = process.env.DISCORD_TOKEN;
@@ -808,7 +805,7 @@ describe("discordSyncSource auth telemetry", () => {
       };
 
       expect(result.success).toBe(false);
-      expect(result.error).toBe("Failed to get current Discord user - check token");
+      expect(result.error).toContain("Discord token rejected (HTTP 401)");
       expect(metadata.phaseTimings.auth.requests).toBe(1);
       expect(metadata.http.totalRequests).toBe(1);
       expect(metadata.http.statusCounts["401"]).toBe(1);
@@ -1297,7 +1294,7 @@ describe("initial reaction author capture", () => {
   // `messageTs` controls the message age, which gates author capture.
   // `reactionsStatus` overrides the reactions-users route response status
   // (405 = a hard failure fetchWithRetry does not retry, so tests stay fast).
-  function runInitialSync(messageTs: string, reactionsStatus = 200) {
+  function runInitialSync(messageTs: string, reactionsStatus = 200, assets = {}) {
     const reactors: Array<{ id: string; global_name: string; username: string }> = [
       { id: "u2", global_name: "Bob", username: "bob" },
       { id: "u3", global_name: "Carol", username: "carol" },
@@ -1329,6 +1326,7 @@ describe("initial reaction author capture", () => {
           {
             ...discordMessage(messageId, channelId, messageTs),
             reactions: [{ count: 2, me: false, emoji: { id: null, name: "👍" } }],
+            ...assets,
           },
         ]);
       }
@@ -1458,7 +1456,41 @@ describe("initial reaction author capture", () => {
     }
   });
 
-  test("a hard failure on the reactions route does not abort the sync", async () => {
+  test("a 401 during reaction capture stops the job but leaves assets pending", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalToken = process.env.DISCORD_TOKEN;
+    const appDb = getAppStateDb();
+    deleteSyncState(appDb, "discord-api");
+    clearMessage();
+    process.env.DISCORD_TOKEN = "test-token";
+    const emoji = "900000000000000012";
+    const { calls } = runInitialSync(new Date().toISOString(), 401, {
+      content: `<:wave:${emoji}>`,
+      attachments: [{ id: "123", filename: "sample.png", size: 30, url: "https://example.com/sample.png" }],
+    });
+    const db = getDb();
+    try {
+      const result = await discordSyncSource.sync({
+        verbose: false, intervalMs: HOUR_MS, config: { sources: { discord: {} } },
+      });
+      expect(result).toMatchObject({ success: false, eventsAdded: 1, error: expect.stringContaining("HTTP 401") });
+      expect(calls.at(-1)).toContain("/reactions/");
+      expect(db.query("SELECT status FROM discord_emojis WHERE emoji_id = ?").get(emoji)).toEqual({ status: "pending" });
+      expect(db.query(`SELECT source_id FROM discord_attachment_retry_pending p
+        JOIN events e ON e.id = p.event_id WHERE source_id = ?`).get(messageId)).toEqual({ source_id: messageId });
+    } finally {
+      db.prepare("DELETE FROM discord_emojis WHERE emoji_id = ?").run(emoji);
+      db.close();
+      clearMessage();
+      resetDiscordRequestHoldForTests();
+      globalThis.fetch = originalFetch;
+      if (originalToken === undefined) delete process.env.DISCORD_TOKEN;
+      else process.env.DISCORD_TOKEN = originalToken;
+      deleteSyncState(appDb, "discord-api");
+    }
+  });
+
+  test("a message-specific failure on the reactions route does not abort the sync", async () => {
     const originalFetch = globalThis.fetch;
     const originalToken = process.env.DISCORD_TOKEN;
     const appDb = getAppStateDb();
