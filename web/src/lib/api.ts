@@ -310,6 +310,7 @@ export async function fetchCodingAgentConversationFilters(signal: AbortSignal): 
 }
 
 export interface ConversationResponse {
+  t3ThreadUrl?: string;
   title: string;
   events: TimelineEvent[];
   attachments?: Record<string, Attachment[]>;
@@ -321,6 +322,7 @@ export interface ConversationResponse {
 }
 
 export interface ConversationAroundResponse {
+  t3ThreadUrl?: string;
   title: string;
   targetIndex: number;
   events: TimelineEvent[];

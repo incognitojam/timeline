@@ -1,4 +1,5 @@
-import { createSignal, type JSX, Show } from "solid-js";
+import { createSignal, type JSX, Show, useContext } from "solid-js";
+import { AllowRemoteImages } from "../../Markdown";
 import type { ContentBlock } from "../../../lib/content-blocks";
 import {
   IconBuild,
@@ -118,7 +119,8 @@ function Chevron(props: { expanded: boolean }): JSX.Element {
 }
 
 function ToolIcon(props: { block: ContentBlock }): JSX.Element {
-  const url = () => props.block.integration_icon_url;
+  const allowImages = useContext(AllowRemoteImages);
+  const url = () => allowImages && props.block.integration_icon_url;
   const name = () => props.block.name ?? "";
   return (
     <Show when={url()} fallback={<BuiltInToolIcon name={name()} />}>

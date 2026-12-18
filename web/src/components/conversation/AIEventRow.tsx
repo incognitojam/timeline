@@ -1,6 +1,6 @@
 import { createMemo, For, type JSX, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import { extractAIMeta, parseAIContent } from "../../lib/ai-events";
+import { extractAIMeta, isActivity, isCodingReader, parseAIContent } from "../../lib/ai-events";
 import type { Attachment } from "../../lib/api";
 import type { ContentBlock } from "../../lib/content-blocks";
 import { getRangeSelectionHighlightClass, type RangeVisualPosition } from "../../lib/conversation-range-selection";
@@ -69,7 +69,7 @@ export function AIEventRow(props: AIEventRowProps): JSX.Element {
   const sender = () => getSenderFromEvent(props.event);
   const senderIdent = () => getSenderIdentifier(props.event);
   const isUser = () => props.event.type.endsWith(":user");
-  const meta = () => extractAIMeta(props.event);
+  const meta = createMemo(() => extractAIMeta(props.event));
   const blocks = createMemo(() => parseAIContent(props.event));
   // Top-level image blocks with a stored image attachment render inline; the
   // rest (nested tool_result images, non-image files) stay in the trailing group.
@@ -77,26 +77,34 @@ export function AIEventRow(props: AIEventRowProps): JSX.Element {
     splitInlineImages(blocks(), props.attachments ?? [])
   );
   const claudeAttachments = () => getClaudeAttachments(props.event);
+  const coding = () => isCodingReader(props.event.source);
+  const activity = () => isActivity(blocks());
   const rangeClass = () => getRangeClass(props.rangeVisualPosition);
 
   return (
     <div
       id={`event-${props.event.id}`}
-      class={`relative pl-3 transition-colors ${
-        props.showSenderHeader ? "pt-3" : ""
+      class={`relative transition-colors ${coding()
+        ? activity() ? "py-0.5" : "flex flex-col my-4"
+        : props.showSenderHeader ? "pl-3 pt-3" : "pl-3"
       } ${
         props.isTargetEvent
           ? "my-1 bg-accent/60 ring-1 ring-inset ring-ring rounded-sm"
           : rangeClass()
             ? rangeClass()
-          : isUser()
+          : coding() ? "" : isUser()
             ? "my-1 border-l-2 border-primary/60"
             : "my-1 border-l-2 border-border/40"
       }`}
     >
-      <Show when={props.showSenderHeader}>
-        <div class="flex items-baseline gap-2 flex-wrap mb-1">
-          <Show when={sender() && senderIdent()}>
+      <Show when={coding() ? !activity() : props.showSenderHeader}>
+        <div class={`flex items-baseline gap-2 flex-wrap ${coding() ? "order-last mt-1 text-xs text-muted-foreground" : "mb-1"}`}
+          classList={{ "self-end": coding() && isUser() }}>
+          <Show when={coding() && !isUser()}>
+            <span class="max-w-full">{meta()?.model || meta()?.agent || sender() || "Assistant"}</span>
+            <span aria-hidden="true">·</span>
+          </Show>
+          <Show when={!coding() && sender() && senderIdent()}>
             {(ident) => (
               <button
                 type="button"
@@ -125,7 +133,7 @@ export function AIEventRow(props: AIEventRowProps): JSX.Element {
               </EventLink>
             )}
           </Show>
-          <Show when={!isUser() && meta()?.model}>
+          <Show when={!coding() && !isUser() && meta()?.model}>
             {(model) => (
               <span class="text-xs text-muted-foreground/60 font-mono">
                 {model()}
@@ -134,12 +142,16 @@ export function AIEventRow(props: AIEventRowProps): JSX.Element {
           </Show>
         </div>
       </Show>
-      <AIMessageContent
-        blocks={blocks()}
-        resolveToolResult={props.resolveToolResult}
-        isUserMessage={isUser()}
-        inlineImages={attachmentSplit().inline}
-      />
+      <div class={coding() && isUser() && !activity()
+        ? "self-end max-w-[90%] rounded-2xl rounded-br-sm bg-foreground/[0.07] px-3.5 py-2.5"
+        : "contents"}>
+        <AIMessageContent
+          blocks={blocks()}
+          resolveToolResult={props.resolveToolResult}
+          isUserMessage={isUser()}
+          inlineImages={attachmentSplit().inline}
+        />
+      </div>
       <AttachmentPreview attachments={attachmentSplit().trailing} />
       <Show when={claudeAttachments()}>
         {(attachs) => (

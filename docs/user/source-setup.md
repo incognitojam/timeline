@@ -224,6 +224,8 @@ Open **Filter sources → AI activity** to choose a view for each source. Your c
 
 Following a link to a filtered chat lets you open that thread without changing your filters. Project cards stay collapsed until you open them, even when highlighted.
 
+In T3 Code, Codex and Claude Code conversations, expand an activity row to inspect tool calls and results between messages. Links to individual calls open the matching row. In the full conversation, **Open in T3** asks the installed T3 Code app to open the original thread when sync has identified its environment. Timeline can still display the saved conversation without the app.
+
 ## Remote agents Setup
 
 The **Remote agents** source pulls Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) logs from another machine over SSH and imports them with the same parsers as the local sources. It uses rsync on both machines and bubblewrap (`bwrap`) on the remote one, which must be Linux.
