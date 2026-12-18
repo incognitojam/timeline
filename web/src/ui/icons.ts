@@ -54,6 +54,7 @@ export { default as IconFlight } from "~icons/material-symbols/flight-outline-ro
 export { default as IconFormatPaint } from "~icons/material-symbols/format-paint-outline-rounded";
 export { default as IconForum } from "~icons/material-symbols/forum-outline-rounded";
 export { default as IconForward } from "~icons/material-symbols/forward-rounded";
+export { default as IconFullscreen } from "~icons/material-symbols/fullscreen-rounded";
 export { default as IconGifBox } from "~icons/material-symbols/gif-box-outline-rounded";
 export { default as IconGraphicEq } from "~icons/material-symbols/graphic-eq-rounded";
 export { default as IconGridView } from "~icons/material-symbols/grid-view-outline-rounded";

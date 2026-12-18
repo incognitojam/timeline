@@ -9,8 +9,9 @@ interface Props {
   center?: [number, number];
   zoom?: number;
   style: string | StyleSpecification;
-  onMapError?: () => void;
-  onMapReady?: (map: MapLibreMap) => void;
+  onMapError: () => void;
+  onManualMove: () => void;
+  onMapReady: (map: MapLibreMap | null) => void;
 }
 
 export default function Map(props: Props) {
@@ -24,26 +25,20 @@ export default function Map(props: Props) {
     const options: MapOptions = {
       container,
       style: props.style,
+      attributionControl: { compact: false },
       center: props.center ?? DEFAULT_CENTER,
       zoom: props.zoom ?? DEFAULT_ZOOM,
     };
 
     map = new maplibregl.Map(options);
 
-    if (props.onMapError) map.on("error", props.onMapError);
-
-    // Wait for map to load before notifying parent
-    map.on("load", () => {
-      if (map) {
-        props.onMapReady?.(map);
-      }
+    map.on("error", props.onMapError);
+    map.on("movestart", event => {
+      if (event.originalEvent) props.onManualMove();
     });
 
-    // Re-notify parent when style changes (for marker re-creation)
     map.on("style.load", () => {
-      if (map) {
-        props.onMapReady?.(map);
-      }
+      if (map) props.onMapReady(map);
     });
 
     // Handle container resize
@@ -59,7 +54,8 @@ export default function Map(props: Props) {
       () => props.style,
       (newStyle) => {
         if (map) {
-          map.setStyle(newStyle);
+          props.onMapReady(null);
+          map.setStyle(newStyle, { diff: false });
         }
       },
       { defer: true }

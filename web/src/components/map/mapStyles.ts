@@ -38,8 +38,8 @@ export function getMarkerColor(eventType: string): string {
 }
 
 // Get map style based on color scheme
-export function getMapStyle(colorScheme: "dark" | "light"): string | StyleSpecification {
-  if (!MAPTILER_API_KEY) return offlineStyle(colorScheme === "dark" ? "#1f2937" : "#e5e7eb");
+export function getMapStyle(colorScheme: "dark" | "light", offline = false): string | StyleSpecification {
+  if (offline || !MAPTILER_API_KEY) return offlineStyle(colorScheme === "dark" ? "#1f2937" : "#e5e7eb");
   const style = colorScheme === "dark" ? "dataviz-dark" : "streets-v2";
   return `https://api.maptiler.com/maps/${style}/style.json?key=${MAPTILER_API_KEY}`;
 }

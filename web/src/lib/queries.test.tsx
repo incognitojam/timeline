@@ -44,6 +44,7 @@ function MutationHarness() {
 
 const membershipQueryKeys = [
   queryKeys.dayEvents({ date: "2026-01-01" }),
+  queryKeys.mapEventsForDay("2026-01-01", ["location:visit"]),
   queryKeys.contacts(),
   queryKeys.contact(1),
   queryKeys.contactPhotos(1, 0),

@@ -5,6 +5,11 @@ import { queryOptions } from "./queries";
 import { getToday } from "./timelineDate";
 
 describe("map events query", () => {
+  it("leaves journeys alone when all pin types are off without requesting unfiltered locations", async () => {
+    const client = new QueryClient({ defaultOptions: queryClientDefaultOptions });
+    expect(await client.fetchQuery(queryOptions.mapEventsForDay("2026-01-01", []))).toEqual({ events: [], count: 0 });
+  });
+
   it("polls today but not historic days", () => {
     const todayOptions = queryOptions.mapEventsForDay(getToday(), []);
     const historicOptions = queryOptions.mapEventsForDay("2000-01-01", []);
