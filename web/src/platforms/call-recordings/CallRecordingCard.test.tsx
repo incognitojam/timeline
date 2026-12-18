@@ -25,6 +25,7 @@ vi.mock("../../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/api")>()),
   fetchAuthStatus: vi.fn(async () => ({ ...authStatus })),
   fetchRecordingTranscript: vi.fn(),
+  fetchCallWaveform: vi.fn(async () => ({ durationMs: 806400, peaks: [0.1, 0.5], markers: [] })),
   fetchLevellingSuggestion: vi.fn(),
   fetchTranscriptionStatus: vi.fn(),
   requestTranscription: vi.fn(),

@@ -127,6 +127,7 @@ import { CONTACT_PHOTO_SOURCE } from "../media/contact-photos";
 import { eventsForDayContext, streamDaySummary } from "../summary/day-summary";
 import { waitForModels, initProviders, getDefaultModel, getVisionAvailability, resolveLanguageModel } from "../llm";
 import { recordingAudioResponse } from "../platforms/call-recordings/audio";
+import { recordingWaveformResponse } from "../platforms/call-recordings/waveform-api";
 import { findDayCallLinks, findCallRecordings } from "../platforms/call-recordings/links";
 import { getPersonConversation, parsePersonKey } from "../db/person-conversation";
 import type { EventParticipant } from "../shared/types";
@@ -984,6 +985,13 @@ app.get("/api/call-recordings/:id/audio", async (c) => {
   const id = parseIntStrict(c.req.param("id"));
   if (!Number.isSafeInteger(id)) return c.json({ error: "Recording not found" }, 404);
   return recordingAudioResponse(readDb, id, c.req.header("range"));
+});
+
+app.get("/api/call-recordings/:id/waveform", async (c) => {
+  c.header("Cache-Control", "private, no-store");
+  const id = parseIntStrict(c.req.param("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: "Recording not found" }, 404);
+  return recordingWaveformResponse(readDb, id, c.req.raw.signal);
 });
 
 // Discord custom emoji image serving. The :id may include an extension

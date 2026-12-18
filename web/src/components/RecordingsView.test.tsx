@@ -3,7 +3,7 @@ import { MemoryRouter, Route } from "@solidjs/router";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { afterEach, expect, it, vi } from "vitest";
-import { editRecordingContacts, fetchRecordings, fetchRecordingTranscript, scribeVocabulary } from "../lib/api";
+import { editRecordingContacts, fetchCallWaveform, fetchRecordings, fetchRecordingTranscript, scribeVocabulary } from "../lib/api";
 import RecordingsView from "./RecordingsView";
 
 vi.mock("../lib/api", async original => ({
@@ -12,6 +12,7 @@ vi.mock("../lib/api", async original => ({
   scribeVocabulary: vi.fn(),
   fetchContacts: vi.fn(async () => [{ id: 4, display_name: "Robin" }, { id: 8, display_name: "Morgan" }, { id: 9, display_name: "Self", is_self: 1 }]),
   fetchRecordings: vi.fn(),
+  fetchCallWaveform: vi.fn(async () => ({ durationMs: 60500, peaks: [0.5, 0.3], markers: [] })),
   fetchRecordingTranscript: vi.fn(async () => null),
 }));
 
@@ -90,16 +91,22 @@ it("loads transcripts and players only for the expanded recording and pages acro
   mount();
   const first = await screen.findByRole("button", { name: /Robin.*No transcript/ });
   expect(fetchRecordingTranscript).not.toHaveBeenCalled();
+  expect(fetchCallWaveform).not.toHaveBeenCalled();
   expect(document.querySelector("audio")).toBeNull();
   fireEvent.click(first);
   await waitFor(() => expect(fetchRecordingTranscript).toHaveBeenCalledWith(7, expect.anything()));
   expect(document.querySelector("audio")?.getAttribute("src")).toBe("/api/call-recordings/7/audio");
+  await screen.findByRole("slider", { name: "Seek recording" });
+  expect(fetchCallWaveform).toHaveBeenCalledWith(7, expect.anything());
   fireEvent.click(screen.getByText("Load more"));
   fireEvent.click(await screen.findByRole("button", { name: /The garden.*Transcribed/ }));
   expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(1);
   expect(document.querySelectorAll("audio")).toHaveLength(1);
   expect(document.querySelector("audio")?.getAttribute("src")).toBe("/api/call-recordings/8/audio");
   expect(first.getAttribute("aria-expanded")).toBe("false");
+  expect(fetchCallWaveform).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("slider")).toBeNull();
+  expect(screen.queryByText(/waveform/i)).toBeNull();
 });
 
 it("starts at the first page when filtering by source, transcript and name", async () => {
