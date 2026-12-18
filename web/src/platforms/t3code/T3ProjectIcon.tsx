@@ -1,5 +1,5 @@
 import { deriveT3ProjectIcon, type T3ProjectIcon as Icon, type T3ProjectIconColor } from "@platforms/t3code/shared/project-icon";
-import { createResource, type JSX, Match, Show, Switch } from "solid-js";
+import { createResource, type JSX, Match, Show, Suspense, Switch } from "solid-js";
 import { useCodingProjectIcons } from "../../lib/queries";
 
 // T3 Code's own classes for each colour, so an icon looks as it does there.
@@ -29,9 +29,10 @@ const FALLBACK_LUCIDE = "folder-code";
 
 // The whole Lucide set loads as one chunk, the first time a project uses it.
 async function loadLucideSvg(name: string): Promise<{ viewBox: string; body: string }> {
-  const [{ icons }, { getIconData, iconToSVG }] = await Promise.all([
+  const [{ icons }, { getIconData }, { iconToSVG }] = await Promise.all([
     import("@iconify-json/lucide"),
-    import("@iconify/utils"),
+    import("@iconify/utils/lib/icon-set/get-icon"),
+    import("@iconify/utils/lib/svg/build"),
   ]);
   // T3 saves the name kebab-cased from Lucide's export, which splits
   // `Grid2x2` into `grid-2x-2`; Iconify names it `grid-2x2`.
@@ -90,9 +91,9 @@ function Monogram(props: { text: string; class: string }): JSX.Element {
   );
 }
 
-/** A project's T3 Code icon, sized to sit beside its name. */
-export function T3ProjectIconGlyph(props: { icon: Icon; class?: string }): JSX.Element {
-  const size = () => props.class ?? "size-4";
+/** A project's T3 Code icon. `size` is its Tailwind size class. */
+function T3ProjectIconGlyph(props: { icon: Icon; size?: string }): JSX.Element {
+  const size = () => props.size ?? "size-4";
   return (
     <Switch>
       <Match when={props.icon.kind === "lucide" && props.icon}>
@@ -117,14 +118,20 @@ export function T3ProjectIconGlyph(props: { icon: Icon; class?: string }): JSX.E
 
 /**
  * A coding project's icon from T3 Code, or the monogram T3 would generate for
- * it when it has none. Shows nothing until the icons load, or if they fail
- * to load.
+ * it when it has none. Shows nothing until the icons first load, or if they
+ * never do.
  */
-export function CodingProjectIcon(props: { project: string; class?: string }): JSX.Element {
+export function CodingProjectIcon(props: { project: string; size?: string }): JSX.Element {
   const icons = useCodingProjectIcons();
-  // `data` suspends the route while the query is pending; read it only once
-  // the query has succeeded.
-  const icon = () =>
-    icons.isSuccess ? (icons.data.icons[props.project] ?? deriveT3ProjectIcon(props.project)) : null;
-  return <Show when={icon()}>{(resolved) => <T3ProjectIconGlyph icon={resolved()} class={props.class} />}</Show>;
+  // Solid Query's `data` suspends while its resource is pending, even with
+  // cached data, so the icon has its own boundary instead of the route's.
+  const icon = () => {
+    const data = icons.data;
+    return data ? (data.icons[props.project] ?? deriveT3ProjectIcon(props.project)) : null;
+  };
+  return (
+    <Suspense fallback={null}>
+      <Show when={icon()}>{(resolved) => <T3ProjectIconGlyph icon={resolved()} size={props.size} />}</Show>
+    </Suspense>
+  );
 }

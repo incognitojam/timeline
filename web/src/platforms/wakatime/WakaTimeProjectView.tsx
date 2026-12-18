@@ -363,7 +363,7 @@ export default function WakaTimeProjectView() {
         </button>
         <div class="flex-1 min-w-0">
           <h1 class="font-display text-xl font-medium flex items-center gap-2 min-w-0">
-            <CodingProjectIcon project={projectName()} class="size-5" />
+            <CodingProjectIcon project={projectName()} size="size-5" />
             <span class="truncate">{projectName()}</span>
           </h1>
           <Show

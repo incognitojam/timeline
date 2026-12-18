@@ -123,7 +123,7 @@ function Context(props: { aggregated: AggregatedAIMeta; projectMatch: string | n
                       href={`/coding/project/${encodeURIComponent(match())}`}
                       class="text-primary hover:underline inline-flex items-center gap-1.5 min-w-0"
                     >
-                      <CodingProjectIcon project={match()} class="size-3.5" />
+                      <CodingProjectIcon project={match()} size="size-3.5" />
                       <span class="truncate">{w()}</span>
                     </a>
                   )}
