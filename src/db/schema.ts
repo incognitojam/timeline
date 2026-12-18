@@ -1021,6 +1021,11 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       PRIMARY KEY (source_account, lid_jid, phone_jid)
     )
   `);
+  ensureCallTranscripts(db);
+  ensureDiscordAttachmentRetryIndex(db);
+}
+
+function ensureCallTranscripts(db: Database): void {
   // One row per recording transcript version; see
   // src/platforms/call-recordings/transcribe/store.ts for its life cycle.
   db.exec(`
@@ -1040,9 +1045,10 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       is_current INTEGER NOT NULL DEFAULT 1
     )
   `);
-  // Names the owner gave the run's speakers, by Scribe speaker_id; kept apart from the response.
+  // Local speaker names and turn corrections stay separate from the response.
   const transcriptColumns = db.prepare("SELECT name FROM pragma_table_info('call_transcripts')").all() as { name: string }[];
   if (!transcriptColumns.some((column) => column.name === "speaker_names")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN speaker_names JSON`);
+  if (!transcriptColumns.some((column) => column.name === "turn_speakers")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN turn_speakers JSON`);
   // When the owner set the run aside as a new version, keeping the current transcript.
   if (!transcriptColumns.some((column) => column.name === "dismissed_at")) db.exec(`ALTER TABLE call_transcripts ADD COLUMN dismissed_at TEXT`);
   // When the owner last chose another run over this one while it was current.
@@ -1059,7 +1065,6 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
   `);
   // A new version is made beside the current transcript, so this, not the index above, keeps a call to one run in flight.
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_call_transcripts_one_sending ON call_transcripts(event_id) WHERE status = 'sending'`);
-  ensureDiscordAttachmentRetryIndex(db);
 }
 
 /**

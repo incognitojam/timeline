@@ -18,7 +18,7 @@ import { runTranscribeJob } from "./job";
 import { carriedNames, compareTranscripts } from "./compare";
 import { labelledWords, renderContent, renderTurns } from "./render";
 import { scribeSettings } from "./scribe";
-import { currentRun, discardUnsentRun, finishRun, latestRunId, readRecordingEvent, RunChanged, runTurns, SILENT_ERROR, startRun } from "./store";
+import { comparisonWords, currentRun, discardUnsentRun, finishRun, latestRunId, readRecordingEvent, RunChanged, runTurns, SILENT_ERROR, startRun } from "./store";
 
 const KEY = "planted-scribe-key-5e2a91";
 const OWNER = "Alex Rivera";
@@ -151,6 +151,12 @@ function fakeBalance(remaining: number) {
 
 async function getTranscript(eventId: number) {
   return (await app.request(`/api/call-recordings/${eventId}/transcript`)).json();
+}
+
+function patchSpeakers(eventId: number, body: object) {
+  return app.request(`/api/call-recordings/${eventId}/transcript`, {
+    method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body),
+  });
 }
 
 async function postTranscribe(eventId: number, quote: unknown, acceptPossibleCharge = false, preparation?: unknown, engine?: unknown, speakerLimit?: unknown) {
@@ -775,11 +781,7 @@ describe("naming the speakers", () => {
   }
 
   function patchNames(eventId: number, names: unknown, previous: unknown = storedNames(eventId)) {
-    return app.request(`/api/call-recordings/${eventId}/transcript`, {
-      method: "PATCH",
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ names, previous, runId: currentRun(db, eventId)?.id }),
-    });
+    return patchSpeakers(eventId, { names, previous, runId: currentRun(db, eventId)?.id });
   }
 
   function fts(term: string): number[] {
@@ -793,6 +795,100 @@ describe("naming the speakers", () => {
   function counts() {
     return db.prepare("SELECT (SELECT COUNT(*) FROM contacts) AS contacts, (SELECT COUNT(*) FROM identities) AS identities").get();
   }
+
+  test("splits a menu from a handler, keeps other turns and restores the response exactly", async () => {
+    const eventId = await transcribed(scribeLines([
+      ["a", 0, "Say the department."], ["b", 3, "Repairs."], ["a", 6, "Please hold."],
+      ["b", 9, "Hello?"], ["a", 12, "Repairs, how can I help?"],
+    ]));
+    const previous = { a: "Casey", b: OWNER };
+    await patchNames(eventId, previous);
+    const original = content(eventId);
+    const run = currentRun(db, eventId)!;
+    const seen = { runId: run.id, previous, revision: (await getTranscript(eventId)).run.revision };
+    const edit = { from: 0, through: 2, target: { name: " Automated   system " } };
+    const fetched = balanceSpy?.mock.calls.length;
+    for (const bad of [{ from: -1 }, { through: 1 }, { through: 5 }, { from: 0.5 }, { target: { id: "missing" } }, { target: { name: "not:valid" } }]) {
+      expect((await patchSpeakers(eventId, { ...seen, edit: { ...edit, ...bad } })).status).toBe(400);
+    }
+    expect(content(eventId)).toBe(original);
+    const result = await patchSpeakers(eventId, { ...seen, edit });
+    expect(result.status).toBe(200);
+    const { run: split } = await result.json();
+    const menu = split.turns[0].speakerId;
+    expect(split.turns.map((turn: { speaker: string }) => turn.speaker)).toEqual(["Automated system", OWNER, "Automated system", OWNER, "Casey"]);
+    expect(split.speakers).toContainEqual({ id: menu, label: "Speaker 3", name: "Automated system", turnCount: 2, samples: ["Say the department.", "Please hold."] });
+    expect(content(eventId)).toContain("Casey: Repairs, how can I help?");
+    expect(fts("Automated system")).toEqual([eventId]);
+    const corrected = { runId: run.id, previous: { ...previous, [menu]: "Automated system" }, revision: split.revision };
+    const rename = await patchSpeakers(eventId, { ...corrected, names: { ...corrected.previous, [menu]: "Menu" } });
+    expect(rename.status).toBe(200);
+    expect(fts("Automated system")).toEqual([]);
+    expect(content(eventId)).toContain("Menu: Please hold.");
+    const restore = await patchSpeakers(eventId, {
+      runId: run.id, previous: { ...previous, [menu]: "Menu" }, revision: (await rename.json()).run.revision,
+      edit: { from: 0, through: 2, target: null },
+    });
+    expect(restore.status).toBe(200);
+    expect(currentRun(db, eventId)).toEqual(run);
+    expect(content(eventId)).toBe(original);
+    expect(balanceSpy?.mock.calls.length).toBe(fetched);
+  });
+
+  test("keeps a speaker's name through a rename while all their turns are assigned elsewhere", async () => {
+    const eventId = await transcribed(scribeLines([
+      ["a", 0, "Hello."], ["b", 3, "Hi."], ["a", 6, "Ready?"], ["b", 9, "Yes."],
+    ]));
+    const previous = { a: "Alice", b: "Bob" };
+    const { run } = await (await patchNames(eventId, previous)).json();
+    const edit = { from: 1, through: 3, target: { id: "a" } };
+    const moved = await patchSpeakers(eventId, { runId: run.id, previous, revision: run.revision, edit });
+    const { run: merged } = await moved.json();
+    expect(merged.speakers).toMatchObject([{ id: "a", turnCount: 4 }, { id: "b", name: "Bob", turnCount: 0 }]);
+    const names = { ...previous, a: "Casey" };
+    const renamed = await patchSpeakers(eventId, { runId: run.id, previous, revision: merged.revision, names });
+    expect(renamed.status).toBe(200);
+    expect(speakersIn(eventId)).toEqual(["Casey", "Casey", "Casey", "Casey"]);
+    const restored = await patchSpeakers(eventId, {
+      runId: run.id, previous: names, revision: (await renamed.json()).run.revision, edit: { ...edit, target: null },
+    });
+    expect(restored.status).toBe(200);
+    expect(speakersIn(eventId)).toEqual(["Casey", "Bob", "Casey", "Bob"]);
+  });
+
+  test("saved corrections cannot move to different words even when turn count and speaker order stay the same", async () => {
+    const eventId = await transcribed(scribeSegments([["a", 2], ["b", 2], ["c", 2]]));
+    const { run } = await getTranscript(eventId);
+    const request = { runId: run.id, previous: {}, revision: run.revision, edit: { from: 0, through: 0, target: { id: "c" } } };
+    const saved = (await (await patchSpeakers(eventId, request)).json()).run;
+    expect(saved.turns[0]).toMatchObject({ speakerId: "c", text: "ax0 ax1" });
+    const text = content(eventId);
+    const recording = readRecordingEvent(db, eventId)!;
+    // Simulate a new grouping rule including the next speaker's first word in turn zero.
+    db.prepare("UPDATE call_transcripts SET response = json_set(response, '$.words[4].speaker_id', 'a') WHERE id = ?").run(run.id);
+    const shifted = currentRun(db, eventId)!;
+    expect(runTurns({ ...shifted, turn_speakers: null }, recording).map(turn => turn.text)).toEqual(["ax0 ax1 bx0", "bx1", "cx0 cx1"]);
+    expect(() => runTurns(shifted, recording)).toThrow("The original transcript turns have changed");
+    expect(() => comparisonWords(shifted, recording)).toThrow("The original transcript turns have changed");
+    expect((await patchSpeakers(eventId, { ...request, revision: saved.revision })).status).toBe(409);
+    expect(currentRun(db, eventId)).toEqual(shifted);
+    expect(content(eventId)).toBe(text);
+  });
+
+  test("moving a single turn to its neighbour preserves both turns and refuses stale edits even with unchanged names", async () => {
+    const eventId = await transcribed();
+    const run = (await getTranscript(eventId)).run;
+    const edit = { from: 0, through: 0, target: { id: "speaker_1" } };
+    const request = { runId: run.id, previous: {}, revision: run.revision, edit };
+    const moved = (await (await patchSpeakers(eventId, request)).json()).run;
+    expect(moved.turns).toMatchObject([{ speakerId: "speaker_1", originalSpeakerId: "speaker_0" }, { speakerId: "speaker_1" }]);
+    expect((await patchSpeakers(eventId, request)).status).toBe(409);
+    expect((await patchNames(eventId, { speaker_1: OWNER })).status).toBe(409);
+    expect((await patchSpeakers(eventId, { ...request, revision: moved.revision, runId: run.id + 1 })).status).toBe(409);
+    db.prepare("UPDATE events SET content = 'External edit' WHERE id = ?").run(eventId);
+    expect((await patchSpeakers(eventId, { ...request, revision: moved.revision, edit: { ...edit, target: null } })).status).toBe(409);
+    expect(content(eventId)).toBe("External edit");
+  });
 
   test("offers each speaker with its first lines, and names them in the card, the content and search without calling ElevenLabs", async () => {
     const eventId = await transcribed();
@@ -1083,6 +1179,27 @@ describe("naming the speakers", () => {
     expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2"]);
   });
 
+  test("clearing names keeps corrections anchored even across a formerly named stray", async () => {
+    const eventId = await transcribed(scribeSegments([["a", 400], ["stray", 3], ["b", 400]]), 2);
+    db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE event_id = ?").run(JSON.stringify({ stray: "Sam" }), eventId);
+    writeUnfolded(eventId);
+    const run = (await getTranscript(eventId)).run;
+    const response = await patchSpeakers(eventId, {
+      runId: run.id, previous: { stray: "Sam" }, revision: run.revision, edit: { from: 2, through: 2, target: { name: "Casey" } },
+    });
+    const moved = (await response.json()).run;
+    const clear = await patchSpeakers(eventId, {
+      runId: run.id, previous: { stray: "Sam", [moved.turns[2].speakerId]: "Casey" }, revision: moved.revision, names: {},
+    });
+    expect(clear.status).toBe(200);
+    expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2", "Speaker 4"]);
+    const restore = await patchSpeakers(eventId, {
+      runId: run.id, previous: {}, revision: (await clear.json()).run.revision, edit: { from: 2, through: 2, target: null },
+    });
+    expect(restore.status).toBe(200);
+    expect(speakersIn(eventId)).toEqual(["Speaker 1", "Speaker 2"]);
+  });
+
   test("leaves the event alone when its text is no longer what the transcript rendered", async () => {
     const eventId = await transcribed();
     db.prepare("UPDATE events SET content = ? WHERE id = ?").run("Text written by something else", eventId);
@@ -1220,6 +1337,30 @@ describe("new versions", () => {
     });
   }
 
+  test("compares a corrected call with an identical two-speaker transcript and restores the edits on switch-back", async () => {
+    const eventId = await recording(90);
+    const { runId: auto } = await runJob(eventId, FIRST_VERSION);
+    const { revision } = (await getTranscript(eventId)).run;
+    const request = { runId: auto, revision, previous: {}, edit: { from: 0, through: 0, target: { name: "Menu" } } };
+    expect((await patchSpeakers(eventId, request)).status).toBe(200);
+    const corrected = content(eventId);
+    const capped = await requestRun(eventId, false, undefined, 2);
+    await runTranscribeJob(db, capped, new AbortController().signal, { fetch: fakeScribe(() => Response.json(FIRST_VERSION)).fetch });
+    finishJobs(eventId);
+    const comparison = await (await app.request(`/api/call-recordings/${eventId}/transcript/compare?with=${capped}`)).json();
+    expect(comparison.current).toMatchObject({ speakerLimit: null, speakerCount: 3 });
+    expect(comparison.other).toMatchObject({ speakerLimit: 2, speakerCount: 2 });
+    expect(comparison.stretches[0].changed).toBe(0);
+    expect(comparison.stretches[0].current[0].speaker).toBe("Menu");
+    expect(comparison.stretches[0].other[0].speaker).toBe("Speaker 1");
+    expect(comparison.carriedNames).toEqual([]);
+    expect((await choose(eventId, capped, auto)).status).toBe(200);
+    expect((await patchSpeakers(eventId, request)).status).toBe(409);
+    expect(content(eventId)).not.toContain("Menu:");
+    expect((await choose(eventId, auto, capped)).status).toBe(200);
+    expect(content(eventId)).toBe(corrected);
+  });
+
   test("a wordless Pixel recording stays playable and untranscribed until a quoted first run", async () => {
     const { bytes, file } = sample(new Date(2026, 2, 13, 12, 15, 55));
     // Blank the display strings without changing packet lengths or word timings.
@@ -1243,6 +1384,9 @@ describe("new versions", () => {
 
     const first = await runJob(id, scribeLines([["a", 1, "Plant basil"]]));
     expect((await getTranscript(id)).run).toMatchObject({ id: first.runId, status: "done" });
+    expect((await patchSpeakers(id, {
+      runId: first.runId, previous: {}, edit: { from: 0, through: 0, target: { name: "New person" } },
+    })).status).toBe(400);
     const indexed = () => !!db.prepare("SELECT 1 FROM events_fts WHERE rowid = ? AND events_fts MATCH 'basil'").get(id);
     expect(indexed()).toBe(true);
     const second = await runJob(id, scribeLines([["a", 1, "Plant mint"]]));
@@ -1922,6 +2066,25 @@ describe("carrying names to a new version", () => {
     const newVersion = shown && { id: shown.id, status: shown.status };
     return app.request(`/api/call-recordings/${eventId}/transcript/current`, { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ newVersion, ...body }) });
   }
+
+  test("comparison reads corrected words, refuses stale name transfer and restores corrections only on their version", async () => {
+    const { eventId, first, second } = await versions();
+    const namesFrom = { speaker_0: OWNER, speaker_1: CALLER };
+    const revision = (await getTranscript(eventId)).run.revision;
+    expect((await patchSpeakers(eventId, {
+      runId: first, previous: namesFrom, revision, edit: { from: 2, through: 2, target: { id: "speaker_1" } },
+    })).status).toBe(200);
+    const corrected = content(eventId);
+    const comparison = await (await app.request(`/api/call-recordings/${eventId}/transcript/compare?with=${second}`)).json();
+    expect(comparison.current.speakerCount).toBe(2);
+    expect(comparison.carriedNames).toEqual([]);
+    expect(comparison.stretches[0].current[0].speaker).toBe(CALLER);
+    expect((await choose(eventId, { runId: second, currentRunId: first, names: { speaker_0: OWNER }, namesFrom })).status).toBe(409);
+    expect((await choose(eventId, { runId: second, currentRunId: first })).status).toBe(200);
+    expect(content(eventId)).toContain("Speaker 1: The agent");
+    expect((await choose(eventId, { runId: first, currentRunId: second })).status).toBe(200);
+    expect(content(eventId)).toBe(corrected);
+  });
 
   test("the comparison suggests them, and the choice keeps those sent with it", async () => {
     const { eventId, first, second } = await versions();

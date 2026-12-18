@@ -129,9 +129,10 @@ function comparedTurns(words: readonly { word: LabelledWord }[], changed: Readon
   const turns: (ComparedTurn & { speakerId: string | null })[] = [];
   words.forEach(({ word }, index) => {
     let turn = turns.at(-1);
-    if (!turn || (word.isWord && turn.speakerId !== word.speakerId)) {
+    const speakerId = word.originalSpeakerId ?? word.speakerId;
+    if (!turn || (word.isWord && turn.speakerId !== speakerId)) {
       if (!word.isWord) return;
-      turn = { speakerId: word.speakerId, speaker: word.speaker, parts: [] };
+      turn = { speakerId, speaker: word.speaker, parts: [] };
       turns.push(turn);
     }
     const flag = flags[index] ?? false;

@@ -58,6 +58,8 @@ import {
   runTurns,
   speakerNames,
   speakerLimit,
+  speakerRevision,
+  turnSpeakers,
   SILENT_ERROR,
   holdsRunText,
   TEXT_CHANGED,
@@ -118,12 +120,13 @@ export interface TranscriptRunView {
   olderInputs: "model" | "levelling" | null;
   /** Null for a version other than the current one, which the card shows only by comparing. */
   turns: Turn[] | null;
+  revision?: string;
   /** Each of the transcript's speakers, in the order they first speak, once done. */
   speakers: SpeakerView[] | null;
 }
 
 export interface SpeakerView {
-  /** Scribe's speaker_id. */
+  /** A detected or locally added speaker. */
   id: string;
   /** "Speaker N", whatever the name. */
   label: string;
@@ -136,10 +139,10 @@ export interface SpeakerView {
 const SAMPLE_LINES = 3;
 const SAMPLE_LENGTH = 140;
 
-function speakerViews(run: RunRow, recording: Recording): SpeakerView[] {
+function speakerViews(run: RunRow, turns: Turn[]): SpeakerView[] {
   const names = speakerNames(run);
   const speakers = new Map<string, SpeakerView>();
-  for (const turn of runTurns(run, recording, names)) {
+  for (const turn of turns) {
     if (turn.speakerId === null) continue;
     let speaker = speakers.get(turn.speakerId);
     if (!speaker) {
@@ -151,6 +154,11 @@ function speakerViews(run: RunRow, recording: Recording): SpeakerView[] {
       speaker.samples.push(turn.text.length > SAMPLE_LENGTH ? `${turn.text.slice(0, SAMPLE_LENGTH - 1).trimEnd()}…` : turn.text);
     }
   }
+  // Keep names for detected speakers even when all their turns moved. Restoring
+  // a turn brings back its name, and subsequent edits can still target them.
+  turnSpeakers(run)?.detected.forEach((id, index) => {
+    if (!speakers.has(id)) speakers.set(id, { id, label: `Speaker ${index + 1}`, name: Object.hasOwn(names, id) ? names[id] as string : null, turnCount: 0, samples: [] });
+  });
   return [...speakers.values()];
 }
 
@@ -213,7 +221,7 @@ function wordCount(run: RunRow, recording: Recording): number | null {
 }
 
 function runView(run: RunRow, recording: Recording, full = true): TranscriptRunView {
-  const done = full && run.status === "done";
+  const turns = full && run.status === "done" ? runTurns(run, recording) : null;
   return {
     id: run.id,
     status: run.status,
@@ -227,8 +235,9 @@ function runView(run: RunRow, recording: Recording, full = true): TranscriptRunV
     canRetry: canRetry(run),
     words: wordCount(run, recording),
     olderInputs: olderInputs(run),
-    turns: done ? runTurns(run, recording) : null,
-    speakers: done ? speakerViews(run, recording) : null,
+    turns,
+    revision: turns && recording.source === EVENT_SOURCE ? speakerRevision(run, turns) : undefined,
+    speakers: turns ? speakerViews(run, turns) : null,
   };
 }
 
@@ -392,9 +401,9 @@ export function createTranscriptionRoutes(db: Database) {
       async (c) => {
         const recording = recordingFor(db, c.req.param("id"));
         if (!recording) return c.json({ error: "Recording not found" }, 404);
-        const body = await c.req.json().catch(() => null) as { names?: unknown; previous?: unknown; runId?: unknown } | null;
+        const body = await c.req.json().catch(() => null) as Parameters<typeof setSpeakerNames>[2] | null;
         try {
-          setSpeakerNames(db, recording.eventId, body?.names, body?.previous, body?.runId);
+          setSpeakerNames(db, recording.eventId, body ?? {});
         } catch (error) {
           if (error instanceof NamingRefused) return c.json({ error: error.message }, error.status);
           throw error;
@@ -422,7 +431,8 @@ export function createTranscriptionRoutes(db: Database) {
       const currentWords = words(current);
       const otherWords = words(other);
       const clock = wallClock(recording.startedAt, recording.timeZone, true);
-      const carried = other.speaker_names === null ? carriedNames(currentWords, speakerNames(current), otherWords) : {};
+      const carried = current.turn_speakers === null && other.turn_speakers === null && other.speaker_names === null
+        ? carriedNames(currentWords, speakerNames(current), otherWords) : {};
       const labels = new Map(otherWords.map((word) => [word.speakerId, word.label]));
       const comparison: TranscriptComparison = {
         current: side(current, currentWords),

@@ -3,8 +3,8 @@
  * stored in `events.content`: one line per turn, with the wall-clock time and
  * the speaker, which keeps it short for LLM tools. The card shows the turns.
  *
- * Speakers are Scribe's `speaker_id`s, numbered "Speaker 1", "Speaker 2"… in
- * the order they first speak, unless the owner has named them.
+ * Detected speakers are numbered in the order they first speak. A correction
+ * can assign a turn to another detected speaker or a new local speaker.
  *
  * Even with a two-speaker limit, Scribe sometimes splits a few words of a
  * call off into a speaker of their own. Only for those capped runs, a
@@ -18,11 +18,21 @@
  * folded.
  */
 
-/** Names the owner gave Scribe's speakers, by `speaker_id`. */
+import { createHash } from "node:crypto";
+
+/** Names by speaker id, including locally added speakers. */
 export type SpeakerNames = Record<string, string>;
 
+export interface TurnSpeakers {
+  /** Visible detected speaker IDs in original order, so clearing names cannot fold a stray and shift the turns. */
+  detected: string[];
+  boundaries: string;
+  byTurn: Record<number, string>;
+}
+
 export interface Turn {
-  /** Scribe's `speaker_id`, or null for words it gave none. */
+  /** Set only on reassigned turns, for restoring the original speaker. */
+  originalSpeakerId?: string;
   speakerId: string | null;
   /** The speaker's name, or `label` while unnamed. */
   speaker: string;
@@ -33,6 +43,12 @@ export interface Turn {
   /** Wall-clock HH:MM in the recording's time zone. */
   time: string;
   text: string;
+}
+
+/** Bind turn indices to the original speech, independent of names and wall-clock formatting. */
+export function turnBoundaries(turns: readonly Pick<Turn, "speakerId" | "start" | "text">[]): string {
+  const sequence = turns.map(turn => [turn.speakerId, turn.start, turn.text]);
+  return createHash("sha256").update(JSON.stringify(sequence)).digest("base64url");
 }
 
 interface ScribeWord {
@@ -91,6 +107,7 @@ function foldStrays(words: ScribeWord[], names: SpeakerNames): ScribeWord[] {
 
 /** A word, or the spacing and punctuation after it, with the speaker it is shown under. */
 export interface LabelledWord {
+  originalSpeakerId?: string;
   /** False for spacing and punctuation, which belong to the word before. */
   isWord: boolean;
   text: string;
@@ -107,7 +124,7 @@ export interface LabelledWord {
  * left out, strays folded unless `fold` is false, and each word labelled with
  * its speaker's name or number.
  */
-export function labelledWords(response: unknown, names: SpeakerNames = {}, fold = true): LabelledWord[] {
+export function labelledWords(response: unknown, names: SpeakerNames = {}, fold = true, edits?: TurnSpeakers): LabelledWord[] {
   const labels = new Map<string, string>();
   const label = (id: string | null) => {
     if (id === null) return "Unknown speaker";
@@ -120,7 +137,8 @@ export function labelledWords(response: unknown, names: SpeakerNames = {}, fold 
   };
   const words = readWords(response);
   const labelled: LabelledWord[] = [];
-  for (const word of fold ? foldStrays(words, names) : words) {
+  const protectedNames = edits ? Object.fromEntries(edits.detected.map(id => [id, ""])) : names;
+  for (const word of fold ? foldStrays(words, protectedNames) : words) {
     if (word.type === "audio_event") continue;
     const previous = labelled.at(-1);
     if (word.type !== "word") {
@@ -131,6 +149,24 @@ export function labelledWords(response: unknown, names: SpeakerNames = {}, fold 
     const number = label(word.speaker_id);
     const speaker = word.speaker_id !== null && Object.hasOwn(names, word.speaker_id) ? names[word.speaker_id] as string : number;
     labelled.push({ isWord: true, text: word.text, start: word.start, end: word.end, speakerId: word.speaker_id, speaker, label: number });
+  }
+  if (edits) {
+    const original = Array.from(wordTurns(labelled));
+    if (turnBoundaries(original) !== edits.boundaries) throw new Error("The original transcript turns have changed");
+    // All detected speakers already have numbers, so new speakers follow them.
+    for (const { index, words } of original) {
+      const id = edits.byTurn[index];
+      if (id === undefined) continue;
+      const number = label(id);
+      const speaker = Object.hasOwn(names, id) ? names[id] as string : number;
+      for (const word of words) {
+        if (word.speakerId === null) throw new Error("Missing original speaker");
+        word.originalSpeakerId = word.speakerId;
+        word.speakerId = id;
+        word.speaker = speaker;
+        word.label = number;
+      }
+    }
   }
   return labelled;
 }
@@ -143,27 +179,38 @@ export function wallClock(startedAt: string, timeZone: string, seconds = false):
   return (offset) => format.format(new Date(origin + offset * 1000));
 }
 
-/** Consecutive words grouped into turns, one per run of words from one of Scribe's speakers. */
-export function groupTurns(words: readonly LabelledWord[]): { speakerId: string | null; speaker: string; label: string; start: number; text: string }[] {
-  const turns: { speakerId: string | null; speaker: string; label: string; start: number; parts: string[] }[] = [];
-  for (const word of words) {
-    const current = turns.at(-1);
-    // Turns follow Scribe's speakers, so two speakers given one name stay apart.
-    if (current && (!word.isWord || current.speakerId === word.speakerId)) current.parts.push(word.text);
-    else if (word.isWord) turns.push({ speakerId: word.speakerId, speaker: word.speaker, label: word.label, start: word.start ?? current?.start ?? 0, parts: [word.text] });
+/** Preserve the original turns even when adjacent turns now have the same speaker. */
+function* wordTurns(words: readonly LabelledWord[]) {
+  let index = 0;
+  let start = 0;
+  for (let i = 0; i < words.length;) {
+    const first = words[i];
+    if (!first) break;
+    let end = i + 1;
+    while (end < words.length) {
+      const next = words[end];
+      if (next?.isWord && (next.originalSpeakerId ?? next.speakerId) !== (first.originalSpeakerId ?? first.speakerId)) break;
+      end++;
+    }
+    const group = words.slice(i, end);
+    start = first.start ?? start;
+    const text = group.map(word => word.text).join("").replace(/\s+/g, " ").trim();
+    if (text) yield { index: index++, first, speakerId: first.speakerId, words: group, start, text };
+    i = end;
   }
-  return turns
-    .map((turn) => ({ speakerId: turn.speakerId, speaker: turn.speaker, label: turn.label, start: turn.start, text: turn.parts.join("").replace(/\s+/g, " ").trim() }))
-    .filter((turn) => turn.text !== "");
 }
 
 /**
  * The turns of a stored Scribe response, labelled with `names`. `fold: false`
  * renders as transcripts were written before strays were folded.
  */
-export function renderTurns(response: unknown, startedAt: string, timeZone: string, names: SpeakerNames = {}, fold = true): Turn[] {
+export function renderTurns(response: unknown, startedAt: string, timeZone: string, names: SpeakerNames = {}, fold = true, edits?: TurnSpeakers): Turn[] {
   const clock = wallClock(startedAt, timeZone);
-  return groupTurns(labelledWords(response, names, fold)).map((turn) => ({ ...turn, time: clock(turn.start) }));
+  return Array.from(wordTurns(labelledWords(response, names, fold, edits)), ({ first, start, text }) => ({
+    speakerId: first.speakerId, speaker: first.speaker, label: first.label,
+    ...(first.originalSpeakerId !== undefined && { originalSpeakerId: first.originalSpeakerId }),
+    start, text, time: clock(start),
+  }));
 }
 
 /** The text stored in `events.content`. */
