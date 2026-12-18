@@ -2234,8 +2234,9 @@ export interface TranscriptRun {
   words: number | null;
   /** What a new run would make differently: the default model, or the levelling settings, have changed since. */
   olderInputs: "model" | "levelling" | null;
+  revision?: string;
   /** Null for a version other than the current one. */
-  turns: { speakerId: string | null; speaker: string; start: number; time: string; text: string }[] | null;
+  turns: { originalSpeakerId?: string; speakerId: string | null; speaker: string; start: number; time: string; text: string }[] | null;
   speakers: TranscriptSpeaker[] | null;
 }
 
@@ -2320,21 +2321,19 @@ export async function fetchRecordingTranscript(eventId: number, signal: AbortSig
   return parseApiJson<RecordingTranscript>(res, "Failed to load the transcript");
 }
 
-/**
- * Replaces the names of a transcript's speakers (by speaker id; `{}` clears
- * them). `previous` is the names shown, so a stale view is refused rather than
- * dropping names saved elsewhere. Sends nothing to ElevenLabs.
- */
-export async function nameTranscriptSpeakers(
-  eventId: number,
-  names: Record<string, string>,
-  previous: Record<string, string>,
-  runId: number,
-): Promise<RecordingTranscript> {
+export type SpeakerChange = {
+  previous: Record<string, string>;
+  runId: number;
+} & (
+  | { names: Record<string, string>; revision?: string }
+  | { edit: { from: number; through: number; target: { id: string } | { name: string } | null }; revision: string }
+);
+
+export async function nameTranscriptSpeakers(eventId: number, change: SpeakerChange): Promise<RecordingTranscript> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/transcript`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ names, previous, runId }),
+    body: JSON.stringify(change),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to name the speakers");
 }

@@ -22,6 +22,7 @@
  * is started while another is being made or waits, and no choice is made
  * while one is being made, so a paid version is never left unreachable.
  */
+import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { isKeyterm, MAX_KEYTERMS } from "../../../shared/keyterms";
 import { getAppStateDb } from "../../../db/app-state";
@@ -31,7 +32,7 @@ import { pixelRecorderMeta } from "../../pixel-recorder/meta";
 import { type GoogleWord, googleText, passages } from "../../pixel-recorder/shared/transcript";
 import { MAX_SCRIBE_SPEAKERS, readRecording } from "../shared/recording";
 import { EVENT_SOURCE } from "../parser";
-import { labelledWords, wallClock, renderContent, renderTurns, type SpeakerNames, type Turn } from "./render";
+import { labelledWords, wallClock, renderContent, renderTurns, turnBoundaries, type SpeakerNames, type Turn, type TurnSpeakers } from "./render";
 import { LEVELLING_FILTER, type Preparation } from "./audio";
 import { SCRIBE_MODEL, type ScribeSettings } from "./scribe";
 /**
@@ -61,6 +62,7 @@ export interface RunRow {
   response: string | null;
   /** JSON SpeakerNames, or null while no speaker is named. */
   speaker_names: string | null;
+  turn_speakers: string | null;
   is_current: number;
   /** When the owner last chose this run over another; null for one never compared. */
   dismissed_at: string | null;
@@ -488,6 +490,14 @@ function foldStraySpeakers(run: RunRow, recording: Recording): boolean {
   return recording.source === EVENT_SOURCE && speakerLimit(run) === 2;
 }
 
+export function turnSpeakers(run: RunRow): TurnSpeakers | undefined {
+  return run.turn_speakers === null ? undefined : JSON.parse(run.turn_speakers);
+}
+
+export function speakerRevision(run: RunRow, turns: Turn[]): string {
+  return createHash("sha256").update(JSON.stringify([run.id, run.speaker_names, run.turn_speakers, turns])).digest("base64url");
+}
+
 export function comparisonWords(run: RunRow, recording: Recording) {
   if (run.engine === GOOGLE_ENGINE) {
     return googleWords(run).map(({ text, start, end }, i) => ({
@@ -496,7 +506,7 @@ export function comparisonWords(run: RunRow, recording: Recording) {
     }));
   }
   if (!run.response) throw new Error("Missing transcription response");
-  return labelledWords(JSON.parse(run.response), speakerNames(run), foldStraySpeakers(run, recording));
+  return labelledWords(JSON.parse(run.response), speakerNames(run), foldStraySpeakers(run, recording), turnSpeakers(run));
 }
 
 /** The run's turns, from its saved response, with `names` (by default the run's own). */
@@ -508,7 +518,7 @@ export function runTurns(run: RunRow, recording: Recording, names: SpeakerNames 
       speakerId: null, label: "", speaker: "", start: start / 1000, time: clock(start / 1000), text,
     }));
   }
-  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names, fold && foldStraySpeakers(run, recording));
+  return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names, fold && foldStraySpeakers(run, recording), turnSpeakers(run));
 }
 
 /** Why naming speakers was refused. The message is fixed text, never a name. */
@@ -573,22 +583,59 @@ function sameNames(a: SpeakerNames, b: SpeakerNames): boolean {
   return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && b[key] === a[key]);
 }
 
-/**
- * Replaces the names of the current, done run's speakers with `names` (by
- * Scribe speaker_id; an empty map clears them) and re-renders the event's
- * `content` from the saved response. Nothing is sent anywhere. `previous` is
- * the names the editor saw, and `runId` the run it showed: a replacement made
- * from a stale view is refused rather than dropping names saved meanwhile or
- * naming another version's speakers, whose ids mean other people. Refused too when the event's
- * text is no longer what the run rendered, so text written by anything else
- * is never overwritten. Returns the run as it stands after.
- */
-export function setSpeakerNames(db: Database, eventId: number, input: unknown, previousInput: unknown, runId: unknown): RunRow {
-  const names = readNames(input, cleanName);
-  const previous = readNames(previousInput, (value) => {
+function turnRange(turns: Turn[], input: unknown) {
+  const edit = input as { from?: unknown; through?: unknown; target?: unknown } | null;
+  const from = edit?.from;
+  const through = edit?.through;
+  if (typeof from !== "number" || typeof through !== "number" || !Number.isInteger(from) || !Number.isInteger(through)
+      || from < 0 || through < from || through >= turns.length) throw new NamingRefused("Invalid turn range", 400);
+  const source = turns[from]?.speakerId;
+  if (source == null || turns[through]?.speakerId !== source) throw new NamingRefused("Choose turns by the same speaker", 400);
+  return { from, through, source, target: edit?.target };
+}
+
+function targetSpeaker(input: unknown, ids: Set<string>, names: SpeakerNames) {
+  if (input === null) return null;
+  const target = input as { id?: unknown; name?: unknown } | undefined;
+  if (typeof target?.id === "string" && ids.has(target.id) && target.name === undefined) return target.id;
+  if (target?.name === undefined || target.id !== undefined) throw new NamingRefused("Choose an existing speaker or enter a name", 400);
+  const id = randomUUID();
+  names[id] = cleanName(target.name);
+  return id;
+}
+
+/** A range is inclusive, and only turns still attributed to the first speaker move. */
+function reassign(run: RunRow, turns: Turn[], names: SpeakerNames, input: unknown) {
+  const { from, through, source, target } = turnRange(turns, input);
+  const detected = new Set(turns.flatMap(turn => turn.speakerId === null ? [] : [turn.originalSpeakerId ?? turn.speakerId]));
+  const edits = turnSpeakers(run) ?? { detected: [...detected], boundaries: turnBoundaries(turns), byTurn: {} };
+  const ids = new Set([...edits.detected, ...Object.values(edits.byTurn)]);
+  const id = targetSpeaker(target, ids, names);
+  for (let i = from; i <= through; i++) {
+    const turn = turns[i];
+    if (turn?.speakerId !== source) continue;
+    if (id === null || id === (turn.originalSpeakerId ?? source)) delete edits.byTurn[i];
+    else edits.byTurn[i] = id;
+  }
+  const remaining = new Set([...edits.detected, ...Object.values(edits.byTurn)]);
+  if (remaining.size > MAX_SCRIBE_SPEAKERS && remaining.size > ids.size) throw new NamingRefused("Too many speakers", 400);
+  for (const key of ids) if (!remaining.has(key)) delete names[key];
+  return Object.keys(edits.byTurn).length ? JSON.stringify(edits) : null;
+}
+
+/** Apply one local edit to the current version and its searchable text under the same write lock. */
+export function setSpeakerNames(db: Database, eventId: number, request: {
+  names?: unknown; previous?: unknown; runId?: unknown; revision?: unknown; edit?: unknown;
+}): RunRow {
+  const { runId, revision, edit } = request;
+  if (edit !== undefined && request.names !== undefined) throw new NamingRefused("Choose one speaker change at a time", 400);
+  const names = edit === undefined ? readNames(request.names, cleanName) : null;
+  const previous = readNames(request.previous, (value) => {
     if (typeof value !== "string") throw new NamingRefused("A speaker's name must be text", 400);
     return value;
   });
+  const checkRevision = edit !== undefined || revision !== undefined;
+  const next = names ?? previous;
   return db.transaction(() => {
     const run = currentRun(db, eventId);
     if (!run || run.status !== "done" || run.response === null) throw new NamingRefused("This recording has no finished transcript", 409);
@@ -604,15 +651,25 @@ export function setSpeakerNames(db: Database, eventId: number, input: unknown, p
     } catch {
       throw new NamingRefused("The transcript could not be read", 409);
     }
-    const speakers = new Set(before.map((turn) => turn.speakerId));
-    for (const id of Object.keys(names)) {
-      if (!speakers.has(id)) throw new NamingRefused("A name was given for a speaker this transcript does not have", 400);
+    if (edit !== undefined && recording.source !== EVENT_SOURCE) throw new NamingRefused("Only phone calls support turn corrections", 400);
+    if ((checkRevision || run.turn_speakers !== null) && revision !== speakerRevision(run, before)) {
+      throw new NamingRefused("The transcript changed. Reopen the speaker editor and try again.", 409);
     }
-    const after = renderContent(runTurns(run, recording, names));
     if (!holdsRunText(db, run, recording)) {
       throw new NamingRefused("The recording's text has changed since it was transcribed, so it was left as it was", 409);
     }
-    db.prepare("UPDATE call_transcripts SET speaker_names = ? WHERE id = ?").run(Object.keys(names).length > 0 ? JSON.stringify(names) : null, run.id);
+    const updated = { ...run };
+    if (names) {
+      const speakers = new Set(before.flatMap(turn => [turn.speakerId, turn.originalSpeakerId]));
+      for (const id of Object.keys(names)) {
+        if (!speakers.has(id)) throw new NamingRefused("A name was given for a speaker this transcript does not have", 400);
+      }
+    } else {
+      updated.turn_speakers = reassign(run, before, next, edit);
+    }
+    const after = renderContent(runTurns(updated, recording, next));
+    db.prepare("UPDATE call_transcripts SET speaker_names = ?, turn_speakers = ? WHERE id = ?")
+      .run(Object.keys(next).length > 0 ? JSON.stringify(next) : null, updated.turn_speakers, run.id);
     db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(after, eventId, recording.source);
     return getRun(db, run.id) as RunRow;
   }).immediate();
@@ -628,7 +685,7 @@ export function holdsRunText(db: Database, run: RunRow, recording: Recording): b
   if (typeof event?.content !== "string") return false;
   try {
     if (run.engine === GOOGLE_ENGINE) return event.content === googleText(googleWords(run));
-    return event.content === renderContent(runTurns(run, recording)) || event.content === renderContent(runTurns(run, recording, undefined, false));
+    return event.content === renderContent(runTurns(run, recording)) || (run.turn_speakers === null && event.content === renderContent(runTurns(run, recording, undefined, false)));
   } catch {
     return false;
   }
@@ -728,6 +785,7 @@ export function chooseRun(
  */
 function namesForChoice(chosen: RunRow, current: RunRow, names: SpeakerNames | null, namesFrom: SpeakerNames | null): SpeakerNames | null {
   if (names === null || Object.keys(names).length === 0) return null;
+  if (current.turn_speakers !== null || chosen.turn_speakers !== null) throw new ChoiceRefused("Speaker assignments changed. Compare again.", 409);
   if (chosen.speaker_names !== null) throw new ChoiceRefused("That version was named in another window; compare again", 409);
   if (!sameNames(namesFrom ?? {}, storedNamesStrict(current))) throw new ChoiceRefused("The names were changed in another window; compare again", 409);
   return names;

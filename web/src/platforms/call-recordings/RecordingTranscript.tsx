@@ -6,6 +6,7 @@ import { estimateTranscription, fetchLevellingSuggestion } from "../../lib/api";
 import type { AudioPreparation, SeenVersion, RecordingTranscript as Transcript, TranscriptRun, TranscriptSpeaker } from "../../lib/api";
 import { useChooseTranscript, useNameTranscriptSpeakers, useRecordingTranscript, useRequestTranscription, useTranscriptionStatus } from "../../lib/queries";
 import { formatShortDuration } from "../../lib/format";
+import { IconChevronDown } from "../../ui/icons";
 import Dialog from "../../ui/Dialog";
 import CompareTranscripts from "./CompareTranscripts";
 
@@ -96,7 +97,7 @@ function CopyTranscript(props: { turns: Turns }) {
 type Parties = NonNullable<Transcript["parties"]>;
 
 function suggestedSpeaker(speakers: TranscriptSpeaker[], parties: Parties, speaker: TranscriptSpeaker) {
-  if (speaker.name !== null || speakers.length !== 2 || !parties.self || !parties.allOthers || parties.others.length !== 1) return;
+  if (speaker.name !== null || speakers.length !== 2 || speakers.some(each => !each.turnCount) || !parties.self || !parties.allOthers || parties.others.length !== 1) return;
   const other = speakers.find(each => each.id !== speaker.id)?.name;
   if (other === parties.self) return parties.others[0];
   if (other === parties.others[0]) return parties.self;
@@ -218,6 +219,7 @@ function SpeakerNames(props: {
   eventId: number;
   /** The run the names are for. */
   runId: number;
+  revision?: string;
   speakers: TranscriptSpeaker[];
   parties: Parties;
   renaming: boolean;
@@ -228,7 +230,8 @@ function SpeakerNames(props: {
   const naming = useNameTranscriptSpeakers();
   let panel: HTMLDivElement | undefined;
   // Keyed by id, so a saved answer re-renders a question in place rather than replacing the focused button.
-  const shownIds = () => (props.renaming ? props.speakers : props.speakers.filter((speaker) => speaker.name === null).slice(0, 1)).map((speaker) => speaker.id);
+  const active = () => props.speakers.filter(speaker => speaker.turnCount > 0);
+  const shownIds = () => (props.renaming ? active() : active().filter((speaker) => speaker.name === null).slice(0, 1)).map((speaker) => speaker.id);
   const speaker = (id: string) => props.speakers.find((each) => each.id === id);
   /**
    * Saves `names`. Focus is moved only when the update took it away from where
@@ -241,7 +244,7 @@ function SpeakerNames(props: {
     const pressed = active instanceof HTMLElement && active !== document.body ? active : null;
     let saved = false;
     try {
-      await naming.mutateAsync({ eventId: props.eventId, runId: props.runId, names, previous: currentNames(props.speakers) });
+      await naming.mutateAsync({ eventId: props.eventId, runId: props.runId, revision: props.revision, names, previous: currentNames(props.speakers) });
       saved = true;
     } catch {
       // Shown from naming.error.
@@ -292,11 +295,89 @@ function SpeakerNames(props: {
   );
 }
 
+function offset(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds) % 60).padStart(2, "0")}`;
+}
+
+interface SpeakerSelection {
+  eventId: number;
+  runId: number;
+  revision: string;
+  speakers: TranscriptSpeaker[];
+  from: number;
+  turn: Turns[number];
+  later: { index: number; turn: Turns[number] }[];
+}
+
+function ChangeSpeaker(props: { selection: SpeakerSelection; close: () => void }) {
+  const save = useNameTranscriptSpeakers();
+  const [through, setThrough] = createSignal(props.selection.from);
+  const [choice, setChoice] = createSignal("");
+  const [name, setName] = createSignal("");
+  const count = () => 1 + props.selection.later.filter(item => item.index <= through()).length;
+  const field = "block mt-1 w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm focus-visible:outline-primary";
+  const canSave = () => choice() !== "" && (choice() !== "new" || name().trim() !== "") && !save.isPending;
+  function submit() {
+    if (!canSave()) return;
+    const { eventId, runId, revision, speakers, from } = props.selection;
+    const target = choice() === "restore" ? null : choice() === "new" ? { name: name() }
+      : choice() === "auto" ? { name: "Automated system" } : { id: choice().slice(3) };
+    save.mutate({ eventId, runId, revision, previous: currentNames(speakers), edit: { from, through: through(), target } }, { onSuccess: props.close });
+  }
+  return (
+    <Dialog open title="Change speaker" onClose={props.close} class="max-w-[420px] max-sm:p-4">
+      <form class="space-y-4 text-sm" onSubmit={event => { event.preventDefault(); submit(); }}>
+        <div class="border-l-2 border-border pl-3">
+          <p class="text-xs text-muted-foreground">{offset(props.selection.turn.start)} · {props.selection.turn.speaker}</p>
+          <p class="line-clamp-3 [overflow-wrap:anywhere]">{props.selection.turn.text}</p>
+        </div>
+        <Show when={props.selection.later.length}>
+          <label class="block">Through
+            <select class={field} onChange={event => setThrough(Number(event.currentTarget.value))}>
+              <option value={props.selection.from}>This turn only</option>
+              <For each={props.selection.later}>{item => (
+                <option value={item.index}>{offset(item.turn.start)} · {item.turn.text.slice(0, 60)}</option>
+              )}</For>
+            </select>
+          </label>
+          <Show when={count() > 1}>
+            <p class="-mt-2 text-xs text-muted-foreground" role="status">Only {props.selection.turn.speaker}’s {count()} turns will change.</p>
+          </Show>
+        </Show>
+        <label class="block">Assign to
+          <select class={field} onChange={event => setChoice(event.currentTarget.value)}>
+            <option value="">Choose a speaker</option>
+            <For each={props.selection.speakers.filter(s => s.id !== props.selection.turn.speakerId)}>{speaker => (
+              <option value={`id:${speaker.id}`}>{speaker.name ? `${speaker.name} · ${speaker.label}` : speaker.label}</option>
+            )}</For>
+            <Show when={!props.selection.speakers.some(s => s.name === "Automated system")}>
+              <option value="auto">Automated system</option>
+            </Show>
+            <option value="new">New speaker…</option>
+            <Show when={props.selection.turn.originalSpeakerId !== undefined}>
+              <option value="restore">Restore original speaker</option>
+            </Show>
+          </select>
+        </label>
+        <Show when={choice() === "new"}>
+          <input aria-label="New speaker name" placeholder="Speaker name" class={field} maxLength={80} value={name()} onInput={event => setName(event.currentTarget.value)} />
+        </Show>
+        <Show when={save.error}>{error => <p role="alert" class="text-xs text-destructive">{error().message}</p>}</Show>
+        <div class="flex justify-end gap-2">
+          <button type="button" class={BUTTON} onClick={props.close}>Cancel</button>
+          <button type="submit" class={PRIMARY_BUTTON} disabled={!canSave()}>{save.isPending ? "Saving…" : count() === 1 ? "Save" : `Save ${count()} turns`}</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 function TranscriptTurns(props: {
   call: boolean;
   eventId: number;
   /** The run the names are for. */
   runId: number;
+  revision?: string;
   seek?: (seconds: number) => void;
   turns: Turns;
   speakers: TranscriptSpeaker[];
@@ -311,6 +392,17 @@ function TranscriptTurns(props: {
   /** Offered when there is a version the current one replaced. */
   onComparePrevious?: () => void;
 }) {
+  const [selection, setSelection] = createSignal<SpeakerSelection>();
+  function changeSpeaker(from: number) {
+    const turn = props.turns[from];
+    if (!turn || !props.revision) return;
+    // Snapshot what the editor saw, even if a refetch updates the card in place.
+    setSelection({
+      eventId: props.eventId, runId: props.runId, revision: props.revision, from, turn: { ...turn },
+      speakers: props.speakers.map(speaker => ({ ...speaker })),
+      later: props.turns.flatMap((each, index) => index > from && each.speakerId === turn.speakerId ? [{ index, turn: { ...each } }] : []),
+    });
+  }
   const [expanded, setExpanded] = createSignal(false);
   const [renaming, setRenaming] = createSignal(false);
   const shown = () => (expanded() ? props.turns : props.turns.slice(0, PREVIEW_TURNS));
@@ -333,6 +425,7 @@ function TranscriptTurns(props: {
             call={props.call}
             eventId={props.eventId}
             runId={props.runId}
+            revision={props.revision}
             speakers={props.speakers}
             parties={parties()}
             renaming={renaming()}
@@ -341,30 +434,37 @@ function TranscriptTurns(props: {
           />
         )}
       </Show>
-      {/* A long transcript scrolls inside the card rather than stretching the day. */}
       <ol
         class={`space-y-1.5 ${expanded() ? "mt-2 max-h-[32rem] overflow-y-auto pr-1" : "mt-2"}`}
         aria-label="Transcript"
         tabindex={expanded() ? 0 : undefined}
       >
         <For each={shown()}>
-          {(turn) => (
+          {(turn, index) => (
             <li class="grid grid-cols-[auto_1fr] gap-x-2 text-sm">
               <Show when={props.seek} fallback={<span class="pt-0.5 font-mono text-xs text-muted-foreground">{turn.time}</span>}>
                 {(seek) => (
                   <button type="button" class="self-start pt-0.5 font-mono text-xs text-primary hover:underline" onClick={() => seek()(turn.start)}>
-                    {Math.floor(turn.start / 60)}:{String(Math.floor(turn.start) % 60).padStart(2, "0")}
+                    {offset(turn.start)}
                   </button>
                 )}
               </Show>
               <p class="min-w-0">
-                <span class="text-xs font-medium text-muted-foreground">{turn.speaker}</span>
+                <Show when={props.call && props.revision && turn.speakerId !== null}
+                  fallback={<span class="text-xs font-medium text-muted-foreground">{turn.speaker}</span>}>
+                  <button type="button" class="inline-flex max-w-full items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+                    aria-label={`Change speaker at ${offset(turn.start)}, ${turn.speaker}`} onClick={() => changeSpeaker(index())}>
+                    <span class="truncate">{turn.speaker}</span>
+                    <IconChevronDown class="size-3 shrink-0" />
+                  </button>
+                </Show>
                 <span class="block whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.text}</span>
               </p>
             </li>
           )}
         </For>
       </ol>
+      <Show keyed when={selection()}>{selected => <ChangeSpeaker selection={selected} close={() => setSelection(undefined)} />}</Show>
       <div
         data-transcript-footer
         class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
@@ -550,6 +650,7 @@ export default function RecordingTranscript(props: { eventId: number; durationMs
                     seek={props.seek}
                     eventId={props.eventId}
                     runId={(run() as TranscriptRun).id}
+                    revision={run()?.revision}
                     turns={turns()}
                     speakers={run()?.speakers ?? []}
                     parties={current().parties}

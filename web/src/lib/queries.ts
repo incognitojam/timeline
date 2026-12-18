@@ -75,6 +75,7 @@ import {
   fetchTranscriptComparison,
   chooseTranscript,
   type SeenVersion,
+  type SpeakerChange,
   fetchReleaseStatus,
   fetchContact,
   fetchContactConversations,
@@ -2660,12 +2661,12 @@ export function useRequestTranscription() {
 export function useNameTranscriptSpeakers() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
-    mutationFn: (request: { eventId: number; runId: number; names: Record<string, string>; previous: Record<string, string> }) =>
-      nameTranscriptSpeakers(request.eventId, request.names, request.previous, request.runId),
+    mutationFn: ({ eventId, ...change }: SpeakerChange & { eventId: number }) => nameTranscriptSpeakers(eventId, change),
     onSuccess: async (transcript, request) => {
       // A load already in flight would put the names from before back.
       await queryClient.cancelQueries({ queryKey: queryKeys.recordingTranscript(request.eventId) });
       queryClient.setQueryData(queryKeys.recordingTranscript(request.eventId), transcript);
+      queryClient.invalidateQueries({ queryKey: [...queryKeys.recordingTranscript(request.eventId), "compare"] });
       // Search results hold the event's text, which now carries the new names.
       queryClient.invalidateQueries({ queryKey: queryKeys.recordings() });
       queryClient.invalidateQueries({ queryKey: queryKeys.searchEventsRoot() });
