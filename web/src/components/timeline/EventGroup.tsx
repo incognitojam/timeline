@@ -6,6 +6,8 @@ import { type EventGroupData, SOCIAL_SOURCES } from "@shared/grouping";
 import { sourceLabel } from "@shared/sources";
 import SocialConversationCard from "./SocialConversationCard";
 import TimelineEventCard from "./TimelineEventCard";
+import Card from "../../cards/Card";
+import { describeEvent } from "../../platforms/cards";
 import TransportCard from "./TransportCard";
 import JournalCard from "./JournalCard";
 import RecallCard from "../../platforms/recall/RecallCard";
@@ -152,6 +154,16 @@ function SingleEventCard(props: Props & { event: TimelineEvent }) {
             attachment={props.attachmentsByEvent?.[props.event.id]?.[0]}
             isHighlighted={isHighlighted()}
           />
+        </Match>
+        <Match when={describeEvent(props.event)}>
+          {(spec) => (
+            <Card
+              spec={spec()}
+              source={props.event.source}
+              time={[props.event.timestamp, props.event.end_timestamp].filter(Boolean).map(formatTime).join(" – ")}
+              highlighted={isHighlighted()}
+            />
+          )}
         </Match>
       </Switch>
     </div>

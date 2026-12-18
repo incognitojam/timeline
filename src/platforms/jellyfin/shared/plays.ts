@@ -65,3 +65,25 @@ export function totalQualifier(events: Play[]): "" | "up to " | null {
   if (plays.some((e) => e.duration_ms === null)) return null;
   return plays.some(isCappedPlay) ? "up to " : "";
 }
+
+/** What a play's event kept about the film or episode played. Activity-log rows hold no overview. */
+export interface PlayedItem {
+  Name?: string | null;
+  SeriesName?: string | null;
+  ParentIndexNumber?: number | null;
+  IndexNumber?: number | null;
+  ProductionYear?: number | null;
+  /** In 100 ns units. */
+  RunTimeTicks?: number | null;
+  Overview?: string;
+}
+
+/** The item a play was of, or null when the server no longer had it by the time Timeline first asked. */
+export function playedItem(rawData: string): PlayedItem | null {
+  const data = JSON.parse(rawData) as {
+    item?: PlayedItem | null;
+    start?: { item?: PlayedItem | null };
+    stop?: { item?: PlayedItem | null } | null;
+  };
+  return data.item ?? data.start?.item ?? data.stop?.item ?? null;
+}

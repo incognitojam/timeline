@@ -1,4 +1,4 @@
-import { Show, For, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, For } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import type { TimelineEvent } from "../../lib/types";
@@ -11,9 +11,8 @@ import { discordMentionsToPlainText } from "../../platforms/discord/mentions";
 import { viewerTimeZone } from "../../platforms/discord/timestamps";
 import { buildCodingProjectUrl } from "../../lib/routes";
 import { describeTraktSource } from "../../platforms/trakt/source";
-import { playDuration } from "../../platforms/jellyfin/JellyfinPlays";
-import { isJellyfin } from "@platforms/jellyfin/shared/plays";
 import { IconDelete, IconEdit } from "../../ui/icons";
+import ClampedText from "../../cards/ClampedText";
 
 interface WakaTimeRawData {
   languages?: Record<string, number>;
@@ -63,11 +62,6 @@ function getSender(event: TimelineEvent): string | null {
   return getSenderFromEvent(event);
 }
 
-// Jellyfin marks a duration cut to the item's runtime.
-function durationLabel(event: TimelineEvent, ms: number): string | null {
-  return isJellyfin(event) ? playDuration(event) : formatDuration(ms);
-}
-
 // Format content for display, suppressing redundant patterns
 function formatContent(event: TimelineEvent): string | null {
   if (event.source === "spotify-friends" && event.content) {
@@ -100,7 +94,6 @@ function formatContent(event: TimelineEvent): string | null {
 
 export default function TimelineEventCard(props: Props) {
   const navigate = useNavigate();
-  const [expanded, setExpanded] = createSignal(false);
   const sender = () => getSender(props.event);
   const senderLabel = () => getSenderLabel(props.event);
   const senderIdentifier = () => getSenderIdentifier(props.event);
@@ -131,22 +124,6 @@ export default function TimelineEventCard(props: Props) {
     isSpotifyEvent(props.event)
       ? getEventAlbumArt(props.event, props.trackImageMap)
       : null;
-
-  // Whether the clamped content is actually cut off. Truncation depends on the
-  // rendered width rather than the character count, so it has to be measured:
-  // content that fits inside the clamp gets no "Show more" button.
-  const [contentClamped, setContentClamped] = createSignal(false);
-  const measureClamp = (el: HTMLElement) => {
-    const measure = () => {
-      if (!expanded()) setContentClamped(el.scrollHeight - el.clientHeight > 1);
-    };
-    // Refs run before the element is in the document, where it has no layout.
-    onMount(measure);
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    onCleanup(() => observer.disconnect());
-  };
-  const hasExpandableContent = () => expanded() || contentClamped();
 
   return (
     <div
@@ -208,7 +185,7 @@ export default function TimelineEventCard(props: Props) {
                   {(label) => <>{" "}&bull; {label()}</>}
                 </Show>
                 <Show when={props.event.duration_ms}>
-                  {(dur) => <>{" "}&bull; {durationLabel(props.event, dur())}</>}
+                  {(dur) => <>{" "}&bull; {formatDuration(dur())}</>}
                 </Show>
                 <Show when={props.event.source === "spotify-friends" && senderIdentifier()}>
                   {(ident) => (
@@ -321,23 +298,7 @@ export default function TimelineEventCard(props: Props) {
             </Show>
 
             <Show when={!isWakaTimeSession() && formatContent(props.event) && formatContent(props.event) !== props.event.title}>
-              <p
-                ref={measureClamp}
-                class={`text-sm text-muted-foreground mt-1 whitespace-pre-line ${expanded() ? "" : "line-clamp-2"}`}
-              >
-                {formatContent(props.event)}
-              </p>
-              <Show when={hasExpandableContent()}>
-                <button
-                  class="text-xs text-primary hover:underline mt-1"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setExpanded(!expanded());
-                  }}
-                >
-                  {expanded() ? "Show less" : "Show more"}
-                </button>
-              </Show>
+              <ClampedText text={formatContent(props.event) ?? ""} class="whitespace-pre-line" />
             </Show>
 
             <Show when={props.event.location_name}>
