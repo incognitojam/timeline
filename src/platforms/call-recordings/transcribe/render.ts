@@ -24,11 +24,14 @@ import { wallClock } from "../../../shared/recordings";
 /** Names by speaker id, including locally added speakers. */
 export type SpeakerNames = Record<string, string>;
 
+/** The edits in turn_speakers share one fingerprint and one fixed set of original turns. */
 export interface TurnSpeakers {
   /** Visible detected speaker IDs in original order, so clearing names cannot fold a stray and shift the turns. */
   detected: string[];
   boundaries: string;
   byTurn: Record<number, string>;
+  /** In save order. UTF-16 offsets refer to the displayed turn just before that batch. */
+  batches?: { find: string; replace: string; startsByTurn: Record<number, number[]> }[];
 }
 
 export interface Turn {
@@ -168,8 +171,66 @@ export function labelledWords(response: unknown, names: SpeakerNames = {}, fold 
         word.label = number;
       }
     }
+    if (edits.batches) return correctedWords(original, edits.batches);
   }
   return labelled;
+}
+
+/** Track the source word for each displayed character so Compare keeps the
+ * times of untouched words. A replacement spans the original phrase's audio. */
+function correctedWords(turns: { text: string; words: LabelledWord[] }[], batches: NonNullable<TurnSpeakers["batches"]>) {
+  type Origin = { word: LabelledWord; initial: boolean };
+  const origins = new Map<number, Origin[]>();
+  for (const { find, replace, startsByTurn } of batches) {
+    for (const [index, starts] of Object.entries(startsByTurn)) {
+      const turn = turns[Number(index)];
+      let source = origins.get(Number(index));
+      if (!source) {
+        // Match wordTurns' trimming and whitespace collapse, even inside a single Scribe word.
+        source = [];
+        let space = true;
+        for (const word of turn.words) {
+          for (let i = 0; i < word.text.length; i++) {
+            const next = /\s/.test(word.text[i]);
+            if (!space || !next) source.push({ word, initial: i === 0 && word.isWord });
+            space = next;
+          }
+        }
+      }
+      let text = "";
+      const next: Origin[] = [];
+      let cursor = 0;
+      for (const start of starts) {
+        if (start < cursor || !turn.text.startsWith(find, start)) throw new Error("The corrected transcript words have changed");
+        text += turn.text.slice(cursor, start) + replace;
+        for (let i = cursor; i < start; i++) next.push(source[i]);
+        cursor = start + find.length;
+        const word = { ...source[start].word, end: source[cursor - 1].word.end };
+        for (let i = 0; i < replace.length; i++) next.push({ word, initial: i === 0 && source[start].initial });
+      }
+      for (let i = cursor; i < turn.text.length; i++) next.push(source[i]);
+      turn.text = text + turn.text.slice(cursor);
+      origins.set(Number(index), next);
+    }
+  }
+  return turns.flatMap(({ text, words }, index) => {
+    const source = origins.get(index);
+    if (!source) return words;
+    // Adjacent words may have no spacing token. Keep those boundaries as well.
+    const result: LabelledWord[] = [];
+    for (let start = 0; start < text.length;) {
+      let end = start + 1;
+      const isWord = text[start] !== " ";
+      while (isWord && end < text.length && text[end] !== " " && !source[end].initial) end++;
+      result.push({
+        ...source[start].word, text: text.slice(start, end), isWord,
+        start: start === 0 ? words[0].start : source[start].word.start,
+        end: source[end - 1].word.end,
+      });
+      start = end;
+    }
+    return result;
+  });
 }
 
 /** Preserve the original turns even when adjacent turns now have the same speaker. */

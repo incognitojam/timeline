@@ -34,6 +34,7 @@ import { type GoogleWord, googleText, passages } from "../../pixel-recorder/shar
 import { MAX_SCRIBE_SPEAKERS, readRecording } from "../shared/recording";
 import { EVENT_SOURCE } from "../parser";
 import { wallClock } from "../../../shared/recordings";
+import { type TranscriptCorrection, transcriptMatches, validCorrectionText } from "../../../shared/transcript-corrections";
 import { labelledWords, renderContent, renderTurns, turnBoundaries, type SpeakerNames, type Turn, type TurnSpeakers } from "./render";
 import { LEVELLING_FILTER, type Preparation } from "./audio";
 import { SCRIBE_MODEL, type ScribeSettings } from "./scribe";
@@ -64,6 +65,7 @@ export interface RunRow {
   response: string | null;
   /** JSON SpeakerNames, or null while no speaker is named. */
   speaker_names: string | null;
+  /** JSON TurnSpeakers, shared by local speaker assignments and word corrections. */
   turn_speakers: string | null;
   is_current: number;
   /** When the owner last chose this run over another; null for one never compared. */
@@ -540,7 +542,7 @@ export function runTurns(run: RunRow, recording: Recording, names: SpeakerNames 
   return renderTurns(JSON.parse(run.response) as unknown, recording.startedAt, recording.timeZone, names, fold && foldStraySpeakers(run, recording), turnSpeakers(run));
 }
 
-/** Why naming speakers was refused. The message is fixed text, never a name. */
+/** Why a transcript edit was refused. The message never includes supplied text. */
 export class NamingRefused extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409) {
     super(message);
@@ -624,10 +626,8 @@ function targetSpeaker(input: unknown, ids: Set<string>, names: SpeakerNames) {
 }
 
 /** A range is inclusive, and only turns still attributed to the first speaker move. */
-function reassign(run: RunRow, turns: Turn[], names: SpeakerNames, input: unknown) {
+function reassign(edits: TurnSpeakers, turns: Turn[], names: SpeakerNames, input: unknown) {
   const { from, through, source, target } = turnRange(turns, input);
-  const detected = new Set(turns.flatMap(turn => turn.speakerId === null ? [] : [turn.originalSpeakerId ?? turn.speakerId]));
-  const edits = turnSpeakers(run) ?? { detected: [...detected], boundaries: turnBoundaries(turns), byTurn: {} };
   const ids = new Set([...edits.detected, ...Object.values(edits.byTurn)]);
   const id = targetSpeaker(target, ids, names);
   for (let i = from; i <= through; i++) {
@@ -639,29 +639,93 @@ function reassign(run: RunRow, turns: Turn[], names: SpeakerNames, input: unknow
   const remaining = new Set([...edits.detected, ...Object.values(edits.byTurn)]);
   if (remaining.size > MAX_SCRIBE_SPEAKERS && remaining.size > ids.size) throw new NamingRefused("Too many speakers", 400);
   for (const key of ids) if (!remaining.has(key)) delete names[key];
-  return Object.keys(edits.byTurn).length ? JSON.stringify(edits) : null;
+}
+
+const MAX_CORRECTION_BATCHES = 500;
+
+function readCorrection(input: unknown): TranscriptCorrection {
+  const bad = () => new NamingRefused("Choose words to replace and enter a different spelling", 400);
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw bad();
+  if ("undo" in input) {
+    if (input.undo !== true || Object.keys(input).length !== 1) throw bad();
+    return { undo: true };
+  }
+  const { find, replace, matches } = input as Record<string, unknown>;
+  if (Object.keys(input).length !== 3 || !validCorrectionText(find) || !validCorrectionText(replace) || find === replace
+      || !Array.isArray(matches) || !matches.length || !matches.every(Number.isSafeInteger)
+      || new Set(matches).size !== matches.length) throw bad();
+  return { find, replace, matches };
+}
+
+function correctWords(edits: TurnSpeakers, turns: Turn[], correction: TranscriptCorrection) {
+  if ("undo" in correction) {
+    if (!edits.batches?.pop()) throw new NamingRefused("No word corrections to undo", 409);
+    if (!edits.batches.length) delete edits.batches;
+    return;
+  }
+  const { find, replace, matches } = correction;
+  if (edits.batches && edits.batches.length >= MAX_CORRECTION_BATCHES) {
+    throw new NamingRefused(`This transcript has reached the limit of ${MAX_CORRECTION_BATCHES} word corrections`, 400);
+  }
+  const found = transcriptMatches(turns, find);
+  const startsByTurn: Record<number, number[]> = {};
+  for (const index of matches.sort((a, b) => a - b)) {
+    const match = found[index];
+    if (!match) throw new NamingRefused("Choose a match in this transcript", 400);
+    (startsByTurn[match.turn] ??= []).push(match.start);
+  }
+  const batches = edits.batches ??= [];
+  batches.push({ find, replace, startsByTurn });
+  // Bound replay work even if a short word is repeatedly expanded across the whole call.
+  const inserted = batches.reduce((sum, batch) => sum + batch.replace.length
+    * Object.values(batch.startsByTurn).reduce((count, starts) => count + starts.length, 0), 0);
+  if (inserted > 1_000_000) throw new NamingRefused("Too many words replaced in this transcript", 400);
+}
+
+function changeTurns(run: RunRow, before: Turn[], names: SpeakerNames, edit: unknown, correction: unknown) {
+  const edits: TurnSpeakers = turnSpeakers(run) ?? {
+    detected: [...new Set(before.flatMap(turn => turn.speakerId === null ? [] : [turn.speakerId]))],
+    boundaries: turnBoundaries(before), byTurn: {},
+  };
+  if (correction !== undefined) correctWords(edits, before, readCorrection(correction));
+  else reassign(edits, before, names, edit);
+  return edits.batches || Object.keys(edits.byTurn).length ? JSON.stringify(edits) : null;
+}
+
+function validateSpeakers(turns: Turn[], names: SpeakerNames) {
+  const speakers = new Set(turns.flatMap(turn => [turn.speakerId, turn.originalSpeakerId]));
+  for (const id of Object.keys(names)) {
+    if (!speakers.has(id)) throw new NamingRefused("A name was given for a speaker this transcript does not have", 400);
+  }
+}
+
+function editableRun(db: Database, eventId: number, runId: unknown) {
+  const run = currentRun(db, eventId);
+  if (!run || run.status !== "done" || run.response === null) throw new NamingRefused("This recording has no finished transcript", 409);
+  if (!Number.isSafeInteger(runId)) throw new NamingRefused("Reload the page to edit the transcript", 400);
+  if (run.engine === GOOGLE_ENGINE) throw new NamingRefused("Google Recorder has no speaker labels", 400);
+  if (run.id !== runId) throw new NamingRefused("Another version of the transcript was chosen in another window. Reload and try again.", 409);
+  return run;
 }
 
 /** Apply one local edit to the current version and its searchable text under the same write lock. */
-export function setSpeakerNames(db: Database, eventId: number, request: {
-  names?: unknown; previous?: unknown; runId?: unknown; revision?: unknown; edit?: unknown;
+export function editTranscript(db: Database, eventId: number, request: {
+  names?: unknown; previous?: unknown; runId?: unknown; revision?: unknown; edit?: unknown; correction?: unknown;
 }): RunRow {
-  const { runId, revision, edit } = request;
-  if (edit !== undefined && request.names !== undefined) throw new NamingRefused("Choose one speaker change at a time", 400);
-  const names = edit === undefined ? readNames(request.names, cleanName) : null;
-  const previous = readNames(request.previous, (value) => {
+  const { runId, revision, edit, correction } = request;
+  if ([request.names, edit, correction].filter(value => value !== undefined).length !== 1
+      || (correction !== undefined && request.previous !== undefined)) throw new NamingRefused("Choose one transcript change at a time", 400);
+  const names = request.names !== undefined ? readNames(request.names, cleanName) : null;
+  const previous = correction !== undefined ? null : readNames(request.previous, (value) => {
     if (typeof value !== "string") throw new NamingRefused("A speaker's name must be text", 400);
     return value;
   });
-  const checkRevision = edit !== undefined || revision !== undefined;
-  const next = names ?? previous;
+  const checkRevision = !names || revision !== undefined;
   return db.transaction(() => {
-    const run = currentRun(db, eventId);
-    if (!run || run.status !== "done" || run.response === null) throw new NamingRefused("This recording has no finished transcript", 409);
-    if (!Number.isSafeInteger(runId)) throw new NamingRefused("Reload the page to name the speakers", 400);
-    if (run.engine === GOOGLE_ENGINE) throw new NamingRefused("Google Recorder has no speaker labels", 400);
-    if (run.id !== runId) throw new NamingRefused("Another version of the transcript was chosen in another window; check the names and try again", 409);
-    if (!sameNames(previous, storedNamesStrict(run))) throw new NamingRefused("The names were changed in another window; check them and try again", 409);
+    const run = editableRun(db, eventId, runId);
+    const stored = storedNamesStrict(run);
+    if (previous && !sameNames(previous, stored)) throw new NamingRefused("The names were changed in another window; check them and try again", 409);
+    const next = names ?? stored;
     const recording = readRecordingEvent(db, eventId);
     if (!recording) throw new NamingRefused("Recording not found", 404);
     let before: Turn[];
@@ -670,25 +734,20 @@ export function setSpeakerNames(db: Database, eventId: number, request: {
     } catch {
       throw new NamingRefused("The transcript could not be read", 409);
     }
-    if (edit !== undefined && recording.source !== EVENT_SOURCE) throw new NamingRefused("Only phone calls support turn corrections", 400);
+    if (!names && recording.source !== EVENT_SOURCE) throw new NamingRefused("Only phone calls support turn corrections", 400);
     if ((checkRevision || run.turn_speakers !== null) && revision !== speakerRevision(run, before)) {
-      throw new NamingRefused("The transcript changed. Reopen the speaker editor and try again.", 409);
+      throw new NamingRefused("The transcript changed. Reopen the editor and try again.", 409);
     }
     if (!holdsRunText(db, run, recording)) {
       throw new NamingRefused("The recording's text has changed since it was transcribed, so it was left as it was", 409);
     }
     const updated = { ...run };
-    if (names) {
-      const speakers = new Set(before.flatMap(turn => [turn.speakerId, turn.originalSpeakerId]));
-      for (const id of Object.keys(names)) {
-        if (!speakers.has(id)) throw new NamingRefused("A name was given for a speaker this transcript does not have", 400);
-      }
-    } else {
-      updated.turn_speakers = reassign(run, before, next, edit);
-    }
+    if (names) validateSpeakers(before, names);
+    else updated.turn_speakers = changeTurns(run, before, next, edit, correction);
     const after = renderContent(runTurns(updated, recording, next));
+    if (correction === undefined) updated.speaker_names = Object.keys(next).length > 0 ? JSON.stringify(next) : null;
     db.prepare("UPDATE call_transcripts SET speaker_names = ?, turn_speakers = ? WHERE id = ?")
-      .run(Object.keys(next).length > 0 ? JSON.stringify(next) : null, updated.turn_speakers, run.id);
+      .run(updated.speaker_names, updated.turn_speakers, run.id);
     db.prepare("UPDATE events SET content = ? WHERE id = ? AND source = ?").run(after, eventId, recording.source);
     return getRun(db, run.id) as RunRow;
   }).immediate();
@@ -739,7 +798,7 @@ function chosenContent(run: RunRow, recording: Recording, names: SpeakerNames | 
 /**
  * Makes `runId` the recording's transcript and re-renders the event's text
  * from its saved response, with its own speaker names or, for a run not yet
- * named, `namesInput` (by speaker id, as `setSpeakerNames` takes them), which
+ * named, `namesInput` (by speaker id, as `editTranscript` takes them), which
  * were suggested from the current run's names as `namesFromInput`: refused if
  * those have changed since, so a corrected name is never put back. Sends
  * nothing.

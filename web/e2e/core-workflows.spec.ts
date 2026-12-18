@@ -2,6 +2,7 @@ import { expect, test, type Page, type Route } from "@playwright/test";
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import type { MemoryIndexWithContacts, MemoryNote } from "@shared/memory";
+import type { TranscriptRun } from "../src/lib/api";
 import type { TimelineEvent } from "../src/lib/types";
 
 const TEST_DATE = "2025-01-15";
@@ -1223,32 +1224,23 @@ test("opens the matched call recording and returns to the day", async ({ page })
   expect(browserErrors).toEqual([]);
 });
 
-test("follows a recording transcript until the listener scrolls away", async ({ page }) => {
+async function openCallTranscript(page: Page, run: (route: Route) => Partial<TranscriptRun>) {
   const browserErrors: string[] = [];
   page.on("pageerror", error => browserErrors.push(error.message));
   const recording = {
     id: 42, source: "call-recordings", timestamp: `${TEST_DATE}T15:00:00.000Z`, duration_ms: 40_000,
     contacts: [{ id: 7, name: "Alice" }], app: "phone", playable: true, transcribed: true,
   };
-  const turns = [
-    "Are we still on for Saturday?", "Yes, the forecast looks good.",
-    "Shall we take the train?", "That would be perfect.",
-    "There’s one at nine.", "When does it get in?",
-    "Just before ten.", "Plenty of time, then.",
-    "Should I book tickets?", "Yes, two returns please.",
-    "Do you have the trail map?", "I downloaded it yesterday.",
-    "Which route did you pick?", "The one along the river.",
-    "Is there a lunch stop?", "There’s a café by the bridge.",
-    "I’ll bring snacks too.", "Great, see you at the station.",
-    "By the ticket office?", "Yes, see you there!",
-  ].map((text, i) => ({ speaker: i % 2 ? "Bob" : "Alice", speakerId: null, time: "10:00", start: i * 2, text }));
   const unexpectedRequests = await installApiMock(page, async (route, url) => {
+    const transcriptPath = `/api/call-recordings/${recording.id}/transcript`;
+    const method = route.request().method();
+    if (method !== "GET" && !(method === "PATCH" && url.pathname === transcriptPath)) return false;
     if (url.pathname === "/api/recordings") {
       await route.fulfill({ json: { recordings: [recording], nextCursor: null } });
-    } else if (url.pathname === `/api/call-recordings/${recording.id}/transcript`) {
+    } else if (url.pathname === transcriptPath) {
       await route.fulfill({ json: {
         timeZone: "America/New_York", engines: ["elevenlabs/scribe_v3"], parties: null,
-        run: { id: 1, status: "done", engine: "elevenlabs/scribe_v3", requestedAt: recording.timestamp, turns },
+        run: { id: 1, status: "done", engine: "elevenlabs/scribe_v3", requestedAt: recording.timestamp, ...run(route) },
       } });
     } else if (url.pathname === `/api/call-recordings/${recording.id}/waveform`) {
       const peaks = Array.from({ length: 512 }, (_, i) => Math.abs(Math.sin(i) * Math.cos(i / 15)));
@@ -1264,6 +1256,23 @@ test("follows a recording transcript until the listener scrolls away", async ({ 
 
   await page.setViewportSize({ width: 390, height: 980 });
   await page.goto(`/recordings?id=${recording.id}`);
+  return { unexpectedRequests, browserErrors };
+}
+
+test("follows a recording transcript until the listener scrolls away", async ({ page }) => {
+  const turns = [
+    "Are we still on for Saturday?", "Yes, the forecast looks good.",
+    "Shall we take the train?", "That would be perfect.",
+    "There’s one at nine.", "When does it get in?",
+    "Just before ten.", "Plenty of time, then.",
+    "Should I book tickets?", "Yes, two returns please.",
+    "Do you have the trail map?", "I downloaded it yesterday.",
+    "Which route did you pick?", "The one along the river.",
+    "Is there a lunch stop?", "There’s a café by the bridge.",
+    "I’ll bring snacks too.", "Great, see you at the station.",
+    "By the ticket office?", "Yes, see you there!",
+  ].map((text, i) => ({ speaker: i % 2 ? "Bob" : "Alice", speakerId: null, time: "10:00", start: i * 2, text }));
+  const { unexpectedRequests, browserErrors } = await openCallTranscript(page, () => ({ turns }));
   const list = page.getByRole("list", { name: "Transcript" });
   const current = list.locator('li[aria-current="true"]');
   const clock = page.getByLabel("Recording time");
@@ -1295,6 +1304,69 @@ test("follows a recording transcript until the listener scrolls away", async ({ 
   await expect(current).toContainText("0:34");
   await expect(current).toBeInViewport({ ratio: 1 });
   await expect(slider).toBeInViewport();
+  expect(unexpectedRequests).toEqual([]);
+  expect(browserErrors).toEqual([]);
+});
+
+test("corrects selected matches in a call transcript and undoes them without losing playback position", async ({ page }) => {
+  const edits: unknown[] = [];
+  const { unexpectedRequests, browserErrors } = await openCallTranscript(page, route => {
+    if (route.request().method() === "PATCH") edits.push(route.request().postDataJSON());
+    const corrected = edits.length === 1;
+    const name = corrected ? "Mary" : "Merry";
+    return {
+      revision: corrected ? "corrected" : "original",
+      correctionCount: corrected ? 1 : 0,
+      turns: [
+        `${name} got us two tickets.`, `Did ${name} say where to meet?`,
+        "By the ticket office.", "Great, Merry Christmas!",
+      ].map((text, i) => ({
+        speaker: i % 2 ? "Bob" : "Alice", speakerId: String(i % 2), time: "10:00", start: 4 * i, text,
+      })),
+    };
+  });
+  const list = page.getByRole("list", { name: "Transcript" });
+  const slider = page.getByRole("slider", { name: "Seek recording" });
+  const current = list.locator('[aria-current="true"]');
+  await slider.press("ArrowRight");
+  await expect(current).toContainText("Did Merry say where to meet?");
+  const dialog = page.getByRole("dialog", { name: "Correct transcript" });
+  await page.getByRole("button", { name: "Correct transcript" }).press("Enter");
+  await dialog.getByLabel("Find").fill("Merry");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(3);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect(edits).toEqual([]);
+  // Double-click the first word as a reader would, using the browser's native selection.
+  await list.getByText("Merry got us two tickets.").dblclick({ position: { x: 12, y: 9 } });
+  await page.getByRole("button", { name: "Correct", exact: true }).click();
+  await expect(dialog.getByLabel("Selected text")).toHaveValue("Merry");
+  const matches = dialog.getByRole("checkbox");
+  await expect(matches).toHaveCount(3);
+  await expect(matches.first()).toBeChecked();
+  await expect(matches.nth(1)).not.toBeChecked();
+  await dialog.getByLabel("Replace with").fill("Mary");
+  await dialog.getByRole("button", { name: "Select all" }).press("Enter");
+  await matches.last().press("Space");
+  await expect(dialog).toContainText("Did Mary say where to meet?");
+  await expect(dialog).toContainText("Great, Merry Christmas!");
+  await dialog.getByRole("button", { name: "Replace 2 matches" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(list).toContainText("Mary got us two tickets.");
+  await expect(current).toContainText("Did Mary say where to meet?");
+  await expect(list).toContainText("Great, Merry Christmas!");
+  await expect(slider).toHaveValue("4000");
+  const undo = page.getByRole("button", { name: "Undo correction" });
+  await undo.click();
+  await expect(undo).toBeHidden();
+  await expect(list).toContainText("Merry got us two tickets.");
+  await expect(current).toContainText("Did Merry say where to meet?");
+  await expect(slider).toHaveValue("4000");
+  await expect(page.locator("audio")).toHaveJSProperty("paused", true);
+  expect(edits).toEqual([
+    { runId: 1, revision: "original", correction: { find: "Merry", replace: "Mary", matches: [0, 1] } },
+    { runId: 1, revision: "corrected", correction: { undo: true } },
+  ]);
   expect(unexpectedRequests).toEqual([]);
   expect(browserErrors).toEqual([]);
 });
