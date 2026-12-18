@@ -3,6 +3,7 @@ import { sourceLabel } from "@shared/sources";
 import type { AggregatedAIMeta } from "../../lib/ai-events";
 import { buildCliResumeCommand } from "../../lib/ai-events";
 import { useCodingProject } from "../../lib/queries";
+import { CodingProjectIcon } from "../../platforms/t3code/T3ProjectIcon";
 import { Markdown } from "../Markdown";
 
 interface AISidebarPanelProps {
@@ -120,9 +121,10 @@ function Context(props: { aggregated: AggregatedAIMeta; projectMatch: string | n
                   {(match) => (
                     <a
                       href={`/coding/project/${encodeURIComponent(match())}`}
-                      class="text-primary hover:underline"
+                      class="text-primary hover:underline inline-flex items-center gap-1.5 min-w-0"
                     >
-                      {w()}
+                      <CodingProjectIcon project={match()} class="size-3.5" />
+                      <span class="truncate">{w()}</span>
                     </a>
                   )}
                 </Show>

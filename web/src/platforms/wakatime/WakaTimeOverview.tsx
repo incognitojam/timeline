@@ -9,6 +9,7 @@ import {
 import { useChartTheme } from "../../lib/echarts-theme";
 import { formatDuration } from "../../lib/format";
 import { useCodingProjects, useCodingStats } from "../../lib/queries";
+import { CodingProjectIcon } from "../t3code/T3ProjectIcon";
 import { normalizeRouteParam } from "../../lib/route-params";
 import { ROUTES } from "../../lib/routes";
 import { getSourceColorStyle } from "../../lib/source-styles";
@@ -392,7 +393,10 @@ export default function WakaTimeOverview() {
                           onClick={() => openProject(project.name)}
                         >
                           <div class="min-w-0">
-                            <div class="font-medium">{project.name}</div>
+                            <div class="font-medium flex items-center gap-2">
+                              <CodingProjectIcon project={project.name} />
+                              <span class="truncate">{project.name}</span>
+                            </div>
                             <div class="text-sm text-muted-foreground flex items-center gap-2 flex-wrap mt-0.5">
                               <Show when={project.primaryLanguage}>
                                 <span class="px-2 py-0.5 bg-purple-500/20 text-purple-400 rounded text-xs">

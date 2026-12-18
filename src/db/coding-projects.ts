@@ -1,4 +1,5 @@
 import type { QueryExecutor } from "./pool";
+import { parseT3ProjectIcon, type T3ProjectIcon } from "../platforms/t3code/shared/project-icon";
 import { notSupersededClause } from "./superseded-conversations";
 
 export interface CodingProject {
@@ -64,6 +65,35 @@ export async function getCodingProjectConversations(
     ),
   ]);
   return { conversations, total: count?.total ?? 0 };
+}
+
+/**
+ * Each coding project's T3 Code icon, read from the latest event of its most
+ * recently active T3 Code conversation. Projects without one are left out.
+ */
+export async function getCodingProjectIcons(db: QueryExecutor): Promise<Record<string, T3ProjectIcon>> {
+  const rows = await db.query<{ project: string; icon: string | null }>(`
+    SELECT project, icon FROM (
+      SELECT
+        cac.project,
+        json_extract(e.raw_data, '$.project_icon') AS icon,
+        ROW_NUMBER() OVER (PARTITION BY cac.project ORDER BY cs.last_message DESC) AS recency
+      FROM coding_agent_conversations cac
+      JOIN conversation_summaries cs
+        ON cs.source = cac.source
+       AND cs.source_account_key = cac.source_account_key
+       AND cs.conversation_id = cac.conversation_id
+      JOIN events e ON e.id = cs.latest_title_event_id
+      WHERE cac.source = 't3code' AND cac.project IS NOT NULL AND ${notSupersededClause("cs")}
+    )
+    WHERE recency = 1 AND icon IS NOT NULL
+  `);
+  const icons: Record<string, T3ProjectIcon> = {};
+  for (const row of rows) {
+    const icon = parseT3ProjectIcon(row.icon === null ? null : JSON.parse(row.icon));
+    if (icon) icons[row.project] = icon;
+  }
+  return icons;
 }
 
 export function projectNameFromWorkspacePath(path: string | null): string | null {

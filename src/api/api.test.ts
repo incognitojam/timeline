@@ -4334,6 +4334,37 @@ describe("API Smoke Tests", () => {
       expect(filters.unassigned).toBeGreaterThanOrEqual(1);
     });
 
+    test("GET /api/coding/project-icons returns each project's latest T3 Code icon", async () => {
+      const { getDb, initDb } = await import("../db/schema");
+      const db = getDb();
+      initDb(db);
+      const insert = db.prepare(`
+        INSERT OR IGNORE INTO events (
+          source, source_id, source_account, type, timestamp,
+          title, content, people, tags, raw_data, import_batch, conversation_id
+        ) VALUES ('t3code', ?, 'alice', 't3code:message:user', ?, ?, 'hi', '["t3code:alice"]', NULL, ?, 'test-project-icons', ?)
+      `);
+      const thread = (id: string, at: string, project: string, icon?: unknown) =>
+        insert.run(
+          `icon-test-${id}`,
+          at,
+          `${project}: thread ${id}`,
+          JSON.stringify({ thread_id: id, project_title: project, ...(icon === undefined ? {} : { project_icon: icon }) }),
+          id,
+        );
+      thread("old", "2099-03-01T10:00:00.000Z", "icon-test-project", { kind: "emoji", emoji: "🪙" });
+      thread("new", "2099-03-02T10:00:00.000Z", "icon-test-project", { kind: "lucide", name: "sprout", color: "lime" });
+      thread("plain", "2099-03-02T10:00:00.000Z", "icon-test-plain");
+      thread("future", "2099-03-02T10:00:00.000Z", "icon-test-future", { kind: "favicon", path: "icon.png" });
+
+      const res = await app.request("/api/coding/project-icons");
+      expect(res.status).toBe(200);
+      const { icons } = await res.json();
+      expect(icons["icon-test-project"]).toEqual({ kind: "lucide", name: "sprout", color: "lime" });
+      expect(icons).not.toHaveProperty("icon-test-plain");
+      expect(icons).not.toHaveProperty("icon-test-future");
+    });
+
     test("GET /api/coding/projects/:name/conversations returns empty list for unknown project", async () => {
       const res = await app.request(
         "/api/coding/projects/definitely-not-a-real-project-xyz/conversations"

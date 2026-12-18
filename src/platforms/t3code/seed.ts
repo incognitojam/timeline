@@ -12,6 +12,14 @@ const PROVIDERS = [
   { instanceId: "codex", model: "gpt-5.1-codex", options: [{ id: "reasoningEffort", value: "medium" }] },
 ] as const;
 
+/** Icons set in T3's project settings, one of each kind; northwind-ingest has none. */
+const PROJECT_ICONS: Record<string, object> = {
+  trailhead: { kind: "lucide", name: "mountain-snow", color: "emerald" },
+  "garden-sensors": { kind: "lucide", name: "sprout", color: "lime" },
+  "pocket-ledger": { kind: "emoji", emoji: "🪙" },
+  dotfiles: { kind: "monogram", text: "DF", color: "violet" },
+};
+
 /** Shell command Codex would run to do what a Read/Grep tool does. */
 function codexCommand(call: ToolCall): string {
   switch (call.kind) {
@@ -93,7 +101,7 @@ export const t3codeSeed: SeedSource = {
     // One transaction: autocommitting each row costs an fsync apiece.
     db.exec("BEGIN");
     db.exec(`
-      CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, created_at TEXT);
+      CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, created_at TEXT, project_icon_json TEXT);
       CREATE TABLE projection_threads (
         thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, branch TEXT, worktree_path TEXT,
         model_selection_json TEXT, created_at TEXT, archived_at TEXT, deleted_at TEXT
@@ -108,7 +116,7 @@ export const t3codeSeed: SeedSource = {
         summary TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL, sequence INTEGER
       );
     `);
-    const insertProject = db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?, ?)");
+    const insertProject = db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?, ?, ?)");
     const insertThread = db.prepare("INSERT INTO projection_threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)");
     const insertSession = db.prepare("INSERT INTO projection_thread_sessions VALUES (?, ?, 'idle')");
     const insertMessage = db.prepare("INSERT INTO projection_thread_messages VALUES (?, ?, ?, ?, ?, 0, ?, ?)");
@@ -120,7 +128,8 @@ export const t3codeSeed: SeedSource = {
       if (!projectId) {
         projectId = rng.uuid();
         projectIds.set(session.project.name, projectId);
-        insertProject.run(projectId, session.project.name, session.project.dir, iso(session.start));
+        const icon = PROJECT_ICONS[session.project.name];
+        insertProject.run(projectId, session.project.name, session.project.dir, iso(session.start), icon ? JSON.stringify(icon) : null);
       }
       const provider = rng.pick(PROVIDERS);
       const threadId = rng.uuid();

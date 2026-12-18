@@ -16,6 +16,7 @@ import { getSourceColorStyle } from "../../lib/source-styles";
 import type { TimelineEvent } from "../../lib/types";
 import { useScrollToAnchor } from "../../lib/useScrollToAnchor";
 import { IconBarChart, IconChevronLeft } from "../../ui/icons";
+import { CodingProjectIcon } from "../t3code/T3ProjectIcon";
 
 function formatShortDuration(ms: number): string {
   const hours = ms / 3600000;
@@ -361,7 +362,10 @@ export default function WakaTimeProjectView() {
           <IconChevronLeft class="w-5 h-5" />
         </button>
         <div class="flex-1 min-w-0">
-          <h1 class="font-display text-xl font-medium truncate">{projectName()}</h1>
+          <h1 class="font-display text-xl font-medium flex items-center gap-2 min-w-0">
+            <CodingProjectIcon project={projectName()} class="size-5" />
+            <span class="truncate">{projectName()}</span>
+          </h1>
           <Show
             when={!statsQuery.isPending && !conversationsQuery.isPending}
             fallback={

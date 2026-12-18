@@ -205,6 +205,7 @@ import {
   // WakaTime / Coding Activity
   // Coding project AI conversations (cross-source)
   getCodingProjectConversations,
+  getCodingProjectIcons,
   getCodingProjects,
   // Map
   getMapEventsForDay,
@@ -2929,6 +2930,9 @@ app.get("/api/coding/projects", async (c) => {
     })
   );
 });
+
+// Project icons set in T3 Code, keyed by coding project name.
+app.get("/api/coding/project-icons", async (c) => c.json({ icons: await getCodingProjectIcons(readDb) }));
 
 // AI coding conversations for a project (cross-source: conductor, t3code,
 // claude-code, amp, opencode). Lives under /api/coding/ because it spans multiple sources

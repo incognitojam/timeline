@@ -21,6 +21,8 @@ import { recordFromUnknown } from "../../ingest/ai/image-blocks";
 import {
   asString,
   type PlannedT3Event,
+  projectIconRaw,
+  projectIconSelect,
   t3EventTags,
   t3EventTitle,
 } from "./events";
@@ -93,7 +95,7 @@ interface V2Thread extends ProviderTurn {
   branch: string | null;
   /**
    * Latest change to anything copied onto every event (thread title, flags,
-   * worktree; project title/root). Kept out of raw_data so it stays stable.
+   * worktree; project title/root/icon). Kept out of raw_data so it stays stable.
    */
   changedAt: string;
   /** Fields persisted on every event of the thread. */
@@ -112,6 +114,7 @@ interface ThreadRow {
   payload_json: string;
   project_title: string | null;
   workspace_root: string | null;
+  project_icon_json: string | null;
 }
 
 interface RunRow {
@@ -213,7 +216,8 @@ function loadThreads(t3Db: Database, drivers: Map<string, string>): Map<string, 
     SELECT
       t.thread_id, t.title, t.provider_instance_id,
       t.created_at, t.updated_at, t.archived_at, t.deleted_at, t.payload_json,
-      p.title AS project_title, p.workspace_root, p.updated_at AS project_updated_at
+      p.title AS project_title, p.workspace_root, p.updated_at AS project_updated_at,
+      ${projectIconSelect(t3Db)} AS project_icon_json
     FROM orchestration_v2_projection_threads t
     LEFT JOIN projection_projects p ON p.project_id = t.project_id
   `).all() as ThreadRow[];
@@ -250,6 +254,7 @@ function loadThreads(t3Db: Database, drivers: Map<string, string>): Map<string, 
         worktree_path: asString(payload.worktreePath),
         project_title: row.project_title,
         workspace_root: row.workspace_root,
+        ...projectIconRaw(row.project_icon_json, row.project_title),
         // Provider-native conversations (Claude Code session, Codex rollout,
         // ...) this thread drove; their own transcripts duplicate it.
         provider_sessions: nativeSessions.get(row.thread_id) ?? [],
