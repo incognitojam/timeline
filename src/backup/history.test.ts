@@ -21,7 +21,8 @@ test("a scratch run cannot rotate service backups, and R2 needs an explicit dest
   expect(() => repositoryEnvironment(JSON.parse(JSON.stringify({ ...r2, enabled: "false" })))).toThrow("account and bucket");
 });
 
-const installed = Bun.which("restic") && Bun.which("sqlite3");
+const sqlite = Bun.which("sqlite3");
+const installed = Bun.which("restic") && sqlite;
 
 test.skipIf(!installed)("restic restores a consistent WAL snapshot and retains the latest history", async () => {
   const root = mkdtempSync(join(tmpdir(), "history-"));
@@ -55,6 +56,8 @@ test.skipIf(!installed)("restic restores a consistent WAL snapshot and retains t
     expect(recovered.query("PRAGMA integrity_check").values()).toEqual([["ok"]]);
     live.exec("CREATE TABLE sync_state(source TEXT)");
     await expect(backupHistory(source, env, state)).rejects.toThrow("schema");
+    live.exec("DROP TABLE sync_state; DELETE FROM events");
+    await expect(backupHistory(source, env, state)).rejects.toThrow("at least one event");
     expect(restic("snapshots", "--json")).toEqual(snapshots);
     expect(readdirSync(root).filter(entry => entry.startsWith(".history-backup-"))).toEqual([]);
   } finally {
@@ -62,14 +65,23 @@ test.skipIf(!installed)("restic restores a consistent WAL snapshot and retains t
   }
 });
 
-test.skipIf(!Bun.which("sqlite3"))("a bad restore never expires snapshots or logs tool output", async () => {
+test.skipIf(!sqlite)("history reads wait for locks and failed checks preserve backups without leaking tool output", async () => {
   const root = mkdtempSync(join(tmpdir(), "history-check-"));
   const path = process.env.PATH;
   try {
     const source = join(root, "live.db");
     using db = new Database(":memory:");
     initDb(db);
+    db.exec("INSERT INTO events(source,type,title,raw_data) VALUES ('manual','note','First','{}')");
     writeFileSync(source, db.serialize());
+    // Ask each live SQLite connection for its effective timeout without holding a lock in CI.
+    writeFileSync(join(root, "sqlite3"), `#!/bin/sh
+case " $* " in
+  *".backup "*) set -- "$@" ".once ../copy-timeout" "PRAGMA busy_timeout;" ;;
+  *" -readonly "*) set -- "$@" ".once ../read-timeout" "PRAGMA busy_timeout;" ;;
+esac
+exec "${sqlite}" "$@"
+`, { mode: 0o700 });
     writeFileSync(join(root, "restic"), `#!/bin/sh
 echo "private diagnostic" >&2
 case "$2" in
@@ -80,8 +92,14 @@ case "$2" in
   *) exit 1 ;;
 esac`, { mode: 0o700 });
     process.env.PATH = root + ":" + path;
+    const empty = join(root, "empty.db");
+    writeFileSync(empty, "");
+    await expect(backupHistory(empty, {})).rejects.toThrow("missing events table");
     const skip = { source: "backup-history", success: true, skipped: true, eventsAdded: 0, eventsUpdated: 0, durationMs: 0 };
     expect(await backupHistory(source, {}, null, { guard: async () => skip })).toEqual({ skip });
+    for (const file of ["read-timeout", "copy-timeout"]) {
+      expect((await Bun.file(join(root, file)).text()).trim()).toBe("30000");
+    }
     let checks = 0;
     expect(await backupHistory(source, {}, null, { guard: async () => ++checks === 2 ? skip : null })).toEqual({ skip });
     await expect(backupHistory(source, {}, { repositoryId: "a".repeat(64), verifiedAt: 0 }))

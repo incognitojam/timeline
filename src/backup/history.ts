@@ -45,8 +45,9 @@ async function digest(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) 
 
 const schemaCheck = `SELECT count(*) FROM sqlite_schema WHERE type='table'
   AND name IN ('${HISTORY_TABLES.join("','")}');
-  SELECT count(*) FROM sqlite_schema WHERE name='sync_state' COLLATE NOCASE;`;
-const expectedSchema = `${HISTORY_TABLES.length}\n0`;
+  SELECT count(*) FROM sqlite_schema WHERE name='sync_state' COLLATE NOCASE;
+  SELECT EXISTS(SELECT 1 FROM events);`;
+const expectedSchema = `${HISTORY_TABLES.length}\n0\n1`;
 
 function resticId(value: unknown): string {
   if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) throw new Error("Invalid restic ID");
@@ -85,7 +86,7 @@ export async function backupHistory(
       signal?.throwIfAborted();
       const local = mode === "sqlite" || mode === "check-copy";
       const command = local ? [sqlite, "-batch", "-bail", "-init", "/dev/null"] : [restic, "--no-cache"];
-      if (mode === "sqlite") command.push("-readonly");
+      if (mode === "sqlite") command.push("-readonly", "-cmd", ".timeout 30000");
       const child = Bun.spawn([...command, ...args], {
         cwd, signal, env: local ? { PATH: process.env.PATH, HOME: process.env.HOME } : repository,
         stdin: mode === "backup" ? Bun.file(copy) : "ignore",
@@ -115,13 +116,16 @@ export async function backupHistory(
         failure = "Free space for the history database, WAL and 8 GiB of headroom is required";
         throw new Error(failure);
       }
-      failure = "Expected the Timeline history schema without app state";
-      if (await run([db, schemaCheck], "sqlite") !== expectedSchema) throw new Error(failure);
+      failure = "Could not read Timeline history. Check for a missing events table, database locks or permission errors.";
+      if (await run([db, schemaCheck], "sqlite") !== expectedSchema) {
+        failure = "Expected a Timeline history schema with at least one event and no app state";
+        throw new Error(failure);
+      }
       // Pin the WAL read snapshot so writes outside the worker don't restart the copy.
       failure = "Could not create a consistent history snapshot. Check SQLite and free space.";
       await run([db, "BEGIN; SELECT count(*) FROM sqlite_schema;", ".backup timeline.db", "COMMIT;"], "sqlite");
     });
-    failure = "The snapshot failed the Timeline schema or SQLite integrity check";
+    failure = "The snapshot is empty or failed the Timeline schema or SQLite integrity check";
     // The recovery command accepts standalone, rollback-journal snapshots only.
     const checks = await run([copy, `PRAGMA journal_mode=DELETE; PRAGMA trusted_schema=OFF; ${schemaCheck} PRAGMA integrity_check(1);`], "check-copy");
     if (checks !== `delete\n${expectedSchema}\nok`) throw new Error(failure);
