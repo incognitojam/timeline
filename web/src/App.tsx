@@ -27,6 +27,7 @@ import MusicOverview from "./platforms/spotify/MusicOverview";
 import MusicExclusionsView from "./platforms/spotify/MusicExclusionsView";
 import MusicPlaylistView from "./platforms/spotify/MusicPlaylistView";
 import SearchView from "./components/SearchView";
+import BackupsView from "./components/BackupsView";
 import SettingsView from "./components/SettingsView";
 import SyncSourceDetailView from "./components/SyncSourceDetailView";
 import SyncView from "./components/SyncView";
@@ -223,6 +224,7 @@ export default function App() {
       <Route path={ROUTES.SEARCH} component={suspenseRoute(SearchView, "search")} preload={preloadSearch} />
       <Route path={ROUTES.SYNC} component={suspenseRoute(SyncView, "sync")} preload={preloadSync} />
       <Route path={ROUTES.SETTINGS} component={suspenseRoute(SettingsView, "settings")} preload={preloadSettings} />
+      <Route path={ROUTES.BACKUPS} component={suspenseRoute(BackupsView, "backups")} />
       <Route path={ROUTES.T3_INTEGRATION} component={suspenseRoute(T3IntegrationView, "T3 Code")} />
       <Route path={ROUTES.SYNC_SOURCE} component={suspenseRoute(SyncSourceDetailView, "sync source")} preload={preloadSyncSource} />
       <Route path={ROUTES.INBOX_SOURCE} component={suspenseRoute(InboxSourceView, "inbox source")} preload={preloadInboxSource} />

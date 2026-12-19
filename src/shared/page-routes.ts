@@ -14,6 +14,7 @@ export const ROUTES = {
   SYNC_SOURCE: "/sync/:source",
   INBOX_SOURCE: "/sync/inbox/:name",
   SETTINGS: "/settings",
+  BACKUPS: "/settings/backups",
   T3_INTEGRATION: "/settings/integrations/t3",
   ATTACHMENTS: "/attachments",
   AGENT_ACCESS: "/agent-access",
