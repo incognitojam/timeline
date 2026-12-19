@@ -1,5 +1,52 @@
 # Timeline
 
+## 0.24.0
+
+### Minor Changes
+
+- 214bdbd: Back up Timeline history to an encrypted restic repository in R2 with daily, weekly and monthly retention and automatic restore checks. Set up the repository on the host before enabling History Backup in Sync.
+- bccf652: Choose which Discord servers appear on the day timeline. Keep every conversation, show only exchanges where you posted, or hide a server while keeping its messages searchable.
+- f34062e: When you first transcribe a call, Timeline fills in and labels spellings you corrected on earlier calls with the same contact. You can edit or clear them before sending.
+- d493e13: An empty timeline now guides you through importing Spotify listening history, Google Timeline or SMS Backup & Restore and links to the latest imported day. You can manage the saved source in Sync.
+  
+  Web uploads now protect archived files with the same name. If an import fails partway through a Google Timeline or SMS Backup & Restore file, its changes roll back together.
+- 478a611: Rank a Discord server's top participants by messages or words sent, over all time, the last 12 months, or any year with activity. Show every participant rather than only the top 100, and leave bots and webhook feeds out.
+- 1ae90de: Correct a word or phrase in one or more places in a call transcript and undo changes without spending transcription credits.
+- 957a83f: Settings → Backups shows the last successful backup, size and retention policy for each database job, flags failed and overdue jobs, and shows whether encrypted media uploads are enabled.
+- 3333f3d: Add Claude and Memory projects to T3 Code from Settings on the Mac, with Timeline MCP and optional automatic setup for new projects.
+- 2ae8349: New call transcripts use automatic speaker detection and keep even brief voices that Scribe identifies. You can set a speaker limit before transcribing or regenerating a call.
+- e93a992: Read T3 Code, Codex and Claude Code conversations with prompts in bubbles and tool activity folded between replies. Open the original thread in T3 Code when its synced environment is known.
+- 3c6c05c: See Google Health workouts and comma.ai drives together on the day map. Select a route outline to zoom in, then choose All day to see every visible journey and location pin.
+- 5829ea8: In Recordings, the transcript follows playback and highlights the current turn as you scrub. See the recording’s local time alongside elapsed time.
+- ca9f889: Run the packaged Linux service with Docker Compose using a private local port, a persistent volume and a health check.
+- e56996e: Conversation cards and Contacts now share a saved profile picture across linked accounts. Open Photo history on a contact to see earlier pictures and when Timeline first saw them.
+- dde2d6f: Recover database snapshots into a new folder and check their SQLite integrity offline, including encrypted app-state backups downloaded from R2.
+- d19e6fc: Use the waveform on a call recording to jump to keypad tones or likely ringing.
+- 874867a: Correct the speaker for one turn or a range of turns in a phone call transcript. You can separate a phone menu from the person who answered and restore the original speaker without transcribing again.
+- b93d4c5: Choose how AI activity appears on the day timeline. Group coding threads by project, show only top-level T3 Code threads, or choose which Claude projects to display. Project cards keep thread titles out of sight until you open them.
+
+### Patch Changes
+
+- 9b98848: Day timeline cards now show recent senders for untitled WhatsApp groups instead of the group ID.
+- 251e6f3: Align your attachments with your messages in T3 Code, Codex and Claude Code conversations. Image-only prompts no longer show an empty bubble.
+- b816a30: Google Messages checks hourly while live and every 30 minutes otherwise by default. Catch-ups wait for an unresponsive phone to recover. Run history now includes connection changes and catch-up reasons.
+- 482d1c8: Settings opens while its sections load. You can follow links or edit network settings without waiting for ElevenLabs credits or release notes.
+- 0b7d992: Regenerating a transcript reuses its saved Scribe terms. Retrying uses the failed attempt’s terms. If you cleared the list, it stays empty.
+- 06b56c8: Day view now shows social chats with participant avatars and counts for messages, photos, voice notes and reactions when available. Message content stays in the conversation pane.
+- 2f373db: Play recorded calls on the timeline and in conversations. Select Open recording to read the transcript or change contacts in Recordings.
+- 6d36e36: Discord sync jobs now share cooldowns and stop the current sync on a rate limit. Bot access checks and reaction backfills share a separate cooldown. If Discord rejects either credential, Timeline stops sending requests with it.
+- 25dbaf5: History Backup refuses to upload a database with zero events and waits up to 30 seconds for each SQLite lock.
+- a4bb988: Untitled WhatsApp groups now show just the names of recent senders, separated by commas.
+- ea218c8: Use the day’s filter menu to reveal hidden Discord conversations without a separate link above the timeline.
+- ccf5312: Monzo syncs now fetch only recent transactions, and update stored ones when they settle or change in Monzo.
+- cd552b8: The day timeline now shows a recorded caller’s name once, alongside the contact controls.
+- b9da0a1: Show a single inbox upload’s full filename and size once, alongside Change. Long names wrap on narrow screens.
+- ff46ca1: Timeline now finds T3 Code on your Mac automatically and explains where to get a sign-in code. You can still enter a custom local address.
+- 435bd21: The day map now omits pins for events linked to hidden contacts or deleted at the source.
+- a1b0ffc: Google Health workout cards now show saved route outlines automatically. Street maps still load only when you choose Show streets.
+- c16ffe1: Call recordings now show their waveform automatically when they come into view. Playback still waits for you to press Play.
+- 96cc01b: Match the background of conversation cards to other events on the day timeline in light and dark mode.
+
 ## 0.23.0
 
 ### Minor Changes
