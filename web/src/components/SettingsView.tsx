@@ -53,7 +53,7 @@ export default function SettingsView() {
 
             <div class="min-w-0">
               <ServiceVersionCard
-                service={statusQuery.data?.service ?? null}
+                service={statusQuery.isPending ? null : statusQuery.data?.service ?? null}
                 isError={statusQuery.isError}
               />
             </div>
@@ -67,7 +67,7 @@ export default function SettingsView() {
               <p class="mt-1 text-xs text-muted-foreground">Wi-Fi networks that scheduled syncs can avoid, such as phone hotspots.</p>
             </div>
             <NetworkSettingsCard
-              settings={networkQuery.data}
+              settings={networkQuery.isPending ? undefined : networkQuery.data}
               loadError={networkQuery.error}
               saving={updateNetwork.isPending}
               saveError={updateNetwork.error}
@@ -117,7 +117,7 @@ export default function SettingsView() {
               <p class="mt-1 text-xs text-muted-foreground">ElevenLabs Scribe, for transcribing call recordings.</p>
             </div>
             <TranscriptionSettingsCard
-              status={transcriptionQuery.data}
+              status={transcriptionQuery.isPending ? undefined : transcriptionQuery.data}
               loadError={transcriptionQuery.error}
               onSaveKey={saveTranscriptionKey}
             />
@@ -131,7 +131,7 @@ export default function SettingsView() {
               <p class="mt-1 text-xs text-muted-foreground">Release notes and downloads for Timeline for macOS.</p>
             </div>
             <ReleaseCard
-              status={releaseQuery.data}
+              status={releaseQuery.isPending ? undefined : releaseQuery.data}
               error={releaseQuery.error}
               checking={releaseQuery.isFetching}
               onCheck={() => { void releaseQuery.refetch(); }}
