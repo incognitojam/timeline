@@ -1,4 +1,6 @@
 import { win32 } from "node:path";
+import { dayIconKey, getCodingProjectIcons } from "../db/coding-projects";
+import { deriveT3ProjectIcon, type T3ProjectIcon } from "../platforms/t3code/shared/project-icon";
 import { hiddenEventExclusionClause } from "../db/events";
 import type { QueryExecutor } from "../db/pool";
 import { conversationSourceAccountKey, type TimelineEvent } from "../db/schema";
@@ -7,6 +9,8 @@ import { projectId } from "../workspaces/context";
 
 type DayEvent = TimelineEvent & {
   ai_project?: string;
+  t3_project_icon?: T3ProjectIcon;
+  t3_project_key?: number;
   ai_child?: boolean;
   claude_project_id?: string;
 };
@@ -62,6 +66,12 @@ async function addClaudeProjects(db: QueryExecutor, threads: DayEvent[][]) {
   }
 }
 
+// Imported Windows working directories can survive the SQL's '/' split.
+function displayProjectName(project: string) {
+  return win32.isAbsolute(project) || project.includes("\\") || project.startsWith("~/")
+    ? win32.basename(project) : project;
+}
+
 async function addCodingProjects(db: QueryExecutor, threads: DayEvent[][]) {
   if (!threads.length) return;
   // T3 repeats the lineage in each message. Inspect one row per thread in
@@ -83,12 +93,27 @@ async function addCodingProjects(db: QueryExecutor, threads: DayEvent[][]) {
     LEFT JOIN events p ON p.id = c.project_event_id AND p.source_deleted_observed_at IS NULL
       AND ${hiddenEventExclusionClause("p")}
   `, JSON.stringify(wanted));
+  // Resolve icons before shortening paths. Only the day-local index needs to reach the browser.
+  const projects = new Map<string, number>();
+  for (const { idx, project } of rows) {
+    if (project && threads[idx][0].source === "t3code" && !projects.has(project)) projects.set(project, projects.size);
+  }
+  const icons = await getCodingProjectIcons(db, [...projects.keys()]);
   for (const { idx, project, child } of rows) {
-    // Imported Windows working directories can survive the SQL's '/' split.
-    const name = project && (win32.isAbsolute(project) || project.includes("\\") || project.startsWith("~/"))
-      ? win32.basename(project) : project;
+    const name = project && displayProjectName(project);
+    const first = threads[idx][0];
+    const icon = project && first.source === "t3code"
+      ? icons[dayIconKey(conversationSourceAccountKey(first.source_account), project)] ??
+        (name !== project ? deriveT3ProjectIcon(project) : undefined)
+      : undefined;
     for (const event of threads[idx]) {
-      if (name && !event.source_deleted_observed_at) event.ai_project = name;
+      if (name && project && !event.source_deleted_observed_at) {
+        event.ai_project = name;
+        if (event.source === "t3code") {
+          if (name !== project) event.t3_project_key = projects.get(project);
+          if (icon) event.t3_project_icon = icon;
+        }
+      }
       if (child) event.ai_child = true;
     }
   }

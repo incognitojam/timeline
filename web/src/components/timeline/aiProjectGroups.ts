@@ -17,7 +17,7 @@ export function groupAIProjects(events: TimelineEvent[], projectMode: (source: s
     projected.push({
       ...event,
       original: event,
-      conversation_id: JSON.stringify([event.source_account, event.claude_project_id ?? project]),
+      conversation_id: JSON.stringify([event.source_account, event.claude_project_id ?? event.t3_project_key ?? project]),
       title: project,
       people: null,
     });

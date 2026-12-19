@@ -1,3 +1,4 @@
+import { hiddenEventExclusionClause } from "./events";
 import type { QueryExecutor } from "./pool";
 import { parseT3ProjectIcon, type T3ProjectIcon } from "../platforms/t3code/shared/project-icon";
 import { notSupersededClause } from "./superseded-conversations";
@@ -67,30 +68,38 @@ export async function getCodingProjectConversations(
   return { conversations, total: count?.total ?? 0 };
 }
 
-/**
- * Each coding project's T3 Code icon, read from the latest event of its most
- * recently active T3 Code conversation. Projects without one are left out.
- */
-export async function getCodingProjectIcons(db: QueryExecutor): Promise<Record<string, T3ProjectIcon>> {
-  const rows = await db.query<{ project: string; icon: string }>(`
-    SELECT latest.project, e.raw_data -> '$.project_icon' AS icon
+// Coding combines accounts by project name. Day cards keep each account separate.
+export function dayIconKey(accountKey: string, project: string) {
+  return JSON.stringify([accountKey, project]);
+}
+
+/** Read the latest visible T3 icon for each project. Omit projects without one. */
+export async function getCodingProjectIcons(db: QueryExecutor, projects?: string[]): Promise<Record<string, T3ProjectIcon>> {
+  if (projects?.length === 0) return {};
+  const rows = await db.query<{ project: string; account: string; icon: string }>(`
+    SELECT latest.project, latest.account, CASE WHEN json_valid(e.raw_data) THEN e.raw_data -> '$.project_icon' END AS icon
     FROM (
       SELECT
-        cac.project,
+        cac.project, cac.source_account_key AS account,
         cs.latest_title_event_id AS event_id,
         ROW_NUMBER() OVER (
-          PARTITION BY cac.project
+          PARTITION BY cac.project ${projects ? ", cac.source_account_key" : ""}
           ORDER BY cs.last_message DESC, cs.latest_title_event_id DESC
         ) AS recency
       ${visibleProjectConversations} AND cac.source = 't3code' AND cac.project IS NOT NULL
+        ${projects ? "AND cac.project IN (SELECT value FROM json_each(?))" : ""}
+        AND NOT EXISTS (
+          SELECT 1 FROM events v WHERE v.id IN (cs.latest_title_event_id, cac.project_event_id)
+            AND (v.source_deleted_observed_at IS NOT NULL OR NOT (${hiddenEventExclusionClause("v")}))
+        )
     ) latest
     JOIN events e ON e.id = latest.event_id
     WHERE latest.recency = 1 AND icon IS NOT NULL
-  `);
-  const icons: Record<string, T3ProjectIcon> = {};
+  `, ...(projects ? [JSON.stringify(projects)] : []));
+  const icons: Record<string, T3ProjectIcon> = Object.create(null);
   for (const row of rows) {
     const icon = parseT3ProjectIcon(JSON.parse(row.icon));
-    if (icon) icons[row.project] = icon;
+    if (icon) icons[projects ? dayIconKey(row.account, row.project) : row.project] = icon;
   }
   return icons;
 }
