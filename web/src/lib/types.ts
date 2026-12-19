@@ -21,6 +21,7 @@ export interface TimelineEvent {
   conversation_title?: string;
   ai_project?: string;
   ai_child?: boolean;
+  jellyfin_artwork?: boolean;
   claude_project_id?: string;
   source_deleted_observed_at?: string | null;
   // Count of captured earlier versions (edits observed by sync); only

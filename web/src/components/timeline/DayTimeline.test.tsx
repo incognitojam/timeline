@@ -377,10 +377,16 @@ describe("DayTimeline", () => {
       raw_data: JSON.stringify({ session: { ItemId: item.padEnd(32, "0"), PlayDuration: String(open) } }),
     });
     const events = [
+      {
+        ...play(13, "f", "12:00", 600), jellyfin_artwork: true,
+        raw_data: JSON.stringify({
+          start: { ItemId: "f".repeat(32), item: { SeriesName: "Lantern Row", Name: "Low Tide", ParentIndexNumber: 2, IndexNumber: 3 } },
+        }),
+      },
       play(1, "a", "19:00", 1320, 3000),
       play(2, "b", "19:30", 300),
       play(3, "b", "19:36", 20),
-      play(4, "b", "19:37", 900),
+      { ...play(4, "b", "19:37", 900), jellyfin_artwork: true },
       play(5, "c", "19:55", 1200),
       play(6, "b", "20:20", 600),
       play(7, "a", "23:40", 10),
@@ -412,6 +418,15 @@ describe("DayTimeline", () => {
     ));
 
     expect(await findByText("9 plays")).toBeInTheDocument();
+    const single = container.querySelector("#event-13");
+    expect(single).toHaveTextContent("Low Tide");
+    expect(single).toHaveTextContent("Lantern Row · S2 E3 · 10m");
+    expect(container.querySelectorAll("img")).toHaveLength(2);
+    expect(single?.querySelector("img")).toHaveAttribute("src", "/api/events/13/jellyfin-artwork");
+    expect(container.querySelector('img[src="/api/events/4/jellyfin-artwork"]')).toBeInTheDocument();
+    fireEvent.error(single!.querySelector("img")!);
+    expect(single?.querySelector("img")).not.toBeVisible();
+    expect(single).toHaveTextContent("Low Tide");
     // Three plays of b in a row are one entry listing its sittings; the later b stays separate.
     expect([...container.querySelectorAll("span")].filter((el) => el.textContent === "Lantern Row - b")).toHaveLength(3);
     const sittings = getAllByLabelText("Sittings");

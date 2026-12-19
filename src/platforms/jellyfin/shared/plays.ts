@@ -17,13 +17,33 @@ export function isBriefPlay(event: Play) {
   return isJellyfin(event) && event.duration_ms !== null && event.duration_ms < MIN_SHOWN_PLAY_MS;
 }
 
+interface PlayedItem {
+  Name?: unknown;
+  SeriesName?: unknown;
+  ParentIndexNumber?: unknown;
+  IndexNumber?: unknown;
+}
+
 // Plugin rows store { session, item }; activity-log rows store { start, stop, estimatedElapsedMs }.
 function raw(data: string) {
   return JSON.parse(data) as {
     session?: { ItemId: string; PlayDuration: string };
-    start?: { ItemId: string | null };
+    item?: PlayedItem;
+    start?: { ItemId: string | null; item?: PlayedItem | null };
+    stop?: { item?: PlayedItem | null } | null;
     estimatedElapsedMs?: number | null;
   };
+}
+
+/** Only replace the recorded episode title when its parts are all available. */
+export function playedEpisode(rawData: string) {
+  const data = raw(rawData);
+  const item = data.item ?? data.start?.item ?? data.stop?.item;
+  if (!item) return null;
+  const { Name: name, SeriesName: series, ParentIndexNumber: season, IndexNumber: episode } = item;
+  if (typeof name !== "string" || !name.trim() || typeof series !== "string" || !series.trim()) return null;
+  if (!Number.isSafeInteger(season) || !Number.isSafeInteger(episode)) return null;
+  return { name, series, number: `S${season} E${episode}` };
 }
 
 /**

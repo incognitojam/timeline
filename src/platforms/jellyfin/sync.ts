@@ -3,7 +3,8 @@ import { getDb } from "../../db/schema";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import type { SyncSource } from "../../sync/types";
 import { columns, saveSession, sessionRow, type Item } from "./parser";
-import { ids } from "./ids";
+import { syncArtwork, type ArtworkItem } from "./artwork";
+import { compact, ids } from "./ids";
 import { reconcileActivity } from "./activity";
 
 function settings(config: Record<string, unknown> = {}) {
@@ -22,12 +23,12 @@ function settings(config: Record<string, unknown> = {}) {
 }
 
 async function loadItems(
-  request: (path: string) => Promise<{ Items: Item[] } | Item[]>,
+  request: (path: string) => Promise<{ Items: (Item & ArtworkItem)[] } | Item[]>,
   user: string,
   itemIds: string[],
   libraries: string[],
 ) {
-  const metadata = new Map<string, Item>();
+  const metadata = new Map<string, Item & ArtworkItem>();
 
   const query = new URLSearchParams({
     userId: user,
@@ -40,28 +41,21 @@ async function loadItems(
   const page = await request("/Items?" + query);
   if (Array.isArray(page) || !Array.isArray(page.Items)) throw new Error("Invalid Jellyfin items response");
   for (const item of page.Items) {
-    if (typeof item.Id !== "string" || !itemIds.includes(item.Id.replaceAll("-", "").toLowerCase()))
+    if (typeof item.Id !== "string" || !itemIds.includes(compact(item.Id)))
       throw new Error("Unexpected Jellyfin item");
     if (libraries.length) {
       const ancestors = await request("/Items/" + item.Id + "/Ancestors?userId=" + user);
       if (!Array.isArray(ancestors)) throw new Error("Invalid Jellyfin ancestors response");
-      if (!ancestors.some((parent) => libraries.includes(parent.Id.replaceAll("-", "").toLowerCase()))) continue;
+      if (!ancestors.some((parent) => libraries.includes(compact(parent.Id)))) continue;
     }
-    const { Id, Name, SeriesName, SeriesId, ParentIndexNumber, IndexNumber, ProductionYear, ProviderIds, RunTimeTicks } =
-      item;
-    metadata.set(Id.replaceAll("-", "").toLowerCase(), {
-      Id,
-      Name,
-      SeriesName,
-      SeriesId,
-      ParentIndexNumber,
-      IndexNumber,
-      ProductionYear,
-      ProviderIds,
-      RunTimeTicks,
-    });
+    metadata.set(compact(item.Id), item);
   }
   return metadata;
+}
+
+function sessionMetadata(item: Item): Item {
+  const { Id, Name, SeriesName, SeriesId, ParentIndexNumber, IndexNumber, ProductionYear, ProviderIds, RunTimeTicks } = item;
+  return { Id, Name, SeriesName, SeriesId, ParentIndexNumber, IndexNumber, ProductionYear, ProviderIds, RunTimeTicks };
 }
 
 export const jellyfinSyncSource: SyncSource = {
@@ -110,21 +104,25 @@ export const jellyfinSyncSource: SyncSource = {
           metadata: { skipReason: "Jellyfin requested a later retry" },
         };
       }
-      async function request(path: string, body?: object) {
+      async function send(path: string, body?: object, signal = options.signal) {
         const response = await fetch(base + path, {
           method: body ? "POST" : "GET",
           redirect: "error",
-          signal: options.signal,
+          signal,
           headers: { Authorization: 'MediaBrowser Token="' + token + '"', "Content-Type": "application/json" },
           body: body && JSON.stringify(body),
         });
-        if (response.status === 429) {
+        if (response.status === 429 || response.status === 503) {
           const retry = response.headers.get("Retry-After");
           if (retry) {
             const until = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
             if (Number.isFinite(until)) setSyncState(getAppStateDb(), cooldown, until);
           }
         }
+        return response;
+      }
+      async function request(path: string, body?: object, signal = options.signal) {
+        const response = await send(path, body, signal);
         if (!response.ok) throw new Error("Jellyfin HTTP " + response.status);
         // Parse errors quote the body, which a misconfigured server may fill with the request's token.
         return response.json().catch(() => {
@@ -162,7 +160,7 @@ export const jellyfinSyncSource: SyncSource = {
           if (JSON.stringify(page.colums) !== JSON.stringify(columns))
             throw new Error("Unexpected Playback Reporting columns");
           const rows = page.results.map((value: unknown) => sessionRow(value, user)) as ReturnType<typeof sessionRow>[];
-          const itemIds = [...new Set(rows.map((row) => row.ItemId))];
+          const itemIds = [...new Set(rows.map((row) => compact(row.ItemId)))];
           const metadata = await loadItems(request, user, itemIds, libraries);
           const changes = db.transaction(() => {
             let added = 0;
@@ -175,9 +173,9 @@ export const jellyfinSyncSource: SyncSource = {
               const day = row.DateCreated.slice(0, 10);
               if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("Invalid Jellyfin session date");
               if (day > latestDay) latestDay = day;
-              const item = metadata.get(row.ItemId);
+              const item = metadata.get(compact(row.ItemId));
               if (libraries.length && !item) continue;
-              const saved = saveSession(db, account, row, zone, item);
+              const saved = saveSession(db, account, row, zone, item && sessionMetadata(item));
               added += saved.added;
               updated += saved.updated;
             }
@@ -198,9 +196,22 @@ export const jellyfinSyncSource: SyncSource = {
           eventsAdded += activity.eventsAdded;
           eventsUpdated += activity.eventsUpdated;
         }
+        if (state?.filter !== filter) {
+          db.run("UPDATE jellyfin_artwork SET checked_at = 0 WHERE account = ? AND status = 'missing'", [account.toLowerCase()]);
+        }
         setSyncState(getAppStateDb(), key, { latestDay, lastFull: full ? started : state.lastFull, filter });
       }
-      return { source: "jellyfin", success: true, eventsAdded, eventsUpdated, durationMs: Date.now() - started };
+      const artworkSignal = () => {
+        const timeout = AbortSignal.timeout(10_000);
+        return options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+      };
+      const artwork = await syncArtwork(
+        db, server, users,
+        (user, items) => loadItems(path => request(path, undefined, artworkSignal()), user, items, libraries),
+        path => send(path, undefined, artworkSignal()),
+        options.signal,
+      );
+      return { source: "jellyfin", success: true, eventsAdded, eventsUpdated, durationMs: Date.now() - started, metadata: { artwork } };
     } catch (error) {
       return {
         source: "jellyfin",

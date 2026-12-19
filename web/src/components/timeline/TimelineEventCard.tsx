@@ -11,7 +11,7 @@ import { discordMentionsToPlainText } from "../../platforms/discord/mentions";
 import { viewerTimeZone } from "../../platforms/discord/timestamps";
 import { buildCodingProjectUrl } from "../../lib/routes";
 import { describeTraktSource } from "../../platforms/trakt/source";
-import { playDuration } from "../../platforms/jellyfin/JellyfinPlays";
+import { narrowPlayLayout, PlayThumbnail, PlayTitle } from "../../platforms/jellyfin/JellyfinPlays";
 import { isJellyfin } from "@platforms/jellyfin/shared/plays";
 import { IconDelete, IconEdit } from "../../ui/icons";
 
@@ -61,11 +61,6 @@ interface Props {
 // Get sender display name from people JSON field (uses identity cache)
 function getSender(event: TimelineEvent): string | null {
   return getSenderFromEvent(event);
-}
-
-// Jellyfin marks a duration cut to the item's runtime.
-function durationLabel(event: TimelineEvent, ms: number): string | null {
-  return isJellyfin(event) ? playDuration(event) : formatDuration(ms);
 }
 
 // Format content for display, suppressing redundant patterns
@@ -172,7 +167,13 @@ export default function TimelineEventCard(props: Props) {
           if (projectName) navigate(buildCodingProjectUrl(projectName));
         }}
       >
-        <div class="flex items-start gap-2">
+        <div
+          class="flex items-start gap-2"
+          classList={{
+            [narrowPlayLayout]: props.event.jellyfin_artwork,
+            "@max-md:grid": props.event.jellyfin_artwork && !!props.event.end_timestamp,
+          }}
+        >
           {/* Time */}
           <span class="text-xs text-muted-foreground shrink-0 font-mono pt-0.5">
             {formatTime(props.event.timestamp)}
@@ -199,34 +200,36 @@ export default function TimelineEventCard(props: Props) {
               <span class="text-xs font-medium source-label" style={colorStyle()}>
                 {sourceLabel(props.event.source)}
               </span>
-              <span class="text-xs text-muted-foreground">
-                {(props.event.source === "spotify" || props.event.source === "spotify-friends") ? "1 track" : props.event.type}
-                <Show when={traktDescriptor()}>
-                  {(desc) => <>{" "}&bull; {desc()}</>}
-                </Show>
-                <Show when={props.event.source === "monzo" && getMonzoAccountLabel(props.event.source_account)}>
-                  {(label) => <>{" "}&bull; {label()}</>}
-                </Show>
-                <Show when={props.event.duration_ms}>
-                  {(dur) => <>{" "}&bull; {durationLabel(props.event, dur())}</>}
-                </Show>
-                <Show when={props.event.source === "spotify-friends" && senderIdentifier()}>
-                  {(ident) => (
-                    <>
-                      {" "}&bull;{" "}
-                      <button
-                        class="cursor-pointer hover:text-primary hover:underline"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onPersonClick?.(ident(), props.event.source, e);
-                        }}
-                      >
-                        {sender()}
-                      </button>
-                    </>
-                  )}
-                </Show>
-              </span>
+              <Show when={!isJellyfin(props.event)}>
+                <span class="text-xs text-muted-foreground">
+                  {(props.event.source === "spotify" || props.event.source === "spotify-friends") ? "1 track" : props.event.type}
+                  <Show when={traktDescriptor()}>
+                    {(desc) => <>{" "}&bull; {desc()}</>}
+                  </Show>
+                  <Show when={props.event.source === "monzo" && getMonzoAccountLabel(props.event.source_account)}>
+                    {(label) => <>{" "}&bull; {label()}</>}
+                  </Show>
+                  <Show when={props.event.duration_ms}>
+                    {(dur) => <>{" "}&bull; {formatDuration(dur())}</>}
+                  </Show>
+                  <Show when={props.event.source === "spotify-friends" && senderIdentifier()}>
+                    {(ident) => (
+                      <>
+                        {" "}&bull;{" "}
+                        <button
+                          class="cursor-pointer hover:text-primary hover:underline"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onPersonClick?.(ident(), props.event.source, e);
+                          }}
+                        >
+                          {sender()}
+                        </button>
+                      </>
+                    )}
+                  </Show>
+                </span>
+              </Show>
               {/* Edit/delete buttons for manual events */}
               <Show when={isManual() && (props.onEditEvent || props.onDeleteEvent)}>
                 <div class="ml-auto flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -258,7 +261,10 @@ export default function TimelineEventCard(props: Props) {
               </Show>
             </div>
 
-            <Show when={props.event.title}>
+            <Show when={isJellyfin(props.event)}>
+              <PlayTitle plays={[props.event]} />
+            </Show>
+            <Show when={!isJellyfin(props.event) && props.event.title}>
               <Show when={isMessage()} fallback={
                 <p class="text-sm font-medium truncate">
                   {isWakaTimeSession() ? wakaTimeProjectName() : props.event.title}
@@ -344,6 +350,9 @@ export default function TimelineEventCard(props: Props) {
               <p class="text-xs text-muted-foreground mt-1">@ {props.event.location_name}</p>
             </Show>
           </div>
+          <Show when={isJellyfin(props.event)}>
+            <PlayThumbnail event={props.event} />
+          </Show>
         </div>
       </div>
     </div>

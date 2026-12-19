@@ -19,7 +19,7 @@ import type { Database } from "bun:sqlite";
 import type { MediaConfig } from "../config";
 import type { RemoteBlobStore } from "./storage";
 import { collectMediaBlobs } from "./inventory";
-import { MEDIA_TABLES, type MediaTable } from "./registry";
+import { mediaTables, type MediaTable } from "./registry";
 
 const GIB = 1024 ** 3;
 const EVICTION_TARGET_RATIO = 0.9;
@@ -320,7 +320,7 @@ export async function evictMedia(
   limitBytes: number | null,
   options: { dryRun?: boolean; tables?: readonly MediaTable[]; targetedHeadCheckLimit?: number } = {},
 ): Promise<EvictionResult> {
-  const tables = options.tables ?? MEDIA_TABLES;
+  const tables = options.tables ?? mediaTables(db);
   const plan =
     options.dryRun === false
       ? await planExecutableEviction(

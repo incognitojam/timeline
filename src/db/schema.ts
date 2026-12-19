@@ -252,6 +252,20 @@ function createSchema(db: Database) {
   `);
 
   initJellyfinActivityEvidence(db);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS jellyfin_artwork (
+      account TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('stored', 'missing', 'failed')),
+      checked_at INTEGER NOT NULL DEFAULT (unixepoch()),
+      storage_path TEXT,
+      content_hash TEXT,
+      file_size INTEGER,
+      PRIMARY KEY (account, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_jellyfin_artwork_hash ON jellyfin_artwork(content_hash);
+    CREATE INDEX IF NOT EXISTS idx_jellyfin_artwork_status ON jellyfin_artwork(status, checked_at);
+  `);
 
   // Migration: add conversation_id column. Stable conversation identity from
   // raw_data (e.g. Discord channel snowflake) — survives channel/group renames
