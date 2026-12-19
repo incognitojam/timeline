@@ -37,6 +37,7 @@ import { foundNothingNew } from "../shared/sync-outcome";
 import type { LiveStatus } from "../shared/live-status";
 import { runningVersionInfo } from "../version";
 import { getSourceFreshness } from "./source-freshness";
+import { getBackupStatus } from "./backup-status";
 import { getStorageStatus } from "./storage-status";
 
 /** Free space a streamed upload must leave on the inbox's disk. */
@@ -469,6 +470,16 @@ export const statusRoutes = new Hono()
       // Newest event per source and whether it has gone quiet; a few dozen index seeks per source.
       freshness: getSourceFreshness(),
     });
+  })
+
+  .get("/api/status/backups", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    // R2 stores load settings per operation. The scheduler keeps its startup interval.
+    const config = await loadConfig();
+    return c.json(getBackupStatus(getAppStateDb(), {
+      ...config,
+      scheduler: startupConfig?.scheduler ?? config.scheduler,
+    }, schedulerEnabled));
   })
 
   // Sync history endpoint

@@ -21,6 +21,7 @@ import type {
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
 import { T3_API, type T3Integration } from "@shared/t3-integration";
+import type { BackupStatus } from "@shared/backup-status";
 import type { NetworkSettings } from "@shared/network-settings";
 import type { MemoryImportLinks, MemoryImportResult, MemoryIndexWithContacts, MemoryNote, MemoryVersion } from "@shared/memory";
 import type { ReleaseStatus } from "@shared/releases";
@@ -2437,6 +2438,11 @@ export async function updateT3Integration({ action, ...body }: T3Action, signal:
     body: JSON.stringify(body), signal, redirect: "error",
   });
   return parseApiJson<{ url?: string; revoked?: boolean }>(res, "Couldn’t update T3 Code settings.");
+}
+
+export async function fetchBackupStatus(signal: AbortSignal): Promise<BackupStatus> {
+  const res = await apiFetch(`${API_BASE}/api/status/backups`, { signal, cache: "no-store" });
+  return parseApiJson<BackupStatus>(res, "Couldn’t load backup status.");
 }
 
 export async function fetchNetworkSettings(signal: AbortSignal): Promise<NetworkSettings> {
