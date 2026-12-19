@@ -20,6 +20,8 @@ export function journeyBounds(journeys: Journey[], pins: MapEvent[]): [number, n
   return [west, south, east, north];
 }
 
+export const journeyColor = (kind: Journey["kind"]) => kind === "drive" ? "#fbbf24" : "#41dfcd";
+
 export function drawJourneys(map: MapLibreMap, journeys: Journey[], focus?: number) {
   const source = "day-journeys";
   const current = map.getSource<GeoJSONSource>(source);
@@ -27,7 +29,7 @@ export function drawJourneys(map: MapLibreMap, journeys: Journey[], focus?: numb
   const data: FeatureCollection = { type: "FeatureCollection", features: [] };
   // Draw the selected trace last so coincident journeys can't obscure it.
   for (const { id, route, kind } of journeys.toSorted((a, b) => Number(a.id === focus) - Number(b.id === focus))) {
-    const color = kind === "drive" ? "#fbbf24" : "#41dfcd";
+    const color = journeyColor(kind);
     const opacity = focus === undefined || focus === id ? 1 : 0.4;
     data.features.push({
       type: "Feature", properties: { color, opacity },

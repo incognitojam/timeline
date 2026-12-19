@@ -45,6 +45,7 @@ vi.mock("../map/mapStyles", async original => ({
 
 afterEach(() => {
   listeners.clear();
+  localStorage.removeItem("timeline:mapSources");
   localStorage.removeItem("timeline:mapFilters");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -64,7 +65,7 @@ it("keeps a manual view across late journeys, pin refreshes, resizes and style c
   const client = new QueryClient();
   const [focus, setFocus] = createSignal<{ id: number }>();
   const [journeys, setJourneys] = createSignal<Journey[]>([
-    { id: 1, kind: "workout", route: projectRoute([[[0, 0], [1, 1]]]) },
+    { id: 1, source: "google-health", kind: "workout", route: projectRoute([[[0, 0], [1, 1]]]) },
   ]);
   const view = render(() => (
     <QueryClientProvider client={client}>
@@ -77,10 +78,12 @@ it("keeps a manual view across late journeys, pin refreshes, resizes and style c
   listeners.get("style.load")?.();
   expect(fit).toHaveBeenCalledOnce();
   listeners.get("movestart")?.({ originalEvent: new Event("pointermove") });
-  setJourneys(items => [...items, { id: 2, kind: "drive", route: projectRoute([[[2, 2], [3, 3]]]) }]);
+  setJourneys(items => [...items, { id: 2, source: "comma", kind: "drive", route: projectRoute([[[2, 2], [3, 3]]]) }]);
   await waitFor(() => expect(client.isFetching()).toBe(0));
   await client.invalidateQueries({ queryKey: queryKeys.mapEventsRoot() });
   expect(await view.findByText("1 pin")).toBeVisible();
+  expect(new URL(vi.mocked(fetch).mock.calls[0][0].toString(), "https://example.com").searchParams.get("types"))
+    .toBe("location:visit,location:transit,transaction,activity");
   media.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
   listeners.get("style.load")?.();
   expect(view.queryByText(/Street map unavailable/)).toBeNull();

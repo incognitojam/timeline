@@ -89,7 +89,7 @@ export default function ExerciseCard(props: { event: TimelineEvent; isHighlighte
             </div>
           </Show>
           <Show when={details().hasGps && props.event.id} keyed>
-            {id => <WorkoutMap id={id} />}
+            {id => <WorkoutMap source={props.event.source} id={id} />}
           </Show>
         </div>
       </div>

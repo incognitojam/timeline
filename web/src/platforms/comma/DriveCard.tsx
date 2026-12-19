@@ -72,7 +72,7 @@ export default function DriveCard(props: { event: TimelineEvent; isHighlighted?:
             </Show>
           </div>
           <Show when={tracks()} keyed>
-            {lines => <RouteOutline id={props.event.id} kind="drive" tracks={lines} />}
+            {lines => <RouteOutline source={props.event.source} id={props.event.id} kind="drive" tracks={lines} />}
           </Show>
         </div>
       </div>

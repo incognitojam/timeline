@@ -6,6 +6,7 @@ import { projectRoute } from "./projectRoute";
 
 export interface Journey {
   id: number;
+  source: string;
   kind: "workout" | "drive";
   route: ReturnType<typeof projectRoute>;
 }
@@ -20,6 +21,7 @@ export const DayMapContext = createContext<DayMap & { current: (id: number) => b
 /** Mounted once per saved route. Only cards on the current day contribute to its map. */
 export default function RouteOutline(props: {
   id: number;
+  source: string;
   kind: Journey["kind"];
   tracks: Parameters<typeof projectRoute>[0];
 }) {
@@ -28,7 +30,7 @@ export default function RouteOutline(props: {
   const { path, x, y, endX, endY } = route;
   const drive = props.kind === "drive";
   createEffect(() => {
-    if (day?.current(props.id)) onCleanup(day.register({ id: props.id, kind: props.kind, route }));
+    if (day?.current(props.id)) onCleanup(day.register({ id: props.id, source: props.source, kind: props.kind, route }));
   });
 
   const outline = (
