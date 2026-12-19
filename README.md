@@ -24,6 +24,7 @@ Bun and TypeScript throughout: a Hono API serving a SolidJS web app, backed by S
 ## Documentation
 
 - [Install on macOS](docs/user/macos-host.md)
+- [Try Docker Compose on Linux](docs/operations/development.md#docker-compose-on-linux)
 - [Data sources](docs/user/source-setup.md)
 - [All documentation](docs/README.md)
 
