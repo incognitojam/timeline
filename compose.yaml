@@ -1,0 +1,38 @@
+services:
+  timeline:
+    build:
+      context: ./dist/timeline-service
+      dockerfile: ../../deploy/linux/Dockerfile
+    environment:
+      AUTH_PASSWORD: ${TIMELINE_COMPOSE_PASSWORD:?Set TIMELINE_COMPOSE_PASSWORD before starting Timeline}
+      TIMELINE_PORT: &internal_port 3001
+    ports:
+      - host_ip: 127.0.0.1
+        published: "${TIMELINE_COMPOSE_PORT:-3001}"
+        target: *internal_port
+    volumes:
+      - home:/home/timeline
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 1m
+    healthcheck:
+      test:
+        - CMD
+        - /opt/timeline/bin/bun
+        - --no-env-file
+        - -e
+        - |
+          const response = await fetch("http://127.0.0.1:" + process.env.TIMELINE_PORT + "/api/health");
+          if (!response.ok || (await response.json()).status !== "healthy") process.exit(1);
+      interval: 30s
+      start_period: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  home:

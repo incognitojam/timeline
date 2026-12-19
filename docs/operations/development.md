@@ -172,6 +172,57 @@ The service artifact builder can run natively on glibc Linux (x64 or arm64) for 
 
 `./scripts/smoke-service-artifact.sh` builds and checks a throwaway artifact. Pass an existing artifact directory to check it without rebuilding. The app smoke uses that path against its relocated bundle, including after release signing. Linux loads sqlite-vec with Bun's SQLite; macOS retains the existing optional custom/Homebrew SQLite probe until SQLite is bundled.
 
+### Docker Compose on Linux
+
+This experimental setup starts the API and web app with empty databases.
+Build on glibc Linux (x64 or arm64) for a Docker host of the same architecture.
+Screen capture, managed remote access and automatic updates stay with the Mac app.
+
+From a checkout with the [pinned tools](#toolchain), build the service first.
+The web build needs a public MapTiler key in `web/.env`. For a smoke test
+without street maps, use `VITE_MAPTILER_API_KEY=ci-test bun run build:service`.
+
+```bash
+bun install --frozen-lockfile
+(cd web && bun install --frozen-lockfile)
+bun run build:service
+```
+
+With Docker Engine and a recent Compose plugin, run the following in Bash.
+Compose uses the directory name as the project name by default. **Each
+instance needs a different project name and port.** Set `COMPOSE_PROJECT_NAME`
+if another checkout has the same directory name. Reusing a project name
+replaces its container and opens its data with the new password.
+
+Set `TIMELINE_COMPOSE_PORT` to change the loopback port (default 3001).
+Use a unique printable ASCII password. Docker administrators can inspect
+the container environment. Avoid sharing the output of `docker compose config`.
+
+```bash
+IFS= read -rs -p 'Timeline password: ' TIMELINE_COMPOSE_PASSWORD
+echo
+export TIMELINE_COMPOSE_PASSWORD
+docker compose up --build --wait
+address="$(docker compose port timeline 3001)"
+curl -fsS "http://$address/api/health"
+echo "Open http://$address"
+```
+
+Open the printed address on the Docker host and sign in with that password.
+Only the built service directory goes into the image. The named home volume
+keeps both databases, media, configuration and inbox across container changes.
+Keep it on local storage. Run `docker compose down` in the same shell to stop
+and remove the container. In a new shell, set the same project, port and
+password first. **Adding `--volumes` deletes the data.** To update, rebuild the
+service from the new revision and repeat the Compose command.
+
+For a disposable check after building the service, run
+`./scripts/smoke-compose.sh` with curl (with `--json`), jq and OpenSSL installed.
+It uses a separate Compose project on the default Docker context and a random
+local port. It checks the web app and authentication, then verifies that a
+synthetic event, disabled source settings and a dummy credential survive a clean
+stop and container replacement. It removes its own volume on exit.
+
 ### Upgrading from the last release
 
 `./scripts/smoke-upgrade.sh` seeds a synthetic database with the code of the latest published release (GitHub's latest release), then boots this checkout's service against it and checks that the schema initialises, the service reports healthy, and no events were lost. Pass a tag such as `v0.20.0` to upgrade from an older release. CI runs it on pull requests and on every push to `main`.

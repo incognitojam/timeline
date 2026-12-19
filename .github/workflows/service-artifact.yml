@@ -7,6 +7,25 @@ permissions:
   contents: read
 
 jobs:
+  compose:
+    name: Docker Compose smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VITE_MAPTILER_API_KEY: ci-test
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: bun go
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - run: bun run build:service
+      - run: ./scripts/smoke-compose.sh
+
   artifact:
     name: Linux service artifact
     runs-on: ubuntu-26.04
