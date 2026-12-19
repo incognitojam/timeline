@@ -41,8 +41,9 @@ function readBackupStatus(db: Database, config: ServiceConfig, schedulerEnabled:
     const lastSuccess = successful.get(source);
     const job = settings[source];
     const inactive = { source, interval: null, keepCount: null, lastSuccess };
-    if (source === "backup-offsite" && !config.backup.r2?.enabled) return { ...inactive, state: "r2-off" };
-    if (!job || (source !== "backup-offsite" && (typeof job.destination !== "string" || !job.destination.trim()))) {
+    const offsite = ["backup-offsite", "backup-history"].includes(source);
+    if (offsite && !config.backup.r2?.enabled) return { ...inactive, state: "r2-off" };
+    if (!job || (!offsite && (typeof job.destination !== "string" || !job.destination.trim()))) {
       return { ...inactive, state: "unconfigured" };
     }
     if (job.enabled === false) return { ...inactive, state: "disabled" };
@@ -50,8 +51,8 @@ function readBackupStatus(db: Database, config: ServiceConfig, schedulerEnabled:
 
     const definition = SYNC_SOURCES.find(s => s.name === source);
     if (!definition) throw new Error(`Unknown backup source: ${source}`);
-    const keepCount = job.keep_count ?? definition.configSchema?.find(field => field.key === "keep_count")?.default;
-    if (typeof keepCount !== "number" || !Number.isSafeInteger(keepCount) || keepCount < 1) {
+    const keepCount = source === "backup-history" ? null : job.keep_count ?? definition.configSchema?.find(field => field.key === "keep_count")?.default;
+    if (keepCount !== null && (typeof keepCount !== "number" || !Number.isSafeInteger(keepCount) || keepCount < 1)) {
       return { ...inactive, state: "invalid" };
     }
     let intervalMs: number;

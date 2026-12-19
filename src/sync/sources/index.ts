@@ -9,6 +9,7 @@ import type { SyncSource } from "../types";
 import { attachmentDescriptionsSyncSource } from "./attachment-descriptions";
 import { backupSyncSource } from "./backup";
 import { backupAppStateSyncSource } from "./backup-app-state";
+import { backupHistorySyncSource } from "./backup-history";
 import { backupOffsiteSyncSource } from "./backup-offsite";
 import { embeddingsSyncSource } from "./embeddings";
 import { PLATFORMS } from "../../platforms";
@@ -33,5 +34,6 @@ export const SYNC_SOURCES: SyncSource[] = collectSyncSources(PLATFORMS, [
   mediaEvictSyncSource, // Trim the local media cache to its bound (opt-in via [sync.media-evict])
   backupAppStateSyncSource, // Back up app-state.db before timeline.db
   backupSyncSource, // Keep local backups last - run after data syncs
-  backupOffsiteSyncSource, // Offsite (R2) backup last - after local snapshots exist
+  backupOffsiteSyncSource,
+  backupHistorySyncSource,
 ]);

@@ -87,11 +87,11 @@ jobs:
         run: ./tools/timeline-gmessages/build-bundled.sh --check
       # The remote-agents pull tests run timeline-export's bubblewrap sandbox,
       # which needs unprivileged user namespaces (restricted by AppArmor on Ubuntu 24.04).
-      - name: Install remote-agents pull test tools
+      - name: Install remote-agents and backup test tools
         if: matrix.suite == 'backend'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap rsync zip unzip
+          sudo apt-get install -y --no-install-recommends bubblewrap rsync zip unzip restic sqlite3
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run ${{ matrix.suite }} test suite
         run: ./test.sh "${{ matrix.suite }}"

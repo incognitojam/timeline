@@ -6,10 +6,8 @@
  * take the databases with it. Distinct from the local/NAS [sync.backup*]
  * sources, which are the second on-site copy.
  *
- * Currently backs up app-state.db only: it is small enough to encrypt in memory
- * and is the one DB that CAN'T be rebuilt from raw exports (chats,
- * day_summaries, sync_log, sync cursors). The much larger timeline.db gets a
- * separate dedup-aware path; whole-copy-per-run doesn't scale to it.
+ * This source handles app-state.db. History Backup streams the larger
+ * timeline.db to a separate restic repository in the same bucket.
  *
  * Opt-in: only runs when [sync.backup-offsite] schedules it AND [backup.r2] is
  * enabled. See createBackupOffsiteStore for the fail-fast secret requirements.

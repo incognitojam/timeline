@@ -34,6 +34,7 @@ export const SYSTEM_SOURCES: readonly SystemSource[] = [
   { id: "embeddings", label: "Embeddings", color: "#2dd4bf" },
   { id: "backup", label: "Backup", color: BACKUP_COLOR },
   { id: "backup-app-state", label: "App State Backup", color: BACKUP_COLOR },
+  { id: "backup-history", label: "History Backup", color: BACKUP_COLOR },
   { id: "backup-offsite", label: "Offsite Backup", color: BACKUP_COLOR },
   { id: "media-evict", label: "Media Eviction", color: "#78716c" },
 ];

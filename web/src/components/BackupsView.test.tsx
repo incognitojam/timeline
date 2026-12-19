@@ -19,6 +19,7 @@ const status: BackupStatus = {
     { source: "backup-app-state", state: "unconfigured", interval: null, keepCount: null, lastSuccess: null },
     { source: "backup-offsite", state: "recent", interval: "6h", keepCount: 28,
       lastSuccess: { at: "2025-01-15T09:15:00Z", sizeBytes: null } },
+    { source: "backup-history", state: "pending", interval: "1d", keepCount: null, lastSuccess: null },
   ],
 };
 
@@ -48,6 +49,9 @@ it("separates history, app state and media and links each job to its setup or hi
   expect(offsite).toHaveAttribute("href", "/sync/backup-offsite");
   expect(offsite).toHaveTextContent("Every 6h · Keep 28 copies");
   expect(offsite).not.toHaveTextContent(/MB|GB/);
+  const historyR2 = view.getByRole("link", { name: /Timeline history · R2 No success logged/ });
+  expect(historyR2).toHaveAttribute("href", "/sync/backup-history");
+  expect(historyR2).toHaveTextContent("Daily · Keep 7 daily, 4 weekly and 3 monthly");
   expect(view.getByText("Encrypted R2 uploads are on")).toBeVisible();
 });
 
@@ -68,13 +72,13 @@ it("replaces stale results with a retry on failure, without exposing the respons
 it("distinguishes host switches from per-job settings and keeps the previous copy visible", async () => {
   const view = mount();
   await view.findByText("Recent");
-  const link = view.getByRole("link", { name: /Timeline history/ });
+  const link = view.getByRole("link", { name: /Timeline history · Folder/ });
   link.focus();
   view.fetch.mockResolvedValueOnce(Response.json({
     ...status,
     jobs: status.jobs.map((job, i) => ({
       ...job,
-      state: ["scheduler-off", "invalid", "r2-off"][i],
+      state: ["scheduler-off", "invalid", "r2-off", "disabled"][i],
       interval: null,
       keepCount: null,
     })),

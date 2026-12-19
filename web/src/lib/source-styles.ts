@@ -49,6 +49,7 @@ const SYSTEM_SOURCE_ICONS: Record<string, IconComponent> = {
   embeddings: IconHub,
   backup: IconCloudUpload,
   "backup-app-state": IconCloudUpload,
+  "backup-history": IconCloudUpload,
   "backup-offsite": IconCloudUpload,
   "media-evict": IconDeleteSweep,
 };

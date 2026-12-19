@@ -38,6 +38,7 @@ import { googleMessagesSyncSource } from "../platforms/google-messages/sync";
 import type { Job, JobKind } from "../jobs/types";
 import { syncJobResult } from "./job-result";
 import { startSyncAlerts } from "./sync-alerts";
+import { backupHistorySyncSource } from "../sync/sources/backup-history";
 import { attachmentDescriptionsSyncSource } from "../sync/sources/attachment-descriptions";
 import { discordDmsSyncSource } from "../platforms/discord/dm-pass";
 import { discordServersSyncSource } from "../platforms/discord/server-pass";
@@ -173,6 +174,7 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
         verbose,
         handlers: buildHandlers(scheduler),
         overlapSyncSources: [
+          backupHistorySyncSource.name,
           attachmentDescriptionsSyncSource.name,
           discordDmsSyncSource.name,
           discordServersSyncSource.name,

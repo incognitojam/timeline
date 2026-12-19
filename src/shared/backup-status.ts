@@ -1,4 +1,5 @@
-export const BACKUP_SOURCES = ["backup", "backup-app-state", "backup-offsite"] as const;
+export const BACKUP_SOURCES = ["backup", "backup-app-state", "backup-offsite", "backup-history"] as const;
+export const HISTORY_RETENTION = { daily: 7, weekly: 4, monthly: 3 };
 
 export interface BackupJobStatus {
   source: (typeof BACKUP_SOURCES)[number];
