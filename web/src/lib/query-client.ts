@@ -80,7 +80,7 @@ function persistQueryClientToLocalStorage() {
     queryClient,
     persister,
     maxAge: PERSISTED_QUERY_MAX_AGE_MS,
-    buster: "v4", // Older contacts contain external avatar URLs.
+    buster: "v5", // Older caches can contain JSON errors as successful status and source data.
     dehydrateOptions: {
       shouldDehydrateQuery: shouldDehydrateTimelineQuery,
     },

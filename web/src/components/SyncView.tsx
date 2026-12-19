@@ -369,6 +369,7 @@ export default function SyncView() {
   const sources = createMemo((): Source[] =>
     [...(status()?.scheduler.sources ?? []), ...(inboxSources()?.sources ?? [])]
       .sort((a, b) => label(a).localeCompare(label(b))));
+  const sourcesIncomplete = () => (statusQuery.isError && !status()) || (inboxSourcesQuery.isError && !inboxSources());
   const matches = createMemo(() => {
     const query = search().trim().toLowerCase();
     return sources().filter(item => [label(item), ...("parser" in item
@@ -432,6 +433,7 @@ export default function SyncView() {
     };
     const time = () => {
       if ("parser" in item) {
+        if (statusQuery.isError && !status()) return "Status unavailable";
         const last = lastImport(item.name);
         return last ? formatRelativeTime(last) : "No imports yet";
       }
@@ -572,7 +574,9 @@ export default function SyncView() {
                 <input class="min-w-0 flex-1 py-2 bg-transparent text-foreground placeholder:text-muted-foreground"
                   type="search" aria-label="Find a source" placeholder="Find a source"
                   value={search()} onInput={event => setSearch(event.currentTarget.value)} />
-                <span class="text-xs">{matches().length} {matches().length === 1 ? "source" : "sources"}</span>
+                <Show when={!sourcesIncomplete()}>
+                  <span class="text-xs">{matches().length} {matches().length === 1 ? "source" : "sources"}</span>
+                </Show>
               </div>
               <Show when={inboxSourcesQuery.isError}><p role="alert">Failed to load inbox sources.</p></Show>
               <Show when={inboxSources()}>{inbox => <InboxSourceNotices inbox={inbox()} />}</Show>
@@ -600,7 +604,7 @@ export default function SyncView() {
               </Show>
 
               <ul aria-label="Sources">
-                <For each={matches()} fallback={<li class="py-6 text-muted-foreground">
+                <For each={matches()} fallback={!sourcesIncomplete() && <li class="py-6 text-muted-foreground">
                   {statusQuery.isPending || inboxSourcesQuery.isPending ? "Loading sources…" : search() ? "No matching sources." :
                     status()?.scheduler.enabled === false ? "No sources configured. The scheduler is off." : "No sources configured."}
                 </li>}>{item => <SourceRow item={item} />}</For>

@@ -2187,7 +2187,7 @@ export interface SyncSourcesResponse {
 
 export async function fetchServiceStatus(signal: AbortSignal): Promise<ServiceStatus> {
   const res = await apiFetch(`${API_BASE}/api/status`, { signal });
-  return res.json();
+  return parseApiJson<ServiceStatus>(res, "Failed to load service status");
 }
 
 export async function fetchReleaseStatus(signal: AbortSignal): Promise<ReleaseStatus> {
@@ -2462,7 +2462,7 @@ export async function updateNetworkSettings(settings: NetworkSettings): Promise<
 
 export async function fetchSyncSources(signal: AbortSignal): Promise<SyncSourcesResponse> {
   const res = await apiFetch(`${API_BASE}/api/sync/sources`, { signal });
-  return res.json();
+  return parseApiJson(res, "Failed to load sync sources");
 }
 
 export interface RemoteAgentsSshState {
@@ -2573,7 +2573,7 @@ export async function fetchSyncHistory(options: {
   if (options?.source) params.set("source", options.source);
   if (options?.limit) params.set("limit", String(options.limit));
   const res = await apiFetch(`${API_BASE}/api/status/sync-history?${params}`, { signal: options?.signal });
-  return res.json();
+  return parseApiJson(res, "Failed to load sync history");
 }
 
 export async function fetchInboxSources(signal: AbortSignal): Promise<InboxSourcesResponse> {

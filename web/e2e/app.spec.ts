@@ -1706,6 +1706,55 @@ test("opens Settings before its cards load and keeps edits while credits load", 
   expect(unexpectedRequests).toEqual([]);
 });
 
+test("reports unavailable service status in Settings and Sync", async ({ page }) => {
+  const unexpectedRequests = await mockApi(page);
+  await page.addInitScript(() => {
+    const timestamp = Date.now();
+    const queries = ["serviceStatus", "syncSources"].map(key => ({
+      queryKey: [key],
+      queryHash: JSON.stringify([key]),
+      state: { data: { error: "Unavailable" }, dataUpdatedAt: timestamp, status: "success", fetchStatus: "idle" },
+    }));
+    localStorage.setItem("timeline-query-cache", JSON.stringify({ buster: "v4", timestamp, clientState: { queries, mutations: [] } }));
+  });
+  await page.route("**/api/status", (route) =>
+    route.fulfill({ status: 503, json: { error: "Service unavailable" } }),
+  );
+  await page.goto("/settings");
+  await expect(page.getByText("Failed to load version information.")).toBeVisible();
+  await expect(page.getByLabel("Blocked Wi-Fi networks")).toBeEnabled();
+  await page.goto("/sync");
+  await expect(page.getByText("Failed to load service status.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Import phone-sms" })).toBeVisible();
+  await expect(page.getByText("No imports yet", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Find a source").fill("Discord");
+  await expect(page.getByText("No matching sources.")).toHaveCount(0);
+  await page.goto("/sync/discord");
+  await expect(page.getByText("Status unavailable")).toBeVisible();
+  await expect(page.getByText("Run history")).toBeVisible();
+
+  await page.unroute("**/api/status");
+  await page.goto("/settings");
+  await expect(page.getByText("Packaged build")).toBeVisible();
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test("reports JSON errors for sync sources and run history", async ({ page }) => {
+  const unexpectedRequests = await mockApi(page);
+  await page.route("**/api/sync/sources", route =>
+    route.fulfill({ status: 503, json: { error: "Unavailable" } }),
+  );
+  await page.goto("/sync/discord");
+  await expect(page.getByText("Failed to load sync source details.")).toBeVisible();
+  await page.unroute("**/api/sync/sources");
+  await page.route(url => url.pathname === "/api/status/sync-history", route =>
+    route.fulfill({ status: 503, json: { error: "Unavailable" } }),
+  );
+  await page.reload();
+  await expect(page.getByText("Failed to load run history.")).toBeVisible();
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test("reports a failed release check and retries from Settings", async ({ page }) => {
   const unexpectedRequests = await mockApi(page);
   let checks = 0;
