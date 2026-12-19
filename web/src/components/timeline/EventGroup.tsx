@@ -22,6 +22,7 @@ import DriveCard from "../../platforms/comma/DriveCard";
 import ExerciseCard from "../../platforms/google/health/ExerciseCard";
 import SleepCard from "../../platforms/google/health/SleepCard";
 import CheckinCard from "../../platforms/swarm/CheckinCard";
+import { DayProjectIcon } from "../../platforms/t3code/T3ProjectIcon";
 import JellyfinPlays from "../../platforms/jellyfin/JellyfinPlays";
 import { isJellyfin, totalQualifier } from "@platforms/jellyfin/shared/plays";
 import { isSleepEvent } from "../../platforms/google/health/sleep";
@@ -320,7 +321,12 @@ export default function EventGroup(props: Props) {
             </div>
 
             <Show when={!sharedCaller()}>
-              <p class="text-sm font-medium truncate">{title()}</p>
+              <p class="flex items-center gap-1.5 text-sm font-medium">
+                <Show when={props.group.source === "t3code" && props.group.events[0].ai_project}>
+                  {project => <DayProjectIcon icon={props.group.events[0].t3_project_icon} project={project()} />}
+                </Show>
+                <span class="truncate">{title()}</span>
+              </p>
             </Show>
 
             <Show when={!isSingleMessage()}>

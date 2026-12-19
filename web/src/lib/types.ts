@@ -1,3 +1,5 @@
+import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
+
 export interface TimelineEvent {
   id: number;
   source: string;
@@ -20,6 +22,8 @@ export interface TimelineEvent {
   conversation_id: string | null;
   conversation_title?: string;
   ai_project?: string;
+  t3_project_icon?: T3ProjectIcon;
+  t3_project_key?: number;
   ai_child?: boolean;
   claude_project_id?: string;
   source_deleted_observed_at?: string | null;

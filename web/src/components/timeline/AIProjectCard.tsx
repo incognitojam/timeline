@@ -1,5 +1,6 @@
 import { sourceLabel } from "@shared/sources";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { DayProjectIcon } from "../../platforms/t3code/T3ProjectIcon";
 import { formatTime } from "../../lib/format";
 import { getSourceColorStyle } from "../../lib/source-styles";
 import type { TimelineEvent } from "../../lib/types";
@@ -34,7 +35,12 @@ export default function AIProjectCard(props: { group: DayGroup; highlightEventId
             </span>
             <span>{props.group.summary}</span>
           </span>
-          <span class="block truncate text-sm font-medium text-foreground">{props.group.label}</span>
+          <span class="flex items-center gap-1.5 text-sm font-medium text-foreground">
+            <Show when={props.group.source === "t3code"}>
+              <DayProjectIcon icon={props.group.events[0].t3_project_icon} project={props.group.label} />
+            </Show>
+            <span class="truncate">{props.group.label}</span>
+          </span>
         </span>
         <IconChevronDown aria-hidden="true" class={`size-4 shrink-0 transition-transform ${expanded() ? "rotate-180" : ""}`} />
       </button>

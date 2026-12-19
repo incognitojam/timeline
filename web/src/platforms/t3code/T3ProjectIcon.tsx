@@ -116,6 +116,10 @@ function T3ProjectIconGlyph(props: { icon: Icon; size?: string }): JSX.Element {
   );
 }
 
+export function DayProjectIcon(props: { project: string; icon?: Icon }) {
+  return <T3ProjectIconGlyph icon={props.icon ?? deriveT3ProjectIcon(props.project)} />;
+}
+
 /**
  * A coding project's icon from T3 Code, or the monogram T3 would generate for
  * it when it has none. Shows nothing until the icons first load, or if they
@@ -127,7 +131,7 @@ export function CodingProjectIcon(props: { project: string; size?: string }): JS
   // cached data, so the icon has its own boundary instead of the route's.
   const icon = () => {
     const data = icons.data;
-    return data ? (data.icons[props.project] ?? deriveT3ProjectIcon(props.project)) : null;
+    return data ? (Object.hasOwn(data.icons, props.project) ? data.icons[props.project] : deriveT3ProjectIcon(props.project)) : null;
   };
   return (
     <Suspense fallback={null}>

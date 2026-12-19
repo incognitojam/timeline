@@ -4334,6 +4334,37 @@ describe("API Smoke Tests", () => {
       expect(filters.unassigned).toBeGreaterThanOrEqual(1);
     });
 
+    test("day icons stay within the visible account and tolerate a malformed later message", async () => {
+      using db = getDb();
+      const contact = db.run("INSERT INTO contacts(display_name,hidden) VALUES ('Hidden contributor',1)").lastInsertRowid;
+      const insert = db.prepare(`
+        INSERT INTO events (source, source_account, type, timestamp, title, people, raw_data,
+          import_batch, conversation_id, source_deleted_observed_at)
+        VALUES ('t3code', ?, 't3code:message:user', ?, 'Project thread', ?, ?, 'icon-visibility', ?, ?)
+      `);
+      const icon = (emoji: string) => JSON.stringify({ project_title: "icon-visibility", project_icon: { kind: "emoji", emoji } });
+      try {
+        insert.run("one", "2099-03-04T10:00:00Z", "[]", icon("🌿"), "visible", null);
+        insert.run("two", "2099-03-04T11:00:00Z", "[]", icon("📦"), "another", null);
+        insert.run("one", "2099-03-05T10:00:00Z", JSON.stringify([`contact:${contact}:recording`]), icon("🧩"), "hidden", null);
+        insert.run("one", "2099-03-05T11:00:00Z", "[]", icon("🌙"), "deleted", "2099-03-06");
+        const day = async () => {
+          const response = await app.request("/api/day?date=2099-03-04&view=timeline");
+          expect(response.status).toBe(200);
+          return (await response.json()).events;
+        };
+        expect(await day()).toMatchObject([
+          { source_account: "one", t3_project_icon: { emoji: "🌿" } },
+          { source_account: "two", t3_project_icon: { emoji: "📦" } },
+        ]);
+        insert.run("one", "2099-03-06T10:00:00Z", "[]", "{", "visible", null);
+        expect((await day())[0]).not.toHaveProperty("t3_project_icon");
+      } finally {
+        db.run("DELETE FROM events WHERE import_batch='icon-visibility'");
+        db.run("DELETE FROM contacts WHERE id=?", [contact]);
+      }
+    });
+
     test("GET /api/coding/project-icons returns each project's latest T3 Code icon", async () => {
       const { getDb, initDb } = await import("../db/schema");
       const db = getDb();
@@ -4356,6 +4387,18 @@ describe("API Smoke Tests", () => {
       thread("new", "2099-03-02T10:00:00.000Z", "icon-test-project", { kind: "lucide", name: "sprout", color: "lime" });
       thread("plain", "2099-03-02T10:00:00.000Z", "icon-test-plain");
       thread("future", "2099-03-02T10:00:00.000Z", "icon-test-future", { kind: "favicon", path: "icon.png" });
+
+      thread("path", "2099-03-02T11:00:00.000Z", "~/work/icon-test-project", { kind: "emoji", emoji: "🌱" });
+      thread("prototype", "2099-03-02T12:00:00.000Z", "__proto__", { kind: "emoji", emoji: "📦" });
+
+      const day = await (await app.request("/api/day?date=2099-03-02&view=timeline")).json();
+      const byThread = (id: string) => day.events.find((e: { conversation_id: string }) => e.conversation_id === id);
+      expect(byThread("new").t3_project_icon).toEqual({ kind: "lucide", name: "sprout", color: "lime" });
+      expect(byThread("path")).toMatchObject({
+        ai_project: "icon-test-project", t3_project_key: expect.any(Number), t3_project_icon: { kind: "emoji", emoji: "🌱" },
+      });
+      expect(byThread("prototype").t3_project_icon).toEqual({ kind: "emoji", emoji: "📦" });
+      expect(byThread("future")).not.toHaveProperty("t3_project_icon");
 
       const res = await app.request("/api/coding/project-icons");
       expect(res.status).toBe(200);

@@ -19,7 +19,7 @@ function message(id: number, overrides: Partial<TimelineEvent> = {}): TimelineEv
 
 describe("AI project day cards", () => {
   it("keeps titles and prompts out of a highlighted project until it is opened, even with saved expansion", () => {
-    const first = message(1);
+    const first = message(1, { t3_project_icon: { kind: "emoji", emoji: "🌱" } });
     const second = message(2, { conversation_id: "thread-b", title: "Orchard: Update settings" });
     const answer = message(3, { type: "t3code:message:assistant", timestamp: "2026-07-05T10:12:00Z" });
     const [group] = groupAIProjects([answer, first, second], () => true);
@@ -29,6 +29,7 @@ describe("AI project day cards", () => {
       <EventGroup group={group} highlightEventId={3} setEventRef={setRef} defaultExpanded onOpenInWorkspace={open} />
     ));
     const header = getByRole("button", { name: /T3 Code.*2 threads · 3 messages.*Orchard/ });
+    expect(header).toHaveTextContent("🌱");
     expect(header).toHaveAttribute("aria-expanded", "false");
     expect(setRef).toHaveBeenCalledWith(3, expect.any(HTMLDivElement));
     fireEvent.mouseOver(header);
@@ -46,6 +47,11 @@ describe("AI project day cards", () => {
     expect(open.mock.calls[1][0]).toBe(answer);
     fireEvent.click(header);
     expect(container.innerHTML).not.toContain("Update settings");
+  });
+
+  it("keeps projects with the same shortened label separate", () => {
+    const cards = groupAIProjects([message(1), message(2, { t3_project_key: 0, conversation_id: "other" })], () => true);
+    expect(cards).toHaveLength(2);
   });
 
   it("distinguishes untitled threads without using their prompts", () => {

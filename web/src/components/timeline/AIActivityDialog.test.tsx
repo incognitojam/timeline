@@ -35,7 +35,7 @@ it("lets a hidden agent go straight to projects and limits Claude to the selecte
     import_batch: null, ...extra,
   });
   const events = [
-    message(1, "Build a calendar", "t3code", { ai_project: "Orchard" }),
+    message(1, "Build a calendar", "t3code", { ai_project: "Orchard", t3_project_icon: { kind: "emoji", emoji: "🌱" } }),
     message(2, "Review changes", "t3code", { ai_project: "Orchard", ai_child: true }),
     message(3, "Cover ideas", "claude", { ai_project: "Book", claude_project_id: "one" }),
     message(4, "Draft chapter", "claude", { ai_project: "Notes", claude_project_id: "two" }),
@@ -67,6 +67,7 @@ it("lets a hidden agent go straight to projects and limits Claude to the selecte
   expect(view.container.textContent).toContain("2 threads · 2 messages");
   expect(view.container.innerHTML).not.toMatch(/Build a calendar|Review changes|private prompt/);
   fireEvent.change(agent, { target: { value: "top" } });
+  expect(view.getByText("🌱")).toBeVisible();
   expect(view.container.textContent).toContain("Build a calendar");
   expect(view.container.innerHTML).not.toContain("Review changes");
   expect(fetchClaudeProjects).not.toHaveBeenCalled();
