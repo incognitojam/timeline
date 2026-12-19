@@ -2442,7 +2442,7 @@ export async function updateT3Integration({ action, ...body }: T3Action, signal:
 }
 
 export async function fetchBackupStatus(signal: AbortSignal): Promise<BackupStatus> {
-  const res = await apiFetch(`${API_BASE}/api/status/backups`, { signal, cache: "no-store" });
+  const res = await apiFetch(`${API_BASE}/api/status/backups?history=1`, { signal, cache: "no-store" });
   return parseApiJson<BackupStatus>(res, "Couldn’t load backup status.");
 }
 

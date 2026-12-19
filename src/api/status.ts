@@ -477,10 +477,13 @@ export const statusRoutes = new Hono()
     c.header("Cache-Control", "private, no-store");
     // R2 stores load settings per operation. The scheduler keeps its startup interval.
     const config = await loadConfig();
-    return c.json(getBackupStatus(getAppStateDb(), {
+    const status = getBackupStatus(getAppStateDb(), {
       ...config,
       scheduler: startupConfig?.scheduler ?? config.scheduler,
-    }, schedulerEnabled));
+    }, schedulerEnabled);
+    // Open tabs running the previous client poll this route and cannot render unknown job IDs.
+    if (c.req.query("history") !== "1") status.jobs = status.jobs.filter(job => job.source !== "backup-history");
+    return c.json(status);
   })
 
   // Sync history endpoint

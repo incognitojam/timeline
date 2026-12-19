@@ -15,13 +15,15 @@ test("GET /api/status/backups requires authentication and forbids caching", asyn
   try {
     process.env.AUTH_PASSWORD = crypto.randomUUID();
     expect((await app.request(path)).status).toBe(401);
-    const response = await app.request(path, {
-      headers: { Authorization: `Basic ${btoa(`:${process.env.AUTH_PASSWORD}`)}` },
-    });
+    const headers = { Authorization: `Basic ${btoa(`:${process.env.AUTH_PASSWORD}`)}` };
+    const legacy = await app.request(path, { headers });
+    expect((await legacy.json()).jobs.map((job: { source: string }) => job.source))
+      .toEqual(["backup", "backup-app-state", "backup-offsite"]);
+    const response = await app.request(path + "?history=1", { headers });
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect((await response.json()).jobs.map((job: { source: string }) => job.source))
-      .toEqual(["backup", "backup-app-state", "backup-offsite"]);
+      .toEqual(["backup", "backup-app-state", "backup-offsite", "backup-history"]);
   } finally {
     if (previous === undefined) delete process.env.AUTH_PASSWORD;
     else process.env.AUTH_PASSWORD = previous;
@@ -38,6 +40,7 @@ test("backup history excludes skips, unfinished runs and sensitive metadata", as
   upsertSyncSourcePatch("backup-app-state", { enabled: true, interval: "30m", settings: { destination } }, db);
   upsertSyncSourcePatch("backup-offsite", { enabled: true, interval: "6h" }, db);
 
+  upsertSyncSourcePatch("backup-history", { enabled: true }, db);
   const at = new Date(Date.now() - 90 * 60_000).toISOString().slice(0, 19);
   const finished = at.replace("T", " ");
   db.prepare(`
@@ -60,6 +63,7 @@ test("backup history excludes skips, unfinished runs and sensitive metadata", as
         lastSuccess: { at: at + ".000Z", sizeBytes: null } },
       { source: "backup-offsite", state: "failed", interval: "6h", keepCount: 28,
         lastSuccess: { at: at + ".000Z", sizeBytes: 500 } },
+      { source: "backup-history", state: "pending", interval: "1d", keepCount: null, lastSuccess: null },
     ],
   });
   expect(existsSync(destination)).toBe(false);
@@ -78,7 +82,7 @@ test("status follows current settings without losing history or confusing media 
   upsertSyncSourcePatch("backup-offsite", { enabled: true }, db);
   const status = getBackupStatus(db, config, true);
   expect(status.mediaR2Enabled).toBe(true);
-  expect(status.jobs.map(job => job.state)).toEqual(["unconfigured", "unconfigured", "r2-off"]);
+  expect(status.jobs.map(job => job.state)).toEqual(["unconfigured", "unconfigured", "r2-off", "r2-off"]);
   expect(status.jobs[0]).toMatchObject({ interval: null, keepCount: null, lastSuccess: { sizeBytes: null } });
 
   upsertSyncSourcePatch("backup", { enabled: false, settings: { destination: "new" } }, db);
@@ -89,7 +93,7 @@ test("status follows current settings without losing history or confusing media 
   expect(getBackupStatus(db, config, false).jobs[1]).toMatchObject({ state: "scheduler-off", interval: null });
 
   upsertSyncSourcePatch("backup", { enabled: true, settings: { keep_count: 0 } }, db);
-  expect(getBackupStatus(db, config, true).jobs.map(job => job.state)).toEqual(["invalid", "pending", "r2-off"]);
+  expect(getBackupStatus(db, config, true).jobs.map(job => job.state)).toEqual(["invalid", "pending", "r2-off", "r2-off"]);
   upsertSyncSourcePatch("backup", { interval: "61m", settings: { keep_count: 3 } }, db);
   expect(getBackupStatus(db, config, true).jobs[0].interval).toBe("61m");
   upsertSyncSourcePatch("backup", { interval: "invalid", settings: { keep_count: 3 } }, db);

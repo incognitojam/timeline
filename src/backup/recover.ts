@@ -6,6 +6,7 @@ import { APP_STATE_DB_FILE } from "../db/sibling-files";
 import { Database } from "../db/sqlite";
 import { decryptBlob, parseMasterKey } from "../media/crypto";
 import { backupObjectHash } from "./offsite-store";
+import { HISTORY_TABLES } from "./schema";
 
 const usage = "Usage: bun --no-env-file src/backup/recover.ts --out NEW_DIRECTORY [--timeline SNAPSHOT.db] [--app-state SNAPSHOT.db|SNAPSHOT.db.enc]";
 
@@ -44,7 +45,7 @@ async function recover() {
       if (lstatSync(directory).mode & 0o077) throw new Error(failure);
       for (const [source, file, tables] of [
         [appState, APP_STATE_DB_FILE, ["sync_state", "sync_log", "sync_sources"]],
-        [timeline, "timeline.db", ["events", "contacts", "attachments"]],
+        [timeline, "timeline.db", HISTORY_TABLES],
       ] as const) {
         if (!source) continue;
         failure = `Use a standalone backup file for ${file}, without links or SQLite sidecars.`;

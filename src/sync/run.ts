@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite";
 import type { LocalWorkGate } from "../jobs/local-work";
 import type { SyncConfig } from "./config";
 import { completeSyncLog, discardSyncLog, formatSyncResult, recordSkippedSync, startSyncLog } from "./log";
-import type { SyncResult, SyncSource } from "./types";
+import type { SyncOptions, SyncResult, SyncSource } from "./types";
 
 export interface SyncRunInput {
   appDb: Database;
@@ -21,7 +21,7 @@ export interface SyncRunInput {
   localWork?: LocalWorkGate;
   verbose?: boolean;
   /** Returns a skip result to defer the run after canSync passes, or null to proceed. */
-  guard?: () => Promise<SyncResult | null>;
+  guard?: SyncOptions["guard"];
   /** True for a scheduled run, whose repeated skips collapse into one sync_log row. */
   scheduled: boolean;
 }
@@ -74,6 +74,7 @@ export async function runSyncSource(input: SyncRunInput): Promise<SyncRunOutcome
       jobId: jobId ?? undefined,
       signal: input.signal,
       localWork: input.localWork,
+      guard: input.guard,
       intervalMs: input.intervalMs,
     });
   } catch (error) {

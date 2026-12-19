@@ -71,6 +71,7 @@ const EXPECTED_SYNC_ORDER = [
   "backup-app-state",
   "backup",
   "backup-offsite",
+  "backup-history",
 ];
 
 const EXPECTED_SEED_ORDER = [
@@ -153,6 +154,7 @@ const EXPECTED_SOURCES = [
   ["auto-detect", "Auto-detect", "#9ca3af"],
   ["backup", "Backup", "#64748b"],
   ["backup-app-state", "App State Backup", "#64748b"],
+  ["backup-history", "History Backup", "#64748b"],
   ["backup-offsite", "Offsite Backup", "#64748b"],
   ["call-recordings", "Call recordings", "#f43f5e"],
   ["chatgpt", "ChatGPT", "#10A37F"],

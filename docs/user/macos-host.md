@@ -104,8 +104,8 @@ OPENROUTER_API_KEY=sk-or-...
 MEDIA_ENCRYPTION_KEY=...
 R2_ACCESS_KEY_ID=...
 R2_SECRET_ACCESS_KEY=...
-# Encrypted offsite database backups (see [backup.r2] in config.toml and the
-# backup-offsite sync source in the web UI). Separate key from the media one for
+# Encrypted offsite database backups (see [backup.r2] in config.toml and
+# Settings → Backups). Separate key from the media one for
 # blast-radius isolation; same BACK IT UP caveat — without it the offsite
 # backups are unrecoverable.
 BACKUP_ENCRYPTION_KEY=...
@@ -202,6 +202,60 @@ launchctl bootout gui/$(id -u)/dev.incognitojam.timeline-service
 To remove the app-owned service agent, quit Timeline and disable or remove
 Timeline in System Settings -> General -> Login Items. `launchctl bootout` stops
 the currently loaded job but does not change the Login Items registration.
+
+### Back up history to R2
+
+**History Backup** protects the main database independently of **Offsite Backup**
+(app state) and media uploads. Install restic 0.16.4 or later and the SQLite CLI
+with FTS5 on the host. Enable `[backup.r2]` and save the backup key separately
+from the computer. Use the database path in the host's standard `config.toml`
+and a dedicated prefix with one writer and no bucket expiry rules. Keep the
+scheduler off on recovery machines until you intend to switch writers. Deleting
+even old restic objects can break recent snapshots that reuse them.
+
+In a private shell with the [host secrets](#secrets) loaded, set `ACCOUNT_ID`
+and `BUCKET` to the account and bucket in `[backup.r2]`. Check that the base64
+backup key has no surrounding whitespace. Use these exports for
+setup and recovery. Only run the last command once, for a new repository.
+
+```bash
+export AWS_ACCESS_KEY_ID="${R2_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${R2_SECRET_ACCESS_KEY:?}"
+export AWS_DEFAULT_REGION=auto RESTIC_PASSWORD="${BACKUP_ENCRYPTION_KEY:?}"
+export RESTIC_REPOSITORY="s3:https://${ACCOUNT_ID:?}.r2.cloudflarestorage.com/${BUCKET:?}/timeline-restic"
+restic init --repository-version 2
+```
+
+In **Settings → Backups → Timeline history · R2**, enable the job. It defaults
+to daily. On a laptop, require an unmetered network and skip unknown connections.
+Manual runs bypass those checks. Leave the size of the database and its SQLite
+write-ahead log plus 8 GiB free on its volume. Each run builds a private SQLite
+snapshot beside the original, runs SQLite's full integrity check and streams
+it to restic. Scheduled runs recheck the network before uploading and before
+downloading a restore. A transfer already in progress can continue on a new
+network. The copy
+preserves page positions so restic can reuse unchanged chunks. Unused space
+can contain remnants of deleted rows. Treat restored files as sensitive.
+Restic compresses and encrypts before upload. The size shown is the full
+snapshot size. R2 charges for the amount stored.
+
+On the first run and whenever the last check was at least seven days ago,
+the job streams the new snapshot back and checks its SHA-256 before expiring older
+copies. Allow for a full download on those runs. The job keeps the most recent
+snapshot for each of seven days, four weeks and three months with backups.
+Periods can overlap. Check Sync history for failures. After an abrupt shutdown,
+check for an abandoned `.history-backup-*` directory beside the database and
+check for stale restic locks before retrying. Interrupted or failed checks can
+leave snapshots tagged `timeline-history-pending`. These still cost storage and
+are excluded from automatic retention and the recovery list below. Once a
+newer backup has passed verification, inspect `restic snapshots --tag
+timeline-history-pending`. To discard a failed attempt, check its full ID
+with `restic forget --dry-run ID` first, then run `restic forget ID --prune`.
+
+To recover, use the same exports and original key. Run
+`restic snapshots --tag timeline-history`, choose a snapshot ID and run
+`restic restore ID --target NEW_PRIVATE_DIRECTORY` in a private directory.
+Use the resulting `timeline.db` as the history snapshot below. Keep the live
+database untouched.
 
 ### Recover database copies
 

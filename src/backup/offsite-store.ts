@@ -90,8 +90,8 @@ export class BackupOffsiteStore {
 
   /**
    * Encrypt and upload a snapshot file under `<prefix>/…`. The snapshot is read
-   * fully into memory (callers use this for small DBs — see backup-offsite for
-   * the size assumption), hashed, then encrypted with that hash as contentHash.
+   * fully into memory, hashed, then encrypted with that hash as contentHash.
+   * Use this only for small databases such as app state.
    */
   async upload(prefix: string, snapshotPath: string, now = new Date()): Promise<BackupUpload> {
     const plaintext = readFileSync(snapshotPath);

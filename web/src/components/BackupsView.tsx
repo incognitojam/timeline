@@ -1,4 +1,4 @@
-import type { BackupJobStatus } from "@shared/backup-status";
+import { type BackupJobStatus, HISTORY_RETENTION } from "@shared/backup-status";
 import { A } from "@solidjs/router";
 import { createQuery } from "@tanstack/solid-query";
 import { Index, Show } from "solid-js";
@@ -10,6 +10,7 @@ import { IconChevronLeft, IconChevronRight, IconImage, IconSettingsBackupRestore
 const jobs = {
   backup: { name: "Timeline history · Folder", detail: "Events, contacts, transcripts and media references" },
   "backup-app-state": { name: "App state · Folder", detail: "Settings, memories and sync progress" },
+  "backup-history": { name: "Timeline history · R2", detail: "Encrypted snapshots with restic and weekly restore checks" },
   "backup-offsite": { name: "App state · R2", detail: "Encrypted offsite copy of app state only" },
 };
 
@@ -66,6 +67,9 @@ function BackupRow(props: { job: BackupJobStatus }) {
           {interval => (
             <p class="mt-1 text-xs text-muted-foreground">
               {interval() === "1d" ? "Daily" : `Every ${interval()}`}
+              <Show when={job().source === "backup-history"}>
+                {" · Keep "}{HISTORY_RETENTION.daily} daily, {HISTORY_RETENTION.weekly} weekly and {HISTORY_RETENTION.monthly} monthly
+              </Show>
               <Show when={job().keepCount}>{count => <> · Keep {count()} {count() === 1 ? "copy" : "copies"}</>}</Show>
             </p>
           )}
@@ -115,7 +119,7 @@ export default function BackupsView() {
                   <Index each={data().jobs}>{job => <BackupRow job={job()} />}</Index>
                 </div>
                 <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-                  Job history doesn’t verify restores. Save host settings, credentials and the R2 backup key separately. After restoring app state, reconnect OAuth accounts.
+                  Only Timeline history on R2 includes automatic restore checks. Save host settings, credentials and the R2 backup key separately. After restoring app state, reconnect OAuth accounts.
                 </p>
               </section>
               <section aria-labelledby="media-backups">

@@ -10,6 +10,8 @@ export interface SyncOptions {
   jobId?: number;
   signal?: AbortSignal;
   localWork?: LocalWorkGate;
+  /** Recheck scheduled guards after lengthy local preparation. Absent for manual runs. */
+  guard?: () => Promise<SyncResult | null>;
   /** The source's resolved schedule interval (see resolveSyncIntervalMs). */
   intervalMs?: number;
 }
