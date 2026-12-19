@@ -1669,6 +1669,43 @@ test("renders settings", async ({ page }) => {
   await expect(page).toHaveScreenshot("settings.png");
 });
 
+test("opens Settings before its cards load and keeps edits while credits load", async ({ page }) => {
+  const unexpectedRequests = await openApp(page, `/?date=${TEST_DATE}`);
+  await expect(page.getByText("No events for this day")).toBeVisible();
+  const local = Promise.withResolvers<void>();
+  const remote = Promise.withResolvers<void>();
+  for (const [path, gate] of [
+    ["/api/status", local],
+    ["/api/settings/network", local],
+    ["/api/transcription/status", remote],
+    ["/api/releases/latest", remote],
+  ] as const) {
+    await page.route((url) => url.pathname === path, async (route) => {
+      await gate.promise;
+      await route.fallback();
+    });
+  }
+
+  const networks = page.getByLabel("Blocked Wi-Fi networks");
+  try {
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect(page.getByRole("link", { name: /^Backups/ })).toBeVisible();
+    await expect(networks).toBeDisabled();
+    await expect(networks).toHaveAttribute("placeholder", "Loading…");
+    local.resolve();
+    await expect(networks).toHaveValue(apiResponses["/api/settings/network"].blockedNetworks.join("\n"));
+    await networks.fill("Hotspot");
+    await expect(page.getByText("Checking releases…")).toBeVisible();
+  } finally {
+    local.resolve();
+    remote.resolve();
+  }
+  await expect(page.getByRole("button", { name: "Set key" })).toBeVisible();
+  await expect(page.getByText("An update is available.")).toBeVisible();
+  await expect(networks).toHaveValue("Hotspot");
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test("reports a failed release check and retries from Settings", async ({ page }) => {
   const unexpectedRequests = await mockApi(page);
   let checks = 0;

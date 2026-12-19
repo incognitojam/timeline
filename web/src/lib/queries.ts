@@ -2723,8 +2723,10 @@ export function useUpdateNetworkSettings() {
   const queryClient = useQueryClient();
   return createMutation(() => ({
     mutationFn: (settings: NetworkSettings) => updateNetworkSettings(settings),
-    onSuccess: (saved) => {
-      queryClient.setQueryData(queryKeys.networkSettings(), saved);
+    onSuccess: async (saved) => {
+      const queryKey = queryKeys.networkSettings();
+      await queryClient.cancelQueries({ queryKey });
+      queryClient.setQueryData(queryKey, saved);
     },
   }));
 }

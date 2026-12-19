@@ -19,6 +19,7 @@ import {
   useMemoryNote,
   useUnlinkIdentity,
   useUpdateContact,
+  useUpdateNetworkSettings,
 } from "./queries";
 
 type MembershipMutations = {
@@ -238,6 +239,33 @@ describe("contact membership mutations", () => {
     expect(queryClient.getQueryState(dayKey)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(queryKeys.recordingTranscript(1))?.isInvalidated).toBe(true);
   });
+});
+
+it("keeps a saved network list when an earlier refresh finishes late", async () => {
+  const client = new QueryClient();
+  const key = queryKeys.networkSettings();
+  const old = { blockedNetworks: ["Old"] };
+  const saved = { blockedNetworks: ["New"] };
+  client.setQueryData(key, old);
+  const refresh = Promise.withResolvers<Response>();
+  const fetch = vi.spyOn(globalThis, "fetch")
+    .mockReturnValueOnce(refresh.promise)
+    .mockResolvedValueOnce(Response.json(saved));
+  let update: ReturnType<typeof useUpdateNetworkSettings>;
+  function Harness() {
+    update = useUpdateNetworkSettings();
+    return null;
+  }
+  try {
+    render(() => <QueryClientProvider client={client}><Harness /></QueryClientProvider>);
+    const pending = client.prefetchQuery(queryOptions.networkSettings());
+    await update!.mutateAsync(saved);
+    refresh.resolve(Response.json(old));
+    await pending;
+    expect(client.getQueryData(key)).toEqual(saved);
+  } finally {
+    fetch.mockRestore();
+  }
 });
 
 it("refreshes first transcription suggestions when choosing another version without expiring finished transcripts", async () => {

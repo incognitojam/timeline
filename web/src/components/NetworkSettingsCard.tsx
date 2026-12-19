@@ -39,7 +39,7 @@ export default function NetworkSettingsCard(props: {
         id="settings-blocked-networks"
         aria-describedby="settings-blocked-networks-description"
         class="mt-3 h-28 w-full rounded-sm border border-border bg-background px-2 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
-        placeholder="No networks blocked"
+        placeholder={props.settings ? "No networks blocked" : props.loadError ? "" : "Loading…"}
         value={text()}
         disabled={props.settings === undefined || props.saving}
         onInput={(event) => setDraft(event.currentTarget.value)}
