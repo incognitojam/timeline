@@ -65,6 +65,7 @@ import {
   fetchCodingAgentConversationFilters,
   fetchCodingAgentConversations,
   fetchCodingProjectConversations,
+  fetchCodingProjectIcons,
   fetchCodingProjects,
   fetchAttachments,
   fetchAttachmentsStats,
@@ -266,6 +267,7 @@ export const queryKeys = {
   codingStats: (preset: WakaTimePreset) => ["coding", "stats", preset] as const,
   codingProjects: (options?: { search?: string; limit?: number }) =>
     ["coding", "projects", options] as const,
+  codingProjectIcons: () => ["coding", "projectIcons"] as const,
   codingProject: (name: string) => ["codingProject", "stats", name] as const,
   codingProjectSessions: (name: string) => ["codingProject", "sessions", name] as const,
   codingProjectConversations: (name: string) =>
@@ -690,6 +692,13 @@ export const queryOptions = {
     defineQueryOptions({
       queryKey: queryKeys.codingProjects(options),
       queryFn: ({ signal }) => fetchCodingProjects({ ...options, signal }),
+      retry: false,
+    }),
+
+  codingProjectIcons: () =>
+    defineQueryOptions({
+      queryKey: queryKeys.codingProjectIcons(),
+      queryFn: ({ signal }) => fetchCodingProjectIcons({ signal }),
       retry: false,
     }),
 
@@ -1471,6 +1480,10 @@ export function useCodingStats(preset: () => WakaTimePreset) {
 
 export function useCodingProjects(options?: () => { search?: string; limit?: number }) {
   return createQuery(() => queryOptions.codingProjects(options?.()));
+}
+
+export function useCodingProjectIcons() {
+  return createQuery(() => queryOptions.codingProjectIcons());
 }
 
 export function useCodingProject(name: () => string) {
