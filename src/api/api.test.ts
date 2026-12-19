@@ -26,6 +26,8 @@ import {
   recordPlaylistCreatedAt,
   recordPlaylistObservation,
 } from "../platforms/spotify/playlist-follows";
+import sharp from "sharp";
+import { storeArtwork } from "../platforms/jellyfin/artwork";
 import { getDb } from "../db/schema";
 import type { Database } from "../db/sqlite";
 import { findUnprocessedFiles, hashFile, markFileProcessed } from "../inbox/tracker";
@@ -172,6 +174,39 @@ describe("API Smoke Tests", () => {
       expect(json).toHaveProperty("summary");
       expect(json.summary).toHaveProperty("totalEvents");
       expect(json.summary).toHaveProperty("bySource");
+    });
+
+    test("Jellyfin artwork follows event visibility and cannot be read via a bare media path", async () => {
+      using db = getDb();
+      const item = "a".repeat(32);
+      const account = "synthetic/viewer";
+      const id = db.run(`INSERT INTO events (source,source_account,type,timestamp,raw_data)
+        VALUES ('jellyfin',?,'jellyfin:episode','2099-02-12T12:00:00Z',?)`,
+        [account, JSON.stringify({ start: { ItemId: item } })]).lastInsertRowid;
+      const contact = db.run("INSERT INTO contacts(display_name,hidden) VALUES ('Viewer',1)").lastInsertRowid;
+      const path = `/api/events/${id}/jellyfin-artwork`;
+      const day = async () => (await (await app.request("/api/day?date=2099-02-12&view=timeline")).json()).events;
+      try {
+        expect((await app.request(path)).status).toBe(404);
+        const bytes = await sharp({ create: { width: 32, height: 18, channels: 3, background: "#f80" } }).jpeg().toBuffer();
+        await storeArtwork(db, account, item, bytes);
+        expect(await day()).toMatchObject([{ jellyfin_artwork: true }]);
+        const response = await app.request(path);
+        expect(response.headers.get("Content-Type")).toBe("image/webp");
+        expect(response.headers.get("Cache-Control")).toContain("no-store");
+        expect((await sharp(await response.arrayBuffer()).metadata()).format).toBe("webp");
+        const row = db.query<{ storage_path: string }, [string]>("SELECT storage_path FROM jellyfin_artwork WHERE account=?").get(account)!;
+        expect((await app.request("/api/media/" + row.storage_path)).status).toBe(404);
+        db.run("UPDATE events SET source_deleted_observed_at='2099-02-13' WHERE id=?", [id]);
+        expect((await app.request(path)).status).toBe(404);
+        expect((await day())[0]).not.toHaveProperty("jellyfin_artwork");
+        db.run("UPDATE events SET source_deleted_observed_at=NULL, people=? WHERE id=?", [JSON.stringify([`contact:${contact}:recording`]), id]);
+        expect((await app.request(path)).status).toBe(404);
+      } finally {
+        db.run("DELETE FROM events WHERE id=?", [id]);
+        db.run("DELETE FROM contacts WHERE id=?", [contact]);
+        db.run("DELETE FROM jellyfin_artwork WHERE account=?", [account]);
+      }
     });
 
     test("the timeline day view adds display titles only to untitled WhatsApp groups", async () => {

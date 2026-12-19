@@ -2,6 +2,14 @@
   "accepted": [
     {
       "database": "timeline",
+      "sql": "SELECT count ( * ) count FROM \"jellyfin_artwork\"",
+      "reason": "The SQLite compatibility diagnostic counts every table's rows when comparing database copies, including all Jellyfin artwork records.",
+      "findings": [
+        "jellyfin_artwork:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
       "sql": "SELECT count ( * ) count FROM \"contact_photos\"",
       "reason": "The SQLite compatibility diagnostic counts every table's rows to compare database copies, including all contact photo observations.",
       "findings": [

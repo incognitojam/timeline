@@ -125,6 +125,8 @@ import {
   generateAttachmentDescription,
 } from "../media/describe-attachments";
 import { getMediaStore, readOrRestore } from "../media/storage";
+import { ARTWORK_SOURCE, playArtwork } from "../platforms/jellyfin/artwork";
+import { isJellyfin } from "../platforms/jellyfin/shared/plays";
 import { CONTACT_PHOTO_SOURCE } from "../media/contact-photos";
 import { eventsForDayContext, streamDaySummary } from "../summary/day-summary";
 import { waitForModels, initProviders, getDefaultModel, getVisionAvailability, resolveLanguageModel } from "../llm";
@@ -660,6 +662,20 @@ app.get("/api/events/:id", async (c) => {
   });
 });
 
+app.get("/api/events/:id/jellyfin-artwork", async c => {
+  c.header("Cache-Control", "private, no-store");
+  c.header("X-Content-Type-Options", "nosniff");
+  const id = parseIntStrict(c.req.param("id"));
+  if (!Number.isSafeInteger(id) || id <= 0) return c.notFound();
+  const [art] = await playArtwork(readDb, [id]);
+  if (!art) return c.notFound();
+  const file = await readOrRestore(await getMediaStore(), art.storage_path, () => art.content_hash);
+  // Visibility can change while a remote blob is being restored.
+  if (!file || (await playArtwork(readDb, [id]))[0]?.content_hash !== art.content_hash) return c.notFound();
+  c.header("Content-Type", "image/webp");
+  return c.body(file.content);
+});
+
 app.get("/api/events/:id/workout-route", async c => {
   c.header("Cache-Control", "private, no-store");
   const id = parseIntStrict(c.req.param("id"));
@@ -922,9 +938,9 @@ app.get("/api/media/*", async (c) => {
   if (!path || path.includes("..") || path.startsWith("/")) {
     return c.json({ error: "Invalid path" }, 400);
   }
-  // Photo links and the content store's hardlink anchors bypass contact visibility checks.
+  // Direct paths to these files would bypass visibility checks.
   const source = normalize(path).split("/", 1)[0].toLowerCase();
-  if (source === CONTACT_PHOTO_SOURCE || source === "by-hash") return c.notFound();
+  if (source === CONTACT_PHOTO_SOURCE || source === ARTWORK_SOURCE || source === "by-hash") return c.notFound();
 
   try {
     const store = await getMediaStore();
@@ -1354,7 +1370,15 @@ app.get("/api/day", async (c) => {
 
   const links = await withServerTiming(c, "db-calls", "Call Links", () => findDayCallLinks(readDb, result.events));
   const events = timelineView ? await withDayConversationTitles(readDb, result.events) : result.events;
-  if (timelineView) await addDayAiMetadata(readDb, events);
+  if (timelineView) {
+    await addDayAiMetadata(readDb, events);
+    const plays = events.filter(isJellyfin);
+    const images = await playArtwork(readDb, plays.map(play => play.id));
+    const ids = new Set(images.map(image => image.id));
+    for (const play of plays) {
+      if (ids.has(play.id)) Object.assign(play, { jellyfin_artwork: true });
+    }
+  }
   const discordTimeline = timelineView ? discordTimelineSettings() : undefined;
   return c.json({ ...result, events, attachments, ...links, discordTimeline });
 });

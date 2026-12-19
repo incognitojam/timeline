@@ -260,6 +260,7 @@ describe("hidden contacts", () => {
         "/api/contacts/:id/photos/:photoId": true,
         "/api/events/:id/workout-route": true,
         "/api/events/:id/drive-route": true,
+        "/api/events/:id/jellyfin-artwork": true, // api.test.ts checks hidden and deleted plays and direct media paths.
         "/api/conversations": true,
         "/api/conversation/stats": true,
         "/api/discord/servers": true,

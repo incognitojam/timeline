@@ -74,6 +74,29 @@ function stubClamping(overflows: boolean) {
   vi.stubGlobal("ResizeObserver", TestResizeObserver);
 }
 
+describe("Jellyfin episode titles", () => {
+  const episode = { Name: "Low Tide", SeriesName: "Lantern Row", ParentIndexNumber: 2, IndexNumber: 3 };
+
+  it.each([
+    { Name: episode.Name },
+    { ...episode, SeriesName: " " },
+    { ...episode, IndexNumber: null },
+    { ...episode, Name: 123 },
+    { ...episode, SeriesName: 123 },
+    { ...episode, IndexNumber: { value: 3 } },
+  ])("keeps the full recorded title for incomplete or malformed metadata %j", item => {
+    const title = "Lantern Row - s02e03 - Low Tide";
+    const event = makeYouTubeEvent({
+      source: "jellyfin", type: "jellyfin:episode", title, content: null, people: null, tags: null,
+      duration_ms: 600000, raw_data: JSON.stringify({ item }),
+    });
+    const { getByText, container } = render(() => <TimelineEventCard event={event} />);
+    expect(getByText(title)).toBeInTheDocument();
+    expect(getByText("10m")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("[object Object]");
+  });
+});
+
 describe("TimelineEventCard content expansion", () => {
   afterEach(() => {
     clearCache();

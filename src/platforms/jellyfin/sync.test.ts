@@ -23,7 +23,7 @@ test("imports only selected users, preserves deleted titles and reconciles chang
     plugin.run("INSERT INTO PlaybackActivity VALUES (?,?,?,?,?,?,?,?,?)", [
       "2026-07-10 20:00:00",
       user,
-      item,
+      user === users[1] ? item.toUpperCase() : item,
       "Movie",
       "The Paper Harbor",
       "DirectPlay",

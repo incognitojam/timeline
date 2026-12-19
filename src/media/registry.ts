@@ -1,3 +1,5 @@
+import type { Database } from "../db/sqlite";
+
 /**
  * Single source of truth for the DB tables that hold content-addressed media
  * (a `content_hash` plus a local `storage_path`).
@@ -20,8 +22,15 @@ export interface MediaTable {
   storedOnly?: boolean;
 }
 
-export const MEDIA_TABLES: readonly MediaTable[] = [
+const MEDIA_TABLES: readonly MediaTable[] = [
   { table: "attachments", hashCol: "content_hash", pathCol: "storage_path", sizeCol: "file_size" },
   { table: "discord_emojis", hashCol: "content_hash", pathCol: "storage_path", sizeCol: "file_size" },
+  { table: "jellyfin_artwork", hashCol: "content_hash", pathCol: "storage_path", sizeCol: "file_size" },
   { table: "contact_photos", hashCol: "content_hash", pathCol: "storage_path", sizeCol: "file_size", storedOnly: true },
 ] as const;
+
+// Inventory and eviction also inspect read-only snapshots from before artwork was added.
+export function mediaTables(db: Database): readonly MediaTable[] {
+  return db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'jellyfin_artwork'").get()
+    ? MEDIA_TABLES : MEDIA_TABLES.filter(entry => entry.table !== "jellyfin_artwork");
+}

@@ -1334,6 +1334,47 @@ test("adapts Timeline navigation and date controls for a compact window", async 
   expect(unexpectedRequests).toEqual([]);
 });
 
+for (const [width, panes, dayWidth] of [[1152, "&journal=true&summary=true", 300], [320, "", 320]] as const) {
+  test(`Jellyfin thumbnails leave room for time ranges and expanded titles in a ${dayWidth}px day`, async ({ page }) => {
+    const unexpected = await mockApi(page);
+    const play = (id: number, name: string, start: string, end: string) => ({
+      ...searchEvent(id, "jellyfin", "jellyfin:episode", `${TEST_DATE}T${start}:00Z`, name, ""),
+      end_timestamp: `${TEST_DATE}T${end}:00Z`,
+      jellyfin_artwork: true,
+      raw_data: JSON.stringify({ start: { ItemId: String(id).repeat(32) } }),
+    });
+    const events = [
+      play(1, "The Moonlit Parcel", "13:10", "13:52"),
+      play(2, "The Last Ferry", "19:30", "19:50"),
+      play(3, "The Lookout", "19:55", "20:25"),
+    ];
+    await page.route("**/api/summary/models", route => route.fulfill({ json: { models: [] } }));
+    await page.route(url => url.pathname === "/api/day", route => route.fulfill({ json: { ...apiResponses["/api/day"], events } }));
+    await page.route("**/api/events/*/jellyfin-artwork", route => route.fulfill({
+      contentType: "image/svg+xml", body: attachmentMedia["/api/media/playwright/evening-train.svg"],
+    }));
+
+    const day = page.locator(".day-page-day");
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`/?date=${TEST_DATE}${panes}`);
+    await day.getByText("2 plays").click();
+    await expect(day.getByText("13:10 – 13:52")).toBeVisible();
+    await expect(day.locator("img")).toHaveCount(3);
+    await day.evaluate(async el => {
+      await document.fonts.ready;
+      await Promise.all([...el.querySelectorAll("img")].map(image => image.decode()));
+    });
+    expect((await day.boundingBox())?.width).toBe(dayWidth);
+    for (const event of events) {
+      if (!event.title) throw new Error("Expected a play title");
+      const title = day.getByText(event.title, { exact: true });
+      expect((await title.boundingBox())?.width).toBeGreaterThan(100);
+      expect(await day.locator(`#event-${event.id}`).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+    expect(unexpected).toEqual([]);
+  });
+}
+
 test("keeps the day's width and the clicked row's place as panes open beside it", async ({ page }) => {
   const rooms = Array.from({ length: 24 }, (_, hour) =>
     conversationEvent(2000 + hour, `${TEST_DATE}T${String(hour).padStart(2, "0")}:10:00.000Z`, "alice", "See you there.", {

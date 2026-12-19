@@ -43,6 +43,14 @@ describe("inventoryMedia", () => {
     for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
   });
 
+  test("reads snapshots created before Jellyfin artwork was introduced", async () => {
+    const { db } = seedDb();
+    db.run("DROP TABLE jellyfin_artwork");
+    const inventory = await inventoryMedia(db, new LocalMediaStore(newRoot()), null);
+    expect(inventory.uniqueBlobs).toBe(0);
+    db.close();
+  });
+
   test("classifies blobs by local × remote presence across media tables", async () => {
     const local = new LocalMediaStore(newRoot());
     // A: local + R2 · B: local only · C: missing · D: R2 only (durable, uncached)

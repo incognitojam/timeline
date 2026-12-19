@@ -1,7 +1,7 @@
 /**
  * Read-only media inventory/audit.
  *
- * Walks every table in the {@link MEDIA_TABLES} registry, dedupes by
+ * Walks every table in the {@link mediaTables} registry, dedupes by
  * `content_hash`, and classifies each unique blob by local-presence × remote-
  * presence. It writes and deletes nothing — it just sizes the work the later
  * rungs will do: the existing-cache upload (local-only blobs) and the recovery
@@ -11,7 +11,7 @@
 import type { Database } from "bun:sqlite";
 import { extname } from "path";
 import type { RemoteBlobStore } from "./storage";
-import { MEDIA_TABLES, type MediaTable } from "./registry";
+import { mediaTables, type MediaTable } from "./registry";
 
 /** Just the slice of a media store the inventory needs (local presence). */
 export interface LocalPresence {
@@ -54,7 +54,7 @@ export interface BlobMeta {
  */
 export function collectMediaBlobs(
   db: Database,
-  tables: readonly MediaTable[] = MEDIA_TABLES,
+  tables: readonly MediaTable[] = mediaTables(db),
 ): { blobs: Map<string, BlobMeta>; failedRows: number } {
   const blobs = new Map<string, BlobMeta>();
   let failedRows = 0;
@@ -91,7 +91,7 @@ export async function inventoryMedia(
   db: Database,
   local: LocalPresence,
   remote: RemoteBlobStore | null,
-  tables: readonly MediaTable[] = MEDIA_TABLES,
+  tables: readonly MediaTable[] = mediaTables(db),
 ): Promise<MediaInventory> {
   const { blobs, failedRows } = collectMediaBlobs(db, tables);
 
