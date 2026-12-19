@@ -1,6 +1,7 @@
 import { canImportClaudeBatch, canonicalPart, completeParts } from "@platforms/claude/shared/parts";
 import { createSignal, For, onCleanup, Show } from "solid-js";
-import { type InboxSourceInfo, type InboxUpload, type Job, type UploadInboxResponse, waitForJob } from "../lib/api";
+import { type InboxSourceInfo, type InboxUpload, type UploadInboxResponse, waitForJob } from "../lib/api";
+import { summarizeInboxJob } from "../lib/sync-jobs";
 import { formatFileSize, formatRelativeTime } from "../lib/format";
 import { useUploadInboxFile } from "../lib/queries";
 import { getSourceColorValue } from "../lib/source-styles";
@@ -8,33 +9,6 @@ import ClaudeDownloadCheck from "../platforms/claude/ClaudeDownloadCheck";
 import ClaudeManifest from "../platforms/claude/ClaudeManifest";
 import { IconAttachFile, IconCheck, IconChevronLeft, IconCloudUpload } from "../ui/icons";
 import SourceIcon from "./SourceIcon";
-
-function summarizeInboxJob(job: Job): { message: string; success: boolean } {
-  if (job.status === "succeeded") {
-    const result = job.result ?? {};
-    const filesProcessed =
-      typeof result.filesProcessed === "number" ? result.filesProcessed : 0;
-    const eventsAdded = typeof result.eventsAdded === "number" ? result.eventsAdded : 0;
-    const errors = Array.isArray(result.errors) ? (result.errors as string[]) : [];
-
-    const summary = `Processed ${filesProcessed} ${filesProcessed === 1 ? "file" : "files"}, +${eventsAdded} ${eventsAdded === 1 ? "event" : "events"}`;
-    if (errors.length > 0) {
-      return {
-        success: false,
-        message: `${summary}. ${errors.length} ${errors.length === 1 ? "error" : "errors"}. ${errors[0]}`,
-      };
-    }
-
-    return {
-      success: true,
-      message: filesProcessed > 0 ? summary : "Processing complete (no new files)",
-    };
-  }
-  if (job.status === "cancelled") {
-    return { success: false, message: "Processing was cancelled" };
-  }
-  return { success: false, message: job.error ?? "Processing failed" };
-}
 
 export default function InboxImport(props: {
   source: InboxSourceInfo;

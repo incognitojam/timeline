@@ -83,16 +83,14 @@ export async function importCalls(
   sourceAccount: string,
   options: { silent?: boolean } = {}
 ): Promise<{ imported: number; identities: number; unkeyed: number }> {
-  const importBatch = `sms-backup-restore-calls-${sourceAccount}-${Date.now()}`;
-  const content = await Bun.file(filePath).text();
+  return importCallsXml(db, await Bun.file(filePath).text(), sourceAccount, options);
+}
 
-  // Find all <call ... /> tags
-  const callRegex = /<call\s+[^>]+\/>/g;
-  const calls = content.match(callRegex) || [];
-
+function importCallsXml(db: Database, content: string, sourceAccount: string, options: { silent?: boolean }) {
+  const calls = content.match(/<call\s+[^>]+\/>/g) || [];
   return importCallEntries(db, calls.map(parseXmlAttributes), sourceAccount, {
     ...options,
-    importBatch,
+    importBatch: `sms-backup-restore-calls-${sourceAccount}-${Date.now()}`,
   });
 }
 
@@ -234,8 +232,11 @@ export async function importSms(
   sourceAccount: string,
   options: { silent?: boolean } = {}
 ): Promise<{ imported: number; identities: number; unkeyed: number }> {
+  return importSmsXml(db, await Bun.file(filePath).text(), sourceAccount, options);
+}
+
+function importSmsXml(db: Database, content: string, sourceAccount: string, options: { silent?: boolean }) {
   const importBatch = `sms-backup-restore-sms-${sourceAccount}-${Date.now()}`;
-  const content = await Bun.file(filePath).text();
 
   const insert = db.prepare(`
     INSERT OR IGNORE INTO events (
@@ -366,8 +367,11 @@ export async function importMms(
   sourceAccount: string,
   options: { silent?: boolean } = {}
 ): Promise<{ imported: number; identities: number; unkeyed: number }> {
+  return importMmsXml(db, await Bun.file(filePath).text(), sourceAccount, options);
+}
+
+function importMmsXml(db: Database, content: string, sourceAccount: string, options: { silent?: boolean }) {
   const importBatch = `sms-backup-restore-mms-${sourceAccount}-${Date.now()}`;
-  const content = await Bun.file(filePath).text();
 
   const insert = db.prepare(`
     INSERT OR IGNORE INTO events (
@@ -529,9 +533,6 @@ export async function processSmsFile(
   const content = await Bun.file(filePath).text();
   const fileName = basename(filePath).toLowerCase();
 
-  let total = 0;
-  let callsAdded = 0;
-
   // Check what's in the file
   const hasSms = content.includes("<sms ");
   const hasMms = content.includes("<mms ");
@@ -543,23 +544,14 @@ export async function processSmsFile(
   // Import silently when used as library
   const options = { silent: true };
 
-  if (hasCalls && (isCallsFile || !hasSms)) {
-    const result = await importCalls(db, filePath, sourceAccount, options);
-    callsAdded = result.imported;
-    total += callsAdded;
-  }
-
-  if (hasSms) {
-    const result = await importSms(db, filePath, sourceAccount, options);
-    total += result.imported;
-  }
-
-  if (hasMms) {
-    const result = await importMms(db, filePath, sourceAccount, options);
-    total += result.imported;
-  }
-
-  return { eventsAdded: total, callsAdded };
+  return db.transaction(() => {
+    const callsAdded = hasCalls && (isCallsFile || !hasSms)
+      ? importCallsXml(db, content, sourceAccount, options).imported
+      : 0;
+    const sms = hasSms ? importSmsXml(db, content, sourceAccount, options).imported : 0;
+    const mms = hasMms ? importMmsXml(db, content, sourceAccount, options).imported : 0;
+    return { eventsAdded: callsAdded + sms + mms, callsAdded };
+  })();
 }
 
 // CLI - only runs when executed directly

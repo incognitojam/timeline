@@ -6,11 +6,9 @@
 
 import { detectClaudeCategory, extractedExports } from "../platforms/claude/export";
 import { Database } from "../db/sqlite";
-import { basename, dirname } from "path";
-import {
-  detectZipContent,
-  type ZipContentType,
-} from "./zip";
+import { lstat } from "node:fs/promises";
+import { basename, dirname, join } from "path";
+import { detectZipContent } from "./zip";
 import { processGoogleTakeoutZip } from "../platforms/google/takeout/handler";
 
 /**
@@ -54,7 +52,7 @@ export async function processAutoDetectZip(
       }
 
       case "spotify":
-        eventsAdded = await processSpotifyZip(db, tempDir, files, sourceAccount);
+        eventsAdded = await importSpotifyHistory(db, tempDir, files, sourceAccount);
         break;
 
       case "reddit":
@@ -97,7 +95,23 @@ export async function processAutoDetectZip(
 /**
  * Process Spotify export ZIP
  */
-async function processSpotifyZip(
+export async function processSpotifyZip(
+  db: Database,
+  zipPath: string,
+  sourceAccount: string | null
+): Promise<number> {
+  for await (const { tempDir, files } of extractedExports(zipPath)) {
+    return await importSpotifyHistory(db, tempDir, files, sourceAccount);
+  }
+  throw new Error("No archive to process");
+}
+
+export function hasSpotifyHistory(files: string[], dir: string) {
+  const history = files.filter(file => dirname(file) === dir && file.endsWith(".json"));
+  return detectZipContent(history.map(file => basename(file))) === "spotify";
+}
+
+async function importSpotifyHistory(
   db: Database,
   tempDir: string,
   files: string[],
@@ -106,7 +120,15 @@ async function processSpotifyZip(
   if (!sourceAccount) {
     throw new Error("Spotify parser requires 'account' to be specified in config");
   }
-  const { importSpotifyData } = await import("../platforms/spotify/parser");
+  const { importSpotifyData, SPOTIFY_HISTORY_DIR } = await import("../platforms/spotify/parser");
+  const historyDir = join(tempDir, SPOTIFY_HISTORY_DIR);
+  if (!hasSpotifyHistory(files, historyDir)) {
+    throw new Error("Choose a Spotify Extended Streaming History ZIP containing streaming history JSON files.");
+  }
+  for (const file of files) {
+    if (dirname(file) !== historyDir || !file.endsWith(".json")) continue;
+    if (!(await lstat(file)).isFile()) throw new Error("Spotify history entries must be regular files.");
+  }
   return await importSpotifyData(db, tempDir, sourceAccount);
 }
 

@@ -48,9 +48,9 @@ describe("InboxWatcher", () => {
       import { InboxWatcher } from ${JSON.stringify(join(import.meta.dir, "watcher.ts"))};
       import { cancelJob, listJobs } from ${JSON.stringify(join(import.meta.dir, "../jobs/store.ts"))};
       const watcher = new InboxWatcher(${JSON.stringify(config)});
-      const { eventsAdded, errors } = await watcher.runProcessJob("phone");
+      const { eventsAdded, errors, latestEvent } = await watcher.runProcessJob("phone");
       const jobs = listJobs({ kind: "inbox-process", status: "queued" });
-      await Bun.write(${JSON.stringify(resultPath)}, JSON.stringify({ eventsAdded, errors, queued: jobs.map(j => j.source).sort() }));
+      await Bun.write(${JSON.stringify(resultPath)}, JSON.stringify({ eventsAdded, errors, latestEvent, queued: jobs.map(j => j.source).sort() }));
       for (const job of jobs) cancelJob(job.id);
     `;
     const child = Bun.spawn([process.execPath, "-e", script], {
@@ -64,7 +64,7 @@ describe("InboxWatcher", () => {
   it("queues each enabled recording source only when calls are new", async () => {
     const call = '<call number="+12025550123" contact_name="Alice" date="1700000000000" type="1" duration="10" />';
     await writeFile(join(tmp, "calls-first.xml"), call);
-    expect(await importPhoneInbox()).toEqual({ eventsAdded: 1, errors: [], queued: ["first", "second"] });
+    expect(await importPhoneInbox()).toMatchObject({ eventsAdded: 1, latestEvent: { date: "2023-11-14" }, errors: [], queued: ["first", "second"] });
 
     await writeFile(join(tmp, "calls-duplicate.xml"), call + "\n");
     expect(await importPhoneInbox()).toEqual({ eventsAdded: 0, errors: [], queued: [] });
@@ -72,7 +72,15 @@ describe("InboxWatcher", () => {
 
   it("leaves recording sources alone when only messages are added", async () => {
     await writeFile(join(tmp, "sms.xml"), '<sms address="+12025550124" contact_name="Alice" date="1700000000000" type="1" body="Hello" />');
-    expect(await importPhoneInbox()).toEqual({ eventsAdded: 1, errors: [], queued: [] });
+    expect(await importPhoneInbox()).toMatchObject({ eventsAdded: 1, latestEvent: { date: "2023-11-14" }, errors: [], queued: [] });
+  });
+
+  it("links to the latest newly imported day even if a newer message arrived while queued", async () => {
+    const sms = (date: number) => `<sms address="+12025550124" contact_name="(Unknown)" date="${date}" type="1" body="Hello" />`;
+    await writeFile(join(tmp, "newer.xml"), sms(1800000000000));
+    expect(await importPhoneInbox()).toMatchObject({ eventsAdded: 1 });
+    await writeFile(join(tmp, "history.xml"), sms(1700000000000) + sms(1600000000000));
+    expect(await importPhoneInbox()).toMatchObject({ eventsAdded: 2, latestEvent: { date: "2023-11-14" } });
   });
 
   it("throws when a source directory can't be created", async () => {

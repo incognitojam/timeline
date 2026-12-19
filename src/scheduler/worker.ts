@@ -127,6 +127,7 @@ function buildHandlers(
         filesProcessed: result.filesProcessed,
         filesSkipped: result.filesSkipped,
         filesWaiting: result.filesWaiting,
+        latestEvent: result.latestEvent,
         eventsAdded: result.eventsAdded,
         errors: result.errors,
       };

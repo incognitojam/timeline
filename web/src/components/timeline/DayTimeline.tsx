@@ -18,6 +18,7 @@ import type { TimelineEvent } from "../../lib/types";
 import { IconAdd, IconAutoAwesome, IconChevronLeft, IconChevronRight, IconEditNote, IconMap, IconMenuBook, IconTrain } from "../../ui/icons";
 import { type DayMap, DayMapContext } from "../map/RouteOutline";
 import EventGroup from "./EventGroup";
+import FirstImport from "./FirstImport";
 import { isBriefPlay } from "@platforms/jellyfin/shared/plays";
 import DayHealthPanel from "./DayHealthPanel";
 import SourceFilterButton from "./SourceFilterButton";
@@ -157,6 +158,8 @@ export default function DayTimeline(props: Props) {
   const dayEventsQuery = useDayEvents(() => ({ date: props.date }));
   const data = () => dayEventsQuery.data ?? null;
   const error = () => dayEventsQuery.error ? String(dayEventsQuery.error) : null;
+  const [importing, setImporting] = createSignal(false);
+  createEffect(on(() => props.date, () => setImporting(false)));
   const dayEventsAreStale = () => dayEventsQuery.isPlaceholderData;
   const dayMap = props.dayMap && {
     ...props.dayMap,
@@ -503,7 +506,10 @@ export default function DayTimeline(props: Props) {
           <div class="text-center py-8 text-red-500">Error: {error()}</div>
         </Show>
 
-        <Show when={data() && groupedDay()}>
+        <Show when={importing() || (!dayEventsAreStale() && data()?.archiveEmpty)}>
+          <FirstImport onActive={setImporting} />
+        </Show>
+        <Show when={!importing() && data() && !data()?.archiveEmpty && groupedDay()}>
           {(day) => {
             // Reuse the original group objects so revealing conversations doesn't
             // remount the other cards (including playing recordings).

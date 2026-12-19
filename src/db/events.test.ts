@@ -7,7 +7,7 @@
 import { Database } from "./sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "crypto";
-import { hydrateEventsById, searchTimeline } from "./events";
+import { getDayContext, hydrateEventsById, searchTimeline } from "./events";
 import { wrapDatabase } from "./pool";
 import { initDb } from "./schema";
 
@@ -31,6 +31,23 @@ function insertEvent(fields: { title?: string; content?: string } = {}): number 
     .run(randomUUID(), fields.title ?? null, fields.content ?? null);
   return Number(result.lastInsertRowid);
 }
+
+describe("first import", () => {
+  beforeEach(setup);
+  afterEach(teardown);
+
+  test("only offers setup for a completely empty timeline", async () => {
+    const read = wrapDatabase(db);
+    const date = "2026-02-02";
+    const day = () => getDayContext(read, { date, timelineView: true });
+    expect((await getDayContext(read, { date }))?.archiveEmpty).toBeUndefined();
+    expect((await day())?.archiveEmpty).toBe(true);
+    const id = insertEvent();
+    expect((await day())?.archiveEmpty).toBe(false);
+    db.prepare("UPDATE events SET timestamp = NULL WHERE id = ?").run(id);
+    expect((await day())?.archiveEmpty).toBe(false);
+  });
+});
 
 describe("hydrateEventsById", () => {
   beforeEach(setup);

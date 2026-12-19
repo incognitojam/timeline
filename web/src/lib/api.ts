@@ -161,6 +161,7 @@ export async function fetchStats(): Promise<StatsData> {
 // ============================================================================
 
 export interface DayContextData {
+  archiveEmpty?: boolean;
   date: string;
   centerTimestamp: string;
   events: TimelineEvent[];
@@ -2716,7 +2717,8 @@ export type InboxUpload = File | { files: File[]; expected: string[] };
 
 export async function uploadInboxFile(
   file: InboxUpload,
-  source: string
+  source: string,
+  expectedUpdatedAt?: string,
 ): Promise<UploadInboxResponse> {
   const formData = new FormData();
   if (file instanceof File) {
@@ -2730,6 +2732,7 @@ export async function uploadInboxFile(
     }
   }
   formData.append("source", source);
+  if (expectedUpdatedAt) formData.append("expectedUpdatedAt", expectedUpdatedAt);
   const res = await apiFetch(`${API_BASE}/api/inbox/upload`, {
     method: "POST",
     body: formData,

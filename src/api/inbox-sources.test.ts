@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig, type ServiceConfig } from "../config";
-import { getAppStateDb } from "../db/app-state";
+import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
 import { getDb } from "../db/schema";
 import { inboxSourcesImported } from "../inbox/sources-store";
 import { enqueueJob } from "../jobs/store";
@@ -55,6 +55,45 @@ async function refusal(response: Response | Promise<Response>) {
   const res = await response;
   return { status: res.status, ...(await res.json()) as { error: string; field?: string } };
 }
+
+test("guided uploads check the saved source version, archive and Spotify package before publishing", async () => {
+  const name = "ui-history";
+  const source = { ...sms, name, local: name, parser: "spotify-history" };
+  const { updatedAt } = await (await create(source)).json();
+  const upload = (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    body.append("source", name);
+    body.append("expectedUpdatedAt", updatedAt);
+    return app.request("/api/inbox/upload", { method: "POST", body });
+  };
+  setServiceComponents({ watcherEnabled: true });
+  try {
+    const file = "history.zip";
+    await Bun.write(join(dir, "StreamingHistory0.json"), "[]");
+    await Bun.$`zip -q account.zip StreamingHistory0.json`.cwd(dir);
+    const data = async (zip: string) => new File([await Bun.file(join(dir, zip)).arrayBuffer()], file);
+    expect((await upload(await data("account.zip"))).status).toBe(400);
+    expect(readdirSync(join(base, name))).toEqual([]);
+
+    const entry = "Spotify Extended Streaming History/Streaming_History_Audio_0.json";
+    await Bun.write(join(dir, entry), "[]");
+    await Bun.$`zip -q extended.zip ${entry}`.cwd(dir);
+    const history = await data("extended.zip");
+    await Bun.write(join(archive, name, file), "original");
+    const conflict = await upload(history);
+    expect(conflict.status).toBe(409);
+    expect(readFileSync(join(archive, name, file), "utf8")).toBe("original");
+    expect(readdirSync(join(base, name))).toEqual([]);
+    expect((await patch(name, { ...source, name: undefined, account: "other", expectedUpdatedAt: updatedAt })).status).toBe(200);
+    const stale = await upload(new File([history], "renamed.zip"));
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).message).toContain("source changed");
+    expect(readdirSync(join(base, name))).toEqual([]);
+  } finally {
+    setServiceComponents({ watcherEnabled: false });
+  }
+});
 
 describe("adding a source", () => {
   test("a folder name becomes a folder in the inbox, the parser's patterns apply, and the watcher is told", async () => {
@@ -192,6 +231,20 @@ describe("editing a source", () => {
     }
   });
 
+  test("a queued first upload keeps its folder, parser and account", async () => {
+    const { updatedAt } = await stored();
+    const { jobId } = enqueueJob({ kind: "inbox-process", source: sms.name, dedupeKey: "inbox-process:ui-sms" });
+    try {
+      for (const change of [{ account: "other" }, { local: "elsewhere" }, { parser: "google-timeline" }]) {
+        const result = await refusal(patch(sms.name, { ...sms, ...change, expectedUpdatedAt: updatedAt }));
+        expect(result.status).toBe(409);
+        expect(result.error).toContain("Wait for the import");
+      }
+    } finally {
+      getAppStateDb().run("DELETE FROM jobs WHERE id = ?", [jobId]);
+    }
+  });
+
   test("the account is locked once a file has been imported, but other fields still change", async () => {
     const { updatedAt } = await stored();
     getAppStateDb().run("INSERT INTO processed_files (source, file_path, file_hash, file_size) VALUES ('ui-sms', '/x.xml', 'hash', 1)");
@@ -315,6 +368,21 @@ describe("editing a source", () => {
 });
 
 describe("account suggestions", () => {
+  test("suggests the Spotify sync label even before any plays arrive", async () => {
+    const db = getAppStateDb();
+    const before = getSyncState(db, "spotify");
+    try {
+      setSyncState(db, "spotify", { account_name: "music-account", access_token: "synthetic" });
+      const response = await app.request("/api/inbox/accounts?parser=spotify-history");
+      const result = await response.json();
+      expect(result.accounts[0]).toBe("music-account");
+      expect(result).toEqual({ accounts: expect.arrayContaining(["music-account"]) });
+    } finally {
+      if (before === null) deleteSyncState(db, "spotify");
+      else setSyncState(db, "spotify", before);
+    }
+  });
+
   test("lists the parser's existing accounts that pass its format", async () => {
     const db = getDb();
     const insert = db.prepare("INSERT INTO events (source, source_id, source_account, type, timestamp, raw_data) VALUES ('whatsapp', ?, ?, 'message:dm', '2026-01-01T00:00:00Z', '{}')");
