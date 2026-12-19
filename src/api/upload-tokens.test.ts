@@ -8,11 +8,12 @@ import { type InboxSourceConfig, loadConfig } from "../config";
 import { getAppStateDb } from "../db/app-state";
 import { inboxSourcesImported } from "../inbox/sources-store";
 import { app } from "./index";
-import { setServiceComponents } from "./status";
+import { getStartupConfig, setServiceComponents } from "./status";
 
 const login = "phone@example.com";
 const dir = mkdtempSync(join(tmpdir(), "upload-token-"));
 const configPath = join(dir, "config.toml");
+const previousConfig = getStartupConfig();
 const config = await loadConfig();
 let secret: string;
 const previousPassword = process.env.AUTH_PASSWORD;
@@ -68,7 +69,7 @@ afterAll(() => {
   storeSource("whatsapp", null);
   if (previousPassword === undefined) delete process.env.AUTH_PASSWORD;
   else process.env.AUTH_PASSWORD = previousPassword;
-  setServiceComponents({ watcherEnabled: false });
+  setServiceComponents({ config: previousConfig, watcherEnabled: false });
 });
 
 function request(path: string, init: RequestInit = {}, peerAddress = "127.0.0.1") {

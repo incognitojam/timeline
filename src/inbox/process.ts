@@ -13,6 +13,8 @@ import {
   markFileProcessed,
   getSourceStats,
 } from "./tracker";
+import { onImportComplete } from "../db/import-hooks";
+import { hiddenEventExclusionClause } from "../db/events";
 import { getDb, initDb } from "../db/schema";
 import { getAppStateDb } from "../db/app-state";
 import { startSyncLog, completeSyncLog, discardSyncLog } from "../sync/log";
@@ -30,6 +32,7 @@ export interface ProcessOptions {
 }
 
 export interface ProcessResult {
+  latestEvent?: { id: number; date: string };
   source: string;
   filesProcessed: number;
   filesSkipped: number;
@@ -156,6 +159,15 @@ const PARSERS: Record<string, ParserDefinition> = {
         return importTimelineData(db, filePath, sourceAccount);
       };
     },
+  },
+  "spotify-history": {
+    label: "Spotify Extended Streaming History",
+    account: "required",
+    eventSource: "spotify",
+    defaultPatterns: ["*.zip"],
+    uploadExtension: ".zip",
+    tokenEligible: false,
+    load: async () => (await import("./zip-handlers")).processSpotifyZip,
   },
   "claude": {
     label: "Claude export",
@@ -369,8 +381,14 @@ export async function processSource(
   }
 
   // Initialize timeline DB
-  const timelineDb = getDb();
+  using timelineDb = getDb();
   initDb(timelineDb);
+  // Inbox jobs hold the worker's write gate. Restrict the link to rows
+  // inserted during this job, even if a sync ran while it was queued.
+  const eventSource = inboxParser(sourceConfig.parser)?.eventSource;
+  const before = eventSource && sourceConfig.account
+    ? timelineDb.query<{ id: number }, []>("SELECT coalesce(max(id), 0) AS id FROM events").get()
+    : null;
 
   // Account may be null for parsers that auto-detect (e.g., google-takeout)
   // Parsers that require an account will error with a clear message
@@ -508,6 +526,16 @@ export async function processSource(
     }
   }
 
+  if (result.eventsAdded > 0) onImportComplete(timelineDb);
+  if (before && eventSource && accountName && result.eventsAdded > 0) {
+    const latest = timelineDb.query<{ id: number; date: string }, [number, string, string]>(`
+      SELECT id, substr(timestamp, 1, 10) AS date FROM events e NOT INDEXED
+      WHERE id > ? AND source = ? AND source_account = ? AND timestamp IS NOT NULL
+        AND source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}
+      ORDER BY timestamp DESC, id DESC LIMIT 1
+    `).get(before.id, eventSource, accountName);
+    if (latest) result.latestEvent = latest;
+  }
   return result;
 }
 

@@ -130,6 +130,10 @@ async function editedSource(
   return withFields(before, fields, account);
 }
 
+function changesDestination(before: InboxSourceConfig, after: InboxSourceConfig) {
+  return before.account !== after.account || before.local !== after.local || before.parser !== after.parser;
+}
+
 let saving: Promise<unknown> = Promise.resolve();
 
 /**
@@ -181,6 +185,11 @@ export function createInboxSourceRoutes(timelineDb: QueryExecutor) {
         parser.eventSource,
       );
       const accounts: string[] = [];
+      if (parserName === "spotify-history") {
+        const { getStoredAccountName } = await import("../platforms/spotify/parser-api");
+        const label = getStoredAccountName();
+        if (label) accounts.push(label);
+      }
       for (const { source_account } of rows) {
         try {
           accounts.push((await checkInboxAccount(parserName, source_account)) ?? source_account);
@@ -264,9 +273,11 @@ export function createInboxSourceRoutes(timelineDb: QueryExecutor) {
         if (unconfirmed) return unconfirmed;
       }
       // A first import has no processed_files row yet to lock its account.
-      if (row.config.parser === "claude" && (collectingClaudeExport(name)
-        || listJobs({ source: name, kind: "inbox-process", status: ["queued", "running"], limit: 1 }, db).length)) {
-        return c.json({ error: "Wait for the Claude import to finish before editing this inbox." }, 409);
+      const claude = row.config.parser === "claude";
+      if ((claude && collectingClaudeExport(name)) || ((claude || changesDestination(row.config, next))
+        && listJobs({ source: name, kind: "inbox-process", status: ["queued", "running"], limit: 1 }, db).length)) {
+        return c.json({ error: claude ? "Wait for the Claude import to finish before editing this inbox."
+          : "Wait for the import to finish before changing its destination." }, 409);
       }
       const updated = updateInboxSource(db, name, next, body.expectedUpdatedAt);
       if (!updated) return stale();

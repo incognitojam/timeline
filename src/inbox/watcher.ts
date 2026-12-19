@@ -10,7 +10,7 @@ import { mkdir, stat } from "fs/promises";
 import { basename, join } from "path";
 import type { ServiceConfig, InboxSourceConfig } from "../config";
 import { resolveSourcePath } from "../config";
-import { processSource, type ProcessResult } from "./process";
+import { processSource, type ProcessOptions, type ProcessResult } from "./process";
 import type { InboxConfig } from "./config";
 import { isHiddenInboxFile } from "./filename";
 import { enqueueJob } from "../jobs/store";
@@ -171,7 +171,7 @@ export class InboxWatcher {
    */
   async runProcessJob(
     sourceName: string,
-    options: { signal?: AbortSignal; jobId?: number | null } = {}
+    options: Pick<ProcessOptions, "signal" | "jobId"> = {}
   ): Promise<ProcessResult> {
     const sourceConfig = this.config.inbox.sources[sourceName];
     if (!sourceConfig) {

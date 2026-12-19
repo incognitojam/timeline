@@ -222,6 +222,22 @@ describe("sms-backup-restore", () => {
     });
   });
 
+  it("rolls back SMS messages and identities when MMS parsing fails in the same file", async () => {
+    const xml = `<smses>
+  <sms address="+447700900001" date="1700000000000" type="1" body="hello" contact_name="Alice" />
+  <mms address="+447700900002" date="invalid" msg_box="1" contact_name="Bob"></mms>
+</smses>`;
+    const path = await writeSmsXml(xml);
+    await expect(processSmsFile(db, path, "first")).rejects.toThrow(RangeError);
+    expect(getRows()).toEqual([]);
+    expect(db.query("SELECT platform_id FROM identities WHERE platform = 'phone'").all()).toEqual([]);
+
+    await writeFile(path, xml.replace("invalid", "1700000001000"));
+    expect(await processSmsFile(db, path, "second")).toEqual({ eventsAdded: 2, callsAdded: 0 });
+    expect(await processSmsFile(db, path, "second")).toEqual({ eventsAdded: 0, callsAdded: 0 });
+    expect(db.query("SELECT DISTINCT source_account FROM events").all()).toEqual([{ source_account: "second" }]);
+  });
+
   it("imports the call log the Android companion app writes", async () => {
     // tools/timeline-android's CallLogTest checks the app writes exactly this file.
     const fixture = join(import.meta.dir, "fixtures", "companion-calls.xml");

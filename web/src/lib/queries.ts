@@ -1,3 +1,4 @@
+import { queryClientDefaultOptions } from "./query-client";
 import type { DiscordLeaderboardPeriod } from "@platforms/discord/shared/servers";
 import type { JudgementInput } from "@shared/judging";
 import type { MemoryNote } from "@shared/memory";
@@ -320,6 +321,7 @@ export const queryOptions = {
         return data;
       },
       enabled: options.date !== undefined || options.eventId !== undefined || options.timestamp !== undefined,
+      staleTime: query => query.state.data?.archiveEmpty ? 0 : queryClientDefaultOptions.queries.staleTime,
       placeholderData: keepPreviousData,
     }),
 
@@ -2731,7 +2733,8 @@ export function useUploadInboxFile() {
   const queryClient = useQueryClient();
 
   return createMutation(() => ({
-    mutationFn: ({ file, source }: { file: InboxUpload; source: string }) => uploadInboxFile(file, source),
+    mutationFn: ({ file, source, expectedUpdatedAt }: { file: InboxUpload; source: string; expectedUpdatedAt?: string }) =>
+      uploadInboxFile(file, source, expectedUpdatedAt),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });
       queryClient.invalidateQueries({ queryKey: queryKeys.syncHistoryRoot() });

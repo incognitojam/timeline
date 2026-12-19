@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { AttachmentListItem, SyncSourceInfo } from "../src/lib/api";
+import type { AttachmentListItem, InboxSourceInfo, SyncSourceInfo } from "../src/lib/api";
 import { MOBILE_NAV_ITEMS, NAV_ITEMS } from "../src/lib/routes";
 import type { TimelineEvent } from "../src/lib/types";
 
@@ -1082,6 +1082,114 @@ test("renders the app", async ({ page }) => {
   await expectAppReady(page, unexpectedRequests);
 
   await expect(page).toHaveScreenshot("app-empty-state.png");
+});
+
+test("opens the latest day after the first import", async ({ page }) => {
+  const unexpectedRequests = await mockApi(page);
+  const today = "2026-01-15";
+  const importedDay = "2026-01-01";
+  const track = searchEvent(2105, "spotify", "listen:track", `${importedDay}T10:00:00.000Z`, "Morning Light", "Example Artist");
+  let imported = false;
+  await page.clock.setFixedTime(new Date(`${today}T12:00:00.000Z`));
+  await page.route("**/api/timeline/date-index*", (route) =>
+    route.fulfill({ json: { dates: imported ? [{ date: importedDay, eventCount: 1 }] : [] } }),
+  );
+  await page.route("**/api/day/*/health*", (route) => route.fulfill({ json: apiResponses[`/api/day/${TEST_DATE}/health`] }));
+  await page.route((url) => url.pathname === "/api/day", (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date") ?? today;
+    const events = imported && date === importedDay ? [track] : [];
+    return route.fulfill({ json: {
+      date, centerTimestamp: `${date}T12:00:00.000Z`, events, attachments: {}, archiveEmpty: !imported,
+      summary: events.length ? {
+        totalEvents: 1, bySource: [{ source: track.source, count: 1 }], byType: [{ type: track.type, count: 1 }],
+        timeRange: { earliest: track.timestamp, latest: track.timestamp },
+      } : apiResponses["/api/day"].summary,
+    } });
+  });
+  const inbox = apiResponses["/api/inbox/sources"];
+  const parser = {
+    ...inbox.parsers[0], name: "spotify-history", label: "Spotify Extended Streaming History", defaultPatterns: ["*.zip"], tokenEligible: false,
+  };
+  const sources: InboxSourceInfo[] = [];
+  await page.route("**/api/inbox/sources", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { ...inbox, parsers: [parser], sources } });
+    expect(route.request().method()).toBe("POST");
+    expect(sources).toHaveLength(0);
+    const source = route.request().postDataJSON();
+    expect(source).toMatchObject({
+      name: expect.stringMatching(/^spotify/), parser: "spotify-history", account: "example", type: "local", enabled: true,
+    });
+    sources.push({ ...inbox.sources[0], ...source, updatedAt: "v1", folder: `${inbox.basePath}/${source.local}`, accountLocked: false });
+    return route.fulfill({ json: sources[0] });
+  });
+  await page.route("**/api/inbox/accounts?parser=spotify-history", (route) => route.fulfill({ json: { accounts: [] } }));
+  let waiting = true;
+  let scanned = false;
+  await page.route((url) => url.pathname === "/api/jobs", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("source")).toBe(sources[0].name);
+    expect(params.get("kind")).toBe("inbox-process");
+    return route.fulfill({ json: { jobs: [{ id: 122, source: sources[0].name, kind: "inbox-process", status: "queued" }], count: 1 } });
+  });
+  await page.route("**/api/jobs/122", (route) => {
+    scanned = !waiting;
+    return route.fulfill({ json: { job: { id: 122, status: scanned ? "succeeded" : "running" } } });
+  });
+  await page.route("**/api/inbox/upload", (route) => {
+    expect(scanned).toBe(true);
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postData()).toContain(`name="source"\r\n\r\n${sources[0].name}`);
+    expect(route.request().postData()).toContain('filename="history.zip"');
+    expect(route.request().postData()).toContain('name="expectedUpdatedAt"\r\n\r\nv1');
+    return route.fulfill({ json: { success: true, message: "Queued", jobId: 123 } });
+  });
+  let processing = true;
+  await page.route("**/api/jobs/123", (route) => {
+    if (processing) return route.fulfill({ json: { job: { id: 123, status: "running" } } });
+    imported = true;
+    return route.fulfill({ json: { job: { id: 123, status: "succeeded", result: {
+      filesProcessed: 1, eventsAdded: 1, latestEvent: { id: track.id, date: importedDay },
+    } } } });
+  });
+  await page.route(`**/api/events/${track.id}`, (route) => route.fulfill({ json: { event: track } }));
+
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Start your timeline" })).toBeVisible();
+  await page.getByRole("button", { name: /Spotify/ }).click();
+  const account = page.getByLabel("Account label");
+  await expect(account).toHaveValue("personal");
+  await page.getByLabel("File to upload").setInputFiles({
+    name: "history.zip", mimeType: "application/zip", buffer: Buffer.from("Synthetic ZIP"),
+  });
+  await account.fill("example");
+  await page.getByRole("button", { name: "Import file" }).click();
+  await expect(page.getByRole("heading", { name: "Importing Spotify…" })).toBeVisible();
+  const dialog = page.waitForEvent("dialog");
+  const previous = page.getByRole("button", { name: "Previous day", exact: true }).click();
+  const prompt = await dialog;
+  await prompt.dismiss();
+  await previous;
+  expect(prompt.message()).toContain("Leave before the upload finishes");
+  const processingRequest = page.waitForResponse("**/api/jobs/123");
+  waiting = false;
+  await processingRequest;
+  const leaving = page.waitForEvent("dialog");
+  const changeDay = page.getByRole("button", { name: "Previous day", exact: true }).click();
+  const leavePrompt = await leaving;
+  await leavePrompt.dismiss();
+  await changeDay;
+  expect(leavePrompt.message()).toContain("Leave before the import finishes");
+  processing = false;
+  await expect(page.getByRole("heading", { name: "1 event added" })).toBeVisible();
+  const view = page.getByRole("link", { name: "View 1 January 2026" });
+  await expect(view).toHaveAttribute("href", `/?date=${importedDay}#event-${track.id}`);
+  await view.click();
+  await expect(page.getByRole("heading", { name: "Thursday, 1 January 2026" })).toBeVisible();
+  await expect(page.getByText("Morning Light", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Go to today" }).click();
+  await expect(page.getByText("No events for this day")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Start your timeline" })).toHaveCount(0);
+  await expectAppReady(page, unexpectedRequests);
 });
 
 test("renders source icons on a populated timeline", async ({ page }) => {

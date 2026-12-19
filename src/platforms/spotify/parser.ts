@@ -1,7 +1,10 @@
 import { Database } from "../../db/sqlite";
+import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { runParser } from "../../ingest/cli";
+
+export const SPOTIFY_HISTORY_DIR = "Spotify Extended Streaming History";
 
 interface SpotifyStreamingEntry {
   ts: string;
@@ -107,21 +110,32 @@ export async function importSpotifyData(
   `);
 
   // Find all JSON files in the streaming history directory
-  const streamingDir = join(importPath, "Spotify Extended Streaming History");
+  const streamingDir = join(importPath, SPOTIFY_HISTORY_DIR);
   const files = await readdir(streamingDir);
   const jsonFiles = files.filter((f) => f.endsWith(".json"));
 
-  let totalImported = 0;
+  const count = db.prepare<{ n: number }, [string]>(
+    "SELECT count(*) AS n FROM events WHERE source = 'spotify' AND source_account = ?"
+  );
+  const countPlays = () => {
+    const row = count.get(sourceAccount);
+    if (!row) throw new Error("Could not count Spotify plays");
+    return row.n;
+  };
   let totalSkipped = 0;
 
-  for (const file of jsonFiles) {
-    const filePath = join(streamingDir, file);
-    const data: SpotifyStreamingEntry[] = await Bun.file(filePath).json();
-
-    console.log(`Processing ${file}: ${data.length} entries`);
-
-    const insertMany = db.transaction((entries: SpotifyStreamingEntry[]) => {
-      for (const entry of entries) {
+  // A single ZIP is tracked as one import. Roll it all back on a bad part,
+  // reading one file at a time without yielding inside the transaction.
+  const totalImported = db.transaction(() => {
+    const before = countPlays();
+    for (const file of jsonFiles) {
+      const data: unknown = JSON.parse(new TextDecoder().decode(readFileSync(join(streamingDir, file))));
+      if (!Array.isArray(data)) throw new Error("Expected a Spotify history array");
+      for (const entry of data) {
+        if (typeof entry?.ts !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(entry.ts) || !Number.isFinite(Date.parse(entry.ts)) ||
+            !Number.isFinite(entry.ms_played) || typeof entry.platform !== "string") {
+          throw new Error("Invalid Spotify history entry");
+        }
         // Skip very short plays (< 3 seconds) - usually just previews/skips
         if (entry.ms_played < 3000) {
           totalSkipped++;
@@ -149,35 +163,28 @@ export async function importSpotifyData(
           tags.push(`album:${entry.master_metadata_album_album_name}`);
         }
 
-        try {
-          upsert.run(
-            "spotify",
-            sourceId,
-            sourceAccount,
-            type,
-            entry.ts,
-            entry.ms_played,
-            title,
-            content,
-            JSON.stringify(tags),
-            JSON.stringify(entry),
-            importBatch,
-            people
-          );
-          totalImported++;
-        } catch (e) {
-          // Likely a duplicate, skip
-          totalSkipped++;
-        }
+        upsert.run(
+          "spotify",
+          sourceId,
+          sourceAccount,
+          type,
+          entry.ts,
+          entry.ms_played,
+          title,
+          content,
+          JSON.stringify(tags),
+          JSON.stringify(entry),
+          importBatch,
+          people
+        );
       }
-    });
-
-    insertMany(data);
-  }
+    }
+    return countPlays() - before;
+  })();
 
   console.log(`\nImport complete:`);
   console.log(`  Imported: ${totalImported}`);
-  console.log(`  Skipped: ${totalSkipped} (duplicates or <3s plays)`);
+  console.log(`  Skipped: ${totalSkipped} (<3s plays)`);
   console.log(`  Batch ID: ${importBatch}`);
 
   return totalImported;

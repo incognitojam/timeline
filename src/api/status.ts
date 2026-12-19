@@ -22,11 +22,11 @@ import { getInboxReloadError } from "./service-control";
 import { isAuthEnabled } from "./auth";
 import { checkBrowserDownload } from "../platforms/claude/download-check";
 import { tokenSourceEligible } from "./upload-tokens";
-import { batchName, batchPattern, InvalidClaudePart, packBatch } from "../platforms/claude/batch";
+import { batchName, InvalidClaudePart, packBatch } from "../platforms/claude/batch";
 import { canImportClaudeBatch, completeParts, linkLifetimeMs } from "../platforms/claude/shared/parts";
 import { isHiddenInboxFile } from "../inbox/filename";
 import { inboxParser, MAX_REQUEST_BODY_BYTES, streamedUploadLimit } from "../inbox/process";
-import { overlappingInboxSources, withInboxSources } from "../inbox/sources-store";
+import { getInboxSourceRow, overlappingInboxSources, withInboxSources } from "../inbox/sources-store";
 import { enqueueJob, listJobs } from "../jobs/store";
 import type { TimelineServiceStatus } from "../shared/version";
 import { SYNC_SOURCES } from "../sync/sources";
@@ -80,10 +80,11 @@ async function readFully(handle: FileHandle, buffer: Buffer, length: number, pos
   return total;
 }
 
-// Each token upload checks the inbox and archive and publishes before the next upload for that source.
-const tokenPublications = new Map<string, Promise<boolean>>();
+// Check the inbox and archive and publish before the next upload for this source.
+type Publication = boolean | "changed";
+const tokenPublications = new Map<string, Promise<Publication>>();
 
-async function publishInOrder(directory: string, publish: () => Promise<boolean>): Promise<boolean> {
+async function publishInOrder(directory: string, publish: () => Promise<Publication>): Promise<Publication> {
   const previous = tokenPublications.get(directory);
   const current = previous ? previous.then(publish, publish) : publish();
   tokenPublications.set(directory, current);
@@ -121,7 +122,7 @@ export function setServiceComponents(options: {
 }): void {
   if (options.startTime) serviceStartTime = options.startTime;
   if (options.schedulerEnabled !== undefined) schedulerEnabled = options.schedulerEnabled;
-  if (options.config) startupConfig = options.config;
+  if ("config" in options) startupConfig = options.config;
   if (options.watcherEnabled !== undefined) watcherEnabled = options.watcherEnabled;
   if (options.watchedDirectories) watchedDirectories = options.watchedDirectories;
 }
@@ -333,7 +334,7 @@ const unfinished = new Map<string, number>();
 const attempted = new Map<string, number>();
 
 async function collectionTarget(c: Context, source: string, account: string, filename: string) {
-  const target = await uploadTarget(c, source, filename, true, startupConfig);
+  const target = await uploadTarget(c, source, filename, true);
   if (target instanceof Response) return target;
   const overlaps = await overlappingInboxSources(target.config, "", { local: "~/Downloads" });
   if (overlaps.some(name => target.config.inbox.sources[name].enabled !== false)) {
@@ -601,6 +602,7 @@ export const statusRoutes = new Hono()
 
     const target = await uploadTarget(c, sourceName, basename(file.name));
     if (target instanceof Response) return target;
+    if (typeof body.expectedUpdatedAt === "string") target.expectedUpdatedAt = body.expectedUpdatedAt;
     return storeUpload(c, target, (path) => Bun.write(path, file).then(() => {}));
   })
 
@@ -647,21 +649,21 @@ function watcherDisabled(c: Context) {
   return c.json({ success: false, message: "Inbox watcher is not enabled — uploaded files would not be processed" }, 400);
 }
 
-interface UploadTarget { scope?: string[]; config: ServiceConfig; sourceName: string; filename: string; targetDir: string }
+interface UploadTarget { expectedUpdatedAt?: string; scope?: string[]; config: ServiceConfig; sourceName: string; filename: string; targetDir: string }
 
 function validUploadName(filename: string) {
   return !!filename && basename(filename) === filename && !filename.includes("..") && !isHiddenInboxFile(filename);
 }
 
 /** Checks an upload's source and name, and makes the source's directory; a refusal comes back as a response. */
-async function uploadTarget(c: Context, sourceName: string, filename: string, claudeBatch = false, runningConfig?: ServiceConfig): Promise<UploadTarget | Response> {
+async function uploadTarget(c: Context, sourceName: string, filename: string, claudeBatch = false): Promise<UploadTarget | Response> {
   if (!validUploadName(filename)) {
     return c.json({ success: false, message: "Invalid filename" }, 400);
   }
 
   const scope = c.get("uploadSources");
   // The watcher uses the startup TOML together with the currently stored sources.
-  const baseConfig = scope ? startupConfig : runningConfig ?? await loadConfig();
+  const baseConfig = scope ? startupConfig : startupConfig ?? await loadConfig();
   if (!baseConfig) throw new Error("Watcher startup configuration is missing");
   const config = withInboxSources(getAppStateDb(), baseConfig);
   if (scope) {
@@ -716,14 +718,14 @@ async function uploadTarget(c: Context, sourceName: string, filename: string, cl
  * Writes an upload to a hidden temporary file beside its destination, then publishes it, and
  * enqueues an inbox-process job directly so uploads do not depend on a separate fs.watch event.
  * An upload never replaces a different file of the same name in the source's folder, which may hold
- * the owner's other files; a token upload doesn't in the archive either.
+ * the owner's other files, or its archive.
  */
 async function storeUpload(c: Context, target: UploadTarget, write: (path: string) => Promise<void>, signal?: AbortSignal) {
   const { scope, config, sourceName, filename, targetDir } = target;
   const targetPath = join(targetDir, filename);
   const tempPath = join(targetDir, `.upload-${crypto.randomUUID()}.tmp`);
-  const publish = async () => {
-    const stored = (scope || batchPattern.test(filename)) && config.inbox.archive_path
+  const publish = async (): Promise<Publication> => {
+    const stored = config.inbox.archive_path
       ? [targetPath, join(config.inbox.archive_path, sourceName, filename)] : [targetPath];
     let identical = false;
     for (const path of stored) {
@@ -732,6 +734,9 @@ async function storeUpload(c: Context, target: UploadTarget, write: (path: strin
       if (result === "equal") identical = true;
     }
     signal?.throwIfAborted();
+    if (target.expectedUpdatedAt !== undefined && getInboxSourceRow(getAppStateDb(), sourceName)?.updatedAt !== target.expectedUpdatedAt) {
+      return "changed";
+    }
     if (identical) return true;
     // A link never replaces a file another writer, such as Taildrop, put there since the check.
     try {
@@ -745,14 +750,25 @@ async function storeUpload(c: Context, target: UploadTarget, write: (path: strin
   let accepted;
   try {
     await write(tempPath);
+    if (config.inbox.sources[sourceName]?.parser === "spotify-history") {
+      const { hasSpotifyHistory } = await import("../inbox/zip-handlers");
+      const { SPOTIFY_HISTORY_DIR } = await import("../platforms/spotify/parser");
+      const listing = await Bun.$`unzip -Z1 ${tempPath}`.quiet().nothrow();
+      if (listing.exitCode !== 0 || !hasSpotifyHistory(listing.text().split("\n"), SPOTIFY_HISTORY_DIR)) {
+        return c.json({ success: false, message: "Choose the Extended Streaming History ZIP from Spotify." }, 400);
+      }
+    }
     accepted = await publishInOrder(targetDir, publish);
   } finally {
     await rm(tempPath, { force: true });
   }
+  if (accepted === "changed") {
+    return c.json({ success: false, message: "This source changed. Check the folder and account in Sync before uploading." }, 409);
+  }
   if (!accepted) {
     return c.json({
       error: "filename_in_use",
-      ...(scope ? {} : { success: false, message: `A different file named "${filename}" is already in this source's folder; rename yours and upload it again` }),
+      ...(scope ? {} : { success: false, message: `A different file named "${filename}" is already in this source's folder or archive. Rename yours and upload it again` }),
     }, 409);
   }
 

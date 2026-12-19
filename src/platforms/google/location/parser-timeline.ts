@@ -150,8 +150,12 @@ export async function importTimelineData(
     SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ?
   `);
 
-  const processSegments = db.transaction((segments: SemanticSegment[]) => {
-    for (const segment of segments) {
+  db.transaction(() => {
+    for (const [index, segment] of data.semanticSegments.entries()) {
+      if (index > 0 && index % 10_000 === 0) {
+        console.log(`Processed ${index} / ${data.semanticSegments.length} segments`);
+      }
+
       // Skip timeline paths and memories - they're supplementary data
       if (!segment.visit && !segment.activity) {
         skipped++;
@@ -181,35 +185,31 @@ export async function importTimelineData(
         const content = place?.address || `Place ID: ${placeId}`;
         const locationName = place?.name || null;
 
-        try {
-          const existed = exists.get("google-location", sourceId, sourceAccount);
-          const result = insert.run(
-            "google-location",
-            sourceId,
-            sourceAccount,
-            "location:visit",
-            startTime,
-            endTime,
-            durationMs,
-            title,
-            content,
-            coords?.lat ?? null,
-            coords?.lng ?? null,
-            locationName,
-            JSON.stringify(tags),
-            JSON.stringify(segment),
-            importBatch
-          );
-          if (result.changes > 0) {
-            if (existed) {
-              updated++;
-            } else {
-              inserted++;
-            }
-            if (place?.name) visitsWithNames++;
+        const existed = exists.get("google-location", sourceId, sourceAccount);
+        const result = insert.run(
+          "google-location",
+          sourceId,
+          sourceAccount,
+          "location:visit",
+          startTime,
+          endTime,
+          durationMs,
+          title,
+          content,
+          coords?.lat ?? null,
+          coords?.lng ?? null,
+          locationName,
+          JSON.stringify(tags),
+          JSON.stringify(segment),
+          importBatch
+        );
+        if (result.changes > 0) {
+          if (existed) {
+            updated++;
+          } else {
+            inserted++;
           }
-        } catch {
-          skipped++;
+          if (place?.name) visitsWithNames++;
         }
       }
 
@@ -224,51 +224,39 @@ export async function importTimelineData(
         // Use activity type + startTime as unique ID
         const sourceId = `activity-${segment.startTime}`;
 
-        try {
-          const existed = exists.get("google-location", sourceId, sourceAccount);
-          const result = insert.run(
-            "google-location",
-            sourceId,
-            sourceAccount,
-            "location:transit",
-            startTime,
-            endTime,
-            durationMs,
-            `${activityType} ${distance}`,
-            `${activityType} from (${startCoords?.lat}, ${startCoords?.lng}) to (${endCoords?.lat}, ${endCoords?.lng})`,
-            startCoords?.lat ?? null,
-            startCoords?.lng ?? null,
-            null,
-            JSON.stringify([activityType]),
-            JSON.stringify(segment),
-            importBatch
-          );
-          if (result.changes > 0) {
-            if (existed) {
-              updated++;
-            } else {
-              inserted++;
-            }
+        const existed = exists.get("google-location", sourceId, sourceAccount);
+        const result = insert.run(
+          "google-location",
+          sourceId,
+          sourceAccount,
+          "location:transit",
+          startTime,
+          endTime,
+          durationMs,
+          `${activityType} ${distance}`,
+          `${activityType} from (${startCoords?.lat}, ${startCoords?.lng}) to (${endCoords?.lat}, ${endCoords?.lng})`,
+          startCoords?.lat ?? null,
+          startCoords?.lng ?? null,
+          null,
+          JSON.stringify([activityType]),
+          JSON.stringify(segment),
+          importBatch
+        );
+        if (result.changes > 0) {
+          if (existed) {
+            updated++;
+          } else {
+            inserted++;
           }
-        } catch {
-          skipped++;
         }
       }
     }
-  });
-
-  // Process in batches to avoid memory issues
-  const batchSize = 10000;
-  for (let i = 0; i < data.semanticSegments.length; i += batchSize) {
-    const batch = data.semanticSegments.slice(i, i + batchSize);
-    processSegments(batch);
-    console.log(`Processed ${Math.min(i + batchSize, data.semanticSegments.length)} / ${data.semanticSegments.length} segments`);
-  }
+  })();
 
   console.log(`\nImport complete:`);
   console.log(`  Inserted: ${inserted} (${visitsWithNames} visits with place names)`);
   console.log(`  Updated: ${updated}`);
-  console.log(`  Skipped: ${skipped} (paths, memories, unchanged)`);
+  console.log(`  Skipped: ${skipped} (paths, memories)`);
   console.log(`  Batch ID: ${importBatch}`);
 
   return { eventsAdded: inserted, eventsUpdated: updated };

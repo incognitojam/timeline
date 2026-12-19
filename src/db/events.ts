@@ -656,6 +656,7 @@ export async function getEventContext(
 }
 
 export interface DayContextResult {
+  archiveEmpty?: boolean;
   date: string;  // YYYY-MM-DD
   centerTimestamp: string;
   events: TimelineEvent[];
@@ -733,6 +734,10 @@ export async function getDayContext(
 
   return {
     date: targetDate,
+    // An ordinary empty day (including hidden or undated history) isn't a new archive.
+    archiveEmpty: options.timelineView && events.length === 0
+      ? !(await db.get("SELECT 1 FROM events LIMIT 1"))
+      : undefined,
     centerTimestamp,
     events,
     summary: {

@@ -1682,7 +1682,12 @@ app.get("/api/sources", async (c) => {
 });
 
 app.get("/api/stats", async (c) => {
-  return c.json(await getCached("stats", () => getStats(readDb, db), c));
+  return c.json(await getCached("stats", async () => {
+    const stats = await getStats(readDb, db);
+    // The inbox worker can invalidate the database cache but cannot evict this process's empty result.
+    if (stats.total_events === 0) cache.delete("stats");
+    return stats;
+  }, c));
 });
 
 app.get("/api/summary", async (c) => {

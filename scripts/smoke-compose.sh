@@ -68,6 +68,9 @@ import_spotify() {
   id="$(spotify_zip | request /api/inbox/upload -fu ":$password" -F source=music \
     -F 'file=@-;filename=history.zip;type=application/zip' | jq -e '.jobId | numbers')"
   wait_for_import "/$id" "$1"
+  if (( $1 )); then
+    request "/api/jobs/$id" -fu ":$password" | jq -e '.job.result.latestEvent | .date == "2026-01-01" and .id > 0'
+  fi
 }
 
 check_track() {
@@ -84,12 +87,16 @@ entry="$(sed -n 's|.*<script [^>]*src="\(/assets/[^"]*\.js\)".*|\1|p' <<<"$html"
 [[ -n "$entry" ]]
 request "$entry" -f -o /dev/null -w '%{content_type}\n' | grep -F 'javascript'
 [[ "$(request /api/events -o /dev/null -w '%{http_code}')" == 401 ]]
+request '/api/day?date=2026-01-02&view=timeline' -fu ":$password" | jq -e '.archiveEmpty == true'
 request /api/inbox/sources -fu ":$password" -o /dev/null \
-  --json '{"name":"music","type":"local","local":"music","parser":"auto-detect","account":"personal"}'
+  --json '{"name":"music","type":"local","local":"music","parser":"spotify-history","account":"personal"}'
 # Let the worker pick up the new source and finish scanning its empty folder.
 wait_for_import '?kind=inbox-process&source=music' 0
+request /api/stats -fu ":$password" | jq -e '.total_events == 0 and .sources == []'
 import_spotify 1
+request /api/stats -fu ":$password" | jq -e '.total_events == 1 and .sources[0].source == "spotify"'
 check_track
+request '/api/day?date=2026-01-02&view=timeline' -fu ":$password" | jq -e '.archiveEmpty == false'
 event_id="$(request /api/events/manual -fu ":$password" \
   --json '{"timestamp":"2026-01-01T12:00:00Z","title":"Compose smoke test"}' | jq -e '.event.id | numbers')"
 # Exercise app-state and the separate credential store without starting a sync.
