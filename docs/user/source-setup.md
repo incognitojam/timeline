@@ -309,7 +309,7 @@ Each drive shows its start, end, elapsed time and distance in miles when availab
 
 ## Day map
 
-Open **Map** on a day to see its location pins, Google Health workouts and comma.ai drives together. Workouts are teal and drives are amber. Select a route outline on a card to focus on that journey, then choose **All day** to see the rest. The day's source filters also apply to the map.
+Open **Map** on a day to see its location pins, Google Health workouts and comma.ai drives together. Workouts are teal and drives are amber. Select a route outline on a card to focus on that journey, then choose **All day** to see the rest. Select a source above the map to hide or show its pins and journeys without changing the timeline. The map remembers these choices. If you previously hid a pin category, a source with any of those pins on that day starts off until you choose it. Events at the same coordinates share a pin. Opening a route from its card shows that source again. Sources hidden on the day timeline stay hidden on the map.
 
 Cards draw outlines locally. Only opening the map requests street tiles from MapTiler. Tile requests reveal the area viewed, while the GPS tracks stay in your browser and Timeline.
 

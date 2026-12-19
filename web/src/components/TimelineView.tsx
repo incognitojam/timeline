@@ -7,6 +7,7 @@ import DateSidebar from "./timeline/DateSidebar";
 import DayTimeline from "./timeline/DayTimeline";
 import ConversationPane from "./timeline/ConversationPane";
 import type { DayMap, Journey } from "./map/RouteOutline";
+import { createPhoneWidth } from "../lib/viewport";
 import MapPane from "./timeline/MapPane";
 import SummaryPane from "./timeline/SummaryPane";
 import JournalPane from "./timeline/JournalPane";
@@ -159,7 +160,9 @@ export default function TimelineView() {
   };
 
   // Handle map marker click - highlight event in timeline
+  const phone = createPhoneWidth();
   const handleMapEventClick = (eventId: number) => {
+    if (phone()) closeMapPane();
     setLocalHighlightId(eventId);
     // Clear highlight after a delay so it can be re-triggered
     setTimeout(() => setLocalHighlightId(undefined), 2000);

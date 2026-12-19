@@ -70,17 +70,3 @@ export function getSourceColorValue(source: string): string {
 export function getSourceColorStyle(source: string): { "--source-color": string } {
   return { "--source-color": getSourceColorValue(source) };
 }
-
-export interface CssColors {
-  text: string;
-  bg: string;
-}
-
-// For map popups and other raw HTML contexts
-export function getSourceCssColors(source: string): CssColors {
-  const color = getSourceColorValue(source);
-  return {
-    text: color,
-    bg: `color-mix(in srgb, ${color} 20%, transparent)`,
-  };
-}

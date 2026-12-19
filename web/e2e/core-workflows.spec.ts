@@ -247,31 +247,37 @@ test.describe("packaged map", () => {
         layers: [{ id: "fixture", type: "circle", source: "fixture" }],
       },
     }));
+    const visit = timelineEvent({
+      id: 9001, latitude: 0, longitude: 0, location_name: "Example location", title: "Example visit",
+      type: "location:visit", source: "google-location", timestamp: TEST_DATE + "T12:00:00Z",
+    });
+    const departure = { ...visit, id: 9002, type: "location:transit", title: "Example departure" };
+    const events = [visit, departure];
     const unexpectedRequests = await installApiMock(page, async (route, url) => {
-      if (await fulfillTimelineReads(route, url, [])) return true;
+      if (await fulfillTimelineReads(route, url, events)) return true;
       if (url.pathname === `/api/map/day/${TEST_DATE}`) {
-        await route.fulfill({ json: {
-          events: [{
-            id: 9_001,
-            latitude: 0,
-            longitude: 0,
-            location_name: "Example location",
-            title: "Example visit",
-            type: "location:visit",
-            source: "google-location",
-            timestamp: `${TEST_DATE}T12:00:00.000Z`,
-          }],
-          count: 1,
-        } });
+        await route.fulfill({ json: { events, count: events.length } });
         return true;
       }
       return false;
     });
-
+    await page.setViewportSize({ width: 390, height: 820 });
+    await page.addInitScript(() => localStorage.setItem("timeline:mapFilters", '["location:visit"]'));
     await page.goto(`/?date=${TEST_DATE}&map=true`);
     await expect(page.locator("html")).toHaveAttribute("data-worker-responded", "true");
+    const source = page.getByRole("button", { name: "Google Location", exact: true });
+    await expect(source).toHaveAttribute("aria-pressed", "false");
+    await expect(page.locator(".maplibregl-marker")).toHaveCount(0);
+    await source.click();
+    await page.reload();
+    await expect(source).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".maplibregl-marker")).toHaveCount(1);
-    await page.getByTitle("Close map", { exact: true }).click();
+    await page.locator(".maplibregl-marker").click();
+    const popup = page.locator(".maplibregl-popup");
+    await expect(popup).toContainText("Example visit");
+    await expect(popup).toContainText("Example departure");
+    await popup.getByRole("button", { name: "View in timeline" }).last().click();
+    await expect(page.getByText("Example departure").first()).toBeVisible();
     await expect(page.locator(".maplibregl-canvas")).toHaveCount(0);
     expect(browserErrors).toEqual([]);
     expect(unexpectedRequests).toEqual([]);
@@ -335,6 +341,28 @@ test.describe("packaged map", () => {
     const pin = page.locator(".maplibregl-marker");
     await expect(page.getByText("1 pin · 2 journeys")).toBeVisible();
     await expect(pin).toBeInViewport();
+    const map = page.getByRole("region", { name: "Day map" });
+    const locations = map.getByRole("button", { name: "Google Location", exact: true });
+    const health = map.getByRole("button", { name: "Google Health", exact: true });
+    await expect(pin).toHaveAccessibleName(/Google Location, Gallery/);
+    await pin.press("Enter");
+    await expect(map.getByRole("button", { name: "View in timeline" })).toBeVisible();
+    await health.click();
+    await expect(map.getByRole("button", { name: "View in timeline" })).toBeVisible();
+    await health.click();
+    await locations.click();
+    await expect(pin).toHaveCount(0);
+    await expect(map).toContainText("0 pins · 2 journeys");
+    await expect(locations).toHaveAttribute("aria-pressed", "false");
+    await health.click();
+    await expect(map).toContainText("0 pins · 1 journey");
+    await workout.click();
+    await expect(health).toHaveAttribute("aria-pressed", "true");
+    await health.click();
+    await expect(map.getByRole("button", { name: "All day" })).toHaveCount(0);
+    await locations.click();
+    await health.click();
+    await expect(pin).toBeInViewport();
     for (const journey of [workout, drive]) {
       await journey.click();
       await expect(pin).not.toBeInViewport();
@@ -349,8 +377,8 @@ test.describe("packaged map", () => {
 
     await drive.press("ArrowRight");
     await expect(page.getByText("No events for this day")).toBeVisible();
-    const map = page.getByRole("region", { name: "Day map" });
     await expect(map).toContainText("0 pins");
+    await expect(locations).toHaveCount(0);
     await expect(map).not.toContainText("journey");
     await page.keyboard.press("ArrowLeft");
     await expect(map).toContainText("1 pin · 2 journeys");

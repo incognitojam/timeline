@@ -1481,15 +1481,13 @@ export interface MapEvent {
   timestamp: string;
 }
 
+export const MAP_PIN_TYPES = ["location:visit", "location:transit", "transaction", "activity"];
+
 export async function fetchMapEventsForDay(
   date: string,
-  types: string[] | undefined,
   signal: AbortSignal,
 ): Promise<{ events: MapEvent[]; count: number }> {
-  const params = new URLSearchParams();
-  if (types && types.length > 0) {
-    params.set("types", types.join(","));
-  }
+  const params = new URLSearchParams({ types: MAP_PIN_TYPES.join(",") });
   const res = await apiFetch(`${API_BASE}/api/map/day/${date}?${params}`, { signal });
   return res.json();
 }

@@ -277,7 +277,7 @@ export const queryKeys = {
   discordServerLeaderboard: (guildId: string, period: DiscordLeaderboardPeriod) =>
     ["discordServerLeaderboard", guildId, period] as const,
   mapEventsRoot: () => ["map-events"] as const,
-  mapEventsForDay: (date: string, types?: string[]) => ["map-events", date, types] as const,
+  mapEventsForDay: (date: string) => ["map-events", date] as const,
   serviceStatus: () => ["serviceStatus"] as const,
   releaseStatus: () => ["releaseStatus"] as const,
   networkSettings: () => ["networkSettings"] as const,
@@ -772,10 +772,10 @@ export const queryOptions = {
       retry: false,
     }),
 
-  mapEventsForDay: (date: string, types: string[]) =>
+  mapEventsForDay: (date: string) =>
     defineQueryOptions({
-      queryKey: queryKeys.mapEventsForDay(date, types),
-      queryFn: ({ signal }) => types.length ? fetchMapEventsForDay(date, types, signal) : { events: [], count: 0 },
+      queryKey: queryKeys.mapEventsForDay(date),
+      queryFn: ({ signal }) => fetchMapEventsForDay(date, signal),
       staleTime: MAP_EVENTS_REFETCH_INTERVAL_MS,
       refetchInterval: date === getToday() ? MAP_EVENTS_REFETCH_INTERVAL_MS : false,
       placeholderData: keepPreviousData,
@@ -1562,8 +1562,8 @@ export function useMcpSession(
   return createQuery(() => queryOptions.mcpSession(id(), params?.()));
 }
 
-export function useMapEventsForDay(date: () => string, types: () => string[]) {
-  return createQuery(() => queryOptions.mapEventsForDay(date(), types()));
+export function useMapEventsForDay(date: () => string) {
+  return createQuery(() => queryOptions.mapEventsForDay(date()));
 }
 
 export function useServiceStatus() {

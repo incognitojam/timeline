@@ -3,7 +3,7 @@ import { createSignal, onCleanup, Show } from "solid-js";
 import RouteOutline from "../../../components/map/RouteOutline";
 import { fetchWorkoutRoute } from "../../../lib/api";
 
-export default function WorkoutMap(props: { id: number }) {
+export default function WorkoutMap(props: { id: number; source: string }) {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   const [tracks, setTracks] = createSignal<WorkoutRoute>();
@@ -33,7 +33,7 @@ export default function WorkoutMap(props: { id: number }) {
         </p>
       </Show>
       <Show when={tracks()} keyed>
-        {lines => <RouteOutline id={props.id} kind="workout" tracks={lines} />}
+        {lines => <RouteOutline source={props.source} id={props.id} kind="workout" tracks={lines} />}
       </Show>
     </>
   );
