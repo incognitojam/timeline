@@ -9,13 +9,14 @@ import { inboxSourcesImported } from "../inbox/sources-store";
 import { enqueueJob } from "../jobs/store";
 import { app } from "./index";
 import { setInboxConfigChangedNotifier } from "./service-control";
-import { setServiceComponents } from "./status";
+import { getStartupConfig, setServiceComponents } from "./status";
 
 const dir = mkdtempSync(join(tmpdir(), "inbox-sources-"));
 const base = join(dir, "inbox");
 const archive = join(dir, "archive");
 const JSON_HEADERS = { "Content-Type": "application/json", "Sec-Fetch-Site": "same-origin" };
 let notified = 0;
+const previousConfig = getStartupConfig();
 let config: ServiceConfig;
 
 beforeAll(async () => {
@@ -37,6 +38,7 @@ afterEach(() => {
 });
 
 afterAll(() => {
+  setServiceComponents({ config: previousConfig });
   setInboxConfigChangedNotifier(() => {});
   rmSync(dir, { recursive: true, force: true });
 });

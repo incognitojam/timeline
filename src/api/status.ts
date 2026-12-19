@@ -122,7 +122,7 @@ export function setServiceComponents(options: {
 }): void {
   if (options.startTime) serviceStartTime = options.startTime;
   if (options.schedulerEnabled !== undefined) schedulerEnabled = options.schedulerEnabled;
-  if (options.config) startupConfig = options.config;
+  if ("config" in options) startupConfig = options.config;
   if (options.watcherEnabled !== undefined) watcherEnabled = options.watcherEnabled;
   if (options.watchedDirectories) watchedDirectories = options.watchedDirectories;
 }
