@@ -7,7 +7,7 @@ import {
   BackupOffsiteStore,
   createBackupOffsiteStore,
   backupObjectKey,
-  isBackupObjectKey,
+  backupObjectHash,
   type BackupS3Like,
 } from "./offsite-store";
 import { computeHash } from "../media/storage";
@@ -55,13 +55,13 @@ describe("object keys", () => {
     const key = backupObjectKey("app-state", new Date("2026-06-26T11:24:16.000Z"), hash);
     expect(key).toBe(`app-state/2026-06-26T11-24-16__${hash}.db.enc`);
     // The writer's output is always recognized by the retention guard.
-    expect(isBackupObjectKey(key)).toBe(true);
+    expect(backupObjectHash(key)).toBe(hash);
   });
 
   test("does not recognize foreign objects sharing the prefix", () => {
-    expect(isBackupObjectKey("app-state/README")).toBe(false);
-    expect(isBackupObjectKey("app-state/2026-06-26T11-24-16.db")).toBe(false);
-    expect(isBackupObjectKey("app-state/2026-06-26T11-24-16__nothex.db.enc")).toBe(false);
+    expect(backupObjectHash("app-state/README")).toBeUndefined();
+    expect(backupObjectHash("app-state/2026-06-26T11-24-16.db")).toBeUndefined();
+    expect(backupObjectHash("app-state/2026-06-26T11-24-16__nothex.db.enc")).toBeUndefined();
   });
 });
 
@@ -96,7 +96,7 @@ describe("BackupOffsiteStore", () => {
     expect(await store.list("app-state")).toEqual([up.key]);
     // The stored object decrypts back to the original using only the key's
     // embedded SHA-256 and the encryption key — i.e. restorable from the bucket
-    // alone (restore tooling lands in a follow-up; this proves the format).
+    // alone.
     expect(decryptBlob(key, up.sha256, Buffer.from(stored!)).equals(content)).toBe(true);
   });
 

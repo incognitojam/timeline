@@ -115,7 +115,8 @@ Open **Settings → Backups** to check the database jobs. Each row links to its
 Sync history or setup. **Overdue** means more than two scheduled intervals have
 passed since the last success. Skips don’t count. The last success follows the
 job even if you change its destination. Retention is the configured target.
-The page doesn’t inspect backup files, test restores or count media in R2.
+The page doesn’t inspect backup files, [test restores](#recover-database-copies)
+or count media in R2.
 
 Credentials entered on a source's Sync page, such as Jellyfin's server token, are kept in `secrets.json` beside the env file, readable only by your user. Nothing reads them back: the page shows only whether one is set and when. They take effect on the next sync without a restart. They are not in either database, so the backup jobs don't copy them. A variable of the same name in the env file takes precedence, and the page shows it as read-only until you remove it there.
 
@@ -201,6 +202,38 @@ launchctl bootout gui/$(id -u)/dev.incognitojam.timeline-service
 To remove the app-owned service agent, quit Timeline and disable or remove
 Timeline in System Settings -> General -> Login Items. `launchctl bootout` stops
 the currently loaded job but does not change the Login Items registration.
+
+### Recover database copies
+
+Use a trusted Timeline checkout and the [pinned Bun](../operations/development.md#toolchain)
+with dependencies installed. Choose completed snapshots from the backup folders,
+leaving the originals in place. The command refuses links and WAL-mode files.
+For a pair, choose copies taken close together.
+To use the encrypted offsite copy of app state, download the object under
+`app-state/` from the backup bucket, keep its original filename and supply
+the original `BACKUP_ENCRYPTION_KEY` through the environment. You can omit
+either input to check just one database.
+
+Run from the checkout with a **new directory** on private local storage
+that supports Unix permissions and hard links, such as APFS or ext4.
+Allow space for the full plaintext copies. This example reads the snapshot
+paths from `TIMELINE_SNAPSHOT` and `APP_STATE_SNAPSHOT`.
+
+```bash
+bun --no-env-file src/backup/recover.ts \
+  --timeline "${TIMELINE_SNAPSHOT:?}" --app-state "${APP_STATE_SNAPSHOT:?}" \
+  --out "$HOME/timeline-recovery"
+```
+
+The command works offline and opens only the copies. It checks the expected
+tables and runs SQLite’s full integrity check, which can take a while. Use the
+resulting `timeline.db` or `app-state.db` only if the command exits successfully.
+An interrupted or failed attempt may leave private files in the output directory.
+If the directory still exists, use a fresh one to retry.
+
+This leaves the running service alone. It doesn’t check that the two snapshots
+agree, recover media or restore [host credentials](#secrets). Keep the copies
+isolated from live data and sync jobs.
 
 ### Find slow pages
 

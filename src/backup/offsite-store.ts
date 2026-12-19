@@ -43,8 +43,7 @@ export interface BackupUpload {
 /**
  * The slice of Bun's S3 client this store relies on. Declaring it explicitly
  * lets tests inject an in-memory double instead of reaching the network; a real
- * `Bun.S3Client` satisfies it structurally. (Reads — `file()` — arrive with the
- * restore tooling; this PR only writes, lists, and prunes.)
+ * `Bun.S3Client` satisfies it structurally.
  */
 export interface BackupS3Like {
   write(key: string, data: Uint8Array): Promise<number>;
@@ -63,7 +62,7 @@ const KEY_SEP = "__";
  * Matches the trailing `<sep><64-hex sha256><suffix>` that {@link backupObjectKey}
  * writes. Built from the same constants so the writer and the recognizer can't drift.
  */
-const BACKUP_KEY_RE = new RegExp(`${KEY_SEP}[0-9a-f]{64}${KEY_SUFFIX.replace(/[.]/g, "\\.")}$`);
+const BACKUP_KEY_RE = new RegExp(`${KEY_SEP}([0-9a-f]{64})${KEY_SUFFIX.replace(/[.]/g, "\\.")}$`);
 
 /** Build the self-describing object key for a snapshot. */
 export function backupObjectKey(prefix: string, date: Date, sha256: string): string {
@@ -74,13 +73,13 @@ export function backupObjectKey(prefix: string, date: Date, sha256: string): str
 }
 
 /**
- * Whether a key is one of our snapshot objects. Retention scans every key under
+ * Extract the plaintext hash for recovery. Retention scans every key under
  * the prefix, so this guards {@link BackupOffsiteStore.prune} from ever deleting
  * a foreign object that merely shares the prefix (a marker, a future metadata
  * file, a stray upload).
  */
-export function isBackupObjectKey(key: string): boolean {
-  return BACKUP_KEY_RE.test(key);
+export function backupObjectHash(key: string): string | undefined {
+  return BACKUP_KEY_RE.exec(key)?.[1];
 }
 
 export class BackupOffsiteStore {
@@ -114,7 +113,7 @@ export class BackupOffsiteStore {
     do {
       const page = await this.client.list({ prefix: `${prefix}/`, continuationToken });
       for (const obj of page.contents ?? []) {
-        if (isBackupObjectKey(obj.key)) keys.push(obj.key);
+        if (backupObjectHash(obj.key)) keys.push(obj.key);
       }
       continuationToken = page.isTruncated ? page.nextContinuationToken : undefined;
     } while (continuationToken);
