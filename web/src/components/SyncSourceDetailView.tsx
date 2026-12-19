@@ -222,6 +222,7 @@ export default function SyncSourceDetailView() {
   // Compact status badge shown next to the title.
   const statusBadge = createMemo((): { label: string; tone: string; pulse: boolean } => {
     if (!isSourceEnabled()) return { label: "Disabled", tone: "text-muted-foreground", pulse: false };
+    if (statusQuery.isError) return { label: "Status unavailable", tone: "text-muted-foreground", pulse: false };
     const lastRun = sourceStatus()?.lastRun;
     if (lastRun?.isRunning) return { label: "Running", tone: "text-yellow-400", pulse: true };
     if (lastRun) {
