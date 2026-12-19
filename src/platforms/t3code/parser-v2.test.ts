@@ -481,6 +481,21 @@ describe("importT3Code (v2 store)", () => {
       expect(third.refreshed).toBe(0);
     });
 
+    it("copies a project icon set later onto every event of its threads", async () => {
+      const { cursor, later } = await importThenLater();
+      expect(event(`${threads.main}:main-user-2`).raw).not.toHaveProperty("project_icon");
+      const icon = { kind: "lucide", name: "sprout", color: "lime" };
+      withT3Db((t3Db) => {
+        t3Db.prepare("UPDATE projection_projects SET project_icon_json = ?, updated_at = ? WHERE project_id = ?")
+          .run(JSON.stringify(icon), later, FIXTURE.projectId);
+      });
+
+      await importT3Code(db, t3DbPath, "alice", { cursor });
+      const projectEvents = events();
+      expect(projectEvents.length).toBeGreaterThan(0);
+      for (const row of projectEvents) expect(JSON.parse(row.raw_data).project_icon).toEqual(icon);
+    });
+
     it("reports the original error when superseding fails", async () => {
       db.run("DROP TABLE superseded_conversations");
       await expect(importT3Code(db, t3DbPath, "alice")).rejects.toThrow(/superseded_conversations/);
@@ -499,6 +514,14 @@ describe("importT3Code (v2 store)", () => {
       await expect(importT3Code(db, t3DbPath, "alice")).rejects.toThrow(
         /Unrecognised T3 Code database/
       );
+    });
+
+    it("imports a store from before project icons", async () => {
+      withT3Db((t3Db) => {
+        t3Db.run("ALTER TABLE projection_projects DROP COLUMN project_icon_json");
+      });
+      await importT3Code(db, t3DbPath, "alice");
+      expect(events().length).toBeGreaterThan(0);
     });
 
     it("fails instead of importing partially when a v2 column is missing", async () => {

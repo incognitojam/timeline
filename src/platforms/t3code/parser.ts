@@ -58,6 +58,8 @@ import {
   asString,
   type PlannedT3Event,
   type PlannedT3EventKind,
+  projectIconRaw,
+  projectIconSelect,
   t3EventTags,
   t3EventTitle,
 } from "./events";
@@ -151,6 +153,7 @@ interface T3ThreadRow {
   thread_deleted: number;
   project_title: string | null;
   workspace_root: string | null;
+  project_icon_json: string | null;
   provider_name: string | null;
 }
 
@@ -530,6 +533,7 @@ function* readT3CodeV1Events(t3Db: Database, stats: ImportStats): Generator<Plan
       t.archived_at IS NOT NULL AS thread_archived,
       t.deleted_at IS NOT NULL AS thread_deleted,
       p.title AS project_title, p.workspace_root,
+      ${projectIconSelect(t3Db)} AS project_icon_json,
       s.provider_name`;
 
   // Messages still streaming are incomplete snapshots - skip them; they'll
@@ -580,6 +584,7 @@ function* readT3CodeV1Events(t3Db: Database, stats: ImportStats): Generator<Plan
         worktree_path: row.worktree_path,
         project_title: row.project_title,
         workspace_root: row.workspace_root,
+        ...projectIconRaw(row.project_icon_json),
       },
     };
   };

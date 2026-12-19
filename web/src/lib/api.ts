@@ -1,3 +1,4 @@
+import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
 import type { CallWaveform } from "@shared/call-waveform";
@@ -1436,6 +1437,13 @@ export async function fetchCodingProjects(options: {
   if (options?.limit) params.set("limit", String(options.limit));
   const res = await apiFetch(`${API_BASE}/api/coding/projects?${params}`, { signal: options?.signal });
   return parseApiJson(res, "Failed to fetch coding projects");
+}
+
+export async function fetchCodingProjectIcons(options: {
+  signal: AbortSignal;
+}): Promise<{ icons: Record<string, T3ProjectIcon> }> {
+  const res = await apiFetch(`${API_BASE}/api/coding/project-icons`, { signal: options.signal });
+  return parseApiJson(res, "Failed to fetch coding project icons");
 }
 
 export interface CodingProjectConversation {

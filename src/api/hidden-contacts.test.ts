@@ -38,6 +38,7 @@ const exempt = {
   "/api/coding/projects/:name/conversations": "Project-scoped conversation access is outside this slice.",
   "/api/coding/conversations": "Coding-agent sessions carry no contacts.",
   "/api/coding/conversations/filters": "Returns source and project names only.",
+  "/api/coding/project-icons": "Returns project names and their T3 Code icons only.",
   "/api/contacts": "Hidden contacts are already omitted by the contacts query.",
   "/api/contacts/:id": "Direct contact lookup is an explicit escape hatch.",
   "/api/conversation/refresh": "Returns whether a conversation can be refreshed, with no event content.",

@@ -69,6 +69,7 @@ describe("WakaTimeProjectView", () => {
       if (url.pathname.endsWith("/conversations")) {
         return Promise.resolve(Response.json({ conversations: [], total: 0 }));
       }
+      if (url.pathname.endsWith("/project-icons")) return Promise.resolve(Response.json({ icons: {} }));
       return Promise.resolve(Response.json(projectStats()));
     }));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -77,6 +78,23 @@ describe("WakaTimeProjectView", () => {
 
     expect(await view.findByText("Failed to load sessions for this project")).toBeInTheDocument();
     expect(view.queryByText("No sessions found for this project")).not.toBeInTheDocument();
+  });
+
+  it("shows the project's T3 Code icon beside its name", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: string | URL | Request) => {
+      const url = new URL(String(input), "http://example.com");
+      if (url.pathname.endsWith("/project-icons")) {
+        return Promise.resolve(Response.json({ icons: { example: { kind: "emoji", emoji: "🪙" } } }));
+      }
+      if (url.pathname.endsWith("/sessions")) return Promise.resolve(Response.json(sessionPage(1, null)));
+      if (url.pathname.endsWith("/conversations")) {
+        return Promise.resolve(Response.json({ conversations: [], total: 0 }));
+      }
+      return Promise.resolve(Response.json(projectStats()));
+    }));
+    const view = renderProject(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+
+    expect(await view.findByText("🪙")).toBeInTheDocument();
   });
 
   it("keeps retained pages visible and blocks load-more during a stale refetch", async () => {
@@ -96,6 +114,7 @@ describe("WakaTimeProjectView", () => {
       if (url.pathname.endsWith("/conversations")) {
         return Promise.resolve(Response.json({ conversations: [], total: 0 }));
       }
+      if (url.pathname.endsWith("/project-icons")) return Promise.resolve(Response.json({ icons: {} }));
       return Promise.resolve(Response.json(projectStats()));
     });
     vi.stubGlobal("fetch", fetchMock);
