@@ -228,9 +228,11 @@ restic init --repository-version 2
 In **Settings → Backups → Timeline history · R2**, enable the job. It defaults
 to daily. On a laptop, require an unmetered network and skip unknown connections.
 Manual runs bypass those checks. Leave the size of the database and its SQLite
-write-ahead log plus 8 GiB free on its volume. Each run builds a private SQLite
-snapshot beside the original, runs SQLite's full integrity check and streams
-it to restic. Scheduled runs recheck the network before uploading and before
+write-ahead log plus 8 GiB free on its volume. If the database or its snapshot
+contains no events, the job fails before upload and leaves existing backups
+in place. Each run builds a private SQLite snapshot beside the original,
+runs SQLite's full integrity check and streams it to restic.
+Scheduled runs recheck the network before uploading and before
 downloading a restore. A transfer already in progress can continue on a new
 network. The copy
 preserves page positions so restic can reuse unchanged chunks. Unused space
