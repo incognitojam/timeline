@@ -33,14 +33,63 @@ start_timeline() {
   request /api/health -f | jq -e '.status == "healthy" and .database == "connected"'
 }
 
+wait_for_import() {
+  local job deadline=$((SECONDS + 30))
+  while (( SECONDS < deadline )); do
+    job="$(request "/api/jobs$1" -fu ":$password" | jq -c '.job // .jobs[0]')"
+    case "$(jq -r '.status' <<<"$job")" in
+      null|queued|running) sleep 0.25 ;;
+      succeeded)
+        jq -e --argjson count "$2" '.result | .errors == [] and .filesProcessed == $count and .eventsAdded == $count' <<<"$job"
+        return ;;
+      *) echo "Inbox job failed: $job" >&2; return 1 ;;
+    esac
+  done
+  echo "Timed out waiting for inbox job $1" >&2
+  return 1
+}
+
+spotify_zip() {
+  # A fixed ZIP timestamp keeps both uploads byte-identical.
+  python3 - <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.stdout.buffer, "w") as archive:
+    entry = zipfile.ZipInfo("Spotify Extended Streaming History/Streaming_History_Audio_2026_0.json")
+    archive.writestr(entry, '''[{
+      "ts":"2026-01-01T12:34:56Z","platform":"Linux","ms_played":180000,
+      "master_metadata_track_name":"Midnight Signal","master_metadata_album_artist_name":"The Comets",
+      "spotify_track_uri":"spotify:track:example"
+    }]''')
+PY
+}
+
+import_spotify() {
+  local id
+  id="$(spotify_zip | request /api/inbox/upload -fu ":$password" -F source=music \
+    -F 'file=@-;filename=history.zip;type=application/zip' | jq -e '.jobId | numbers')"
+  wait_for_import "/$id" "$1"
+}
+
+check_track() {
+  request '/api/day?date=2026-01-01&view=timeline' -fu ":$password" | jq -e '
+    [.events[] | select(.source == "spotify")] | length == 1 and
+      (.[0] | .source_account == "personal" and .type == "listen:track" and .title == "Midnight Signal" and .duration_ms == 180000)'
+}
+
 start_timeline --build
-compose exec -T timeline sh -ec 'unzip -v >/dev/null && test -w "$TMPDIR"'
+compose exec -T timeline sh -ec 'test -w "$TMPDIR"'
 html="$(request / -f)"
 [[ "$html" == *'<title>Timeline</title>'* ]]
 entry="$(sed -n 's|.*<script [^>]*src="\(/assets/[^"]*\.js\)".*|\1|p' <<<"$html")"
 [[ -n "$entry" ]]
 request "$entry" -f -o /dev/null -w '%{content_type}\n' | grep -F 'javascript'
 [[ "$(request /api/events -o /dev/null -w '%{http_code}')" == 401 ]]
+request /api/inbox/sources -fu ":$password" -o /dev/null \
+  --json '{"name":"music","type":"local","local":"music","parser":"auto-detect","account":"personal"}'
+# Let the worker pick up the new source and finish scanning its empty folder.
+wait_for_import '?kind=inbox-process&source=music' 0
+import_spotify 1
+check_track
 event_id="$(request /api/events/manual -fu ":$password" \
   --json '{"timestamp":"2026-01-01T12:00:00Z","title":"Compose smoke test"}' | jq -e '.event.id | numbers')"
 # Exercise app-state and the separate credential store without starting a sync.
@@ -52,9 +101,12 @@ request /api/secrets/JELLYFIN_TOKEN -fu ":$password" -X PUT -o /dev/null \
 compose stop timeline
 compose ps --all --format json timeline | jq -e '.State == "exited" and .ExitCode == 0'
 start_timeline --force-recreate --no-build
+check_track
+import_spotify 0
+check_track
 request "/api/events/$event_id" -fu ":$password" | jq -e '.event.source == "manual" and .event.title == "Compose smoke test"'
 request /api/sync/sources -fu ":$password" | jq -e '
   any(.sources[]; .name == "jellyfin" and .enabled == false and
     .settings.url == "https://jellyfin.example.com" and any(.secrets[]; .source == "store"))'
 
-echo "OK: The web app and authentication worked. The event, settings and credential survived container replacement."
+echo "OK: The web app and authentication worked. Events, settings and the credential survived container replacement. Uploading the Spotify ZIP again added no duplicates."

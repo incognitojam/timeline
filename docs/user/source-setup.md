@@ -45,7 +45,16 @@ File exports are imported by dropping them into an inbox source's folder, or by 
 
 ### Inbox sources
 
-Inbox sources are set up on the web app's **Sync** page, under **Add source → Add watched folder**. The form asks for a name, the parser for the files, the account their events are stored under, and a folder, plus file patterns under **Advanced** and an rclone remote for a source that pulls from one. A change applies as soon as it is saved, with no restart. A source keeps its name, because its import history and upload tokens refer to it, and keeps its account once it has imported a file, so later files never land under a second account; add another source instead. A source's folder is always a folder in `[inbox].base_path`, given by its name, for local and rclone sources alike: uploads write into the folder, archiving moves files out of it, and an rclone pull removes files the remote lacks, so a folder set here is one the inbox owns. It can't be another source's folder, or the archive, data or media folder if one of those is in the inbox. A source copied from `config.toml` keeps its folder, wherever it is, until you give it a folder name; switching it between local and rclone needs one too. When `[inbox].archive_path` is set and the folder already holds matching files, saving says how many will be imported and moved to the archive, and asks first.
+For a first import, try a Spotify Extended Streaming History ZIP. Leave the file zipped.
+
+If you also plan to use [Spotify sync](#spotify-setup), run it first and use its exact account label below. Different labels can duplicate plays, and the first import locks the label. From a checkout using the same Spotify configuration, `bun run src/platforms/spotify/parser-api.ts status` shows the account after the first sync.
+
+1. Open **Sync → Add source → Add watched folder**.
+2. On a fresh installation, enter `music` for both **Name** and **Folder**. Choose **Auto-detect export zip** and leave **In the folder** selected. Enter the sync label under **Account**, or choose a label such as `personal` if you only use exports.
+3. Select **Add source**, then **Import**. Choose the ZIP and select **Upload**.
+4. Once the import finishes, open a day when you listened to music. Plays appear on their original dates. Use the same source for later exports from that account.
+
+For other exports, choose the matching parser in the same form. You can set file patterns under **Advanced** or choose **From rclone** to pull files from a remote. A change applies as soon as it is saved, with no restart. A source keeps its name, because its import history and upload tokens refer to it, and keeps its account once it has imported a file, so later files never land under a second account; add another source instead. A source's folder is always a folder in `[inbox].base_path`, given by its name, for local and rclone sources alike: uploads write into the folder, archiving moves files out of it, and an rclone pull removes files the remote lacks, so a folder set here is one the inbox owns. It can't be another source's folder, or the archive, data or media folder if one of those is in the inbox. A source copied from `config.toml` keeps its folder, wherever it is, until you give it a folder name; switching it between local and rclone needs one too. When `[inbox].archive_path` is set and the folder already holds matching files, saving says how many will be imported and moved to the archive, and asks first.
 
 `[inbox].base_path`, `archive_path` and `watch_enabled` stay in `config.toml`, and the Sync page shows them. Sources that were configured under `[inbox.sources.*]` in `config.toml` are copied into Timeline's database the first time the service starts, and those sections are ignored from then on: the Sync page says so until you delete them. If that copy fails, the service keeps using the sections and tries again at the next start.
 
@@ -390,7 +399,7 @@ Spotify uses OAuth2 to sync recently played tracks via the Web API. This supplem
 - No shuffle/skipped/offline status
 
 **Sync strategy:**
-Poll frequently (every 30-60 min) to capture plays before they roll off the 50-track limit. Manual exports continue to provide complete history and richer metadata. When an export arrives, it **updates** API-sourced events with full metadata (the export parser uses `ON CONFLICT DO UPDATE`).
+Poll frequently (every 30-60 min) to capture plays before they roll off the 50-track limit. [Importing an export under the same account](#inbox-sources) adds older plays and updates matching API events with richer metadata.
 
 **Account detection:**
 Account name is auto-detected from your Spotify profile on first sync. No manual configuration needed.

@@ -209,6 +209,9 @@ echo "Open http://$address"
 ```
 
 Open the printed address on the Docker host and sign in with that password.
+To try a [first import](../user/source-setup.md#inbox-sources), upload an export
+from the browser. You don't need to mount a host folder.
+
 Only the built service directory goes into the image. The named home volume
 keeps both databases, media, configuration and inbox across container changes.
 Keep it on local storage. Run `docker compose down` in the same shell to stop
@@ -217,11 +220,13 @@ password first. **Adding `--volumes` deletes the data.** To update, rebuild the
 service from the new revision and repeat the Compose command.
 
 For a disposable check after building the service, run
-`./scripts/smoke-compose.sh` with curl (with `--json`), jq and OpenSSL installed.
+`./scripts/smoke-compose.sh` with curl (with `--json`), jq, Python 3 and OpenSSL installed.
 It uses a separate Compose project on the default Docker context and a random
-local port. It checks the web app and authentication, then verifies that a
-synthetic event, disabled source settings and a dummy credential survive a clean
-stop and container replacement. It removes its own volume on exit.
+local port. It checks the web app and authentication, uploads a synthetic Spotify
+ZIP and finds the play on the correct day. It replaces the container, verifies
+that the play, a manual event, disabled source settings and a dummy credential
+survived, then uploads the same ZIP again and checks for duplicates. It removes
+its own volume on exit.
 
 ### Upgrading from the last release
 
