@@ -84,6 +84,8 @@ export async function getMapEventsForDay(
       AND latitude IS NOT NULL
       AND longitude IS NOT NULL
       AND source_deleted_observed_at IS NULL
+      AND CASE WHEN source = 'monzo' AND json_valid(raw_data)
+        THEN json_extract(raw_data, '$.merchant.online') END IS NOT 1
       AND ${hiddenEventExclusionClause("events")}
   `;
   const params: (string | number)[] = [dayStart, dayEnd];

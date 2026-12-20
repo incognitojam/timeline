@@ -176,6 +176,36 @@ describe("API Smoke Tests", () => {
       expect(json.summary).toHaveProperty("bySource");
     });
 
+    test("the day map omits online Monzo payments while the timeline keeps them", async () => {
+      using db = getDb();
+      const date = "2099-02-14";
+      const insert = db.prepare(`
+        INSERT INTO events (source, type, timestamp, title, latitude, longitude, raw_data, import_batch)
+        VALUES (?, 'transaction:shopping', ?, ?, 1, 2, ?, 'monzo-map-test')
+      `);
+      const online = JSON.stringify({ merchant: { online: true } });
+      try {
+        seed(db, () => {
+          insert.run("monzo", `${date}T10:00:00Z`, "Online", online);
+          insert.run("monzo", `${date}T11:00:00Z`, "Shop", JSON.stringify({ merchant: { online: false } }));
+          insert.run("monzo", `${date}T12:00:00Z`, "Unknown", "{}");
+          insert.run("other", `${date}T13:00:00Z`, "Other", online);
+        });
+
+        for (const query of ["", "?types=transaction"]) {
+          const response = await app.request(`/api/map/day/${date}${query}`);
+          expect(response.status).toBe(200);
+          expect(await response.json()).toMatchObject({
+            count: 3, events: [{ title: "Shop" }, { title: "Unknown" }, { title: "Other" }],
+          });
+        }
+        const day = await app.request(`/api/day?date=${date}&view=timeline`);
+        expect((await day.json()).events).toContainEqual(expect.objectContaining({ title: "Online", latitude: 1, longitude: 2 }));
+      } finally {
+        db.run("DELETE FROM events WHERE import_batch='monzo-map-test'");
+      }
+    });
+
     test("Jellyfin artwork follows event visibility and cannot be read via a bare media path", async () => {
       using db = getDb();
       const item = "a".repeat(32);
