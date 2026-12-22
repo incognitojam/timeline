@@ -175,16 +175,17 @@ class MainActivity : Activity() {
      * limit, so a check in flight or a success is reused for the same settings for a few
      * minutes; a failure is checked again, in case the owner fixed it. Only the newest is shown.
      */
-    private fun checkConnection() {
+    private fun checkConnection(attempt: Int = 0) {
         val server = prefs.getString("url", "")!!
         val secret = prefs.getString("token", "")!!
         if (origin(server) != server || secret.isEmpty()) {
             connection.text = "Enter the Timeline address and upload token."
             return
         }
-        val settings = server to secret.hashCode()
+        val pending = prefs.getString(Uploader.backupPendingKey(server), null)
+        val settings = Triple(server, secret.hashCode(), pending)
         val last = lastCheck
-        if (last != null && last.settings == settings && (!last.done || last.connected) &&
+        if (last != null && last.settings == settings && (!last.done || (last.connected && pending == null)) &&
             System.currentTimeMillis() - last.at < RECHECK_MILLIS) {
             connection.text = last.status
             return
@@ -195,7 +196,16 @@ class MainActivity : Activity() {
         Thread {
             var connected = false
             val status = try {
-                val reply = Uploader.whoami(server, secret)
+                val reply = Uploader.whoami(server, secret, pending)
+                val imported = confirmedImport(reply)
+                if (pending != null && imported != null) {
+                    synchronized(prefs) {
+                        if (prefs.getString(Uploader.backupPendingKey(server), null) == pending) {
+                            prefs.edit().remove(Uploader.backupPendingKey(server))
+                                .putLong(Uploader.backupImportedKey(server), imported).apply()
+                        }
+                    }
+                }
                 connected = reply.code == 200
                 connectionStatus(host, reply, null)
             } catch (e: Exception) {
@@ -208,6 +218,14 @@ class MainActivity : Activity() {
                 check.done = true
                 // The screen that started the check may have been recreated since.
                 shown?.connection?.text = status
+                if (pending != null) {
+                    shown?.showState()
+                    if (connected && attempt < 2 && prefs.getString(Uploader.backupPendingKey(server), null) == pending) {
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            if (lastCheck === check) shown?.checkConnection(attempt + 1)
+                        }, if (attempt == 0) 3000L else 15000L)
+                    }
+                }
             }
         }.start()
     }
@@ -254,7 +272,7 @@ class MainActivity : Activity() {
     /** Saves [secret] with the address on screen in one edit, so a pass or check never pairs it with the old one. */
     private fun saveToken(secret: String) {
         saveSettings(secret)
-        showToken()
+        showState()
         checkConnection()
     }
 
@@ -268,9 +286,9 @@ class MainActivity : Activity() {
         shown = this
         Uploader.onFinished = { uploaded ->
             showState()
-            // A problem shown from before the upload, such as a refusal since fixed, would be stale.
-            if (uploaded && lastCheck?.let { it.done && !it.connected } == true) {
-                lastCheck = null
+            val server = prefs.getString("url", "")!!
+            if (prefs.contains(Uploader.backupPendingKey(server)) ||
+                (uploaded && lastCheck?.let { it.done && !it.connected } == true)) {
                 checkConnection()
             }
         }
@@ -352,15 +370,22 @@ class MainActivity : Activity() {
             if (held) contentResolver.releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         if (key == "pixel_folder") Uploader.scheduleAll(this)
-        if (key == "whatsapp_folder" && Uploader.whatsAppProblem(prefs) == null) Uploader.scheduleWhatsApp(this)
+        if (key == "whatsapp_folder" && Uploader.whatsAppProblem(prefs) == null) Uploader.schedule(this, WHATSAPP_JOB_ID)
         showState()
     }
 
     private fun saveSettings(secret: String? = null) {
         val typed = url.text.toString().trim()
-        val edit = prefs.edit().putString("url", origin(typed) ?: typed)
+        val server = origin(typed) ?: typed
+        val changed = server != prefs.getString("url", "")
+        val edit = prefs.edit().putString("url", server)
         if (secret != null) edit.putString("token", secret)
         edit.apply()
+        if (changed) {
+            lastCheck = null
+            connection.text = "Timeline address changed."
+            whatsAppStatus.text = whatsAppState()
+        }
         // A folder picked before the address and token were saved could not schedule anything.
         Uploader.scheduleAll(this)
     }
@@ -422,16 +447,25 @@ class MainActivity : Activity() {
         val written = if (times.isEmpty()) "Not checked for a WhatsApp backup yet." else
             "WhatsApp last wrote its backup ${time(times[0])} (checked ${time(prefs.getLong("whatsapp_checked_at", 0))})."
         val earlier = if (times.size < 2) null else "Earlier backups: " + times.drop(1).joinToString(", ") { time(it) } + "."
-        val sentAt = prefs.getLong(Uploader.backupSentAtKey(prefs.getString("url", "")!!), 0)
+        val server = prefs.getString("url", "")!!
+        val sentAt = prefs.getLong(Uploader.backupSentAtKey(server), 0)
+        val importedAt = prefs.getLong(Uploader.backupImportedKey(server), 0)
+        val imported = when {
+            importedAt > 0 -> "Last confirmed import: ${time(importedAt)}."
+            sentAt > 0 && !prefs.contains(Uploader.backupPendingKey(server)) -> "Earlier upload. Check Sync for import status."
+            else -> null
+        }
+        val pending = if (prefs.contains(Uploader.backupPendingKey(server)))
+            "Latest import unconfirmed. Check Sync in Timeline for errors." else null
         val received = if (sentAt == 0L) "Timeline hasn't received a backup from this phone yet." else "Timeline last received one ${time(sentAt)}."
         val pausedUntil = Uploader.hold(prefs).pausedUntil
         val automatic = when {
             Uploader.whatsAppProblem(prefs) != null || !Uploader.whatsAppScheduled(this) ->
                 "Automatic checks are off until the WhatsApp folder, address and token are set."
             pausedUntil > System.currentTimeMillis() -> "Automatic checks paused until ${time(pausedUntil)} (rate limited)."
-            else -> "Checks for a new backup about every hour on Wi-Fi, when Android allows; set the app's battery use to Unrestricted so it isn't held back."
+            else -> "Checks about every 15 minutes when battery allows. Over $METERED_BACKUP_MIB MiB waits for an unmetered network unless you tap Upload WhatsApp backup."
         }
-        return listOfNotNull(written, earlier, received, automatic, prefs.getString("whatsapp_report", null)).joinToString("\n")
+        return listOfNotNull(written, earlier, received, imported, pending, automatic, prefs.getString("whatsapp_report $server", null)).joinToString("\n")
     }
 
     private fun backgroundStatus(): String {
@@ -448,6 +482,10 @@ class MainActivity : Activity() {
     private fun uploadNow() {
         saveSettings()
         Uploader.problem(prefs)?.let {
+            if (Uploader.whatsAppProblem(prefs) == null) {
+                uploadBackup(BackupCheck.COMBINED)
+                return
+            }
             report.text = it
             return
         }
@@ -466,15 +504,15 @@ class MainActivity : Activity() {
         disableTransfers()
     }
 
-    private fun uploadBackup() {
+    private fun uploadBackup(check: BackupCheck = BackupCheck.EXPLICIT) {
         saveSettings()
         Uploader.whatsAppProblem(prefs)?.let {
             whatsAppStatus.text = it
             return
         }
-        Uploader.scheduleWhatsApp(this)
+        Uploader.schedule(this, WHATSAPP_JOB_ID)
         val app = applicationContext
-        Thread { Uploader.uploadWhatsApp(app) }.start()
+        Thread { Uploader.uploadWhatsApp(app, check) }.start()
         whatsAppStatus.text = "Uploading WhatsApp backup…"
         disableTransfers()
     }
@@ -483,7 +521,7 @@ class MainActivity : Activity() {
         for (button in listOf(upload, pick, pickWhatsApp, uploadWhatsApp, pickPixel, sendPixel, autoPixel)) button.isEnabled = false
     }
 
-    private class Check(val settings: Pair<String, Int>, val at: Long, var status: String) {
+    private class Check(val settings: Triple<String, Int, String?>, val at: Long, var status: String) {
         var done = false
         var connected = false
     }

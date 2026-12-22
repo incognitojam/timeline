@@ -24,7 +24,7 @@ Turn on USB debugging on the phone (Settings → System → Developer options), 
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`-r` keeps the app's settings and its list of uploaded files. Open the app once afterwards: that schedules any background work a new build adds, such as the hourly WhatsApp check.
+`-r` keeps the app's settings and its list of uploaded files. Open the app once afterwards to apply changes to background schedules.
 
 ## Trying it on an emulator
 

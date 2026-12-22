@@ -255,6 +255,42 @@ test("a streamed upload is checked before its body is read", async () => {
   expect(readdirSync(join(dir, "calls"))).not.toContain("huge.xml");
 });
 
+test("the phone can confirm an exact WhatsApp import only after processing and with WhatsApp scope", async () => {
+  const { buildMsgstore, encryptCrypt15 } = await import("../platforms/whatsapp/msgstore-fixture");
+  const { processSource } = await import("../inbox/process");
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const store = buildMsgstore({ chats: [], messages: [] });
+  const backup = encryptCrypt15(store.serialize(), key);
+  store.close();
+  const digest = new Bun.CryptoHasher("sha256").update(backup).digest("hex");
+  const check = (hash: string, token = secret) => request(whoami, {
+    headers: { Authorization: "Bearer " + token, "X-Timeline-WhatsApp-SHA256": hash },
+  });
+  const previous = process.env.WHATSAPP_BACKUP_KEY;
+  try {
+    process.env.WHATSAPP_BACKUP_KEY = Buffer.from(key).toString("hex");
+    expect((await put("whatsapp/msgstore-test.db.crypt15", backup.slice())).status).toBe(200);
+    expect(await (await check(digest)).json()).not.toHaveProperty("whatsappImportedAt");
+    const inbox = { inbox_path: dir, archive_path: join(dir, "archive"), sources: { whatsapp } };
+    expect(await processSource(inbox, "whatsapp", whatsapp, {})).toMatchObject({ errors: [] });
+    const confirmed = await check(digest);
+    expect(confirmed.headers.get("cache-control")).toBe("private, no-store");
+    expect(await confirmed.json()).toMatchObject({ whatsappImportedAt: expect.stringMatching(/T\d\d:\d\d:\d\dZ$/) });
+    expect(await (await check("0".repeat(64))).json()).not.toHaveProperty("whatsappImportedAt");
+    const callsOnly = cli("create", "--label", "calls-only", "--source", "calls", "--tailnet-login", login);
+    expect(callsOnly.exitCode).toBe(0);
+    const other = await check(digest, callsOnly.stdout.toString().trim());
+    expect(other.status).toBe(200);
+    expect(await other.json()).not.toHaveProperty("whatsappImportedAt");
+    storeSource("whatsapp", { ...whatsapp, enabled: false });
+    expect(await (await check(digest)).json()).not.toHaveProperty("whatsappImportedAt");
+  } finally {
+    storeSource("whatsapp", whatsapp);
+    if (previous === undefined) delete process.env.WHATSAPP_BACKUP_KEY;
+    else process.env.WHATSAPP_BACKUP_KEY = previous;
+  }
+});
+
 test("a WhatsApp backup may be streamed up to its parser's larger limit", async () => {
   const mib = 1024 * 1024;
   // Only the declared length matters before the body is read; these bodies are short, so an accepted one fails as cut off.

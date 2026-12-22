@@ -7,6 +7,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class UploadJob : JobService() {
     /** Each job's stop flag; Android runs these jobs on one instance, sometimes together. */
     private val stopped = mutableMapOf<Int, AtomicBoolean>()
+    // Android can start several scheduled passes together. Queue their workers without blocking onStopJob.
+    private val backgroundPass = Any()
 
     override fun onStartJob(params: JobParameters): Boolean {
         val prefs = Uploader.prefs(this)
@@ -18,11 +20,13 @@ class UploadJob : JobService() {
         if (!ready) return false
         val stopped = AtomicBoolean(false).also { synchronized(this.stopped) { this.stopped[params.jobId] = it } }
         Thread {
-            // All jobs retry contention. Only Pixel and calls also back off when the host is offline.
-            val retry = when (params.jobId) {
-                PIXEL_JOB_ID -> Uploader.uploadPixel(applicationContext, background = true, cancelled = stopped::get)
-                WHATSAPP_JOB_ID -> !Uploader.uploadWhatsApp(applicationContext, background = true, cancelled = stopped::get)
-                else -> Uploader.run(applicationContext, "Background", background = true, cancelled = stopped::get)
+            val retry = synchronized(backgroundPass) {
+                if (stopped.get()) return@Thread
+                when (params.jobId) {
+                    PIXEL_JOB_ID -> Uploader.uploadPixel(applicationContext, background = true, cancelled = stopped::get)
+                    WHATSAPP_JOB_ID -> Uploader.uploadWhatsApp(applicationContext, BackupCheck.AUTOMATIC, cancelled = stopped::get)
+                    else -> Uploader.run(applicationContext, "Background", background = true, cancelled = stopped::get)
+                }
             }
             if (!stopped.get()) jobFinished(params, retry)
         }.start()

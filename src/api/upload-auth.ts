@@ -36,6 +36,19 @@ function rateLimit(id: number): number {
   return ++window.count > 120 ? Math.ceil((window.until - now) / 1000) : 0;
 }
 
+// Confirm only a backup the phone can identify by its encrypted contents.
+function confirmedWhatsAppImport(sources: string[], digest: string | undefined) {
+  const source = "whatsapp";
+  if (!digest || !sources.includes(source) || !/^[a-f0-9]{64}$/.test(digest)) return;
+  return getAppStateDb().query<{ time: string }, [string, string]>(`
+    SELECT strftime('%Y-%m-%dT%H:%M:%SZ', p.processed_at) AS time
+    FROM processed_files p JOIN inbox_sources i ON i.name = p.source
+    WHERE p.source = ? AND p.file_hash = ? AND p.detected_type = 'whatsapp-backup'
+      AND json_extract(i.config, '$.parser') = p.detected_type
+      AND coalesce(json_extract(i.config, '$.enabled'), 1) = 1
+  `).get(source, digest)?.time;
+}
+
 export const uploadAuth: MiddlewareHandler<{ Bindings: { peerAddress?: string } }> = async (c, next) => {
   const secret = getMcpBearerToken(c.req.header("Authorization") ?? null);
   if (!secret?.startsWith("tlu_")) return next();
@@ -62,7 +75,9 @@ export const uploadAuth: MiddlewareHandler<{ Bindings: { peerAddress?: string } 
 
   const sources: string[] = JSON.parse(token.sources);
   if (c.req.method === "GET" && c.req.path === "/api/upload/whoami") {
-    c.res = c.json({ label: token.label, sources, tailnet_login: login });
+    const whatsappImportedAt = confirmedWhatsAppImport(sources, c.req.header("X-Timeline-WhatsApp-SHA256"));
+    c.header("Cache-Control", "private, no-store");
+    c.res = c.json({ label: token.label, sources, tailnet_login: login, whatsappImportedAt });
   } else if (c.req.method === "POST" && c.req.path === "/api/inbox/upload") {
     c.set("uploadSources", sources);
     const limited = await limitBody(c, next);

@@ -23,6 +23,10 @@ class ConnectionTest {
     @Test
     fun readsWhoami() {
         assertEquals(
+            "Connected to Timeline with token “backup”.",
+            status(200, """{"label":"backup","sources":["whatsapp"]}"""),
+        )
+        assertEquals(
             "Connected to Timeline with token “recorder”.",
             status(200, """{"label":"recorder","sources":["pixel-recorder"]}"""),
         )
