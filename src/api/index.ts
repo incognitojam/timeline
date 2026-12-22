@@ -340,9 +340,23 @@ function invalidateContactMappingCaches() {
 /** The set of hidden events changed: every hidden-filtered aggregate is stale. */
 function invalidateHiddenVisibilityCaches() {
   invalidateHiddenClauseCaches();
+  invalidateEventStatsCaches();
+}
+
+function invalidateEventStatsCaches() {
   invalidateStatsCache(db);
   cache.delete("stats");
   cache.delete("sources");
+}
+
+// Commit the edit and its invalidation together so a failed cache write
+// cannot leave a saved event behind a failed request.
+function writeEvent<T>(write: () => T): T {
+  return db.transaction(() => {
+    const result = write();
+    if (result) invalidateEventStatsCaches();
+    return result;
+  }).immediate();
 }
 
 function summarizeQueryForLogs(url: URL): { queryKeys: string[]; query: Record<string, number> } {
@@ -1547,21 +1561,17 @@ app.post("/api/journal/:date/answer", async (c) => {
   try {
     const eventType = body.type === "journal:reflection" ? "journal:reflection" : "journal:qa";
     const timestamp = `${date}T23:59:00.000Z`;
-    let event: TimelineEvent | null;
-
-    if (body.event_id !== undefined) {
-      event = updateJournalEvent(db, body.event_id, {
-        type: eventType,
-        timestamp,
-        title: body.question,
-        content: body.answer,
-        importBatch,
-        rawData,
-      });
-      if (!event) {
-        return c.json({ error: "Event not found" }, 404);
+    const event = writeEvent(() => {
+      if (body.event_id !== undefined) {
+        return updateJournalEvent(db, body.event_id, {
+          type: eventType,
+          timestamp,
+          title: body.question,
+          content: body.answer,
+          importBatch,
+          rawData,
+        });
       }
-    } else {
       const result = db.prepare(`
         INSERT INTO events (
           source, source_id, source_account, type, timestamp,
@@ -1580,11 +1590,9 @@ app.post("/api/journal/:date/answer", async (c) => {
       );
 
       const eventId = Number(result.lastInsertRowid);
-      event = db.prepare("SELECT * FROM events WHERE id = ?").get(eventId) as TimelineEvent | null;
-    }
-
-    cache.delete("stats");
-    cache.delete("sources");
+      return db.prepare("SELECT * FROM events WHERE id = ?").get(eventId) as TimelineEvent | null;
+    });
+    if (!event) return c.json({ error: "Event not found" }, 404);
     return c.json({ event }, body.event_id !== undefined ? 200 : 201);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to save answer";
@@ -2202,6 +2210,7 @@ app.get("/api/identities/events", async (c) => {
 app.post("/api/cache/refresh", async (c) => {
   // Refresh caches - event_people is kept in sync via triggers
   await refreshStatsCache(db);
+  cache.delete("stats");
   invalidateContactMappingCaches();
   return c.json({ success: true, message: "Cache refreshed" });
 });
@@ -2453,9 +2462,7 @@ app.post("/api/events/manual", async (c) => {
   }
 
   try {
-    const event = createManualEvent(db, body);
-    cache.delete("stats");
-    cache.delete("sources");
+    const event = writeEvent(() => createManualEvent(db, body));
     invalidateContactsCaches();
     return c.json({ event }, 201);
   } catch (error) {
@@ -2496,9 +2503,7 @@ app.post("/api/events/transport", async (c) => {
   }
 
   try {
-    const event = createTransportEvent(db, body);
-    cache.delete("stats");
-    cache.delete("sources");
+    const event = writeEvent(() => createTransportEvent(db, body));
     invalidateContactsCaches();
     return c.json({ event }, 201);
   } catch (error) {
@@ -2523,12 +2528,10 @@ app.patch("/api/events/transport/:id", async (c) => {
   }
 
   try {
-    const event = updateTransportEvent(db, id, body);
+    const event = writeEvent(() => updateTransportEvent(db, id, body));
     if (!event) {
       return c.json({ error: "Event not found" }, 404);
     }
-    cache.delete("stats");
-    cache.delete("sources");
     invalidateContactsCaches();
     return c.json({ event });
   } catch (error) {
@@ -2556,12 +2559,10 @@ app.patch("/api/events/:id", async (c) => {
   }
 
   try {
-    const event = updateManualEvent(db, id, body);
+    const event = writeEvent(() => updateManualEvent(db, id, body));
     if (!event) {
       return c.json({ error: "Event not found" }, 404);
     }
-    cache.delete("stats");
-    cache.delete("sources");
     invalidateContactsCaches();
     return c.json({ event });
   } catch (error) {
@@ -2580,12 +2581,10 @@ app.delete("/api/events/:id", (c) => {
   }
 
   try {
-    const deleted = deleteManualEvent(db, id);
+    const deleted = writeEvent(() => deleteManualEvent(db, id));
     if (!deleted) {
       return c.json({ error: "Event not found" }, 404);
     }
-    cache.delete("stats");
-    cache.delete("sources");
     invalidateContactsCaches();
     return c.json({ success: true });
   } catch (error) {
