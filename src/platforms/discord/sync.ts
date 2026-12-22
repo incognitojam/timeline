@@ -1380,10 +1380,9 @@ export const discordSyncSource: SyncSource = {
           }
         }
 
-        // Update sparse cursor
-        const finalNewestId = newestMsgId || state.guildSparseCursors[guildId];
-        if (finalNewestId) {
-          state.guildSparseCursors[guildId] = finalNewestId;
+        // Search is newest-first. An interrupted guild may still have older matches to store.
+        if (!signal?.aborted && newestMsgId) {
+          state.guildSparseCursors[guildId] = newestMsgId;
         }
 
         store.flushIdentities();

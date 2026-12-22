@@ -2537,6 +2537,72 @@ describe("guild sync setting", () => {
     else process.env.DISCORD_TOKEN = originalToken;
   });
 
+  test.each(["search", "context"])("an interrupted sparse %s retries the guild from the previous cursor", async (phase) => {
+    const appDb = getAppStateDb();
+    const guild = "830000000000000001";
+    const start = Date.parse(phase === "search" ? "2026-06-12T12:00Z" : "2026-06-13T12:00Z");
+    const cursor = dateToSnowflake(new Date(start));
+    const newestAt = new Date(start + 2000);
+    const olderAt = new Date(start + 1000);
+    const newest = discordMessage(dateToSnowflake(newestAt), "channel-a", newestAt.toISOString());
+    const older = discordMessage(dateToSnowflake(olderAt), "channel-b", olderAt.toISOString());
+    setSyncState(appDb, "discord-api", baseState({
+      guildSparseCursors: { [guild]: cursor },
+      guildMetaAt: { [guild]: { name: "Board Games", at: new Date().toISOString() } },
+    }));
+    const abort = new AbortController();
+    const searches: (string | null)[] = [];
+    const channels: string[] = [];
+    globalThis.fetch = mockFetch(async (input) => {
+      const { pathname, searchParams } = requestUrl(input);
+      if (pathname.endsWith("/users/@me")) return responseJson({ id: "user-1", username: "alice" });
+      if (pathname.endsWith("/users/@me/channels")) return responseJson([]);
+      if (pathname.endsWith(`/guilds/${guild}/messages/search`)) {
+        const second = searchParams.has("max_id");
+        if (!second) searches.push(searchParams.get("min_id"));
+        if (second && phase === "search") abort.abort();
+        return responseJson({ messages: [[second ? older : newest]], total_results: 2 });
+      }
+      for (const msg of [newest, older]) {
+        if (pathname.endsWith(`/channels/${msg.channel_id}`)) {
+          channels.push(msg.channel_id);
+          return responseJson({ id: msg.channel_id, type: CHANNEL_TYPE.GUILD_TEXT, name: "games" });
+        }
+        if (pathname.endsWith(`/channels/${msg.channel_id}/messages`)) {
+          if (phase === "context" && searchParams.get("after") === newest.id) abort.abort();
+          if (searchParams.get("before") === String(BigInt(msg.id) + 1n)) return responseJson([msg]);
+          return responseJson([]);
+        }
+      }
+      return responseJson(null, 404);
+    });
+
+    const sync = (signal?: AbortSignal) => discordSyncSource.sync({
+      verbose: false, intervalMs: HOUR_MS, signal,
+      config: { sources: { discord: { guilds: { [guild]: { mode: "sparse" } } } } },
+    });
+    const state = () => getSyncState<DiscordApiSyncState>(appDb, "discord-api");
+    const stored = () => {
+      const db = getDb();
+      try {
+        return db.prepare("SELECT source_id FROM events WHERE source = 'discord' AND source_id IN (?, ?) ORDER BY source_id")
+          .all(newest.id, older.id);
+      } finally {
+        db.close();
+      }
+    };
+    await sync(abort.signal);
+    expect(abort.signal.aborted).toBe(true);
+    expect(channels).toEqual(phase === "search" ? [] : [newest.channel_id]);
+    expect(state()?.guildSparseCursors[guild]).toBe(cursor);
+    expect(stored()).toEqual(phase === "search" ? [] : [{ source_id: newest.id }]);
+
+    expect((await sync()).success).toBe(true);
+    expect(searches).toEqual([cursor, cursor]);
+    expect(stored()).toEqual([{ source_id: older.id }, { source_id: newest.id }]);
+    expect(state()?.guildSparseCursors[guild]).toBe(newest.id);
+  });
+
   test("the full sync makes no requests for servers set to off and keeps their cursors", async () => {
     const offFullGuild = "800000000000000001";
     const offSparseGuild = "800000000000000002";
