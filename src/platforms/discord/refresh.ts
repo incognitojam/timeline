@@ -18,9 +18,9 @@ import { conversationTypeClause } from "../../db/conversation-types";
 import { type QueryExecutor, wrapDatabase } from "../../db/pool";
 import { getDb, initDb } from "../../db/schema";
 import type { ConversationRefresh, RefreshCheck, RefreshTarget, SyncOptions, SyncResult } from "../../sync/types";
-import { CHANNEL_TYPE, type DiscordChannel, DiscordClient, isThreadType, MESSAGE_PAGE_SIZE } from "./client";
+import { CHANNEL_TYPE, checkPage, type DiscordChannel, DiscordClient, isThreadType, MESSAGE_PAGE_SIZE } from "./client";
 import { buildChannelContext, type ChannelContext } from "./event-converter";
-import { checkPage, saveChannelProgress, verifyDiscordAccount } from "./fast-pass";
+import { saveChannelProgress, verifyDiscordAccount } from "./fast-pass";
 import { createMessageStore, finishMessageStore, type MessageStore } from "./message-store";
 import {
   type DiscordApiSyncState,

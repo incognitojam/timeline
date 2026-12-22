@@ -160,6 +160,39 @@ export function classifyDiscordRoute(url: string): string {
   return path;
 }
 
+/**
+ * Throw, before anything in the page is stored, unless Discord answered
+ * `after=` as the paging relies on: only messages after the cursor, newest
+ * first, and the ones right after the cursor rather than the newest ones. The
+ * last needs one extra request for each full page.
+ */
+export async function checkPage(
+  client: DiscordClient,
+  channelId: string,
+  after: string | undefined,
+  page: { id: string }[],
+  /** Starts the error, before the channel id. */
+  subject: string,
+) {
+  const fail = (problem: string): never => {
+    throw new Error(`${subject} ${channelId} after ${after ?? 0} out of order: ${problem}`);
+  };
+  const floor = BigInt(after ?? 0);
+  page.forEach(({ id }, i) => {
+    if (BigInt(id) <= floor) fail(`expected only ids after ${after ?? 0}, saw ${id}`);
+    // fetchMessages reverses Discord’s response into chronological order.
+    const sentAfter = page[i - 1]?.id;
+    if (sentAfter && BigInt(id) <= BigInt(sentAfter)) fail(`expected newest first, saw ${id} before ${sentAfter}`);
+  });
+  const oldest = page[0];
+  if (oldest && page.length === MESSAGE_PAGE_SIZE) {
+    const before = await client.fetchMessageIdBefore(channelId, oldest.id);
+    if (before && BigInt(before) > floor) {
+      fail(`expected the oldest messages after ${after ?? 0} first, saw a page starting at ${oldest.id} with ${before} skipped`);
+    }
+  }
+}
+
 // Snowflake utilities
 export function snowflakeToDate(snowflake: string): Date {
   const id = BigInt(snowflake);
