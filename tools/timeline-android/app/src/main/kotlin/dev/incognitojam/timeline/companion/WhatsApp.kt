@@ -17,6 +17,23 @@ const val WHATSAPP_BACKUP = "msgstore.db.crypt15"
 /** The service's streamed upload limit for a `whatsapp-backup` source. */
 const val MAX_WHATSAPP_BYTES = 1024L * 1024 * 1024
 
+const val METERED_BACKUP_MIB = 5
+
+enum class BackupCheck(val label: String) {
+    AUTOMATIC("Automatic check"), COMBINED("Upload now"), EXPLICIT("Upload WhatsApp backup"),
+}
+
+data class BackupResult(val message: String, val uploaded: Boolean = false, val retry: Boolean = false)
+
+fun requiresUnmetered(check: BackupCheck, size: Long) =
+    check != BackupCheck.EXPLICIT && size > METERED_BACKUP_MIB * 1024L * 1024
+
+fun backupSkipReason(file: Recording, sentKey: String?): String? = when {
+    sentKey == backupKey(file) -> "No new backup since the last one Timeline received."
+    file.size > MAX_WHATSAPP_BYTES -> "Backup is too large to send (${sizeLabel(file.size)})."
+    else -> null
+}
+
 /** A crypt15 backup ends with the MD5 of everything before it. */
 private const val CHECKSUM_BYTES = 16
 
@@ -52,9 +69,12 @@ class BackupChanged(message: String) : RuntimeException(message)
 /**
  * Copies a [size]-byte backup from [input] to [out], checking its trailing MD5 before writing
  * the last bytes. A backup cut off or rewritten while it is read fails the check or the length,
- * and throws before the service has the whole body, so it stores nothing.
+ * and throws before the service has the whole body, so it stores nothing. The returned SHA-256
+ * covers the encrypted file including its trailer, just like the inbox tracker.
  */
-fun copyBackup(input: InputStream, out: OutputStream, size: Long) {
+fun copyBackup(input: InputStream, output: OutputStream, size: Long): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val out = java.security.DigestOutputStream(output, digest)
     if (size <= CHECKSUM_BYTES) throw BackupChanged("Backup is too short to be a WhatsApp backup")
     val md5 = MessageDigest.getInstance("MD5")
     val buffer = ByteArray(64 * 1024)
@@ -73,4 +93,5 @@ fun copyBackup(input: InputStream, out: OutputStream, size: Long) {
         throw BackupChanged("Backup failed its checksum; WhatsApp may have been writing it")
     }
     out.write(trailer)
+    return digest.digest().toHexString()
 }

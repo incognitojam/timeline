@@ -29,7 +29,7 @@ fun connectionStatus(host: String, response: Response?, error: Exception?): Stri
             val label = jsonString(reply.body, "label")
             when {
                 sources == null || label == null -> "Unexpected reply from $host. Is the address right?"
-                "\"$SOURCE\"" !in sources && "\"$PIXEL_SOURCE\"" !in sources -> "Connected, but token “$label” can't upload to $SOURCE."
+                "\"$SOURCE\"" !in sources && "\"$PIXEL_SOURCE\"" !in sources && "\"$WHATSAPP_SOURCE\"" !in sources -> "Connected, but token “$label” can't upload to $SOURCE."
                 else -> "Connected to Timeline with token “$label”."
             }
         }
@@ -45,6 +45,13 @@ fun connectionStatus(host: String, response: Response?, error: Exception?): Stri
         429 -> "Rate limited; try again later."
         else -> "Unexpected reply from $host: HTTP ${reply.code}."
     }
+}
+
+/** An older service can acknowledge the upload without knowing about import confirmations. */
+fun confirmedImport(reply: Response): Long? {
+    if (reply.code != 200) return null
+    val value = jsonString(reply.body, "whatsappImportedAt") ?: return null
+    return runCatching { java.time.Instant.parse(value).toEpochMilli() }.getOrNull()
 }
 
 /** A top-level JSON string field, unescaping only `\"` and `\\`; enough for whoami's label and error. */

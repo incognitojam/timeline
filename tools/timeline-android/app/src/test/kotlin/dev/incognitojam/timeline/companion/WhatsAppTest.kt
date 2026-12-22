@@ -34,7 +34,8 @@ class WhatsAppTest {
         // Larger than the copy buffer, so the checksum spans reads.
         val file = backup(200_000)
         val out = ByteArrayOutputStream()
-        copyBackup(ByteArrayInputStream(file), out, file.size.toLong())
+        val digest = copyBackup(ByteArrayInputStream(file), out, file.size.toLong())
+        assertEquals(MessageDigest.getInstance("SHA-256").digest(file).toHexString(), digest)
         assertArrayEquals(file, out.toByteArray())
     }
 
@@ -53,6 +54,29 @@ class WhatsAppTest {
             // The trailing checksum is never sent, so the service never has the whole body.
             assertTrue(out.size() < size)
         }
+    }
+
+    @Test
+    fun combinedAndAutomaticChecksSendOnlySmallChangesOnMeteredNetworks() {
+        val small = Recording("backup", WHATSAPP_BACKUP, 5L * 1024 * 1024, 100L)
+        val large = small.copy(size = small.size + 1)
+        for (check in listOf(BackupCheck.AUTOMATIC, BackupCheck.COMBINED)) {
+            assertEquals(false, requiresUnmetered(check, small.size))
+            assertEquals(true, requiresUnmetered(check, large.size))
+        }
+        assertEquals(false, requiresUnmetered(BackupCheck.EXPLICIT, large.size))
+        assertEquals(null, backupSkipReason(small.copy(lastModified = 101L), backupKey(small)))
+        assertTrue(backupSkipReason(small, backupKey(small))!!.contains("No new backup"))
+        assertTrue(backupSkipReason(large.copy(size = MAX_WHATSAPP_BYTES + 1), null)!!.contains("too large"))
+    }
+
+    @Test
+    fun uploadAcceptanceAloneCannotConfirmAnImport() {
+        val confirmation = """{"whatsappImportedAt":"2026-12-01T02:03:04Z"}"""
+        assertEquals(1_796_090_584_000L, confirmedImport(Response(200, confirmation)))
+        assertEquals(null, confirmedImport(Response(403, confirmation)))
+        assertEquals(null, confirmedImport(Response(200, """{"success":true}""")))
+        assertEquals(null, confirmedImport(Response(200, """{"whatsappImportedAt":"invalid"}""")))
     }
 
     @Test
