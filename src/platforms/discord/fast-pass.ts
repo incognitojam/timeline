@@ -21,7 +21,7 @@ import { getDb, initDb } from "../../db/schema";
 import { runLocalWork } from "../../jobs/local-work";
 import { listJobs } from "../../jobs/store";
 import type { SyncOptions, SyncResult } from "../../sync/types";
-import { type DiscordChannel, DiscordClient, discordRequestHold, MESSAGE_PAGE_SIZE } from "./client";
+import { checkPage, type DiscordChannel, DiscordClient, discordRequestHold, MESSAGE_PAGE_SIZE } from "./client";
 import type { ChannelContext } from "./event-converter";
 import { createMessageStore, finishMessageStore, type MessageStore } from "./message-store";
 import { type DiscordApiSyncState, discordSyncSource, hasNoNewMessages, isForbiddenChannelCached } from "./sync";
@@ -218,39 +218,6 @@ export async function verifyDiscordAccount(client: DiscordClient, token: string,
   }
   if (verified.userId !== state.userId) {
     throw new Error(`Discord account changed: cached ${state.username} (${state.userId}); the full sync reports the details`);
-  }
-}
-
-/**
- * Throw, before anything in the page is stored, unless Discord answered
- * `after=` as the paging relies on: only messages after the cursor, newest
- * first, and the ones right after the cursor rather than the newest ones. The
- * last needs one extra request for each full page.
- */
-export async function checkPage(
-  client: DiscordClient,
-  channelId: string,
-  after: string | undefined,
-  page: { id: string }[],
-  /** Starts the error, before the channel id. */
-  subject: string,
-) {
-  const fail = (problem: string): never => {
-    throw new Error(`${subject} ${channelId} after ${after ?? 0} out of order: ${problem}`);
-  };
-  const floor = BigInt(after ?? 0);
-  page.forEach(({ id }, i) => {
-    if (BigInt(id) <= floor) fail(`expected only ids after ${after ?? 0}, saw ${id}`);
-    // fetchMessages reversed the page, so the one before this was sent after it.
-    const sentAfter = page[i - 1]?.id;
-    if (sentAfter && BigInt(id) <= BigInt(sentAfter)) fail(`expected newest first, saw ${id} before ${sentAfter}`);
-  });
-  const oldest = page[0];
-  if (oldest && page.length === MESSAGE_PAGE_SIZE) {
-    const before = await client.fetchMessageIdBefore(channelId, oldest.id);
-    if (before && BigInt(before) > floor) {
-      fail(`expected the oldest messages after ${after ?? 0} first, saw a page starting at ${oldest.id} with ${before} skipped`);
-    }
   }
 }
 

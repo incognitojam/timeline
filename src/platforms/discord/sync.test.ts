@@ -2522,6 +2522,226 @@ describe("active-thread search rotation", () => {
   });
 });
 
+describe("sparse Discord follow-up", () => {
+  const originalFetch = globalThis.fetch;
+  const originalToken = process.env.DISCORD_TOKEN;
+  const guild = "850000000000000001";
+  const channel = "850000000000000002";
+  let start = Date.parse("2026-08-05T13:00:00Z");
+
+  function message(offset: number, own = false) {
+    const date = new Date(start + offset);
+    const msg = discordMessage(dateToSnowflake(date), channel, date.toISOString());
+    if (!own) msg.author = { ...msg.author, id: "user-2", username: "bob", global_name: "Bob" };
+    return msg;
+  }
+
+  let post: ReturnType<typeof message>;
+  const messages: ReturnType<typeof message>[] = [];
+  const after: string[] = [];
+  let denied = false;
+  let denyProbe = false;
+  const excluded: string[] = [];
+  let metadataFailure = false;
+  let interrupt: AbortController | undefined;
+  const state = () => getSyncState<DiscordApiSyncState>(getAppStateDb(), "discord-api");
+  const sync = (mode = "normal") => discordSyncSource.sync({
+    verbose: false, intervalMs: HOUR_MS, signal: interrupt?.signal,
+    config: { sources: { discord: { guilds: { [guild]: { mode: "sparse", sync: mode, exclude_channels: excluded } } } } },
+  });
+
+  beforeEach(() => {
+    start += 24 * HOUR_MS;
+    post = message(0, true);
+    setSystemTime(new Date(start + HOUR_MS));
+    process.env.DISCORD_TOKEN = `token-${randomUUID()}`;
+    deleteSyncState(getAppStateDb(), "discord-api");
+    messages.splice(0, messages.length, post);
+    after.length = 0;
+    denied = false;
+    denyProbe = false;
+    excluded.length = 0;
+    metadataFailure = false;
+    interrupt = undefined;
+    globalThis.fetch = mockFetch(async (input) => {
+      const { pathname, searchParams } = requestUrl(input);
+      if (pathname.endsWith("/users/@me")) return responseJson({ id: "user-1", username: "alice" });
+      if (pathname.endsWith("/users/@me/channels")) return responseJson([]);
+      if (pathname.endsWith(`/guilds/${guild}/messages/search`)) {
+        const min = BigInt(searchParams.get("min_id") ?? 0);
+        const hits = messages.filter(m => m.author.id === "user-1" && BigInt(m.id) > min);
+        return responseJson({ messages: hits.map(m => [m]), total_results: hits.length });
+      }
+      if (pathname.endsWith(`/channels/${channel}`)) {
+        if (metadataFailure) return responseJson({}, 400);
+        return responseJson({ id: channel, type: CHANNEL_TYPE.PUBLIC_THREAD, parent_id: "parent", name: "games" });
+      }
+      if (pathname.endsWith(`/channels/${channel}/messages`)) {
+        const cursor = searchParams.get("after");
+        if (cursor) {
+          after.push(cursor);
+          interrupt?.abort("Scheduler stop requested");
+          if (denied) return responseJson({}, 403);
+          return responseJson(messages.filter(m => BigInt(m.id) > BigInt(cursor)).slice(0, 100).reverse());
+        }
+        if (denyProbe && searchParams.get("limit") === "1") return responseJson({}, 403);
+        const before = BigInt(searchParams.get("before") ?? 0);
+        return responseJson(messages.filter(m => BigInt(m.id) < before).reverse().slice(0, 100));
+      }
+      return responseJson(null, 404);
+    });
+  });
+
+  afterEach(() => {
+    setSystemTime();
+    globalThis.fetch = originalFetch;
+    if (originalToken === undefined) delete process.env.DISCORD_TOKEN;
+    else process.env.DISCORD_TOKEN = originalToken;
+  });
+
+  test("a quiet channel collects late replies once and expires from the original post", async () => {
+    expect((await sync()).success).toBe(true);
+    const reply = message(2 * HOUR_MS);
+    setSystemTime(new Date(start + 3 * HOUR_MS));
+    messages.push(reply);
+    expect(await sync("off")).toMatchObject({ success: true, eventsAdded: 0 });
+    expect(after).toEqual([post.id]);
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 1 });
+    expect(state()?.guildSparseCursors[guild]).toBe(post.id);
+    expect(state()?.channelCursors[channel]).toBe(reply.id);
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 0 });
+    setSystemTime(new Date(start + 73 * HOUR_MS));
+    const finalReply = message(72 * HOUR_MS - 1);
+    messages.push(finalReply, message(72 * HOUR_MS + 1));
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 1 });
+    expect(state()?.channelCursors[channel]).toBe(finalReply.id);
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 0 });
+    expect(after).toEqual([post.id, post.id, reply.id, reply.id]);
+    expect(state()?.sparseReplies?.[guild]).toBeUndefined();
+  });
+
+  test("the first and later fetches share one budget of 100 messages", async () => {
+    for (let i = 1; i <= 99; i++) messages.push(message(i));
+    expect((await sync()).success).toBe(true);
+    messages.push(message(100), message(101));
+    expect((await sync()).success).toBe(true);
+    expect(state()?.channelCursors[channel]).toBe(message(100).id);
+    expect((await sync()).success).toBe(true);
+    expect(after).toEqual([post.id, message(99).id]);
+    expect(state()?.sparseReplies?.[guild]).toBeUndefined();
+  });
+
+  test("a full page of late replies keeps the first 100 and stops polling", async () => {
+    expect((await sync()).success).toBe(true);
+    for (let i = 1; i <= 101; i++) messages.push(message(300 + i));
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 100 });
+    expect(state()?.channelCursors[channel]).toBe(message(400).id);
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 0 });
+    expect(after).toEqual([post.id, post.id]);
+  });
+
+  test("a forbidden page check stops following the channel without failing the sync", async () => {
+    expect((await sync()).success).toBe(true);
+    for (let i = 1; i <= 100; i++) messages.push(message(500 + i));
+    denyProbe = true;
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 0 });
+    expect(state()?.sparseReplies?.[guild]).toBeUndefined();
+  });
+
+  test.each([channel, "parent"])("excluding the channel or parent %s stops follow-up even with a new post", async id => {
+    expect((await sync()).success).toBe(true);
+    excluded.push(id);
+    messages.push(message(800), message(801, true));
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 0 });
+    expect(after).toEqual([post.id]);
+    expect(state()?.sparseReplies?.[guild]).toBeUndefined();
+  });
+
+  test("metadata failure retries a late reply even after a pause across the cutoff", async () => {
+    expect((await sync()).success).toBe(true);
+    messages.push(message(2 * HOUR_MS));
+    setSystemTime(new Date(start + 80 * HOUR_MS));
+    expect((await sync("off")).success).toBe(true);
+    expect(after).toEqual([post.id]);
+    metadataFailure = true;
+    expect((await sync()).success).toBe(false);
+    expect(state()?.sparseReplies?.[guild]?.[channel]?.after).toBe(post.id);
+    metadataFailure = false;
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 1 });
+    expect(state()?.sparseReplies?.[guild]).toBeUndefined();
+  });
+
+  test("replaying a post after another channel fails cannot reset its budget", async () => {
+    for (let i = 1; i <= 99; i++) messages.push(message(i));
+    const second = { ...message(200, true), channel_id: "second-channel" };
+    const normalFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch(async input => {
+      if (requestUrl(input).pathname.endsWith("/messages/search")) {
+        return responseJson({ messages: [[post], [second]], total_results: 2 });
+      }
+      if (requestUrl(input).pathname.endsWith("/channels/second-channel")) return responseJson({}, 400);
+      return normalFetch(input);
+    });
+    expect((await sync()).success).toBe(false);
+    expect(state()?.sparseReplies?.[guild]?.[channel]?.remaining).toBe(1);
+    globalThis.fetch = normalFetch;
+    messages.splice(1, 1);
+    messages.push(message(100), message(101));
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 1 });
+    expect(state()?.channelCursors[channel]).toBe(message(100).id);
+    expect(state()?.sparsePostsInProgress?.[guild]).toBeUndefined();
+  });
+
+  test("a later channel failure preserves a completed channel’s reply budget", async () => {
+    expect((await sync()).success).toBe(true);
+    const appDb = getAppStateDb();
+    const initial = state()!;
+    const pending = initial.sparseReplies![guild];
+    pending[channel].remaining = 1;
+    pending["second-channel"] = { ...pending[channel] };
+    setSyncState(appDb, "discord-api", initial);
+    messages.push(message(900));
+    const firstFetch = globalThis.fetch;
+    globalThis.fetch = mockFetch(async input => {
+      if (requestUrl(input).pathname.endsWith("/channels/second-channel/messages")) return responseJson({}, 400);
+      return firstFetch(input);
+    });
+    expect((await sync()).success).toBe(false);
+    expect(state()?.sparseReplies?.[guild]?.[channel]).toBeUndefined();
+    expect(state()?.sparseReplies?.[guild]?.["second-channel"]).toEqual(pending["second-channel"]);
+    expect(state()?.channelCursors[channel]).toBe(message(900).id);
+  });
+
+  test("a new post renews the window without duplicating overlapping context", async () => {
+    expect((await sync()).success).toBe(true);
+    const second = message(4 * HOUR_MS, true);
+    messages.push(message(3 * HOUR_MS), second);
+    setSystemTime(new Date(start + 5 * HOUR_MS));
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 2 });
+    expect(state()?.guildSparseCursors[guild]).toBe(second.id);
+    const late = message(73 * HOUR_MS);
+    messages.push(late);
+    setSystemTime(new Date(start + 74 * HOUR_MS));
+    expect(await sync()).toMatchObject({ success: true, eventsAdded: 1 });
+    expect(state()?.sparseReplies?.[guild]?.[channel]).toMatchObject({ after: late.id, remaining: 99 });
+  });
+
+  test("aborting a follow-up retries the reply and losing access stops further requests", async () => {
+    expect((await sync()).success).toBe(true);
+    messages.push(message(200));
+    interrupt = new AbortController();
+    expect(await sync()).toMatchObject({ success: true, metadata: { cancelled: true } });
+    expect(state()?.sparseReplies?.[guild]?.[channel]?.after).toBe(post.id);
+    interrupt = undefined;
+    expect((await sync()).success).toBe(true);
+    expect(state()?.channelCursors[channel]).toBe(message(200).id);
+    denied = true;
+    expect((await sync()).success).toBe(true);
+    expect((await sync()).success).toBe(true);
+    expect(after).toEqual([post.id, post.id, post.id, message(200).id]);
+  });
+});
+
 describe("guild sync setting", () => {
   const originalFetch = globalThis.fetch;
   const originalToken = process.env.DISCORD_TOKEN;
