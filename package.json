@@ -42,10 +42,10 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@changesets/cli": "^3.2.0",
-    "@effect/tsgo": "^0.78.0",
+    "@effect/tsgo": "^0.78.3",
     "@types/bun": "latest",
     "oxlint": "^1.98.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.109",
