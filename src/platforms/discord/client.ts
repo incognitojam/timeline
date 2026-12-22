@@ -39,6 +39,8 @@ export function resetDiscordRequestHoldForTests(): void {
   discordRequestHold = new DiscordRequestHold(REJECTION);
 }
 
+export class ChannelUnavailableError extends Error {}
+
 export class PollVotersUnavailableError extends Error {
   constructor(readonly status: number) {
     super(`Failed to fetch poll answer voters: ${status}`);
@@ -652,7 +654,7 @@ export class DiscordClient {
     this.signal = signal;
   }
 
-  private checkAborted(): void {
+  checkAborted(): void {
     if (this.signal?.aborted) {
       throw new DOMException("Discord sync aborted", "AbortError");
     }
@@ -961,7 +963,11 @@ export class DiscordClient {
   async fetchMessageIdBefore(channelId: string, beforeId: string): Promise<string | null> {
     this.checkAborted();
     const res = await this.fetchWithRetry(`${API_BASE}/channels/${channelId}/messages?limit=1&before=${beforeId}`);
-    if (!res.ok) throw new Error(`Failed to fetch the message before ${beforeId}: ${res.status}`);
+    if (!res.ok) {
+      const reason = `Failed to fetch the message before ${beforeId}: ${res.status}`;
+      if (res.status === 403 || res.status === 404) throw new ChannelUnavailableError(reason);
+      throw new Error(reason);
+    }
     const [message]: DiscordMessage[] = await res.json();
     return message?.id ?? null;
   }
@@ -1001,44 +1007,6 @@ export class DiscordClient {
     }
 
     return results.reverse();
-  }
-
-  async fetchMessagesAfter(
-    channelId: string,
-    afterSnowflake: string,
-    limit: number,
-    maxAgeMs: number
-  ): Promise<NormalizedMessage[]> {
-    const results: NormalizedMessage[] = [];
-    const refTime = snowflakeToDate(afterSnowflake).getTime();
-    const cutoffTime = refTime + maxAgeMs;
-    let currentAfter = afterSnowflake;
-
-    while (results.length < limit) {
-      this.checkAborted();
-      const url = `${API_BASE}/channels/${channelId}/messages?limit=100&after=${currentAfter}`;
-      const res = await this.fetchWithRetry(url);
-
-      if (!res.ok) {
-        if (res.status === 403 || res.status === 404) break;
-        throw new Error(`Failed to fetch messages: ${res.status}`);
-      }
-
-      const messages: DiscordMessage[] = await res.json();
-      if (messages.length === 0) break;
-
-      messages.reverse();
-      for (const msg of messages) {
-        const msgTime = new Date(msg.timestamp).getTime();
-        if (msgTime > cutoffTime) return results;
-        if (results.length >= limit) break;
-        results.push(normalizeMessage(msg));
-      }
-
-      currentAfter = messages[messages.length - 1].id;
-    }
-
-    return results;
   }
 
   async *searchThreads(
@@ -1114,7 +1082,7 @@ export class DiscordClient {
     guildId: string,
     authorIds: string[],
     minId?: string
-  ): AsyncGenerator<{ id: string; channel_id: string; timestamp: string }[]> {
+  ): AsyncGenerator<{ id: string; channel_id: string }[]> {
     for (const authorId of authorIds) {
       let maxId: string | undefined = undefined;
       let totalFetched = 0;
@@ -1142,7 +1110,6 @@ export class DiscordClient {
           .map((group) => ({
             id: group[0].id,
             channel_id: group[0].channel_id,
-            timestamp: group[0].timestamp,
           }));
 
         yield messages;

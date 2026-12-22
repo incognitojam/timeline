@@ -45,7 +45,7 @@ import { upsertGuild } from "./guilds";
 import { createMessageStore, finishMessageStore } from "./message-store";
 import { captureExpiredPollVoters, type PollVoterCaptureStats } from "./poll-voters";
 import { type GuildSyncMode, isGuildSyncMode, isGuildTimelineMode } from "./shared/sync-mode";
-import { fetchSessionContext, groupIntoSessions } from "./sparse";
+import { type PendingReplies, syncSparseChannel } from "./sparse";
 import {
   type RescanStats,
   rescanReactionTiers,
@@ -128,6 +128,8 @@ export interface DiscordApiSyncState {
   username: string;
   channelCursors: Record<string, string>;       // channel_id -> last message snowflake
   guildSparseCursors: Record<string, string>;   // guild_id -> newest found snowflake
+  sparseReplies?: Record<string, Record<string, PendingReplies>>; // guild, then channel
+  sparsePostsInProgress?: Record<string, Record<string, string>>; // last completed post per channel until the guild commits
   threadsDiscoveredGuilds: string[];            // guilds where archived threads fully discovered
   knownGuildThreadIds?: Record<string, string[]>; // guild_id -> thread channel IDs with cursors
   knownDMChannelIds: string[];                  // includes hidden/closed DMs
@@ -1322,6 +1324,14 @@ export const discordSyncSource: SyncSource = {
 
       // ========== Phase 3: Sparse Guilds ==========
       const finishSparseGuildsPhase = startPhase("sparse-guilds");
+      const replies = state.sparseReplies ??= {};
+      const inProgress = state.sparsePostsInProgress ??= {};
+      // Paused servers get a final read on resuming, still bounded by the original cutoff.
+      for (const saved of [replies, inProgress]) {
+        for (const id of Object.keys(saved)) {
+          if (guilds[id]?.mode !== "sparse") delete saved[id];
+        }
+      }
       for (const [guildId, guildConfig] of sparseGuilds) {
         if (signal?.aborted) break;
 
@@ -1334,7 +1344,7 @@ export const discordSyncSource: SyncSource = {
         }
 
         // Search for user's messages
-        const messagesByChannel = new Map<string, { id: string; timestamp: string }[]>();
+        const messagesByChannel = new Map<string, string[]>();
         let newestMsgId: string | undefined;
         let totalFound = 0;
 
@@ -1343,7 +1353,7 @@ export const discordSyncSource: SyncSource = {
 
           for (const msg of batch) {
             const list = messagesByChannel.get(msg.channel_id) || [];
-            list.push({ id: msg.id, timestamp: msg.timestamp });
+            list.push(msg.id);
             messagesByChannel.set(msg.channel_id, list);
 
             if (!newestMsgId || BigInt(msg.id) > BigInt(newestMsgId)) {
@@ -1355,30 +1365,27 @@ export const discordSyncSource: SyncSource = {
 
         log(options.verbose, `  Found ${totalFound} messages in ${messagesByChannel.size} channels`);
 
-        // Process each channel with sparse context
-        for (const [channelId, userMessages] of messagesByChannel) {
-          if (signal?.aborted) break;
-
-          // Get channel info for context
-          const ch = await client.getChannel(channelId);
-          if (!ch) continue;
-
-          const ctx: ChannelContext = {
-            id: channelId,
-            type: ch.type,
-            name: ch.name || "(unknown)",
-            guildId,
-            guildName,
-            category: "",
-          };
-
-          // Group into sessions and fetch context
-          const sessions = groupIntoSessions(userMessages);
-          for await (const batch of fetchSessionContext(client, channelId, sessions)) {
-            if (signal?.aborted) break;
-            await store.storeBatch(batch, ctx);
+        const pending = replies[guildId] ??= {};
+        const completed = inProgress[guildId] ??= {};
+        for (const id of new Set([...messagesByChannel.keys(), ...Object.keys(pending)])) {
+          client.checkAborted();
+          // Replaying a completed post would reset its reply budget after another channel failed.
+          const posts = (messagesByChannel.get(id) ?? []).filter(post => !completed[id] || BigInt(post) > BigInt(completed[id]));
+          if (!posts.length && !pending[id]) continue;
+          const next = await syncSparseChannel(
+            client, store, { guildId, guildName, excluded: guildConfig.exclude_channels },
+            id, posts, pending[id],
+          );
+          // The finalizer saves completed channels even when a later channel fails.
+          client.checkAborted();
+          for (const post of posts) {
+            if (!completed[id] || BigInt(post) > BigInt(completed[id])) completed[id] = post;
           }
+          if (next) pending[id] = next;
+          else delete pending[id];
         }
+        if (!Object.keys(pending).length) delete replies[guildId];
+        if (!signal?.aborted) delete inProgress[guildId];
 
         // Search is newest-first. An interrupted guild may still have older matches to store.
         if (!signal?.aborted && newestMsgId) {

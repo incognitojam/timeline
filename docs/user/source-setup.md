@@ -165,7 +165,8 @@ Discord syncs messages directly via the Discord API (user token). DMs and group 
 
 **Guild settings:**
 - `mode = "full"` - Fetches all messages in all channels and threads. Best for small friend servers.
-- `mode = "sparse"` - Only fetches your messages + surrounding context. Best for large community servers.
+- `mode = "sparse"` - Fetches your messages and surrounding context. After you post, regular Discord syncs keep checking that channel for up to three days or 100 following messages, whichever comes first. This includes nearby conversation as well as direct replies. Best for large community servers.
+- `exclude_channels` - Skip listed channels and their threads. In sparse mode this also skips your own posts there. Removing an exclusion doesn't backfill skipped posts.
 - `sync` - How often to sync a server:
   - `normal` (the default) - With the full Discord sync.
   - `frequent` - Also checked every couple of minutes by the server pass below. `full` servers only.

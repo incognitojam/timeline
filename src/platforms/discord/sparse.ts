@@ -4,132 +4,146 @@
  * Instead of importing all messages, only imports:
  * 1. Messages sent by the user
  * 2. Context around those messages (to capture conversations)
- *
- * Extracted from an earlier local import path.
  */
 
 import {
-  DiscordClient,
+  ChannelUnavailableError,
+  checkPage,
+  type DiscordClient,
   decrementSnowflake,
   incrementSnowflake,
+  MESSAGE_PAGE_SIZE,
   type NormalizedMessage,
+  snowflakeToDate,
 } from "./client";
+import type { ChannelContext } from "./event-converter";
+import type { MessageStore } from "./message-store";
 
-// How close messages need to be to be considered part of the same session
-const DEFAULT_SESSION_GAP_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
+// The session gap is also the context window, so only the last session
+// in a channel can still be open. Each edge gets at most one page.
+const WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 
-// At the edges of a session, how far to look for context
-const DEFAULT_EDGE_CAP = 100;
-const DEFAULT_EDGE_WINDOW_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
-
-export interface Session {
+interface Session {
   firstMsgId: string;
   lastMsgId: string;
-  firstMsgTime: number;
   lastMsgTime: number;
 }
 
-export interface SessionContextOptions {
-  /** Max messages to fetch before/after session (default 100) */
-  edgeCap?: number;
-  /** Max time window before/after session in ms (default 3 days) */
-  edgeWindowMs?: number;
+export interface PendingReplies {
+  after: string;
+  until: number;
+  remaining: number;
 }
 
-/**
- * Group messages into sessions based on time gaps.
- * Pure function with no dependencies.
- */
-export function groupIntoSessions(
-  messages: { id: string; timestamp: string }[],
-  gapMs: number = DEFAULT_SESSION_GAP_MS
-): Session[] {
-  if (messages.length === 0) return [];
-
-  const sorted = [...messages].sort(
-    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-  );
-
+function groupIntoSessions(posts: string[]): Session[] {
+  // Snowflakes break ties between posts in the same millisecond.
+  const sorted = posts.map(id => BigInt(id)).sort((a, b) => Number(a - b));
   const sessions: Session[] = [];
-  const firstMsg = sorted[0];
-  let currentSession: Session = {
-    firstMsgId: firstMsg.id,
-    lastMsgId: firstMsg.id,
-    firstMsgTime: new Date(firstMsg.timestamp).getTime(),
-    lastMsgTime: new Date(firstMsg.timestamp).getTime(),
-  };
-
-  for (let i = 1; i < sorted.length; i++) {
-    const msg = sorted[i];
-    const msgTime = new Date(msg.timestamp).getTime();
-
-    if (msgTime - currentSession.lastMsgTime <= gapMs) {
-      currentSession.lastMsgId = msg.id;
-      currentSession.lastMsgTime = msgTime;
+  for (const snowflake of sorted) {
+    const id = String(snowflake);
+    const time = snowflakeToDate(id).getTime();
+    const current = sessions.at(-1);
+    if (current && time - current.lastMsgTime <= WINDOW_MS) {
+      current.lastMsgId = id;
+      current.lastMsgTime = time;
     } else {
-      sessions.push(currentSession);
-      currentSession = {
-        firstMsgId: msg.id,
-        lastMsgId: msg.id,
-        firstMsgTime: msgTime,
-        lastMsgTime: msgTime,
-      };
+      sessions.push({ firstMsgId: id, lastMsgId: id, lastMsgTime: time });
     }
   }
-  sessions.push(currentSession);
-
   return sessions;
 }
 
-/**
- * Fetch messages for session context - yields batches of messages.
- * For each session, fetches:
- * 1. Context BEFORE first message
- * 2. ALL messages between first and last (full conversation)
- * 3. Context AFTER last message
- */
-export async function* fetchSessionContext(
-  client: DiscordClient,
-  channelId: string,
-  sessions: Session[],
-  options?: SessionContextOptions
-): AsyncGenerator<NormalizedMessage[]> {
-  const edgeCap = options?.edgeCap ?? DEFAULT_EDGE_CAP;
-  const edgeWindowMs = options?.edgeWindowMs ?? DEFAULT_EDGE_WINDOW_MS;
-
-  for (const session of sessions) {
-    // 1. Fetch context BEFORE first message
-    const beforeMsgs = await client.fetchMessagesBefore(
-      channelId,
-      session.firstMsgId,
-      edgeCap,
-      edgeWindowMs
-    );
-    if (beforeMsgs.length > 0) {
-      yield beforeMsgs;
+/** Only the final read needs to drain short pages up to the same limit. */
+async function readReplies(
+  client: DiscordClient, channelId: string, edge: PendingReplies, replaced = false,
+): Promise<{ messages: NormalizedMessage[]; next?: PendingReplies }> {
+  // A request started before the deadline can miss replies sent while it was in flight.
+  const final = replaced || Date.now() >= edge.until;
+  let unavailable = false;
+  const stop = () => { unavailable = true; };
+  const messages: NormalizedMessage[] = [];
+  let after = edge.after;
+  for await (const page of client.fetchMessages(channelId, edge.after, { onForbidden: stop, onNotFound: stop })) {
+    try {
+      await checkPage(client, channelId, after, page, "Discord sparse context");
+    } catch (error) {
+      if (error instanceof ChannelUnavailableError) return { messages };
+      throw error;
     }
+    for (const msg of page) {
+      if (snowflakeToDate(msg.id).getTime() > edge.until) return { messages };
+      messages.push(msg);
+      after = msg.id;
+      if (messages.length === edge.remaining) return { messages };
+    }
+    if (!final) break;
+  }
+  if (unavailable || final) return { messages };
+  return { messages, next: { ...edge, after, remaining: edge.remaining - messages.length } };
+}
 
-    // 2. Fetch ALL messages between first and last
-    const afterSnowflake = decrementSnowflake(session.firstMsgId);
-    const beforeSnowflake = incrementSnowflake(session.lastMsgId);
+interface SparseGuild {
+  guildId: string;
+  guildName: string;
+  excluded?: string[];
+}
+
+async function channelContext(client: DiscordClient, guild: SparseGuild, channelId: string): Promise<ChannelContext | undefined> {
+  let unavailable = false;
+  const stop = () => { unavailable = true; };
+  const channel = await client.getChannel(channelId, { onForbidden: stop, onNotFound: stop });
+  if (unavailable || (channel?.parent_id && guild.excluded?.includes(channel.parent_id))) return;
+  if (!channel) throw new Error("Failed to load Discord channel for sparse sync");
+  return {
+    guildId: guild.guildId, guildName: guild.guildName,
+    id: channelId, type: channel.type, name: channel.name || "(unknown)", category: "",
+  };
+}
+
+export async function syncSparseChannel(
+  client: DiscordClient,
+  store: MessageStore,
+  guild: SparseGuild,
+  channelId: string,
+  posts: string[],
+  pending?: PendingReplies,
+): Promise<PendingReplies | undefined> {
+  if (guild.excluded?.includes(channelId)) return;
+  // Quiet channels need no metadata request unless we must check parent exclusions.
+  let checked: ChannelContext | undefined;
+  if (guild.excluded?.length || posts.length) {
+    checked = await channelContext(client, guild, channelId);
+    if (!checked) return;
+  }
+  const previous = pending && await readReplies(client, channelId, pending, posts.length > 0);
+  if (!posts.length && !previous?.messages.length) return previous?.next;
+  const ctx = checked ?? await channelContext(client, guild, channelId);
+  if (!ctx) return;
+  if (previous) await store.storeBatch(previous.messages, ctx);
+  if (!posts.length) return previous?.next;
+
+  // A new post's context can overlap the previous window, including the post itself.
+  const seen = new Set(previous?.messages.map(msg => msg.id));
+  const storeContext = async (batch: NormalizedMessage[]) => {
+    const fresh = seen.size ? batch.filter(msg => !seen.has(msg.id)) : batch;
+    if (fresh.length) await store.storeBatch(fresh, ctx);
+  };
+  let next: PendingReplies | undefined;
+  for (const session of groupIntoSessions(posts)) {
+    const before = await client.fetchMessagesBefore(ctx.id, session.firstMsgId, MESSAGE_PAGE_SIZE, WINDOW_MS);
+    await storeContext(before);
 
     for await (const batch of client.fetchMessagesInRange(
-      channelId,
-      afterSnowflake,
-      beforeSnowflake
+      ctx.id, decrementSnowflake(session.firstMsgId), incrementSnowflake(session.lastMsgId),
     )) {
-      yield batch;
+      await storeContext(batch);
     }
 
-    // 3. Fetch context AFTER last message
-    const afterMsgs = await client.fetchMessagesAfter(
-      channelId,
-      session.lastMsgId,
-      edgeCap,
-      edgeWindowMs
-    );
-    if (afterMsgs.length > 0) {
-      yield afterMsgs;
-    }
+    const replies = await readReplies(client, ctx.id, {
+      after: session.lastMsgId, until: session.lastMsgTime + WINDOW_MS, remaining: MESSAGE_PAGE_SIZE,
+    });
+    await storeContext(replies.messages);
+    next = replies.next;
   }
+  return next;
 }
