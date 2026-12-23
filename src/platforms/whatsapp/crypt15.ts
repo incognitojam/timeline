@@ -81,9 +81,8 @@ export function decryptCrypt15(file: Uint8Array, rootKey: Uint8Array): Uint8Arra
   if (!plain.subarray(0, 16).equals(Buffer.from("SQLite format 3\0"))) {
     throw new Error("Decrypted WhatsApp backup is not a SQLite database");
   }
-  // Header bytes 18-19 are 2 for a WAL-mode database, which SQLite can't
-  // query once deserialized. The backup is one self-contained file, so mark
-  // it as a rollback-journal database instead.
+  // Bun 1.4.5 can't query a deserialized WAL-mode database.
+  // The backup is self-contained, so mark it as a rollback-journal database.
   if (plain[18] === 2 && plain[19] === 2) {
     plain[18] = 1;
     plain[19] = 1;

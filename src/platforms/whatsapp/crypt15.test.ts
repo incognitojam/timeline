@@ -63,7 +63,7 @@ describe("opening a backup", () => {
     else process.env[BACKUP_KEY_VARIABLE] = saved;
   });
 
-  it("opens a checkpointed WAL-mode database, which SQLite can't query deserialized as it is", async () => {
+  it("normalizes the WAL header and opens a checkpointed backup", async () => {
     const path = join(dir, "wal.db");
     writeFileSync(path, plain());
     const wal = new Database(path);
@@ -72,8 +72,10 @@ describe("opening a backup", () => {
     wal.close();
     const bytes = readFileSync(path);
     expect([bytes[18], bytes[19]]).toEqual([2, 2]);
-    expect(() => Database.deserialize(bytes, { readonly: true }).query("SELECT count(*) FROM message").get()).toThrow();
-    writeFileSync(join(dir, "msgstore-2026-12-01.db.crypt15"), encryptCrypt15(bytes, key));
+    const encrypted = encryptCrypt15(bytes, key);
+    const decrypted = decryptCrypt15(encrypted, key);
+    expect([decrypted[18], decrypted[19]]).toEqual([1, 1]);
+    writeFileSync(join(dir, "msgstore-2026-12-01.db.crypt15"), encrypted);
     const msgstore = await openBackup(join(dir, "msgstore-2026-12-01.db.crypt15"));
     expect(inspectMsgstore(msgstore)).toContain("message (1 rows)");
   });
