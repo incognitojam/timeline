@@ -31,6 +31,19 @@ export default function TimelineView() {
 
   const selectedDate = createMemo(() => resolveTimelineDate(searchParams.date));
 
+  // A tab can stay open past UTC midnight. Unlock the next day without
+  // moving the reader away from the day they have open.
+  // Reschedule even if the clock moved back and the timer fires before midnight.
+  const [today, setToday] = createSignal(getToday(), { equals: false });
+  const refreshToday = () => setToday(getToday());
+  createEffect(() => {
+    const midnight = new Date(today());
+    midnight.setUTCHours(24, 0, 0, 0);
+    const timer = setTimeout(refreshToday, midnight.getTime() - Date.now());
+    onCleanup(() => clearTimeout(timer));
+  });
+  const canGoNext = () => selectedDate() < today();
+
   // Map visibility from URL
   const showMapPane = () => searchParams.map === "true";
 
@@ -126,7 +139,9 @@ export default function TimelineView() {
 
   // Handle date changes - update URL
   const handleDateChange = (date: string) => {
-    setSearchParams({ date: date === getToday() ? undefined : date }, { replace: true });
+    // After midnight the undated URL may still be showing yesterday.
+    const clearDate = date === getToday() && (searchParams.date || selectedDate() === date);
+    setSearchParams({ date: clearDate ? undefined : date }, { replace: true });
   };
 
   // Toggle map pane - update URL
@@ -231,17 +246,9 @@ export default function TimelineView() {
     );
   };
 
-  // Navigate to previous day
-  const goToPrevDay = () => {
-    const current = new Date(selectedDate() + "T12:00:00Z");
-    current.setDate(current.getDate() - 1);
-    handleDateChange(current.toISOString().slice(0, 10));
-  };
-
-  // Navigate to next day
-  const goToNextDay = () => {
-    const current = new Date(selectedDate() + "T12:00:00Z");
-    current.setDate(current.getDate() + 1);
+  const stepDay = (direction: -1 | 1) => {
+    const current = new Date(selectedDate());
+    current.setUTCDate(current.getUTCDate() + direction);
     handleDateChange(current.toISOString().slice(0, 10));
   };
 
@@ -263,10 +270,10 @@ export default function TimelineView() {
 
     if (e.key === "ArrowLeft" || (e.key === "p" && !e.metaKey && !e.ctrlKey)) {
       e.preventDefault();
-      goToPrevDay();
-    } else if (e.key === "ArrowRight" || (e.key === "n" && !e.metaKey && !e.ctrlKey)) {
+      stepDay(-1);
+    } else if (canGoNext() && (e.key === "ArrowRight" || (e.key === "n" && !e.metaKey && !e.ctrlKey))) {
       e.preventDefault();
-      goToNextDay();
+      stepDay(1);
     } else if (e.key === "t" && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       handleDateChange(getToday());
@@ -288,10 +295,14 @@ export default function TimelineView() {
     }
   };
 
-  // Add keyboard listener
   createEffect(() => {
+    // The midnight timer may still be pending after the device wakes.
+    window.addEventListener("focus", refreshToday);
+    document.addEventListener("visibilitychange", refreshToday);
     document.addEventListener("keydown", handleKeyDown);
     onCleanup(() => {
+      window.removeEventListener("focus", refreshToday);
+      document.removeEventListener("visibilitychange", refreshToday);
       document.removeEventListener("keydown", handleKeyDown);
     });
   });
@@ -323,7 +334,8 @@ export default function TimelineView() {
             highlightEventId={highlightEventId()}
             onOpenConversation={openConversation}
             onOpenInWorkspace={handleOpenInPane}
-            onDateChange={handleDateChange}
+            onPreviousDay={() => stepDay(-1)}
+            onNextDay={canGoNext() ? () => stepDay(1) : undefined}
             onOpenDatePicker={() => setShowGoToDateDialog(true)}
             dayMap={dayMap}
             showMapToggle
