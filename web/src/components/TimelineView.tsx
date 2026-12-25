@@ -35,10 +35,11 @@ export default function TimelineView() {
   // moving the reader away from the day they have open.
   // Reschedule even if the clock moved back and the timer fires before midnight.
   const [today, setToday] = createSignal(getToday(), { equals: false });
+  const refreshToday = () => setToday(getToday());
   createEffect(() => {
     const midnight = new Date(today());
     midnight.setUTCHours(24, 0, 0, 0);
-    const timer = setTimeout(() => setToday(getToday()), midnight.getTime() - Date.now());
+    const timer = setTimeout(refreshToday, midnight.getTime() - Date.now());
     onCleanup(() => clearTimeout(timer));
   });
   const canGoNext = () => selectedDate() < today();
@@ -294,10 +295,14 @@ export default function TimelineView() {
     }
   };
 
-  // Add keyboard listener
   createEffect(() => {
+    // The midnight timer may still be pending after the device wakes.
+    window.addEventListener("focus", refreshToday);
+    document.addEventListener("visibilitychange", refreshToday);
     document.addEventListener("keydown", handleKeyDown);
     onCleanup(() => {
+      window.removeEventListener("focus", refreshToday);
+      document.removeEventListener("visibilitychange", refreshToday);
       document.removeEventListener("keydown", handleKeyDown);
     });
   });

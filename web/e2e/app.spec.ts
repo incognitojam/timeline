@@ -1124,6 +1124,20 @@ test("unlocks the next day when the timeline stays open past midnight", async ({
   expect(unexpectedRequests).toEqual([]);
 });
 
+test("unlocks the next day after sleep even if the midnight timer hasn't fired", async ({ page }) => {
+  await page.clock.install({ time: new Date("2025-01-14T23:00:00Z") });
+  const unexpectedRequests = await openApp(page, "/", { fixedTime: false });
+  const next = page.getByRole("button", { name: "Next day", exact: true });
+  await expect(next).toBeDisabled();
+  await page.clock.setSystemTime(new Date("2025-01-15T08:00:00Z"));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(next).toBeEnabled();
+  await page.keyboard.press("n");
+  await expect(page.getByRole("heading", { name: "Wednesday, 15 January 2025", level: 1 })).toBeVisible();
+  await expect(next).toBeDisabled();
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test("opens the latest day after the first import", async ({ page }) => {
   const unexpectedRequests = await mockApi(page);
   const today = "2026-01-15";
