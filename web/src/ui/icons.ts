@@ -119,6 +119,7 @@ export { default as IconDiscord } from "~icons/simple-icons/discord";
 export { default as IconFacebook } from "~icons/simple-icons/facebook";
 export { default as IconFitbit } from "~icons/simple-icons/fitbit";
 export { default as IconGitHub } from "~icons/simple-icons/github";
+export { default as IconGmail } from "~icons/simple-icons/gmail";
 export { default as IconGoogle } from "~icons/simple-icons/google";
 export { default as IconGoogleCalendar } from "~icons/simple-icons/googlecalendar";
 export { default as IconGoogleChat } from "~icons/simple-icons/googlechat";

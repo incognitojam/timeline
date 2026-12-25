@@ -25,6 +25,8 @@ import {
 import { hiddenEventExclusionClause } from "../db/events";
 import { t3ThreadUrl } from "../platforms/t3code/environment";
 import { driveRevision, routeNamePattern } from "../platforms/comma/parser";
+import { gmailGrant } from "../platforms/google/gmail/auth";
+import { firstDay as gmailFirstDay, gmailPreview } from "../platforms/google/gmail/preview";
 import { routeRevision } from "../platforms/google/health/routes";
 import { getTimelineDbPath } from "../db/paths";
 import {
@@ -1328,6 +1330,14 @@ app.get("/api/playlists/:id", (c) => {
   });
 });
 
+app.get("/api/gmail/preview", c => {
+  c.header("Cache-Control", "private, no-store");
+  if (!isAuthEnabled() || c.get("uploadSources")) return c.body(null, 403);
+  const date = c.req.query("date");
+  if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return c.body(null, 400);
+  return c.json(gmailPreview(db, date));
+});
+
 app.get("/api/claude/projects", async (c) => {
   c.header("Cache-Control", "private, no-store");
   return c.json({ projects: await claudeProjectOptions(readDb) });
@@ -1380,7 +1390,8 @@ app.get("/api/day", async (c) => {
     }
   }
   const discordTimeline = timelineView ? discordTimelineSettings() : undefined;
-  return c.json({ ...result, events, attachments, ...links, discordTimeline });
+  const gmailAvailable = timelineView && isAuthEnabled() && result.date >= gmailFirstDay(Date.now()).slice(0, 10) && gmailGrant() ? true : undefined;
+  return c.json({ ...result, events, attachments, ...links, discordTimeline, gmailAvailable });
 });
 
 app.get("/api/summary/models", async (c) => {

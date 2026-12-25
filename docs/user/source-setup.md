@@ -7,6 +7,7 @@
 | Discord | DMs, group chats, servers | API sync |
 | Skype | Messages | File export |
 | LinkedIn | Messages, connections | File export |
+| [Gmail](#gmail) | Recent threads you sent mail in | Read-only API preview |
 | Google Chat | Messages | Takeout |
 | Google Messages | SMS, MMS, RCS | Live sync |
 | WhatsApp | Text messages, reactions and one-to-one calls | Encrypted Android backup |
@@ -286,6 +287,17 @@ Orders are stored as `thriva:order` events with order total and date.
 **MCP Tools** (live API queries, not stored data):
 - `get_thriva_status` - Subscription status, next scheduled test date
 - `get_thriva_orders` - Recent order history
+
+## Gmail
+
+1. In a signed-in HTTPS browser, open **Sync → Gmail → Settings → Google Cloud setup**. Copy the redirect URI.
+2. Enable the [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com) in Google Cloud. Set up the consent screen, add your account as a test user if needed and create a separate [Web application client](https://console.cloud.google.com/auth/clients) with that redirect URI.
+3. Download the client JSON and select it in Timeline. Choose **Connect with Google**. The [read-only scope](https://developers.google.com/workspace/gmail/api/auth/scopes) covers your entire mailbox. Timeline cannot send mail or mark it as read.
+4. Enable the source and save. To refresh right away, use **Sync now**. Open **Overview** to search recent subjects, participants and excerpts. Choose a day in Timeline to see that day’s threads. **Open in Gmail** uses the browser’s default Gmail account.
+
+Each refresh checks up to 30 threads with sent mail in the last 30 UTC days. Gmail can return older messages in those threads. Timeline keeps only recent subjects, addresses, names, times and short excerpts, and requests no message bodies or attachments. It skips drafts, trash, spam and common automated mail such as list messages and auto-replies. These filters can miss automated mail. A thread needs at least one remaining sent message. Hiding a contact hides threads containing their exact linked email address. A name alone does not establish a match.
+
+The preview and credentials live in local app state. They stay outside the main archive, global search, AI summaries, MCP and Timeline’s database backups. System backups may still copy them. A failed refresh keeps the previous preview. Older messages disappear from view when they age out and leave storage on the next successful refresh. **Disconnect and clear preview** stops syncing and removes the local preview and credentials. To revoke the grant at Google, also remove it from [your Google account](https://myaccount.google.com/connections).
 
 ## Google Health Setup
 

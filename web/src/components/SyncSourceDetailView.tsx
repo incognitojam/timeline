@@ -29,7 +29,8 @@ import { summarizeSyncJob } from "../lib/sync-jobs";
 import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-status";
 import { IconChevronLeft } from "../ui/icons";
 import DiscordMaintenance from "../platforms/discord/DiscordMaintenance";
-import GoogleHealthConnection from "../platforms/google/health/GoogleHealthConnection";
+import GoogleConnection from "../platforms/google/GoogleConnection";
+import GmailPreview from "../platforms/google/gmail/GmailPreview";
 import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
 import RemoteAgentsSshPanel from "./RemoteAgentsSshPanel";
@@ -131,8 +132,11 @@ function SourceSections(props: ParentProps<{ source: SyncSourceInfo }>) {
       </nav>
       <Show when={tab() === "overview"}>{props.children}</Show>
       <Show when={tab() === "settings"}>
+        <Show when={props.source.name === "gmail"}>
+          <GoogleConnection source="gmail" status={props.source.authStatus} />
+        </Show>
         <Show when={props.source.name === "google-health" && props.source.connection}>
-          {connection => <GoogleHealthConnection connection={connection()} status={props.source.authStatus} />}
+          {connection => <GoogleConnection source="google-health" connection={connection()} status={props.source.authStatus} />}
         </Show>
         <div class="mb-6">
           <SyncSourceConfigurationForm source={props.source} />
@@ -155,6 +159,11 @@ export default function SyncSourceDetailView() {
 
   const statusQuery = useServiceStatus();
   const syncSourcesQuery = useSyncSources();
+  // Sign-in and disconnect both reload the app while the persisted source
+  // status can still look fresh.
+  if (sourceName() === "gmail" || new URLSearchParams(window.location.search).has("connection")) {
+    void syncSourcesQuery.refetch();
+  }
   const historyQuery = useSyncHistory(() => ({
     source: sourceName(),
     limit: SYNC_SOURCE_HISTORY_LIMIT,
@@ -462,6 +471,11 @@ export default function SyncSourceDetailView() {
               }
             >{source => (
               <SourceSections source={source()}>
+                <Show when={source().name === "gmail"}>
+                  <Show when={source().authStatus === "connected"} fallback={<A href="/sync/gmail?tab=settings" class="mb-5 block text-sm text-primary hover:underline">Connect Gmail in Settings →</A>}>
+                    <GmailPreview refresh={history()[0]?.finished_at} />
+                  </Show>
+                </Show>
                 <div class="mb-6 flex flex-wrap items-center gap-x-3 gap-y-1">
                   <p class="text-sm text-muted-foreground">
                     <Show

@@ -18,6 +18,7 @@ import type { TimelineEvent } from "../../lib/types";
 import { IconAdd, IconAutoAwesome, IconChevronLeft, IconChevronRight, IconEditNote, IconMap, IconMenuBook, IconTrain } from "../../ui/icons";
 import { type DayMap, DayMapContext } from "../map/RouteOutline";
 import EventGroup from "./EventGroup";
+import GmailPreview from "../../platforms/google/gmail/GmailPreview";
 import FirstImport from "./FirstImport";
 import { isBriefPlay } from "@platforms/jellyfin/shared/plays";
 import DayHealthPanel from "./DayHealthPanel";
@@ -159,9 +160,17 @@ export default function DayTimeline(props: Props) {
   const dayEventsQuery = useDayEvents(() => ({ date: props.date }));
   const data = () => dayEventsQuery.data ?? null;
   const error = () => dayEventsQuery.error ? String(dayEventsQuery.error) : null;
+  const [gmailCount, setGmailCount] = createSignal(0);
   const [importing, setImporting] = createSignal(false);
   createEffect(on(() => props.date, () => setImporting(false)));
   const dayEventsAreStale = () => dayEventsQuery.isPlaceholderData;
+  const gmailDay = () => !importing() && !dayEventsAreStale() && data()?.gmailAvailable && props.date;
+  const sources = () => {
+    const counts = data()?.summary.bySource;
+    return gmailCount() ? [...counts ?? [], { source: "gmail", count: gmailCount() }] : counts;
+  };
+  const showingGmail = () => gmailCount() > 0 && !hiddenSources().has("gmail");
+  const showFirstImport = () => importing() || (!dayEventsAreStale() && data()?.archiveEmpty && !showingGmail());
   const dayMap = props.dayMap && {
     ...props.dayMap,
     current: (id: number) => {
@@ -466,7 +475,7 @@ export default function DayTimeline(props: Props) {
           <div class={staleContentClass(dayEventsAreStale())} aria-busy={dayEventsAreStale()}>
             <Suspense fallback={<SourceFilterButton bySource={undefined} />}>
               <SourceFilterButton
-                bySource={data()?.summary.bySource}
+                bySource={sources()}
                 dayFilter={hiddenChats() ? {
                   label: `Include ${hiddenChats()}`,
                   checked: showHiddenDiscord(),
@@ -493,7 +502,10 @@ export default function DayTimeline(props: Props) {
           <div class="text-center py-8 text-red-500">Error: {error()}</div>
         </Show>
 
-        <Show when={importing() || (!dayEventsAreStale() && data()?.archiveEmpty)}>
+        <Show when={gmailDay()} keyed>
+          {date => <GmailPreview date={date} refresh={dayEventsQuery.dataUpdatedAt} hidden={hiddenSources().has("gmail")} onCount={setGmailCount} />}
+        </Show>
+        <Show when={showFirstImport()}>
           <FirstImport onActive={setImporting} />
         </Show>
         <Show when={!importing() && data() && !data()?.archiveEmpty && groupedDay()}>
@@ -632,7 +644,7 @@ export default function DayTimeline(props: Props) {
 
               {/* Empty state */}
               <Show when={
-                !p().filteredLink &&
+                !showingGmail() && !p().filteredLink &&
                 p().morning.length === 0 &&
                 p().afternoon.length === 0 &&
                 p().evening.length === 0 &&

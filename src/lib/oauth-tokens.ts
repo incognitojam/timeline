@@ -11,7 +11,7 @@ import { getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
  * these, so a new provider must be added here, and the app-state backup drops
  * these rows, and retired ones, from its copy (src/backup/without-oauth-tokens.ts).
  */
-export const OAUTH_TOKEN_KEYS = ["monzo", "trakt", "swarm", "spotify", "google-health", "thriva"] as const;
+export const OAUTH_TOKEN_KEYS = ["monzo", "trakt", "swarm", "spotify", "google-health", "gmail", "thriva"] as const;
 export type OAuthTokenKey = (typeof OAUTH_TOKEN_KEYS)[number];
 
 /**
