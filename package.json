@@ -44,7 +44,7 @@
     "@changesets/cli": "^3.2.0",
     "@effect/tsgo": "^0.79.0",
     "@types/bun": "latest",
-    "oxlint": "^1.98.0",
+    "oxlint": "^1.99.0",
     "typescript": "^7.1.2"
   },
   "dependencies": {
