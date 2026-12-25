@@ -29,7 +29,8 @@ interface Props {
   highlightEventId?: number;
   onOpenConversation?: (event: TimelineEvent) => void;
   onOpenInWorkspace?: (event: TimelineEvent) => void;
-  onDateChange?: (date: string) => void;
+  onPreviousDay?: () => void;
+  onNextDay?: () => void;
   onOpenDatePicker: () => void;
   // Map pane controls
   dayMap?: DayMap;
@@ -302,21 +303,6 @@ export default function DayTimeline(props: Props) {
     return count ? `${count} hidden Discord chat${count === 1 ? "" : "s"}` : undefined;
   };
 
-  // Navigate to previous/next day
-  const goToPrevDay = () => {
-    const current = new Date(props.date + "T12:00:00Z");
-    current.setDate(current.getDate() - 1);
-    const newDate = current.toISOString().slice(0, 10);
-    props.onDateChange?.(newDate);
-  };
-
-  const goToNextDay = () => {
-    const current = new Date(props.date + "T12:00:00Z");
-    current.setDate(current.getDate() + 1);
-    const newDate = current.toISOString().slice(0, 10);
-    props.onDateChange?.(newDate);
-  };
-
   return (
     <div class="@container h-full flex flex-col">
       {/* Day header: one row when the day is wide enough for it, whatever the window */}
@@ -325,7 +311,7 @@ export default function DayTimeline(props: Props) {
           <button
             type="button"
             class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            onClick={goToPrevDay}
+            onClick={props.onPreviousDay}
             aria-label="Previous day"
             title="Previous day"
           >
@@ -348,8 +334,9 @@ export default function DayTimeline(props: Props) {
           </button>
           <button
             type="button"
-            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            onClick={goToNextDay}
+            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl transition-colors enabled:hover:bg-accent disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            disabled={!props.onNextDay}
+            onClick={() => props.onNextDay?.()}
             aria-label="Next day"
             title="Next day"
           >

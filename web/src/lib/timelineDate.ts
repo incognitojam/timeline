@@ -12,5 +12,7 @@ export function resolveTimelineDate(
   raw: string | string[] | null | undefined,
 ): string {
   const value = Array.isArray(raw) ? raw[0] : raw;
-  return value && DATE_PARAM_RE.test(value) ? value : getToday();
+  if (!value || !DATE_PARAM_RE.test(value)) return getToday();
+  // Reject impossible dates that Date would roll into the following month.
+  return new Date(value).toJSON()?.slice(0, 10) === value ? value : getToday();
 }

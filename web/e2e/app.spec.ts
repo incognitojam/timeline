@@ -1084,6 +1084,46 @@ test("renders the app", async ({ page }) => {
   await expect(page).toHaveScreenshot("app-empty-state.png");
 });
 
+test("stops the next day button and shortcuts at today", async ({ page }) => {
+  const unexpectedRequests = await openApp(page, "/");
+  const next = page.getByRole("button", { name: "Next day", exact: true });
+  const previous = page.getByRole("button", { name: "Previous day", exact: true });
+  const today = page.getByRole("heading", { name: "Wednesday, 15 January 2025", level: 1 });
+  await expect(next).toBeDisabled();
+  for (const key of ["n", "ArrowRight"]) {
+    await page.keyboard.press(key);
+    await expect(today).toBeVisible();
+    await previous.click();
+    await expect(next).toBeEnabled();
+    await page.keyboard.press(key);
+    await expect(next).toBeDisabled();
+    await expect(today).toBeVisible();
+  }
+  await previous.click();
+  await next.click();
+  await expect(today).toBeVisible();
+  await expect(next).toBeDisabled();
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test("unlocks the next day when the timeline stays open past midnight", async ({ page }) => {
+  await page.clock.install({ time: new Date("2025-01-14T23:59:00Z") });
+  const unexpectedRequests = await openApp(page, "/", { fixedTime: false });
+  const next = page.getByRole("button", { name: "Next day", exact: true });
+  await expect(next).toBeDisabled();
+  // The clock moves back, so the first midnight timer fires a minute early.
+  await page.clock.setSystemTime(new Date("2025-01-14T23:58:00Z"));
+  await page.clock.fastForward(60_000);
+  await expect(next).toBeDisabled();
+  await page.clock.fastForward(60_000);
+  await expect(next).toBeEnabled();
+  await expect(page.getByRole("heading", { name: "Tuesday, 14 January 2025", level: 1 })).toBeVisible();
+  await next.click();
+  await expect(page.getByRole("heading", { name: "Wednesday, 15 January 2025", level: 1 })).toBeVisible();
+  await expect(next).toBeDisabled();
+  expect(unexpectedRequests).toEqual([]);
+});
+
 test("opens the latest day after the first import", async ({ page }) => {
   const unexpectedRequests = await mockApi(page);
   const today = "2026-01-15";
