@@ -3256,3 +3256,74 @@ test("Sync picker accepts Claude ZIPs together or singly and keeps other imports
   await expect(page.getByText("Recent Activity")).toBeVisible();
   expect(unexpected).toEqual([]);
 });
+
+test("Gmail groups daily mail, opens a thread and searches excerpts privately", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  await page.setViewportSize({ width: 690, height: 780 });
+  await page.route("**/api/identities/resolve", route => route.fulfill({ json: { resolved: {} } }));
+  const owner = "Alex <alex@example.com>";
+  const alice = "Alice Chen <alice@example.com>";
+  const message = (time: string, sent: boolean, excerpt: string) => ({
+    time: time + ":00.000Z", subject: sent ? "Saturday walk" : "Re: Saturday walk", sent, from: sent ? owner : alice, to: [sent ? alice : owner], excerpt,
+  });
+  const threads = [
+    { id: "abcd", subject: "Saturday walk", messages: [
+      message("2025-01-14T12:10", true, "Would you like to walk along the river this weekend?"),
+      message("2025-01-15T08:35", false, "Saturday works. Shall we meet at the footbridge?"),
+      message("2025-01-15T09:12", true, "Perfect. I’ll bring coffee and the trail map."),
+      message("2025-01-15T09:23", false, "See you there at ten!"),
+    ] },
+    { id: "ef01", subject: "Book club", messages: [
+      { ...message("2025-01-15T08:05", true, "I’ve reserved the upstairs room for Thursday."), subject: "Book club" },
+    ] },
+  ];
+  await page.route(url => url.pathname === "/api/day", route => route.fulfill({ json: {
+    ...apiResponses["/api/day"], gmailAvailable: true, events: conversationEvents.slice(0, 4),
+  } }));
+  await page.route("**/api/gmail/preview*", route => route.fulfill({ json: { syncedAt: TEST_DATE, threads } }));
+  let connected = true;
+  await page.route("**/api/sync/sources/gmail/disconnect", route => {
+    connected = false;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/sync/sources", route => route.fulfill({ json: { sources: [{
+    ...apiResponses["/api/sync/sources"].sources[0], name: "gmail", authStatus: connected ? "connected" : "not-configured",
+    description: "Preview recent Gmail conversations you’ve participated in",
+  }] } }));
+  await page.goto(`/?date=${TEST_DATE}`);
+  const preview = page.getByRole("region", { name: "Gmail preview" });
+  const walk = preview.getByRole("button", { name: /Saturday walk/ });
+  await expect(preview.getByText("UTC")).toBeVisible();
+  await expect(walk).toContainText("Alice Chen3");
+  await expect(walk).toContainText("See you there at ten!");
+  await walk.click();
+  const reader = page.getByRole("dialog");
+  await expect(reader).toContainText("river this weekend");
+  await expect(reader.getByRole("link", { name: /Open in Gmail/ })).toHaveAttribute("href", "https://mail.google.com/mail/#all/abcd");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(reader).toHaveCount(0);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(reader).toContainText("river this weekend");
+  await page.keyboard.press("Escape");
+  await preview.getByRole("link", { name: /Search recent mail/ }).click();
+  const search = page.getByRole("searchbox", { name: "Search recent Gmail" });
+  await search.fill("Re: Saturday");
+  await expect(walk).toBeVisible();
+  await search.fill("TRAIL");
+  await expect(walk).toBeVisible();
+  await expect(preview).not.toContainText("Book club");
+  await search.fill("alice@example.com");
+  await expect(preview).toContainText("Book club");
+  await page.getByRole("navigation", { name: "Source sections" }).getByText("Settings").click();
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByText("Disconnect and clear preview").click();
+  await expect(page.getByRole("button", { name: "Connect with Google" })).toBeDisabled();
+  await expect(page.getByLabel("Google web client JSON")).toBeVisible();
+  await expectAppReady(page, unexpected);
+});

@@ -1,11 +1,12 @@
 import type { PlatformModule } from "../registry";
 import { googleMeta } from "./meta";
+import { gmailSyncSource } from "./gmail/sync";
 import { googleHealthSyncSource } from "./health/sync";
 import { googlePlacesSyncSource } from "./places/sync";
 
 export const googlePlatform: PlatformModule = {
   meta: googleMeta,
-  syncSources: [googleHealthSyncSource, googlePlacesSyncSource],
+  syncSources: [gmailSyncSource, googleHealthSyncSource, googlePlacesSyncSource],
   loadSeeds: async () => [
     (await import("./chat/seed")).googleChatSeed,
     (await import("./search/seed")).googleSearchSeed,

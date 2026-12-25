@@ -4,7 +4,8 @@ import type { RecordingsPage } from "@shared/recordings";
 import type { CallWaveform } from "@shared/call-waveform";
 import type { VocabularyChange, Vocabulary } from "@shared/keyterms";
 import { BACKFILL_PATH, type BackfillCommand, type BackfillResponse } from "@platforms/discord/shared/backfill";
-import { GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
+import type { GmailPreview } from "@platforms/google/gmail/shared/preview";
+import { GMAIL_CONNECT, GOOGLE_HEALTH_CONNECT, MAX_OAUTH_CLIENT_BYTES } from "@shared/oauth";
 import type { WorkoutRoute } from "@platforms/google/health/shared/exercise";
 import { canonicalPart, type ClaudePart } from "@platforms/claude/shared/parts";
 import type { RecordingContactEdit } from "@shared/recording-contacts";
@@ -163,6 +164,7 @@ export async function fetchStats(): Promise<StatsData> {
 
 export interface DayContextData {
   archiveEmpty?: boolean;
+  gmailAvailable?: boolean;
   date: string;
   centerTimestamp: string;
   events: TimelineEvent[];
@@ -2155,7 +2157,17 @@ export interface SyncSourceInfo {
   connection?: import("@shared/oauth").GoogleHealthConnectionInfo;
 }
 
-export async function connectGoogleHealth(file: File | undefined, signal: AbortSignal): Promise<string> {
+export async function fetchGmailPreview(date: string | undefined, signal: AbortSignal): Promise<GmailPreview> {
+  const url = API_BASE + "/api/gmail/preview" + (date ? "?date=" + encodeURIComponent(date) : "");
+  return parseApiJson(await apiFetch(url, { signal, cache: "no-store" }), "Couldn’t load Gmail preview.");
+}
+
+export async function disconnectGmail(): Promise<void> {
+  const res = await apiFetch(API_BASE + "/api/sync/sources/gmail/disconnect", { method: "POST" });
+  if (!res.ok) throw new Error("Couldn’t disconnect Gmail.");
+}
+
+export async function connectGoogle(source: "gmail" | "google-health", file: File | undefined, signal: AbortSignal): Promise<string> {
   let client: { web: { client_id: string; client_secret: string } } | undefined;
   if (file) {
     try {
@@ -2167,12 +2179,12 @@ export async function connectGoogleHealth(file: File | undefined, signal: AbortS
       throw new Error("Select a Google Web application client JSON file.");
     }
   }
-  const start = (sameAccount?: boolean) => apiFetch(`${API_BASE}${GOOGLE_HEALTH_CONNECT}`, {
+  const start = (sameAccount?: boolean) => apiFetch(`${API_BASE}${source === "gmail" ? GMAIL_CONNECT : GOOGLE_HEALTH_CONNECT}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client, sameAccount }),
     signal, redirect: "error",
   });
   let response = await start();
-  if (response.status === 409 && !signal.aborted) {
+  if (source === "google-health" && response.status === 409 && !signal.aborted) {
     if (!window.confirm("Timeline couldn’t verify your previous Google account. Only continue if you’ll sign in with the same account. Using another account would mix its health data with your history.")) {
       throw new Error("Sign-in cancelled. Your connection is unchanged.");
     }

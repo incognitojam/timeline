@@ -22,6 +22,7 @@
  *   bun run src/platforms/google/health/parser.ts sync 2025-07-01 2025-10-01   # explicit window
  */
 
+import { googleClientConfig, googleOAuth, webClientFile } from "../oauth";
 import type { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -73,11 +74,7 @@ const SCOPES = [
   ACTIVITY_AND_FITNESS_SCOPE,
 ];
 
-const clientConfig = z.object({
-  client_id: z.string().trim().min(1),
-  client_secret: z.string().trim().min(1),
-});
-type GoogleHealthConfig = z.infer<typeof clientConfig>;
+type GoogleHealthConfig = z.infer<typeof googleClientConfig>;
 
 interface GoogleHealthTokens extends OAuthTokens {
   scope?: string;
@@ -97,7 +94,7 @@ const stored = createTokenManager<GoogleHealthTokens>(STATE_KEY);
 function loadConfig(tokens = stored.load()): GoogleHealthConfig {
   if (tokens?.webClient) return tokens.webClient;
   if (existsSync(CONFIG_PATH)) {
-    const config = clientConfig.safeParse(JSON.parse(readFileSync(CONFIG_PATH, "utf8")));
+    const config = googleClientConfig.safeParse(JSON.parse(readFileSync(CONFIG_PATH, "utf8")));
     if (config.success) return config.data;
   }
   throw new Error("Set up Google Health in Sync.");
@@ -149,14 +146,8 @@ function googleTokenExtractor(
 
 const GOOGLE_HEALTH_OAUTH: OAuth2ProviderConfig = {
   name: "Google Health",
-  authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-  tokenUrl: "https://oauth2.googleapis.com/token",
-  authMethod: "body",
-  contentType: "form",
-  pkce: true,
+  ...googleOAuth,
   scopes: [...SCOPES, LOCATION_SCOPE],
-  // Required to receive a refresh_token from Google.
-  extraAuthParams: { access_type: "offline", prompt: "consent" },
 };
 
 class IncompleteGrant extends Error {}
@@ -277,10 +268,6 @@ async function legacyIdentity(previous: GoogleHealthTokens) {
   }
   return undefined;
 }
-
-const webClientFile = z.object({
-  web: clientConfig.extend({ client_id: z.string().trim().regex(/^[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/) }),
-});
 
 // Keep the web client and grant together in the backup-excluded OAuth row.
 export async function beginHealthConnection(redirectUri: string, clientFile: unknown, sameAccount: boolean) {

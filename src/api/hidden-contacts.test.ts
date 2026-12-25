@@ -254,6 +254,7 @@ describe("hidden contacts", () => {
         "/api/transcription/vocabulary": "/api/transcription/vocabulary",
       };
       const coveredCustom = {
+        "/api/gmail/preview": true, // gmail.test.ts hides and restores a thread participant.
         "/api/call-recordings/:id/waveform": true, // call-waveform.test.ts checks hiding before and during analysis.
         "/api/contacts/:id/photo": true,
         "/api/contacts/:id/photos": true,

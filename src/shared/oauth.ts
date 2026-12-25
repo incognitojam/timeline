@@ -1,3 +1,4 @@
+export const GMAIL_CONNECT = "/api/sync/sources/gmail/connect";
 export const GOOGLE_HEALTH_CONNECT = "/api/sync/sources/google-health/connect";
 export const OAUTH_WEB_CALLBACK = "/oauth/callback";
 

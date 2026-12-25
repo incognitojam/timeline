@@ -18,6 +18,7 @@ export const googleMeta = {
   sources: [
     { id: "google", label: "Google" },
     { id: "google-takeout", label: "Google Takeout" },
+    { id: "gmail", label: "Gmail", color: "#EA4335" },
     ...calendarSources,
     ...keepSources,
     ...chatSources,

@@ -1,6 +1,7 @@
 import { googleMeta } from "@platforms/google/meta";
 import {
   IconFitbit,
+  IconGmail,
   IconGoogle,
   IconGoogleCalendar,
   IconGoogleChat,
@@ -20,6 +21,7 @@ export const googleDisplay: PlatformDisplay<typeof googleMeta> = {
   meta: googleMeta,
   icon: IconGoogle,
   sourceIcons: {
+    gmail: IconGmail,
     "google-calendar": IconGoogleCalendar,
     "google-keep": IconGoogleKeep,
     "google-chat": IconGoogleChat,
