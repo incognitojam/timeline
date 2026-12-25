@@ -1,8 +1,10 @@
 import type {
   MusicExclusionRequest,
   MusicPeriod,
+  MusicRankedAlbum,
   MusicRankedArtist,
   MusicRankedTrack,
+  MusicAlbumRankings,
   MusicRankingsOverview,
   MusicRecentPlay,
   MusicTopListFilter,
@@ -13,7 +15,7 @@ import {
   type SpotifyFriendLatestListen,
   type TrackedPlaylist,
 } from "../../lib/api";
-import { formatDuration } from "../../lib/format";
+import { formatDuration, formatShortDuration } from "../../lib/format";
 import { creationAnchor, pastYearSaves } from "./playlist-stats";
 import {
   useExcludeFromTopLists,
@@ -231,14 +233,15 @@ function FriendListenSkeleton() {
 }
 
 // ---------------------------------------------------------------------------
-// Personal listening (top tracks / artists, recent plays)
+// Personal listening (top tracks / artists / albums, recent plays)
 // ---------------------------------------------------------------------------
 
-type ListeningKind = "tracks" | "artists";
+type ListeningKind = "tracks" | "artists" | "albums";
 
 const KIND_OPTIONS: SegmentedControlOption<ListeningKind>[] = [
   { value: "tracks", label: "Tracks" },
   { value: "artists", label: "Artists" },
+  { value: "albums", label: "Albums" },
 ];
 
 const PERIOD_OPTIONS: SegmentedControlOption<MusicPeriod>[] = [
@@ -266,6 +269,7 @@ const PERIOD_PHRASES: Record<MusicPeriod, string> = {
 const KIND_HEADINGS: Record<ListeningKind, string> = {
   tracks: "Top tracks",
   artists: "Top artists",
+  albums: "Top albums",
 };
 
 // Shared row grammar for every ranked/recent listening row: compact, full-bleed
@@ -467,7 +471,7 @@ function trackOptions(play: {
   return options;
 }
 
-function ListeningStats(props: { overview: MusicRankingsOverview }) {
+function ListeningStats(props: { overview: MusicRankingsOverview | MusicAlbumRankings }) {
   return (
     <dl class="flex flex-wrap items-baseline gap-x-5 gap-y-1.5 border-b border-border px-3 py-2.5">
       <div
@@ -521,53 +525,65 @@ function ListeningStats(props: { overview: MusicRankingsOverview }) {
   );
 }
 
-function RankedTrackRow(props: { track: MusicRankedTrack; share: number }) {
-  const options = () => [
-    ...trackOptions(props.track),
-    ...props.track.playlists.map((playlist): ExcludeOption => ({
-      label: quoted("Playlist", playlist.playlistName),
-      request: { kind: "playlist", playlistUri: playlist.playlistUri },
-    })),
-  ];
+function RankedCoverRow(props: { item: MusicRankedTrack | MusicRankedAlbum; share: number }) {
+  const track = () => "trackName" in props.item ? props.item : undefined;
+  const title = () => track()?.trackName ?? props.item.albumName;
+  const options = (): ExcludeOption[] => {
+    const play = track();
+    if (!play) return [{
+      label: quoted("Album", props.item.albumName),
+      request: { kind: "album", eventId: props.item.eventId },
+    }];
+    return [
+      ...trackOptions(play),
+      ...play.playlists.map((playlist): ExcludeOption => ({
+        label: quoted("Playlist", playlist.playlistName),
+        request: { kind: "playlist", playlistUri: playlist.playlistUri },
+      })),
+    ];
+  };
   return (
     <ExcludableRow
       options={options()}
-      note={props.track.playlists.length > 0 ? undefined : "No playlist recorded for these plays."}
+      note={track()?.playlists.length === 0 ? "No playlist recorded for these plays." : undefined}
     >
       <A
-        href={buildEventUrl(props.track.eventId)}
+        href={buildEventUrl(props.item.eventId)}
         class={LISTENING_ROW_CLASS}
-        title={`Last played ${formatListenTime(props.track.lastPlayedAt)} — open timeline event`}
+        title={`Last played ${formatListenTime(props.item.lastPlayedAt)} — open timeline event`}
       >
         <span class="w-6 shrink-0 text-right font-mono text-sm tabular-nums text-muted-foreground">
-          {props.track.rank}
+          {props.item.rank}
         </span>
         <PlaylistArt
-          src={props.track.imageUrl}
-          name={props.track.albumName ?? props.track.trackName}
+          src={props.item.imageUrl}
+          name={props.item.albumName ?? title()}
           class="h-10 w-10 shrink-0"
         />
         <span class="min-w-0 flex-1">
           <span class="block truncate text-sm font-medium group-hover:underline">
-            {props.track.trackName}
+            {title()}
           </span>
           <span class="block truncate text-xs text-muted-foreground">
-            <Show when={props.track.artistName} fallback="Unknown artist">
+            <Show when={props.item.artistName} fallback="Unknown artist">
               {(artist) => artist()}
             </Show>
-            <Show when={props.track.albumName}>
+            <Show when={track()?.albumName}>
               {(album) => <span class="text-muted-foreground/70"> · {album()}</span>}
             </Show>
           </span>
         </span>
-        <span class="w-16 shrink-0 text-right sm:w-20">
-          <span class="block font-mono text-sm tabular-nums">
-            {props.track.playCount.toLocaleString()}
-            <span class="sr-only"> plays</span>
-          </span>
+        <span class="w-16 shrink-0 text-right font-mono text-sm tabular-nums sm:w-20">
+          {props.item.playCount.toLocaleString()}
+          <span class="sr-only">{track() ? " plays" : " track plays"}</span>
+          <Show when={!track()}>
+            <span class="block font-sans text-xs text-muted-foreground sm:hidden">
+              {formatShortDuration(props.item.listeningMs)}
+            </span>
+          </Show>
         </span>
         <span class="hidden w-20 shrink-0 text-right font-mono text-sm tabular-nums text-muted-foreground sm:block">
-          {formatDuration(props.track.listeningMs)}
+          {track() ? formatDuration(props.item.listeningMs) : formatShortDuration(props.item.listeningMs)}
           <span class="sr-only"> listened</span>
         </span>
       </A>
@@ -727,7 +743,7 @@ export default function MusicOverview() {
   const [kind, setKind] = createSignal<ListeningKind>("tracks");
   const [period, setPeriod] = createSignal<MusicPeriod>("4w");
 
-  const rankingsQuery = useMusicRankings(period);
+  const rankingsQuery = useMusicRankings(period, () => kind() === "albums");
   const recentQuery = useMusicRecent();
   const playlistsQuery = useMusicPlaylists();
   const sharedLink = useSharedElementLink();
@@ -746,12 +762,15 @@ export default function MusicOverview() {
   const rankingsAreStale = () => rankingsQuery.isFetching && !rankingsQuery.isPending;
   const recentIsStale = () => recentQuery.isFetching && !recentQuery.isPending;
 
-  // Ranked lists arrive ordered by plays, so the first entry sets the scale for
-  // every row's share rule.
-  const topPlayCount = () =>
-    kind() === "artists"
-      ? rankings()?.topArtists[0]?.playCount ?? 0
-      : rankings()?.topTracks[0]?.playCount ?? 0;
+  const rankedCovers = createMemo(() => {
+    const data = rankings();
+    if (!data) return [];
+    return "albums" in data ? data.albums : data.topTracks;
+  });
+  const rankedArtists = createMemo(() => {
+    const data = rankings();
+    return data && "topArtists" in data ? data.topArtists : [];
+  });
 
   // Recent plays read as a diary: consecutive plays from the same calendar day
   // collapse under one day heading ("Today", "Yesterday", "4d ago", "Mar 5").
@@ -888,34 +907,40 @@ export default function MusicOverview() {
                           </div>
                         </Match>
 
-                        <Match when={kind() === "tracks"}>
-                          <RankedListHeader label="Track" art />
-                          <ol class="max-h-[30rem] divide-y divide-border overflow-y-auto">
-                            <For
-                              each={overview().topTracks}
-                              fallback={
-                                <li class="px-4 py-6 text-sm text-muted-foreground">
-                                  {isFiltered(overview().filter)
-                                    ? "Every track in this range is excluded."
-                                    : "No ranked tracks in this range yet."}
-                                </li>
-                              }
-                            >
-                              {(track) => (
-                                <RankedTrackRow
-                                  track={track}
-                                  share={shareOfTop(track.playCount, topPlayCount())}
-                                />
-                              )}
-                            </For>
-                          </ol>
+                        <Match when={kind() !== "artists" && kind()} keyed>
+                          {(list) => (
+                            <>
+                              <RankedListHeader label={list === "albums" ? "Album" : "Track"} art />
+                              <ol class="max-h-[30rem] divide-y divide-border overflow-y-auto">
+                                <For
+                                  each={rankedCovers()}
+                                  fallback={
+                                    <li class="px-4 py-6 text-sm text-muted-foreground">
+                                      {list === "albums"
+                                        ? "No ranked albums in this range."
+                                        : isFiltered(overview().filter)
+                                          ? "Every track in this range is excluded."
+                                          : "No ranked tracks in this range yet."}
+                                    </li>
+                                  }
+                                >
+                                  {(item) => (
+                                    <RankedCoverRow
+                                      item={item}
+                                      share={shareOfTop(item.playCount, rankedCovers()[0]?.playCount ?? 0)}
+                                    />
+                                  )}
+                                </For>
+                              </ol>
+                            </>
+                          )}
                         </Match>
 
                         <Match when={kind() === "artists"}>
                           <RankedListHeader label="Artist" art={false} />
                           <ol class="max-h-[30rem] divide-y divide-border overflow-y-auto">
                             <For
-                              each={overview().topArtists}
+                              each={rankedArtists()}
                               fallback={
                                 <li class="px-4 py-6 text-sm text-muted-foreground">
                                   {isFiltered(overview().filter)
@@ -927,7 +952,7 @@ export default function MusicOverview() {
                               {(artist) => (
                                 <RankedArtistRow
                                   artist={artist}
-                                  share={shareOfTop(artist.playCount, topPlayCount())}
+                                  share={shareOfTop(artist.playCount, rankedArtists()[0]?.playCount ?? 0)}
                                 />
                               )}
                             </For>

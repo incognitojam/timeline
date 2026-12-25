@@ -39,6 +39,7 @@ import {
 import { getTrackedPlaylists, getPlaylistObservations, getPlaylistMeta } from "../platforms/spotify/playlist-follows";
 import {
   addExclusion,
+  getMusicAlbums,
   getMusicRankings,
   getPlayedPlaylists,
   getRecentMusicPlays,
@@ -49,7 +50,7 @@ import {
   resolveExclusion,
   setExcludePrivateSessions,
 } from "../platforms/spotify/music";
-import type { MusicExclusionRequest, MusicExclusionsResponse } from "../platforms/spotify/shared/music";
+import { MUSIC_PERIODS, type MusicExclusionRequest, type MusicExclusionsResponse } from "../platforms/spotify/shared/music";
 import { streamJournalQuestions, streamJournalReflection } from "../journal/questions";
 import { clampLimit, clampOffset } from "./query-params";
 import { statusRoutes } from "./status";
@@ -1101,8 +1102,14 @@ app.get("/api/music/recent", (c) => {
   });
 });
 
+app.get("/api/music/albums", async (c) => {
+  const period = c.req.query("period") ?? MUSIC_PERIODS[0];
+  if (!isMusicPeriod(period)) return c.json({ error: "Invalid music period." }, 400);
+  return c.json(await getMusicAlbums(readDb, getAppStateDb(), period));
+});
+
 app.get("/api/music/rankings", (c) => {
-  const periodParam = c.req.query("period") ?? "4w";
+  const periodParam = c.req.query("period") ?? MUSIC_PERIODS[0];
   if (!isMusicPeriod(periodParam)) {
     return c.json({ error: "Invalid music period. Expected 4w, 6m, 12m, or all." }, 400);
   }

@@ -864,6 +864,31 @@ const apiResponses = {
       { date: "2025-01-15", count: 128, origin: "api" },
     ],
   },
+  "/api/music/albums": {
+    totalPlays: 12,
+    firstPlayedAt: "2025-01-02T09:00:00.000Z",
+    lastPlayedAt: "2025-01-15T10:00:00.000Z",
+    filter: { exclusions: [], excludePrivateSessions: false },
+    albums: [
+      ["Daybreak", "Harbour Lights", "#ee7856", "#fada96"],
+      ["Halftone", "Quiet Arcade", "#113782", "#6ff3ff"],
+      ["Paper Sky", "Mira Vale", "#9b3f8c", "#ffd6cc"],
+      ["Solstice", "The Foothills", "#136855", "#baffb4"],
+      ["Intervals", "Studio Five", "#4728aa", "#e8c1ff"],
+    ].map(([albumName, artistName, base, ink], i) => ({
+      rank: i + 1, albumName, artistName,
+      eventId: 301 + i,
+      imageUrl: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <defs><linearGradient id="a" x2="0" y2="1"><stop stop-color="${ink}"/><stop offset="1" stop-color="${base}"/></linearGradient></defs>
+        <rect width="100" height="100" fill="url(#a)"/>
+        <circle cx="${35 + i*6}" cy="42" r="${24 - i*2}" fill="${ink}"/>
+        <path d="M0 57 Q25 ${35+i*8} 50 60T100 56V100H0Z" fill="${base}"/>
+        <path d="M0 72 Q42 88 100 52V100H0Z" opacity=".32"/>
+      </svg>`)}`,
+      lastPlayedAt: "2025-01-15T10:00:00.000Z",
+      playCount: [4, 3, 2, 2, 1][i], listeningMs: [16, 18, 8, 6, 3][i] * 60000,
+    })),
+  },
   "/api/music/rankings": {
     period: "4w",
     periodStart: "2024-12-18T12:00:00.000Z",
@@ -2681,6 +2706,11 @@ for (const viewportWidth of [390, 1280, 2560]) {
 }
 
 test("renders music", async ({ page }) => {
+  const albumPeriods: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/music/albums") albumPeriods.push(url.searchParams.get("period") ?? "");
+  });
   const unexpectedRequests = await openApp(page, "/music");
 
   await expect(page).toHaveTitle("Music · Timeline");
@@ -2698,6 +2728,80 @@ test("renders music", async ({ page }) => {
   await expectAppReady(page, unexpectedRequests);
 
   await expect(page).toHaveScreenshot("music-overview.png");
+  const response = Promise.withResolvers<void>();
+  await page.route("**/api/music/albums*", async route => {
+    await response.promise;
+    await route.fallback();
+  });
+  expect(albumPeriods).toEqual([]);
+  await page.getByText("Albums", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Top albums · Last 4 weeks" })).toBeAttached();
+  await expect.poll(() => albumPeriods).toEqual(["4w"]);
+  await expect(page.getByRole("heading", { name: "Recent plays" })).toBeVisible();
+  await expect(page.getByText("Artists", { exact: true })).toBeVisible();
+  response.resolve();
+  const firstAlbum = page.locator('a[href="/event/301"]');
+  await expect(firstAlbum).toContainText("Daybreak");
+  await expect(firstAlbum).toContainText("16m");
+  await expect(firstAlbum).toContainText("4 track plays");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText("Last 6 months", { exact: true }).click();
+  await expect.poll(() => albumPeriods).toEqual(["4w", "6m"]);
+  await expect(firstAlbum).toBeVisible();
+  await page.getByRole("listitem").filter({ has: firstAlbum }).getByRole("button", { name: "Exclude from top lists" }).click();
+  await expect(page.getByRole("button", { name: "Album “Daybreak”" })).toBeVisible();
+  await page.getByText("Artists", { exact: true }).click();
+  await expect(firstAlbum).toHaveCount(0);
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test("cached tracks and albums each open at rank one", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  const rankings = apiResponses["/api/music/rankings"];
+  const albums = apiResponses["/api/music/albums"];
+  const rows = (start: number) => Array.from({ length: 25 }, (_, i) => ({ rank: i + 1, eventId: start + i }));
+  await page.route("**/api/music/rankings*", route => route.fulfill({ json: {
+    ...rankings, topTracks: rows(501).map(row => ({ ...rankings.topTracks[0], ...row })),
+  } }));
+  await page.route("**/api/music/albums*", route => route.fulfill({ json: {
+    ...albums, albums: rows(601).map(row => ({ ...albums.albums[0], ...row })),
+  } }));
+  await page.goto("/music");
+  await expect(page.locator('a[href="/event/501"]')).toBeVisible();
+  await page.getByText("Albums", { exact: true }).click();
+  await page.locator('a[href="/event/625"]').scrollIntoViewIfNeeded();
+  await expect(page.locator('a[href="/event/601"]')).not.toBeInViewport();
+  await page.getByText("Tracks", { exact: true }).click();
+  await expect(page.locator('a[href="/event/501"]')).toBeInViewport();
+  expect(unexpected).toEqual([]);
+});
+
+test("a recent exclusion supersedes the first pending album request", async ({ page }) => {
+  const unexpected = await openApp(page, "/music");
+  const first = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const excluded = { id: 1, kind: "album", label: "Daybreak" };
+  let requests = 0;
+  await page.route("**/api/music/albums*", async route => {
+    if (++requests === 1) {
+      started.resolve();
+      await first.promise;
+      return route.fallback();
+    }
+    await route.fulfill({ json: {
+      ...apiResponses["/api/music/albums"], albums: [],
+      filter: { exclusions: [excluded], excludePrivateSessions: false },
+    } });
+  });
+  await page.route("**/api/music/exclusions", route => route.fulfill({ json: { exclusion: excluded } }));
+  await page.getByText("Albums", { exact: true }).click();
+  await started.promise;
+  await page.getByRole("button", { name: "Exclude from top lists" }).first().click();
+  await page.getByRole("button", { name: "Album “Daybreak”" }).click();
+  await expect(page.getByText("No ranked albums in this range.")).toBeVisible();
+  first.resolve();
+  await expect(page.getByRole("link", { name: /Filtered · 1 excluded/ })).toBeVisible();
+  expect(unexpected).toEqual([]);
 });
 
 test("updates canvas text when Inter loads and inherits it in map controls", async ({ page }) => {
