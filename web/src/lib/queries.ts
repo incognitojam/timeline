@@ -111,6 +111,7 @@ import {
   fetchMapEventsForDay,
   excludeFromTopLists,
   fetchMusicExclusions,
+  fetchMusicAlbums,
   fetchMusicRankings,
   fetchMcpConnectInfo,
   fetchMcpSession,
@@ -619,10 +620,10 @@ export const queryOptions = {
       retry: false,
     }),
 
-  musicRankings: (period: MusicPeriod) =>
+  musicRankings: (period: MusicPeriod, albums = false) =>
     defineQueryOptions({
-      queryKey: queryKeys.musicRankings(period),
-      queryFn: ({ signal }) => fetchMusicRankings(period, signal),
+      queryKey: albums ? [...queryKeys.musicRankings(period), "albums"] as const : queryKeys.musicRankings(period),
+      queryFn: async ({ signal }) => albums ? fetchMusicAlbums(period, signal) : fetchMusicRankings(period, signal),
       retry: false,
     }),
 
@@ -1396,8 +1397,8 @@ export function useMusicPlaylists() {
   return createQuery(() => queryOptions.musicPlaylists());
 }
 
-export function useMusicRankings(period: () => MusicPeriod) {
-  return createQuery(() => queryOptions.musicRankings(period()));
+export function useMusicRankings(period: () => MusicPeriod, albums: () => boolean) {
+  return createQuery(() => queryOptions.musicRankings(period(), albums()));
 }
 
 export function useMusicExclusions() {
@@ -1409,10 +1410,17 @@ function useMusicTopListMutation<T, R>(mutationFn: (variables: T) => Promise<R>)
   const queryClient = useQueryClient();
   return createMutation(() => ({
     mutationFn,
-    onSuccess: () => Promise.all([
-      queryClient.invalidateQueries({ queryKey: queryKeys.musicExclusions() }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.musicRankingsAll() }),
-    ]),
+    onSuccess: async () => {
+      // Invalidation alone can reuse an in-flight first load with the old exclusions.
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: queryKeys.musicExclusions() }),
+        queryClient.cancelQueries({ queryKey: queryKeys.musicRankingsAll() }),
+      ]);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.musicExclusions() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.musicRankingsAll() }),
+      ]);
+    },
   }));
 }
 

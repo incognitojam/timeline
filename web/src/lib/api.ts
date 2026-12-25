@@ -19,6 +19,7 @@ import type {
   MusicExclusionRequest,
   MusicExclusionsResponse,
   MusicPeriod,
+  MusicAlbumRankings,
   MusicRankingsOverview,
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
@@ -3032,6 +3033,11 @@ export interface SpotifyFriendLatestListen {
 export async function fetchTrackedPlaylists(signal: AbortSignal): Promise<{ playlists: TrackedPlaylist[] }> {
   const res = await apiFetch(`${API_BASE}/api/playlists`, { signal });
   return parseApiJson(res, "Failed to fetch playlists");
+}
+
+export async function fetchMusicAlbums(period: MusicPeriod, signal: AbortSignal): Promise<MusicAlbumRankings> {
+  const res = await apiFetch(`${API_BASE}/api/music/albums?period=${encodeURIComponent(period)}`, { signal });
+  return parseApiJson(res, "Failed to fetch album rankings");
 }
 
 export async function fetchMusicRankings(

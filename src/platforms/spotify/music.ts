@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import type { SpotifyResource } from "../../db/app-state";
+import type { QueryExecutor } from "../../db/pool";
+import { getTrackImageUrls, type SpotifyResource } from "../../db/app-state";
 import {
   MUSIC_PERIODS,
   type MusicExclusion,
@@ -8,6 +9,8 @@ import {
   type MusicPlayedPlaylist,
   type MusicPeriod,
   type MusicRankingsOverview,
+  type MusicRankedAlbum,
+  type MusicAlbumRankings,
   type MusicRankedArtist,
   type MusicRankedTrack,
   type MusicRankedTrackPlaylist,
@@ -390,13 +393,68 @@ function topListFilterSql(filter: StoredTopListFilter): { sql: string; params: s
   return { sql: clauses.map((clause) => `AND ${clause}`).join("\n"), params };
 }
 
+const DEFAULT_RANKING_LIMIT = 25;
+
+export async function getMusicAlbums(db: QueryExecutor, appDb: Database, period: MusicPeriod): Promise<MusicAlbumRankings> {
+  const start = getMusicPeriodStart(period);
+  const filter = getTopListFilter(appDb);
+  const excluded = topListFilterSql(filter);
+  type Album = Omit<MusicRankedAlbum, "rank"> & { uris: string };
+  type Row = Pick<MusicAlbumRankings, "totalPlays" | "firstPlayedAt"> & { periodEnd: string | null } &
+    (Album | { albumName: null });
+  // One snapshot for the unfiltered header and filtered list, including when no album qualifies.
+  const rows = await db.query<Row>(`
+    WITH plays AS MATERIALIZED (
+      SELECT e.id AS eventId, e.timestamp AS lastPlayedAt,
+        ${ALBUM_NAME_SQL} AS albumName, ${ALBUM_ARTIST_SQL} AS artistName,
+        ${TRACK_URI_SQL} AS trackUri, NULLIF(trim(${IMAGE_URL_SQL}), '') AS imageUrl,
+        ${LISTENING_MS_SQL} AS listeningMs, (1 ${excluded.sql}) AS included
+      FROM events e
+      WHERE e.source = 'spotify' AND e.type = 'listen:track' AND e.timestamp IS NOT NULL
+        ${start === null ? "" : "AND e.timestamp >= ? AND julianday(e.timestamp) >= julianday(?)"}
+    ), ranked AS (
+      SELECT *, ROW_NUMBER() OVER (
+        PARTITION BY albumName, artistName ORDER BY julianday(lastPlayedAt) DESC, eventId DESC
+      ) AS position
+      FROM plays WHERE included AND trim(albumName) <> '' AND trim(artistName) <> ''
+    ), albums AS (
+      SELECT albumName, artistName, COUNT(*) AS playCount, SUM(listeningMs) AS listeningMs,
+        MAX(lastPlayedAt) FILTER (WHERE position = 1) AS lastPlayedAt,
+        MAX(eventId) FILTER (WHERE position = 1) AS eventId,
+        json_group_array(DISTINCT trackUri) FILTER (WHERE trackUri IS NOT NULL) AS uris,
+        COALESCE(MAX(imageUrl) FILTER (WHERE position = 1), MAX(imageUrl)) AS imageUrl
+      FROM ranked GROUP BY albumName, artistName
+    ), summary AS (
+      SELECT COUNT(*) AS totalPlays,
+        strftime('%Y-%m-%dT%H:%M:%fZ', MIN(julianday(lastPlayedAt))) AS firstPlayedAt,
+        strftime('%Y-%m-%dT%H:%M:%fZ', MAX(julianday(lastPlayedAt))) AS periodEnd
+      FROM plays
+    )
+    SELECT * FROM summary LEFT JOIN albums ON TRUE
+    ORDER BY playCount DESC, listeningMs DESC, julianday(lastPlayedAt) DESC, albumName, artistName
+    LIMIT ?
+  `, ...excluded.params, ...(start === null ? [] : [start, start]), DEFAULT_RANKING_LIMIT);
+  const { totalPlays, firstPlayedAt, periodEnd } = rows[0];
+  const ranked = rows.flatMap(row => {
+    if (row.albumName === null) return [];
+    const { albumName, artistName, lastPlayedAt, eventId, listeningMs, playCount, imageUrl } = row;
+    const uris: string[] = imageUrl ? [] : JSON.parse(row.uris);
+    return [{ albumName, artistName, lastPlayedAt, eventId, listeningMs, playCount, imageUrl, uris }];
+  });
+  const images = getTrackImageUrls(appDb, ranked.flatMap(album => album.uris));
+  const albums = ranked.map(({ uris, ...album }, index) => ({
+    ...album, rank: index + 1, imageUrl: album.imageUrl ?? uris.map(uri => images.get(uri)).find(Boolean) ?? null,
+  }));
+  return { totalPlays, firstPlayedAt, lastPlayedAt: periodEnd, filter: publicTopListFilter(filter), albums };
+}
+
 export function getMusicRankings(
   db: Database,
   period: MusicPeriod,
   options: { now?: Date; limit?: number; filter?: StoredTopListFilter } = {},
 ): MusicRankingsOverview {
   const periodStart = getMusicPeriodStart(period, options.now);
-  const limit = Math.min(Math.max(options.limit ?? 25, 1), 100);
+  const limit = Math.min(Math.max(options.limit ?? DEFAULT_RANKING_LIMIT, 1), 100);
   const cutoffSql = periodStart === null ? "" : "AND e.timestamp >= ?";
   const cutoffParams = periodStart === null ? [] : [periodStart];
   const filter = options.filter ?? { exclusions: [], excludePrivateSessions: false };

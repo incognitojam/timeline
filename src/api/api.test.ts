@@ -37,6 +37,7 @@ import type {
   MusicExclusionRequest,
   MusicExclusionsResponse,
   MusicPlayedPlaylist,
+  MusicAlbumRankings,
   MusicRankingsOverview,
 } from "../platforms/spotify/shared/music";
 import {
@@ -1668,6 +1669,51 @@ describe("API Smoke Tests", () => {
       expect(json.listeningMs).toBeGreaterThan(0);
     });
 
+    test("GET /api/music/albums groups export and live plays by album and artist, ranked by track plays", async () => {
+      expect((await app.request("/api/music/albums?period=no")).status).toBe(400);
+      const db = getDb();
+      const insert = db.prepare(`
+        INSERT INTO events (source, source_id, type, timestamp, duration_ms, title, raw_data)
+        VALUES ('spotify', ?, 'listen:track', ?, ?, ?, ?) RETURNING id
+      `);
+      const add = (track: string, date: string, ms: number, data: object) =>
+        (insert.get(`album-test-${track}`, date, ms, track, JSON.stringify(data)) as { id: number }).id;
+      const exported = (artist: string) => ({
+        master_metadata_album_album_name: "Test Horizons",
+        master_metadata_album_artist_name: artist,
+        spotify_track_uri: "spotify:track:horizon",
+      });
+      const latest = seed(db, () => {
+        add("first", "2095-01-01T11:00:00Z", 180000, {
+          track: { artists: [{ name: "Guest" }], album: {
+            name: "Test Horizons", artists: [{ name: "Dawn" }], images: [{ url: "https://example.com/cover" }],
+          } },
+        });
+        const latest = add("last", "2095-01-01T11:00:00.500Z", 120000, exported("Dawn"));
+        add("old", "2000-01-01T11:00:00Z", 90000, exported("Dawn"));
+        add("early", "2095-01-01T10:00:00Z", 40000, { ...exported("Dusk"), spotify_track_uri: "spotify:track:cached-early" });
+        for (const song of ["two", "three"]) add(song, "2095-01-01T11:00:00Z", 40000, exported("Dusk"));
+        return latest;
+      });
+      setSpotifyResource(getAppStateDb(), "spotify:track:cached-early", "track", "Early", "https://example.com/early");
+      db.close();
+
+      const horizons = async (period: string) => {
+        const res = await app.request(`/api/music/albums?period=${period}`);
+        expect(res.status).toBe(200);
+        const { albums } = await res.json() as MusicAlbumRankings;
+        return albums.filter((album) => album.albumName === "Test Horizons");
+      };
+      const albums = await horizons("4w");
+      expect(albums).toHaveLength(2);
+      expect(albums[1]).toMatchObject({
+        artistName: "Dawn", eventId: latest, listeningMs: 300000, playCount: 2,
+        lastPlayedAt: "2095-01-01T11:00:00.500Z", imageUrl: "https://example.com/cover",
+      });
+      expect(albums[0]).toMatchObject({ artistName: "Dusk", listeningMs: 120000, playCount: 3, imageUrl: "https://example.com/early" });
+      expect((await horizons("all"))[0]).toMatchObject({ playCount: 3, listeningMs: 390000 });
+    });
+
     test("music exclusions leave plays out of the top lists but not the Plays total", async () => {
       const db = getDb();
       // Five plays each, so these rank inside the top 25 whatever else the shared test database holds.
@@ -1718,6 +1764,13 @@ describe("API Smoke Tests", () => {
         body: JSON.stringify({ excluded }),
       });
 
+      const albumPlays = async (name: string) => {
+        const { albums, totalPlays, filter } = await (await app.request("/api/music/albums?period=all")).json() as MusicAlbumRankings;
+        const overview = await listed();
+        expect({ totalPlays, filter }).toEqual({ totalPlays: overview.totalPlays, filter: overview.filter });
+        return albums.find((album) => album.albumName === name)?.playCount;
+      };
+      expect(await albumPlays("Excl Album")).toBe(10);
       const before = await listed();
       expect(before.names).toEqual([
         "Album Track", "Excl Artist One", "Excl Artist Three", "Excl Artist Two", "Mix Track", "Private Track", "Solo Track",
@@ -1743,6 +1796,8 @@ describe("API Smoke Tests", () => {
         lastId = created.json.exclusion.id;
         expect(created.json.exclusion.label).toBe(label);
         const after = await listed();
+        if (body.kind === "album") expect(await albumPlays("Excl Album")).toBeUndefined();
+        if (body.kind === "playlist") expect(await albumPlays("Excl Album")).toBe(5);
         expect(after.totalPlays).toBe(before.totalPlays);
         expect(after.filter.exclusions).toEqual([created.json.exclusion]);
         // Only the public fields: the key plays are matched on stays on the server.
@@ -1755,6 +1810,7 @@ describe("API Smoke Tests", () => {
       }
 
       expect((await privateSessions(true)).status).toBe(200);
+      expect(await albumPlays("Private Album")).toBeUndefined();
       const withoutPrivate = await listed();
       expect(withoutPrivate.totalPlays).toBe(before.totalPlays);
       expect(withoutPrivate.filter.excludePrivateSessions).toBe(true);

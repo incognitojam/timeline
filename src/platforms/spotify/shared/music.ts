@@ -22,6 +22,10 @@ export interface MusicRankedTrackPlaylist {
   playlistName: string;
 }
 
+export interface MusicRankedAlbum extends Omit<MusicRankedArtist, "latestTrackName" | "latestTrackUri"> {
+  albumName: string;
+}
+
 export interface MusicRankedArtist {
   rank: number;
   artistName: string;
@@ -102,4 +106,8 @@ export interface MusicRankingsOverview {
   topTracks: MusicRankedTrack[];
   topArtists: MusicRankedArtist[];
   filter: MusicTopListFilter;
+}
+
+export interface MusicAlbumRankings extends Pick<MusicRankingsOverview, "totalPlays" | "firstPlayedAt" | "lastPlayedAt" | "filter"> {
+  albums: MusicRankedAlbum[];
 }
