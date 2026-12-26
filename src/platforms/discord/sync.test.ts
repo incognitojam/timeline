@@ -449,6 +449,7 @@ describe("discord full guild thread discovery gates", () => {
       expect(calls.some((call) => call.includes("/channels/200000000000000001?"))).toBe(true);
       expect(nextState?.channelCursors["200000000000000001"]).toBe("200000000000000200");
       expect(nextState?.knownGuildThreadIds?.["guild-1"]).toContain("200000000000000001");
+      expect(nextState?.threadParents?.["200000000000000001"]).toBe("100000000000000001");
       expect(metadata.phaseTimings["full-guilds"].routeCounts["/channels/:id"]).toBe(1);
       expect(metadata.phaseTimings["full-guilds"].routeCounts["/channels/:id/messages?after"]).toBe(2);
       expect(metadata.phaseTimings["full-guilds"].routeDurationMs["/channels/:id"]).toBe(5);

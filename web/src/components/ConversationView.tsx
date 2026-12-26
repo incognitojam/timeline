@@ -1,3 +1,4 @@
+import DiscordFollow from "../platforms/discord/DiscordSubscription";
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
@@ -1085,6 +1086,18 @@ export default function ConversationView() {
                           </div>
                         </div>
                       </div>
+
+                    </>
+                  )}
+                </Show>
+
+                <Show when={source() === "discord" && scroller.items().some((event) => event.type.startsWith("message:guild")) && conversationId()} keyed>
+                  {(id) => <DiscordFollow conversationId={id} title={displayTitle()} />}
+                </Show>
+
+                <Show when={stats()}>
+                  {(s) => (
+                    <>
 
                       {/* Token usage (AI session sources only) */}
                       <Show when={s().tokenUsage}>

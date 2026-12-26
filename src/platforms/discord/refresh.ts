@@ -17,6 +17,7 @@ import { getAppStateDb, getSyncState } from "../../db/app-state";
 import { conversationTypeClause } from "../../db/conversation-types";
 import { type QueryExecutor, wrapDatabase } from "../../db/pool";
 import { getDb, initDb } from "../../db/schema";
+import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
 import type { ConversationRefresh, RefreshCheck, RefreshTarget, SyncOptions, SyncResult } from "../../sync/types";
 import { CHANNEL_TYPE, checkPage, type DiscordChannel, DiscordClient, isThreadType, MESSAGE_PAGE_SIZE } from "./client";
 import { buildChannelContext, type ChannelContext } from "./event-converter";
@@ -29,6 +30,7 @@ import {
   hasNoNewMessages,
   isForbiddenChannelCached,
   parseGuildConfigs,
+  THREAD_CHANNEL_TYPE_NAMES,
 } from "./sync";
 
 /**
@@ -40,7 +42,7 @@ export const MAX_REFRESH_PAGES = 5;
 /** Where a refreshable conversation lives, as the stored conversation and the sync settings say. */
 type Scope =
   | { kind: "dm" }
-  | { kind: "guild"; guildId: string; guild: GuildConfig; guildName: string | null; category: string | null };
+  | { kind: "guild"; thread: boolean; guildId: string; guild: GuildConfig; guildName: string | null; category: string | null };
 
 function refuse(reason: string): { ok: false; reason: string } {
   return { ok: false, reason };
@@ -48,8 +50,9 @@ function refuse(reason: string): { ok: false; reason: string } {
 
 /** The server a stored channel or thread belongs to, from its newest stored message. */
 async function storedGuild(db: QueryExecutor, account: string, channelId: string) {
-  return db.get<{ guildId: string | null; guildName: string | null; category: string | null }>(
-    `SELECT json_extract(raw_data, '$._channel.guild_id') AS guildId,
+  return db.get<{ channelType: string; guildId: string | null; guildName: string | null; category: string | null }>(
+    `SELECT json_extract(raw_data, '$._channel.type') AS channelType,
+            json_extract(raw_data, '$._channel.guild_id') AS guildId,
             json_extract(raw_data, '$._channel.guild_name') AS guildName,
             json_extract(raw_data, '$._channel.category') AS category
      FROM events
@@ -90,7 +93,34 @@ async function scopeOf(
   }
   const knownThread = Object.values(state.knownGuildThreadIds ?? {}).some((threads) => threads.includes(channelId));
   if (knownThread && threadsNotFollowed(guild, channelId)) return refuse(THREADS_NOT_FOLLOWED);
-  return { ok: true, scope: { kind: "guild", guildId, guild, guildName: stored.guildName, category: stored.category } };
+  return { ok: true, scope: { kind: "guild", thread: knownThread || THREAD_CHANNEL_TYPE_NAMES.includes(stored.channelType), guildId, guild, guildName: stored.guildName, category: stored.category } };
+}
+
+/** Local delivery follows sync scope and persisted progress, without Discord request cooldowns. */
+export async function subscriptionSource(db: QueryExecutor, conversationId: string) {
+  const config = getSyncSourceRow(discordSyncSource.name);
+  if (!config?.enabled || !discordSyncSource.enabled) return { unavailable: "Discord sync is off." };
+  const state = getSyncState<DiscordApiSyncState>(getAppStateDb(), "discord-api");
+  if (!state?.userId) return { unavailable: "Waiting for the first Discord sync." };
+  const through = state.channelCursors[conversationId];
+  if (!through || !/^\d+$/.test(through)) return { unavailable: "Waiting for the first Discord sync." };
+  const accounts = await db.query<{ account: string }>(
+    "SELECT source_account AS account FROM conversation_summaries WHERE source = 'discord' AND conversation_id = ? LIMIT 2",
+    conversationId,
+  );
+  if (accounts.length !== 1 || accounts[0]?.account !== state.userId) return { unavailable: "Choose a conversation from just the synced Discord account." };
+  const scope = await scopeOf(state, state.userId, conversationId, parseSyncSourceSettings(config), db);
+  if (!scope.ok) return { unavailable: scope.reason };
+  if (scope.scope.kind !== "guild" || isForbiddenChannelCached(state, conversationId, Date.now())) {
+    return { unavailable: "Choose a synced Discord server channel or thread." };
+  }
+  const excluded = scope.scope.guild.exclude_channels;
+  if (scope.scope.thread && excluded?.length) {
+    const parent = state.threadParents?.[conversationId];
+    if (!parent) return { unavailable: "Waiting for Discord sync to confirm this thread’s parent channel." };
+    if (excluded.includes(parent)) return { unavailable: "This thread’s parent channel is excluded." };
+  }
+  return { account: state.userId, through };
 }
 
 async function resolve(args: {
