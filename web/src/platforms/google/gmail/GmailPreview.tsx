@@ -6,6 +6,13 @@ import SourceIcon from "../../../components/SourceIcon";
 import { fetchGmailPreview } from "../../../lib/api";
 import Dialog from "../../../ui/Dialog";
 
+const shortDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+
+function messageTime(iso: string, showDate = true) {
+  const clock = iso.slice(11, 16);
+  return showDate ? `${shortDate.format(new Date(iso))} ${clock}` : clock;
+}
+
 function name(mailbox: string) {
   return mailbox.replace(/ <[^<>]+>$/, "");
 }
@@ -16,14 +23,16 @@ function ThreadRow(props: {
   open: boolean;
   onOpenChange: (id: string | undefined) => void;
 }) {
-  const messages = () => props.thread.messages.filter(m => !props.date || m.time.startsWith(props.date));
+  const messages = createMemo(() => props.thread.messages.filter(m => !props.date || m.time.startsWith(props.date)));
   const last = () => messages()[messages().length - 1];
   const party = () => last().sent ? "To " + (last().to.map(name).join(", ") || "recipients") : name(last().from);
   const subject = () => props.thread.subject || "(No subject)";
   return (
     <>
       <button type="button" class="flex w-full items-start gap-3 rounded-lg p-3 text-left hover:bg-accent focus-visible:bg-accent" onClick={() => props.onOpenChange(props.thread.id)}>
-        <time class="pt-0.5 text-xs tabular-nums text-muted-foreground">{last().time.slice(props.date ? 11 : 5, 16).replace("T", " ")}</time>
+        <time datetime={last().time} class="shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground" classList={{ "min-w-22": !props.date }}>
+          {messageTime(last().time, !props.date)}
+        </time>
         <div class="min-w-0 flex-1">
           <div class="flex items-baseline gap-2">
             <span class="truncate font-medium">{party()}</span>
@@ -39,7 +48,7 @@ function ThreadRow(props: {
             <div class="py-3 wrap-anywhere">
               <div class="flex items-baseline justify-between gap-3">
                 <strong>{message.sent ? "You" : message.from}</strong>
-                <time class="shrink-0 text-xs tabular-nums text-muted-foreground">{message.time.slice(5, 16).replace("T", " ")}</time>
+                <time datetime={message.time} class="shrink-0 text-xs tabular-nums text-muted-foreground">{messageTime(message.time)}</time>
               </div>
               <Show when={message.to.length}><p class="text-xs text-muted-foreground">To {message.to.join(", ")}</p></Show>
               <Show when={message.subject && message.subject !== props.thread.subject}>

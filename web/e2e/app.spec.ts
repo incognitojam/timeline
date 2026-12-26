@@ -3399,10 +3399,12 @@ test("Gmail groups daily mail, opens a thread and searches excerpts privately", 
   const walk = preview.getByRole("button", { name: /Saturday walk/ });
   await expect(preview.getByText("UTC")).toBeVisible();
   await expect(walk).toContainText("Alice Chen3");
+  await expect(walk.locator("time")).toHaveText("09:23");
   await expect(walk).toContainText("See you there at ten!");
   await walk.click();
   const reader = page.getByRole("dialog");
   await expect(reader).toContainText("river this weekend");
+  await expect(reader.locator("time").first()).toHaveText("14 Jan 12:10");
   await expect(reader.getByRole("link", { name: /Open in Gmail/ })).toHaveAttribute("href", "https://mail.google.com/mail/#all/abcd");
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
@@ -3421,6 +3423,7 @@ test("Gmail groups daily mail, opens a thread and searches excerpts privately", 
   await expect(walk).toBeVisible();
   await search.fill("TRAIL");
   await expect(walk).toBeVisible();
+  await expect(walk.locator("time")).toHaveText("15 Jan 09:23");
   await expect(preview).not.toContainText("Book club");
   await search.fill("alice@example.com");
   await expect(preview).toContainText("Book club");
