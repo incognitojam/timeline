@@ -121,7 +121,7 @@ export const THREAD_PROBE_TIERS = [
   { maxInactiveMs: 7 * 24 * 60 * 60 * 1000, probeIntervalMs: 4 * 60 * 60 * 1000 }, // active this week: 4h
   { maxInactiveMs: Number.POSITIVE_INFINITY, probeIntervalMs: ACTIVE_THREAD_SEARCH_MAX_AGE_MS },
 ] as const;
-const THREAD_CHANNEL_TYPE_NAMES = THREAD_CHANNEL_TYPES.map(getChannelTypeName);
+export const THREAD_CHANNEL_TYPE_NAMES = THREAD_CHANNEL_TYPES.map(getChannelTypeName);
 
 export interface DiscordApiSyncState {
   userId: string;
@@ -131,6 +131,7 @@ export interface DiscordApiSyncState {
   sparseReplies?: Record<string, Record<string, PendingReplies>>; // guild, then channel
   sparsePostsInProgress?: Record<string, Record<string, string>>; // last completed post per channel until the guild commits
   threadsDiscoveredGuilds: string[];            // guilds where archived threads fully discovered
+  threadParents?: Record<string, string>;
   knownGuildThreadIds?: Record<string, string[]>; // guild_id -> thread channel IDs with cursors
   knownDMChannelIds: string[];                  // includes hidden/closed DMs
   backfilledDMChannelIds: string[];             // DMs where initial backfill completed
@@ -458,8 +459,10 @@ function rememberKnownGuildThread(
   state: DiscordApiSyncState,
   guildId: string | undefined,
   threadId: string,
+  parentId: string | undefined,
 ): void {
   if (!guildId) return;
+  if (parentId) (state.threadParents ??= {})[threadId] = parentId;
   const byGuild = (state.knownGuildThreadIds ??= {});
   const ids = new Set(byGuild[guildId] ?? []);
   ids.add(threadId);
@@ -482,6 +485,7 @@ export function forgetKnownGuildThread(
   }
   delete state.channelCursors[threadId];
   delete state.threadProbeAt?.[threadId];
+  delete state.threadParents?.[threadId];
   for (const cursors of Object.values(state.rescanCursors ?? {})) {
     delete cursors[threadId];
   }
@@ -986,7 +990,7 @@ export const discordSyncSource: SyncSource = {
         })) {
           for (const thread of batch) {
             if (signal?.aborted) break;
-            rememberKnownGuildThread(state, thread.guild_id ?? parent.guildId, thread.id);
+            rememberKnownGuildThread(state, thread.guild_id ?? parent.guildId, thread.id, parent.channel.id);
             if (canSkipChannel(thread.id, thread.last_message_id)) {
               counts.skipped++;
               continue;
@@ -1194,7 +1198,7 @@ export const discordSyncSource: SyncSource = {
             if (canSkipChannel(thread.id, thread.last_message_id)) {
               optimizationStats.knownThreadsSkipped++;
               guildSkipped++;
-              rememberKnownGuildThread(state, thread.guild_id ?? guildId, thread.id);
+              rememberKnownGuildThread(state, thread.guild_id ?? guildId, thread.id, thread.parent_id ?? undefined);
               continue;
             }
 
@@ -1209,7 +1213,7 @@ export const discordSyncSource: SyncSource = {
               category,
             };
             await syncChannel(ctx);
-            rememberKnownGuildThread(state, thread.guild_id ?? guildId, thread.id);
+            rememberKnownGuildThread(state, thread.guild_id ?? guildId, thread.id, thread.parent_id ?? undefined);
             guildSynced++;
           }
 
@@ -1261,7 +1265,7 @@ export const discordSyncSource: SyncSource = {
               })) {
                 for (const thread of batch) {
                   if (signal?.aborted) break;
-                  rememberKnownGuildThread(state, thread.guild_id ?? guildId, thread.id);
+                  rememberKnownGuildThread(state, thread.guild_id ?? guildId, thread.id, ch.id);
                   if (canSkipChannel(thread.id, thread.last_message_id)) {
                     guildSkipped++;
                     continue;

@@ -1,3 +1,4 @@
+import { DISCORD_SUBSCRIPTION, type DiscordSubscription } from "@platforms/discord/shared/subscription";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
@@ -3159,4 +3160,14 @@ export async function setProjectUsesAccountMemory(project: string, useAccountMem
     body: JSON.stringify({ useAccountMemory }),
   });
   await parseApiJson<{ ok: true }>(res, "Failed to change the project's memory setting");
+}
+
+export async function discordSubscription(conversationId: string, change?: { webhook: string } | { stop: string }) {
+  const url = `${API_BASE}${DISCORD_SUBSCRIPTION}?${new URLSearchParams({ conversationId })}`;
+  const response = await apiFetch(url, change && {
+    method: "stop" in change ? "DELETE" : "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  return parseApiJson<DiscordSubscription>(response, "Couldn’t load the Discord subscription.");
 }

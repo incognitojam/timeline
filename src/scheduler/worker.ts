@@ -38,6 +38,8 @@ import { googleMessagesSyncSource } from "../platforms/google-messages/sync";
 import type { Job, JobKind } from "../jobs/types";
 import { syncJobResult } from "./job-result";
 import { startSyncAlerts } from "./sync-alerts";
+import { minuteCheck } from "./minute-check";
+import { deliverDiscordPosts } from "../platforms/discord/subscriptions";
 import { backupHistorySyncSource } from "../sync/sources/backup-history";
 import { attachmentDescriptionsSyncSource } from "../sync/sources/attachment-descriptions";
 import { discordDmsSyncSource } from "../platforms/discord/dm-pass";
@@ -64,6 +66,7 @@ interface WorkerMessage {
 
 let workspaces: ReturnType<typeof startWorkspaces> | undefined;
 let stopSyncAlerts: ReturnType<typeof startSyncAlerts>;
+let stopDiscordSubscriptions: ReturnType<typeof minuteCheck> | undefined;
 let scheduler: Scheduler | null = null;
 let watcher: InboxWatcher | null = null;
 let runner: JobRunner | null = null;
@@ -185,6 +188,7 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
       console.log("[Worker] Job runner started");
       if (scheduler) {
         stopSyncAlerts = startSyncAlerts(getAppStateDb(), process.env.TIMELINE_SYNC_ALERT_WEBHOOK);
+        stopDiscordSubscriptions = minuteCheck(deliverDiscordPosts, "[Worker] Could not check Discord subscriptions");
         // Its pushes are sync work, and its catch-up passes are sync jobs.
         googleMessagesLive = new GoogleMessagesLive({
           localWork,
@@ -235,6 +239,7 @@ async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boo
   // requeued) while the listener stops serve, which ends any pass they run.
   await Promise.all([
     stopSyncAlerts?.(),
+    stopDiscordSubscriptions?.(),
     runner?.stop(stopTimeoutMs).catch((error) => {
       console.error("[Worker] Job runner stop error:", error);
     }),
@@ -244,6 +249,7 @@ async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boo
   ]);
   runner = null;
   stopSyncAlerts = undefined;
+  stopDiscordSubscriptions = undefined;
   googleMessagesLive = null;
 
   let schedulerOk = true;

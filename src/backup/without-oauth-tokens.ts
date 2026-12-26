@@ -1,9 +1,10 @@
+import { DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
 import { gmailCache } from "../platforms/google/gmail/shared/preview";
 import { Database } from "../db/sqlite";
 import { OAUTH_TOKEN_KEYS } from "../lib/oauth-tokens";
 
-/** Drop active and retired credentials and the regenerable private mail preview from backups. */
-export const STRIPPED_SYNC_STATE_KEYS = [...OAUTH_TOKEN_KEYS, "fitbit", gmailCache] as const;
+/** Omit credentials, private mail previews and active Discord deliveries from backups. */
+export const STRIPPED_SYNC_STATE_KEYS = [...OAUTH_TOKEN_KEYS, "fitbit", gmailCache, DISCORD_SUBSCRIPTIONS_KEY] as const;
 
 /** Whether a database has app-state's schema, which holds the token rows. */
 export function hasAppStateSchema(db: Database): boolean {

@@ -2419,6 +2419,7 @@ test("renders conversation message states", async ({ page }) => {
   const unexpectedRequests = await openApp(page, "/conversation/discord/study-group");
 
   await expect(page).toHaveTitle("Study Group · Timeline");
+  await expect(page.getByRole("button", { name: "Follow in T3 Code" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Study Group", level: 2 })).toBeVisible();
   await expect(page.locator("#event-1003").getByText("Yes — the quiet room is booked for ten.")).toBeVisible();
   await expect(page.getByText("Forwarded", { exact: true })).toBeVisible();
@@ -3433,4 +3434,53 @@ test("Gmail groups daily mail, opens a thread and searches excerpts privately", 
   await expect(page.getByRole("button", { name: "Connect with Google" })).toBeDisabled();
   await expect(page.getByLabel("Google web client JSON")).toBeVisible();
   await expectAppReady(page, unexpected);
+});
+
+test("follows one Discord server conversation in T3", async ({ page, context }) => {
+  const unexpected = await mockApi(page);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.route("**/api/conversation?*", route => route.fulfill({ json: {
+    ...apiResponses["/api/conversation"],
+    events: conversationEvents.slice(0, 3).reverse().map(event => ({ ...event, type: "message:guild" })),
+  } }));
+  let active = false;
+  await page.route("**/api/discord/subscription?*", async route => {
+    const request = route.request();
+    expect(new URL(request.url()).searchParams.get("conversationId")).toBe("study-group");
+    if (request.method() === "POST") {
+      expect(request.postDataJSON()).toEqual({ webhook: "synthetic-webhook" });
+      active = true;
+    }
+    if (request.method() === "DELETE") {
+      expect(request.postDataJSON()).toEqual({ stop: "test-id" });
+      active = false;
+    }
+    await route.fulfill({ json: active ? { active, id: "test-id", lastAccepted: null, problem: null } : { active } });
+  });
+  await page.goto("/conversation/discord/study-group");
+  const follow = page.getByRole("button", { name: "Follow in T3 Code" });
+  await expect(follow).toBeVisible();
+  await follow.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Study Group")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Copy setup prompt" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Copy setup prompt" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("{{body.messages}}");
+  await dialog.getByLabel(/Paste the webhook/).fill("synthetic-webhook");
+  await dialog.getByRole("button", { name: "Start following" }).click();
+  await expect(dialog.getByText("Waiting for the first delivery.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expectAppReady(page, unexpected);
+  await page.setViewportSize({ width: 360, height: 720 });
+  // A statistics outage must not hide the control for stopping deliveries.
+  await page.route("**/api/conversation/stats?*", route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
+  await page.reload();
+  await page.getByRole("button", { name: "Show sidebar" }).click();
+  await page.getByRole("button", { name: "Following in T3 Code" }).click();
+  await dialog.getByRole("button", { name: "Stop following" }).click();
+  await expect(dialog.getByLabel(/Paste the webhook/)).toHaveValue("");
+  expect(active).toBe(false);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(follow).toBeVisible();
+  expect(unexpected).toEqual([]);
 });

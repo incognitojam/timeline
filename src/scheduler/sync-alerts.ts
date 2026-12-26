@@ -1,3 +1,4 @@
+import { minuteCheck } from "./minute-check";
 import type { Database } from "bun:sqlite";
 import { getSyncState, setSyncState } from "../db/app-state";
 import { FOUND_NOTHING_NEW_SQL } from "../shared/sync-outcome";
@@ -73,20 +74,5 @@ export function startSyncAlerts(db: Database, rawWebhook: string | undefined) {
     return;
   }
 
-  const stop = new AbortController();
-  let pending: Promise<void> | undefined;
-  const tick = () => {
-    if (pending) return;
-    pending = checkSyncAlerts(db, webhook, stop.signal).catch(() => {
-      // Transport exceptions can include the private webhook URL.
-      if (!stop.signal.aborted) console.error("[Worker] Sync alert check failed, will retry");
-    }).finally(() => { pending = undefined; });
-  };
-  tick();
-  const timer = setInterval(tick, 60_000);
-  return () => {
-    clearInterval(timer);
-    stop.abort();
-    return pending;
-  };
+  return minuteCheck(signal => checkSyncAlerts(db, webhook, signal), "[Worker] Sync alert check failed, will retry");
 }

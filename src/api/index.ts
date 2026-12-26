@@ -89,6 +89,7 @@ import { createMcpRoutes } from "./mcp";
 import { listContactMemoryNotes, releaseContactMemoryNotes } from "../db/memory-notes";
 import { createMemoryRoutes } from "./memory";
 import { createConversationRefreshRoutes } from "./conversation-refresh";
+import { discordSubscriptionRoutes } from "./discord-subscriptions";
 import { generateStatusMarkdown, renderMarkdownToHtml } from "./status-md";
 import { uploadAuth } from "./upload-auth";
 import { createHostGuard, originGuard } from "./request-guard";
@@ -511,6 +512,7 @@ app.route("/", createMcpRoutes({ db: readDb, publicUrl: apiConfig.server.public_
 app.route("/", recordingsRoutes(readDb));
 app.route("/", createMemoryRoutes(readDb));
 app.route("/", createConversationRefreshRoutes(readDb));
+app.route("/", discordSubscriptionRoutes(readDb, apiConfig.scheduler.enabled));
 app.route("/", createEvalRoutes({
   timelineDb: readDb,
   readIndexedProfiles: semanticSearch && (() => readIndexedProfiles(semanticSearch)),

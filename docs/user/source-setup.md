@@ -209,6 +209,17 @@ The run continues if you leave the page. **Stop** keeps completed lists. Preview
 
 **Sync state:** Stored under `discord-api` key in app-state.db. Tracks channel cursors, known DM channels (including hidden/closed ones), sparse guild cursors, and thread discovery progress.
 
+### Follow a Discord conversation in T3 Code
+
+Open a synced server channel or thread in **Messages → Info → Follow in T3 Code**. Copy the setup prompt into the receiving T3 chat. After it creates the task, copy the webhook URL from **T3 Settings → Scheduled tasks** into Timeline. Keep the URL private. Anyone with it can trigger an AI turn. Check the task is bound to the intended chat before selecting **Start following**.
+
+- Choose a channel or thread covered by full Discord sync. A channel subscription excludes its threads. Direct messages, sparse servers and conversations stored under multiple accounts are unavailable. For a single topic in a busy channel, follow a dedicated thread.
+- Timeline checks every minute for new posts first stored by Discord sync. It sends at most one batch of ten per conversation each minute, so busy conversations can fall behind. Posts first added from an export stay out even if Discord later reports the same message. It makes no extra Discord requests. Threads can take until the next full sync. Each batch starts an AI turn and can use credits. T3 Connect and the receiving chat’s AI provider receive Discord usernames, timestamps and message text, including links in the text. File contents, quoted reply context, previous history and posts from hidden contacts are excluded. Posts without text get a placeholder.
+- Use a dedicated webhook task per conversation. The setup prompt treats incoming text as untrusted data and sets the replay key to `{{body.deliveryId}}` so a retry can be recognised. Avoid coalescing and filters, which can discard batches. **Last accepted by T3** confirms webhook acceptance only. Check the task’s delivery history if the chat stays quiet.
+- **Stop following** prevents new sends. In-flight requests, copies already shared and the T3 task remain. Delete the task in T3 to retire its URL. Delivery settings and URLs are excluded from Timeline’s stripped backups. Set up the subscription again after restoring one.
+
+The Timeline host needs an enabled scheduler, authenticated web access and a trusted T3 Connect tunnel. If `TIMELINE_SYNC_ALERT_WEBHOOK` already points to that tunnel, Timeline uses its base. Otherwise set `TIMELINE_T3_WEBHOOK_BASE` in the host environment to the part of the T3 Connect URL through the tunnel key (for example `https://relay.example.com/v1/hooks/0123456789abcdef`, without the task or token) and restart the service.
+
 ## Amp Setup
 
 Amp syncs threads from the Amp server via the same authenticated API surface used by the Amp CLI. It no longer depends on local thread files.
