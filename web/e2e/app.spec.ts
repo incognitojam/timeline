@@ -3444,6 +3444,8 @@ test("follows one Discord server conversation in T3", async ({ page, context }) 
     events: conversationEvents.slice(0, 3).reverse().map(event => ({ ...event, type: "message:guild" })),
   } }));
   let active = false;
+  let delivered: { lastAccepted: string | null; problem: string | null } = { lastAccepted: null, problem: null };
+  let stops = 0;
   await page.route("**/api/discord/subscription?*", async route => {
     const request = route.request();
     expect(new URL(request.url()).searchParams.get("conversationId")).toBe("study-group");
@@ -3453,13 +3455,15 @@ test("follows one Discord server conversation in T3", async ({ page, context }) 
     }
     if (request.method() === "DELETE") {
       expect(request.postDataJSON()).toEqual({ stop: "test-id" });
+      if (++stops === 1) return route.fulfill({ status: 500, json: { error: "Couldn’t stop following." } });
       active = false;
     }
-    await route.fulfill({ json: active ? { active, id: "test-id", lastAccepted: null, problem: null } : { active } });
+    await route.fulfill({ json: active ? { active, id: "test-id", ...delivered } : { active } });
   });
   await page.goto("/conversation/discord/study-group");
-  const follow = page.getByRole("button", { name: "Follow in T3 Code" });
-  await expect(follow).toBeVisible();
+  const section = page.getByRole("region", { name: "T3 Code" });
+  const follow = section.getByRole("button", { name: "Follow in T3 Code" });
+  await expect(section).toContainText("Not following");
   await follow.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Study Group")).toBeVisible();
@@ -3468,20 +3472,83 @@ test("follows one Discord server conversation in T3", async ({ page, context }) 
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("{{body.messages}}");
   await dialog.getByLabel(/Paste the webhook/).fill("synthetic-webhook");
   await dialog.getByRole("button", { name: "Start following" }).click();
-  await expect(dialog.getByText("Waiting for the first delivery.")).toBeVisible();
-  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toHaveCount(0);
+  // The new state takes focus, not the button that would undo it.
+  await expect(page.locator(":focus")).toHaveText("Following");
+  await expect(section).toContainText("DestinationWebhook");
+  await expect(section).not.toContainText("Last delivery");
   await expectAppReady(page, unexpected);
   await page.setViewportSize({ width: 360, height: 720 });
   // A statistics outage must not hide the control for stopping deliveries.
   await page.route("**/api/conversation/stats?*", route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
+  delivered = { lastAccepted: "2025-01-15T09:30:00Z", problem: "Delivery paused. Check the T3 webhook." };
   await page.reload();
   await page.getByRole("button", { name: "Show sidebar" }).click();
-  await page.getByRole("button", { name: "Following in T3 Code" }).click();
-  await dialog.getByRole("button", { name: "Stop following" }).click();
+  await expect(section).toContainText("Needs attention");
+  await expect(section).toContainText("Delivery paused. Check the T3 webhook.");
+  await expect(section.locator("time")).toHaveText("15 Jan 2025");
+  await expect(section.locator("time")).toHaveAttribute("datetime", "2025-01-15T09:30:00Z");
+  const stop = section.getByRole("button", { name: "Stop following" });
+  await stop.click();
+  await expect(section.getByRole("alert").filter({ hasText: "Couldn’t stop following." })).toBeVisible();
+  await stop.click();
+  await expect(page.locator(":focus")).toHaveText("Not following");
+  await expect(section.getByRole("alert")).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+  await follow.click();
   await expect(dialog.getByLabel(/Paste the webhook/)).toHaveValue("");
   expect(active).toBe(false);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(follow).toBeVisible();
+  expect(unexpected).toEqual([]);
+});
+
+test("refreshes Discord delivery without stopping a replacement follow", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  await page.clock.install();
+  await page.route("**/api/conversation?*", route => route.fulfill({ json: {
+    ...apiResponses["/api/conversation"],
+    events: conversationEvents.slice(0, 3).reverse().map(event => ({ ...event, type: "message:guild" })),
+  } }));
+  const stopped: string[] = [];
+  const received = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let id = "original";
+  let delivered: string | null = null;
+  await page.route("**/api/discord/subscription?*", async route => {
+    const request = route.request();
+    if (request.method() === "DELETE") {
+      const { stop } = request.postDataJSON();
+      stopped.push(stop);
+      if (stop !== id) return route.fulfill({ status: 409, json: { error: "Subscription changed." } });
+      received.resolve();
+      await finish.promise;
+      id = "";
+    }
+    return route.fulfill({ json: id ? { active: true, id, lastAccepted: delivered, problem: null,
+      target: { project: { id: "study", title: "Study" }, chat: { id, title: id } } } : { active: false } });
+  });
+  await page.goto("/conversation/discord/study-group");
+  const section = page.getByRole("region", { name: "T3 Code" });
+  await expect(section).toContainText("original");
+  delivered = "2025-01-15T09:30:00Z";
+  await page.clock.fastForward(61_000);
+  await expect(section.locator("time")).toHaveAttribute("datetime", delivered);
+  id = "replacement";
+  const stop = section.getByRole("button", { name: "Stop following" });
+  await stop.click();
+  await expect(section).toContainText("replacement");
+  await expect(section.getByRole("alert")).toHaveText("Subscription changed.");
+  expect(stopped).toEqual(["original"]);
+  await stop.click();
+  await received.promise;
+  const media = page.getByRole("button", { name: "Media", exact: true });
+  await media.focus();
+  finish.resolve();
+  await expect(section).toContainText("Not following");
+  await page.clock.fastForward(100);
+  await expect(media).toBeFocused();
+  expect(stopped).toEqual(["original", "replacement"]);
   expect(unexpected).toEqual([]);
 });
 
@@ -3574,10 +3641,15 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   await chats.selectOption(chat.id);
   expect(changes).toEqual([]);
   await start.click();
-  const active = page.getByRole("dialog", { name: "Following in T3 Code" });
-  await expect(active.getByText(project.title, { exact: true })).toBeVisible();
-  await expect(active.getByText(chat.title, { exact: true })).toBeVisible();
-  await active.getByRole("button", { name: "Stop following" }).click();
+  await expect(dialog).toHaveCount(0);
+  const section = page.getByRole("region", { name: "T3 Code" });
+  await expect(page.locator(":focus")).toHaveText("Following");
+  await expect(section.getByText(chat.title, { exact: true })).toBeVisible();
+  await expect(section.getByText(project.title, { exact: true })).toBeVisible();
+  await section.getByRole("button", { name: "Stop following" }).click();
+  await expect(section).toContainText("Not following");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "Follow in T3 Code" }).click();
   await dialog.getByRole("button", { name: "Use a webhook instead" }).click();
   await expect(dialog.getByLabel(/Paste the webhook/)).toHaveValue("");
   expect(changes).toEqual([{ target }, { stop: "follow" }]);

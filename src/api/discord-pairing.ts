@@ -59,7 +59,7 @@ export async function prepareDiscordFollow(
   if (!status.account || status.account !== event.account) return { error: status.unavailable || "Discord account changed." };
   if (requests.size >= 32) return { error: "Too many pending requests. Try again in ten minutes." };
   if (input.webhook_url === undefined && input.chat_title === undefined) {
-    return { text: `If you cannot chain tools privately in one execution, stop and use Messages → Info → Follow in T3 Code. Never expose the task result or URL to the model, chat or logs. Only after the user asks, create one T3 schedule_task with ${JSON.stringify({
+    return { text: `If you cannot chain tools privately in one execution, stop and use Messages → Info → T3 Code → Follow. Never expose the task result or URL to the model, chat or logs. Only after the user asks, create one T3 schedule_task with ${JSON.stringify({
       bindToCurrentThread: true, enabled: true, prompt: DISCORD_TASK_PROMPT,
       schedule: { type: "webhook", dedupe: { replayKey: DISCORD_REPLAY_KEY } },
     })}. If webhookUrl is missing or boundThreadId isn't this chat, stop and report the problem without creating another task. Otherwise pass webhookUrl directly to prepare_discord_follow as webhook_url in that same execution. Include event_id ${input.event_id} and set chat_title to this chat’s title. Show only the review link and cost warning.` };
