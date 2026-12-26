@@ -283,6 +283,7 @@ const semanticSearch: SemanticSearch | undefined = apiConfig.embeddings && {
   }),
 };
 const { handleMcpRequest, isMcpHttpEnabled, getMcpSessionCount, getLastPublicCallAt } = createMcpHandler(readDb, {
+  schedulerEnabled: apiConfig.scheduler.enabled,
   publicUrl: apiConfig.server.public_url,
   semanticSearch,
 });

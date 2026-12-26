@@ -3484,3 +3484,52 @@ test("follows one Discord server conversation in T3", async ({ page, context }) 
   await expect(follow).toBeVisible();
   expect(unexpected).toEqual([]);
 });
+
+test("reviews Discord delivery from a chat link before sharing, including on a phone", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  await page.route("**/api/conversation?*", route => route.fulfill({ json: {
+    ...apiResponses["/api/conversation"],
+    events: conversationEvents.slice(0, 3).reverse().map(event => ({ ...event, type: "message:guild" })),
+  } }));
+  const decisions: unknown[] = [];
+  await page.route("**/api/discord/subscription?*", async route => {
+    const request = route.request();
+    const params = new URL(request.url()).searchParams;
+    expect(params.get("conversationId")).toBe("study-group");
+    if (request.method() === "GET" && params.has("follow")) {
+      if (params.get("follow") === "old") {
+        await route.fulfill({ status: 409, json: { error: "This request expired." } });
+      } else {
+        await route.fulfill({ json: { chat: "Exam planning", task: "a123b456" } });
+      }
+      return;
+    }
+    if (request.method() !== "GET") decisions.push(request.postDataJSON());
+    await route.fulfill({ json: { active: request.method() === "POST" } });
+  });
+  const url = "/conversation/discord/study-group?follow=";
+  const dialog = page.getByRole("dialog");
+  await page.goto(url + "first");
+  await expect(dialog).toContainText("Study Group");
+  await expect(dialog).toContainText("Exam planning");
+  await expect(dialog).toContainText("a123b456");
+  await expect(dialog).toContainText("ID study-group");
+  await expect(dialog.getByRole("textbox")).toHaveCount(0);
+  expect(decisions).toEqual([]);
+  await dialog.getByRole("button", { name: "Decline" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(decisions).toEqual([{ decline: "first" }]);
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.goto(url + "old");
+  await expect(dialog).toContainText("This request expired.");
+  await expect(dialog.getByRole("button", { name: "Start following" })).toHaveCount(0);
+  await page.goto(url + "second");
+  await expect(dialog).toContainText("Exam planning");
+  await dialog.getByRole("button", { name: "Start following" }).click();
+  await expect(dialog).toContainText("New posts will arrive after sync.");
+  expect(decisions).toEqual([{ decline: "first" }, { approve: "second" }]);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(page).toHaveURL(/study-group$/);
+  await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+  expect(unexpected).toEqual([]);
+});

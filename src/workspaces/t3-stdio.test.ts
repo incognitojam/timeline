@@ -18,13 +18,14 @@ test("the packaged T3 bridge forwards Timeline tools, closes the session, and ca
   const dir = mkdtempSync(join(tmpdir(), "t3-stdio-"));
   using db = new Database(":memory:");
   initDb(db);
-  const api = createMcpHandler(wrapDatabase(db));
+  const api = createMcpHandler(wrapDatabase(db), { schedulerEnabled: true });
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     fetch: request => api.handleMcpRequest(request),
   });
   const label = "T3 stdio test";
   const { id, token } = createMcpToken({ label, tailnetOnly: true, readOnly: false });
+  const saved = { AUTH_PASSWORD: process.env.AUTH_PASSWORD, TIMELINE_T3_WEBHOOK_BASE: process.env.TIMELINE_T3_WEBHOOK_BASE };
   let stderr = "";
   async function tools() {
     const transport = new StdioClientTransport({
@@ -46,9 +47,12 @@ test("the packaged T3 bridge forwards Timeline tools, closes the session, and ca
   try {
     await Bun.build({ entrypoints: [join(import.meta.dir, "t3-stdio.ts")], outdir: dir, target: "bun" });
     setSecret(T3_AGENT_KEY, JSON.stringify({ port: server.port, token }));
+    process.env.AUTH_PASSWORD = "synthetic";
+    process.env.TIMELINE_T3_WEBHOOK_BASE = "https://relay.example.com/v1/hooks/0123456789abcdef";
     const names = await tools();
     expect(names).toContain("query_events");
     expect(names).toContain("save_memory_note");
+    expect(names).toContain("prepare_discord_follow");
     expect(api.getMcpSessionCount()).toBe(0);
     expect(stderr).toBe("");
 
@@ -58,6 +62,10 @@ test("the packaged T3 bridge forwards Timeline tools, closes the session, and ca
     expect(stderr).toContain("Timeline MCP disconnected");
     expect(stderr).not.toContain(token);
   } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     await server.stop(true);
     deleteSecret(T3_AGENT_KEY);
     getAppStateDb().run("DELETE FROM mcp_sessions WHERE token_label = ?", [label]);

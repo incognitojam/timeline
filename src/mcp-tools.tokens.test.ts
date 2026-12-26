@@ -15,17 +15,16 @@ import { registerTools } from "./mcp-tools";
  * the constant in the same diff, deliberately. Measured with cl100k_base as
  * an estimate — Claude's tokenizer differs by roughly ±15%.
  *
- * Registration is unconditional for all tools (feature gates are call-time),
- * so the payload is deterministic.
+ * Measure a writable HTTP session with optional subscription setup enabled.
  */
-const TOOL_SCHEMA_TOKEN_BUDGET = 3756;
+const TOOL_SCHEMA_TOKEN_BUDGET = 3928;
 
 describe("MCP tool schema context cost", () => {
   test(`tools/list payload stays within ${TOOL_SCHEMA_TOKEN_BUDGET} tokens`, async () => {
     const db = getDb();
     initDb(db);
     const server = new McpServer({ name: "timeline", version: "0.0.0" });
-    registerTools(server, wrapDatabase(db));
+    registerTools(server, wrapDatabase(db), { prepareDiscordFollow: async () => ({ text: "" }) });
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);

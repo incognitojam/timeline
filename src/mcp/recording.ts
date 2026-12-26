@@ -16,6 +16,7 @@ import {
   isJSONRPCRequest,
   isJSONRPCResultResponse,
 } from "@modelcontextprotocol/sdk/types.js";
+import { DISCORD_FOLLOW_TOOL } from "../platforms/discord/shared/subscription";
 import { getAppStateDb } from "../db/app-state";
 
 export const MCP_RECORD_BODY_CAP = 64 * 1024;
@@ -173,8 +174,11 @@ export function recordMcpToolCall(
   input: RecordToolCallInput,
   db: Database = getAppStateDb(),
 ): void {
-  const args = truncateBody(stringifyArgs(input.toolName === "send_feedback" ? feedbackArgsShape(input.args) : input.args));
-  const result = truncateBody(input.resultText);
+  // Never replay bearer URLs or pending review links, including SDK validation errors.
+  const raw = stringifyArgs(input.toolName === "send_feedback" ? feedbackArgsShape(input.args) : input.args);
+  const privateCall = input.toolName === DISCORD_FOLLOW_TOOL || (raw && /"webhook_?url":|\/v1\/hooks\//i.test(raw));
+  const args = truncateBody(privateCall ? null : raw);
+  const result = truncateBody(privateCall ? null : input.resultText);
   const truncated = args.truncated || result.truncated;
 
   db.prepare(`

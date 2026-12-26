@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Hono } from "hono";
 import { withoutOAuthTokens } from "../backup/without-oauth-tokens";
 import * as secrets from "../config/secrets";
@@ -11,6 +13,8 @@ import { upsertSyncSourcePatch } from "../sync/config";
 import { authMiddleware } from "./auth";
 import { discordSubscriptionRoutes } from "./discord-subscriptions";
 import { app } from "./index";
+import { createMcpHandler } from "./mcp-http";
+import { createMcpToken, revokeMcpToken } from "./mcp-tokens";
 
 const origin = "https://localhost";
 const base = "https://relay.example.com/v1/hooks/0123456789abcdef";
@@ -231,4 +235,110 @@ test("stopping during a delivery cannot bring the subscription back", async () =
   await tick();
   expect(send).toHaveBeenCalledTimes(1);
   expect(await (await check()).json()).toEqual({ active: false });
+});
+
+test("a private T3 handoff needs a fresh owner decision and never records the secret", async () => {
+  const { handleMcpRequest } = createMcpHandler(wrapDatabase(db), { schedulerEnabled: true });
+  const name = "prepare_discord_follow";
+  const client = new Client({ name: "test", version: "1" });
+  const token = createMcpToken({ label: "discord-pairing", readOnly: false, tailnetOnly: true });
+  const transport = new StreamableHTTPClientTransport(new URL("http://timeline.example.com/mcp"), {
+    requestInit: { headers: { Authorization: "Bearer " + token.token, "X-Forwarded-Proto": "https" } },
+    fetch: (url, init) => handleMcpRequest(new Request(url, init)),
+  });
+  await client.connect(transport);
+  const event_id = Number(post("anchor"));
+  const call = (args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+  const review = async (urlForTask = webhook) => {
+    const result = await call({ event_id, webhook_url: urlForTask, chat_title: "Exam planning" });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result)).not.toContain(webhook);
+    const content = result.content as { text: string }[];
+    const url = new URL(content[0].text.split("\n").at(-1)!);
+    expect(url.origin + url.pathname).toBe("https://timeline.example.com/conversation/discord/" + thread);
+    return url.searchParams.get("follow")!;
+  };
+  const approve = (approve: string, id = thread) => api.request(path(id), {
+    headers, method: "POST", body: JSON.stringify({ approve }),
+  });
+  try {
+    expect(JSON.stringify(await call({ event_id }))).toContain("{{body.deliveryId}}");
+    expect((await call({ event_id: Number(post("private", dm)) })).isError).toBe(true);
+    expect((await call({ event_id: "bad", webhook_url: webhook })).isError).toBe(true);
+    expect((await call({ event_id, chat_title: "Test" })).isError).toBe(true);
+    const downgrade = await handleMcpRequest(new Request("http://timeline.example.com/mcp", {
+      method: "POST", headers: { "Mcp-Session-Id": transport.sessionId!, Authorization: "Bearer " + token.token },
+    }));
+    expect(downgrade.status).toBe(404);
+    const typo = "timeline_" + name;
+    expect((await client.callTool({ name: typo, arguments: { event_id, webhook_url: webhook } })).isError).toBe(true);
+    expect(state.query("SELECT args_json, result_text FROM mcp_tool_calls WHERE tool_name = ?").get(typo))
+      .toEqual({ args_json: null, result_text: null });
+    expect((await call({ event_id, chat_title: "Test", webhook_url: webhook.replace("relay", "other") })).isError).toBe(true);
+    expect((await call({ event_id, chat_title: webhook, webhook_url: webhook })).isError).toBe(true);
+    const first = await review();
+    const link = path() + "&follow=" + first;
+    expect((await api.request(link)).status).toBe(401);
+    expect(await (await api.request(link, { headers })).json()).toEqual({ chat: "Exam planning", task: "3Asample" });
+    expect((await approve(first, channel)).status).toBe(409);
+    expect((await api.request(path(), { method: "POST", headers: { ...headers, origin: "https://elsewhere.example.com" },
+      body: JSON.stringify({ approve: first }) })).status).toBe(403);
+    expect((await api.request(path(), { method: "DELETE", headers, body: JSON.stringify({ decline: first }) })).status).toBe(200);
+    expect((await approve(first)).status).toBe(409);
+    const second = await review();
+    expect((await call({ event_id, webhook_url: webhook, chat_title: "Exam planning" })).isError).toBe(true);
+    const parallel = await review(webhook.replace("sample", "parallel"));
+    using send = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 202 }));
+    post("before approval");
+    await tick();
+    expect(send).not.toHaveBeenCalled();
+    const response = await approve(second);
+    expect(response.status).toBe(200);
+    const active = await response.json();
+    expect(active.active).toBe(true);
+    post("approved");
+    await tick();
+    expect(send).toHaveBeenCalledTimes(1);
+    const body = String(send.mock.calls[0]?.[1]?.body);
+    expect(body).toContain("approved");
+    expect(body).not.toContain("before approval");
+    expect((await stop(active.id)).status).toBe(200);
+    expect((await approve(second)).status).toBe(409);
+    expect((await approve(parallel)).status).toBe(409);
+    const old = await review();
+    {
+      const later = Date.now() + 601_000;
+      using clock = spyOn(Date, "now").mockReturnValue(later);
+      expect((await approve(old)).status).toBe(409);
+    }
+    const revoked = await review(webhook.replace("sample", "revoked"));
+    const rows = state.query("SELECT args_json, result_text FROM mcp_tool_calls WHERE tool_name = ?").all(name);
+    expect(rows.length).toBeGreaterThanOrEqual(9);
+    for (const row of rows) expect(row).toEqual({ args_json: null, result_text: null });
+    revokeMcpToken(String(token.id));
+    expect((await approve(revoked)).status).toBe(409);
+  } finally {
+    await client.close();
+    revokeMcpToken(String(token.id));
+  }
+});
+
+test("a configured HTTPS review link does not enable pairing on remote HTTP or read-only sessions", async () => {
+  const api = createMcpHandler(wrapDatabase(db), { schedulerEnabled: true, publicUrl: "https://timeline.example.com" });
+  for (const readOnly of [true, false]) {
+    const { id, token } = createMcpToken({ label: "discord-transport", readOnly, tailnetOnly: true });
+    const client = new Client({ name: "test", version: "1" });
+    const transport = new StreamableHTTPClientTransport(new URL((readOnly ? "https" : "http") + "://timeline.example.com/mcp"), {
+      requestInit: { headers: { Authorization: "Bearer " + token } },
+      fetch: (url, init) => api.handleMcpRequest(new Request(url, init)),
+    });
+    try {
+      await client.connect(transport);
+      expect((await client.listTools()).tools.map(tool => tool.name)).not.toContain("prepare_discord_follow");
+      expect((await client.callTool({ name: "prepare_discord_follow", arguments: { event_id: 1 } })).isError).toBe(true);
+    } finally {
+      await client.close();
+      revokeMcpToken(String(id));
+    }
+  }
 });

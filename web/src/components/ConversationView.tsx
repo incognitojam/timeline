@@ -1,5 +1,5 @@
-import DiscordFollow from "../platforms/discord/DiscordSubscription";
-import { useLocation, useNavigate, useParams } from "@solidjs/router";
+import DiscordFollow, { DiscordFollowReview } from "../platforms/discord/DiscordSubscription";
+import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js";
@@ -186,6 +186,14 @@ export default function ConversationView() {
 
   createEffect(() => {
     document.title = `${displayTitle()} · ${APP_NAME}`;
+  });
+
+  const [search, setSearch] = useSearchParams();
+  const review = createMemo(() => {
+    const follow = search.follow;
+    const title = header()?.title;
+    return source() === "discord" && title && typeof follow === "string" && follow
+      ? { follow, title, conversationId: conversationId() } : undefined;
   });
 
   // Navigation helpers
@@ -647,6 +655,11 @@ export default function ConversationView() {
 
   return (
     <div class="relative h-full flex">
+      <Show when={review()} keyed>
+        {(request) => <DiscordFollowReview {...request} onClose={() => {
+          if (review() === request) setSearch({ follow: undefined }, { replace: true });
+        }} />}
+      </Show>
       {/* Main content */}
       <div class="relative flex-1 flex flex-col min-w-0" inert={coversConversation()}>
         {/* Header */}
@@ -1091,7 +1104,7 @@ export default function ConversationView() {
                   )}
                 </Show>
 
-                <Show when={source() === "discord" && scroller.items().some((event) => event.type.startsWith("message:guild")) && conversationId()} keyed>
+                <Show when={!review() && source() === "discord" && scroller.items().some((event) => event.type.startsWith("message:guild")) && conversationId()} keyed>
                   {(id) => <DiscordFollow conversationId={id} title={displayTitle()} />}
                 </Show>
 
