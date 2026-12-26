@@ -3,41 +3,15 @@ import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
-import { deleteSecret, getSecret, setSecret } from "../config/secrets";
+import { deleteSecret, setSecret } from "../config/secrets";
 import { ROUTES } from "../shared/page-routes";
 import { isLocalT3McpUrl, T3_API, T3_CALLBACK, T3_LOCAL_MCP_URL } from "../shared/t3-integration";
+import { bearer, grant, localUrl, readGrant, T3_SECRET } from "../workspaces/t3-client";
 import { checkAuth, isAuthEnabled } from "./auth";
 import { ownOrigin } from "./request-guard";
 
 const cookie = "timeline_t3_oauth";
 const lifetime = 600;
-const secret = "t3-oauth";
-const localUrl = z.string().trim().refine(isLocalT3McpUrl).transform(value => new URL(value).origin + "/mcp");
-const bearer = z.string().regex(/^[!-~]+$/);
-const grant = z.object({ url: localUrl, token: bearer, expiresAt: z.number().int().positive() });
-
-function readGrant() {
-  const stored = getSecret(secret);
-  if (!stored) return;
-  try {
-    return grant.parse(JSON.parse(stored));
-  } catch {
-    throw new Error("Invalid T3 Code connection. Reconnect in Settings.");
-  }
-}
-
-export function getT3Connection() {
-  const value = readGrant();
-  if (value && value.expiresAt > Date.now()) return { url: value.url, token: value.token };
-}
-
-export function t3ConnectionStatus() {
-  const value = readGrant();
-  if (!value) return { state: "disconnected" } as const;
-  const { url, expiresAt } = value;
-  return { state: expiresAt > Date.now() ? "connected" : "expired", url, expiresAt } as const;
-}
-
 // Check only public metadata. Registering an OAuth client requires an explicit Connect.
 export async function detectT3McpUrl(signal: AbortSignal, url = T3_LOCAL_MCP_URL) {
   if (!isLocalT3McpUrl(url)) return;
@@ -186,7 +160,7 @@ export function createT3ConnectionRoutes(onConnectionChanged: () => void) {
         const previous = readGrant();
         try {
           onConnectionChanged();
-          setSecret(secret, JSON.stringify(next));
+          setSecret(T3_SECRET, JSON.stringify(next));
         } catch {
           await revoke(next);
           return finish("failed");
@@ -202,7 +176,7 @@ export function createT3ConnectionRoutes(onConnectionChanged: () => void) {
       pending = undefined;
       const previous = readGrant();
       onConnectionChanged();
-      deleteSecret(secret);
+      deleteSecret(T3_SECRET);
       return c.json({ revoked: !previous || await revoke(previous) });
     });
 }

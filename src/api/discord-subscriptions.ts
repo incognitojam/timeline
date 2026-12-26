@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { QueryExecutor } from "../db/pool";
 import { DISCORD_SUBSCRIPTION } from "../platforms/discord/shared/subscription";
 import { subscribe, subscriptionStatus, unsubscribe } from "../platforms/discord/subscriptions";
+import { destinations, targetSchema } from "../platforms/discord/t3-chats";
 import { cancelPairings, declinePairing, expired, pairing } from "./discord-pairing";
 import { t3OwnerGuard } from "./t3-connection";
 
@@ -14,9 +15,17 @@ export function discordSubscriptionRoutes(db: QueryExecutor, scheduled: boolean)
       if (!id) return c.json({ error: "Choose a conversation." }, 400);
       const status = await subscriptionStatus(db, id);
       if (!scheduled) {
-        if (c.req.query("follow") !== undefined) return c.json({ error: "The Timeline scheduler is off." }, 409);
+        if (c.req.query("follow") !== undefined || c.req.query("destinations") !== undefined) return c.json({ error: "The Timeline scheduler is off." }, 409);
         const problem = "The Timeline scheduler is off.";
         return c.json(status.active ? { ...status, problem } : { active: false, unavailable: problem });
+      }
+      if (c.req.query("destinations") !== undefined) {
+        if (status.active || status.unavailable || !status.direct) return c.json({ error: "Check the T3 connection and Discord conversation." }, 409);
+        try {
+          return c.json(await destinations(c.req.query("projectId"), c.req.raw.signal));
+        } catch {
+          return c.json({ error: "Couldn’t load T3 Code. Check the connection in Settings." }, 503);
+        }
       }
       const key = c.req.query("follow");
       if (key !== undefined) {
@@ -34,8 +43,11 @@ export function discordSubscriptionRoutes(db: QueryExecutor, scheduled: boolean)
       const request = id && typeof key === "string" ? pairing(key, id) : undefined;
       if (key !== undefined && !request) return c.json({ error: expired }, 409);
       const webhook = request ? request.webhook : body?.webhook;
-      if (!id || typeof webhook !== "string") return c.json({ error: "Choose a conversation and a webhook." }, 400);
-      const result = await subscribe(db, id, webhook, request && (account =>
+      const target = targetSchema.safeParse(body?.target);
+      const destination = target.success && webhook === undefined ? target.data
+        : typeof webhook === "string" && body?.target === undefined ? webhook : undefined;
+      if (!id || !destination) return c.json({ error: "Choose a conversation and one destination." }, 400);
+      const result = await subscribe(db, id, destination, request && (account =>
         account === request.account && typeof key === "string" && pairing(key, id) === request ? undefined : expired));
       if (!("error" in result)) cancelPairings(id);
       return c.json(result, "error" in result ? 409 : 200);
@@ -50,6 +62,7 @@ export function discordSubscriptionRoutes(db: QueryExecutor, scheduled: boolean)
       if (!id || typeof body?.stop !== "string" || !unsubscribe(id, body.stop)) {
         return c.json({ error: "Subscription changed. Reopen to check." }, 409);
       }
-      return c.json({ active: false });
+      if (!scheduled) return c.json({ active: false, unavailable: "The Timeline scheduler is off." });
+      return c.json(await subscriptionStatus(db, id));
     });
 }

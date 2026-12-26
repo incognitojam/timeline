@@ -3533,3 +3533,53 @@ test("reviews Discord delivery from a chat link before sharing, including on a p
   await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
   expect(unexpected).toEqual([]);
 });
+
+test("chooses an existing T3 chat for Discord without a webhook", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  await page.route("**/api/conversation?*", route => route.fulfill({ json: {
+    ...apiResponses["/api/conversation"],
+    events: conversationEvents.slice(0, 3).reverse().map(event => ({ ...event, type: "message:guild" })),
+  } }));
+  const project = { id: "outside", title: "Evening classes" };
+  const chat = { id: "exam", title: "Exam planning" };
+  const target = { project, chat };
+  const changes: unknown[] = [];
+  await page.route("**/api/discord/subscription?*", async route => {
+    const request = route.request();
+    const params = new URL(request.url()).searchParams;
+    if (params.has("destinations")) {
+      const id = params.get("projectId");
+      return route.fulfill({ json: id ? (id === project.id ? [chat, { id: "second", title: "Exam  planning" }] : []) : [{ id: "other", title: "Other" }, project] });
+    }
+    if (request.method() !== "GET") changes.push(request.postDataJSON());
+    return route.fulfill({ json: changes.length === 1 ? { active: true, id: "follow", target, lastAccepted: null, problem: null }
+      : { active: false, direct: true, manual: true } });
+  });
+  await page.goto("/conversation/discord/study-group");
+  await page.getByRole("button", { name: "Follow in T3 Code" }).click();
+  const dialog = page.getByRole("dialog");
+  const start = dialog.getByRole("button", { name: "Start following" });
+  const projects = dialog.getByRole("combobox", { name: "Project" });
+  const chats = dialog.getByRole("combobox", { name: "Chat" });
+  await expect(start).toBeDisabled();
+  await projects.selectOption(project.id);
+  await chats.selectOption(chat.id);
+  await expect(chats.locator("option:checked")).toHaveText("Exam planning · exam");
+  await expect(start).toBeEnabled();
+  await projects.selectOption("other");
+  await expect(start).toBeDisabled();
+  await expect(dialog.locator("option", { hasText: "No available chats" })).toHaveCount(1);
+  await page.setViewportSize({ width: 360, height: 720 });
+  await projects.selectOption(project.id);
+  await chats.selectOption(chat.id);
+  expect(changes).toEqual([]);
+  await start.click();
+  const active = page.getByRole("dialog", { name: "Following in T3 Code" });
+  await expect(active.getByText(project.title, { exact: true })).toBeVisible();
+  await expect(active.getByText(chat.title, { exact: true })).toBeVisible();
+  await active.getByRole("button", { name: "Stop following" }).click();
+  await dialog.getByRole("button", { name: "Use a webhook instead" }).click();
+  await expect(dialog.getByLabel(/Paste the webhook/)).toHaveValue("");
+  expect(changes).toEqual([{ target }, { stop: "follow" }]);
+  expect(unexpected).toEqual([]);
+});

@@ -1,4 +1,4 @@
-import { DISCORD_SUBSCRIPTION, type DiscordSubscription } from "@platforms/discord/shared/subscription";
+import { DISCORD_SUBSCRIPTION, type DiscordSubscription, type DiscordTarget, type T3Choice } from "@platforms/discord/shared/subscription";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
@@ -3168,8 +3168,15 @@ export async function discordFollowRequest(conversationId: string, follow: strin
   return parseApiJson<{ chat: string; task: string }>(response, "Couldn’t check the follow request.");
 }
 
+export async function discordDestinations(conversationId: string, projectId: string | undefined, signal: AbortSignal) {
+  const params = new URLSearchParams({ conversationId, destinations: "1" });
+  if (projectId) params.set("projectId", projectId);
+  const response = await apiFetch(`${API_BASE}${DISCORD_SUBSCRIPTION}?${params}`, { signal, cache: "no-store" });
+  return parseApiJson<T3Choice[]>(response, "Couldn’t load T3 destinations.");
+}
+
 export async function discordSubscription(
-  conversationId: string, change?: { webhook: string } | { stop: string } | { approve: string } | { decline: string },
+  conversationId: string, change?: { target: DiscordTarget } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
 ) {
   const url = `${API_BASE}${DISCORD_SUBSCRIPTION}?${new URLSearchParams({ conversationId })}`;
   const response = await apiFetch(url, change && {

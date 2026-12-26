@@ -5,14 +5,15 @@ import { z } from "zod";
 import { resolveEnvFilePath } from "../config";
 import { setSecret } from "../config/secrets";
 import { getAppStateDb } from "../db/app-state";
+import { T3ConnectionError, getT3Connection, t3ConnectionStatus } from "../workspaces/t3-client";
 import { t3AdapterPaths } from "../runtime-paths";
 import { T3_AGENT_LABEL, T3_API, type T3Integration } from "../shared/t3-integration";
 import { digest, workspaceOwner } from "../workspaces/files";
 import type { PublishedWorkspace } from "../workspaces/refresh";
 import { agentGrant, T3_AGENT_KEY } from "../workspaces/t3-grant";
-import { T3ConnectionError, t3Projects } from "../workspaces/t3-projects";
+import { t3Projects } from "../workspaces/t3-projects";
 import { createMcpToken, listMcpTokens, mcpAccess, revokeMcpToken } from "./mcp-tokens";
-import { createT3ConnectionRoutes, detectT3McpUrl, getT3Connection, t3ConnectionStatus, t3OwnerGuard } from "./t3-connection";
+import { createT3ConnectionRoutes, detectT3McpUrl, t3OwnerGuard } from "./t3-connection";
 
 const selection = z.strictObject({ ids: z.array(z.string().regex(/^[a-f0-9]{24}$/)).min(1) });
 const automation = z.strictObject({ enabled: z.boolean() });

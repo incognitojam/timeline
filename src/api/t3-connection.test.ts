@@ -5,7 +5,8 @@ import { deleteSecret } from "../config/secrets";
 import { ROUTES } from "../shared/page-routes";
 import { T3_API, T3_CALLBACK } from "../shared/t3-integration";
 import { authMiddleware } from "./auth";
-import { createT3ConnectionRoutes, getT3Connection, t3ConnectionStatus } from "./t3-connection";
+import { getT3Connection, t3ConnectionStatus } from "../workspaces/t3-client";
+import { createT3ConnectionRoutes } from "./t3-connection";
 
 const oldFetch = globalThis.fetch;
 const password = process.env.AUTH_PASSWORD;

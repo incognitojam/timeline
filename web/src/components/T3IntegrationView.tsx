@@ -118,7 +118,7 @@ export default function T3IntegrationView() {
                       if (typeof url === "string") void update({ action: "connect", url: url.trim() });
                     }}>
                       <Show when={expired()}>
-                        <p class="font-medium">Reconnect when you want to add projects. Existing projects keep their MCP settings.</p>
+                        <p class="font-medium">Reconnect to add projects or resume direct Discord deliveries. Existing projects keep their MCP settings.</p>
                       </Show>
                       <Show when={detectedUrl()} fallback={
                         <p>Open T3 Code on the Mac running Timeline and try again there. If the port differs, change it below to match <strong>Version</strong> in T3 Code’s Settings → Sharing &amp; access.</p>
@@ -141,7 +141,7 @@ export default function T3IntegrationView() {
                       </div>
                       <p class="text-xs text-muted-foreground">
                         Choose Full access. This lasts 30 days and also allows Timeline to start and manage T3 threads.
-                        Timeline uses the connection only to set up projects and MCP.
+                        Timeline uses it for project setup and any Discord deliveries you approve here in Timeline.
                       </p>
                       <details>
                         <summary class="cursor-pointer text-primary">Where do I get a sign-in code?</summary>
@@ -159,7 +159,7 @@ export default function T3IntegrationView() {
                           </Show>
                         </h2>
                         <Show when={data().connection.expiresAt}>
-                          {expires => <p class="mt-1 text-xs text-muted-foreground">Setup expires {new Date(expires()).toLocaleDateString(undefined, { dateStyle: "medium" })}. Existing projects keep their MCP settings.</p>}
+                          {expires => <p class="mt-1 text-xs text-muted-foreground">Connection expires {new Date(expires()).toLocaleDateString(undefined, { dateStyle: "medium" })}. Existing projects keep their MCP settings.</p>}
                         </Show>
                       </div>
                       <button type="button" class={secondary} disabled={busy()}
@@ -238,7 +238,7 @@ export default function T3IntegrationView() {
                     </For>
                   </ul>
                   <p class="mt-3 text-xs text-muted-foreground">
-                    Disconnecting stops project setup. To stop MCP access for managed projects, revoke the {T3_AGENT_LABEL} token in{" "}
+                    Disconnecting stops project setup and pauses direct Discord deliveries. To stop MCP access for managed projects, revoke the {T3_AGENT_LABEL} token in{" "}
                     <A href={ROUTES.AGENT_ACCESS} class="underline hover:text-foreground">Agent access</A>.
                   </p>
                 </section>
