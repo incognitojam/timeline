@@ -3574,8 +3574,10 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   await chats.selectOption(chat.id);
   expect(changes).toEqual([]);
   await start.click();
-  await expect(dialog.getByText(chat.title)).toBeVisible();
-  await dialog.getByRole("button", { name: "Stop following" }).click();
+  const active = page.getByRole("dialog", { name: "Following in T3 Code" });
+  await expect(active.getByText(project.title, { exact: true })).toBeVisible();
+  await expect(active.getByText(chat.title, { exact: true })).toBeVisible();
+  await active.getByRole("button", { name: "Stop following" }).click();
   await dialog.getByRole("button", { name: "Use a webhook instead" }).click();
   await expect(dialog.getByLabel(/Paste the webhook/)).toHaveValue("");
   expect(changes).toEqual([{ target }, { stop: "follow" }]);
