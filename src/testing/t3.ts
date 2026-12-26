@@ -2,10 +2,11 @@ type Tool = { name: string; arguments: Record<string, unknown> };
 export function fakeT3(call: (tool: Tool) => unknown) {
   const calls: Tool[] = [];
   let closed = 0;
+  const connection = { url: "", token: "synthetic" };
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(req) {
-      if (new URL(req.url).pathname !== "/mcp" || req.headers.get("authorization") !== "Bearer synthetic") {
+      if (new URL(req.url).pathname !== "/mcp" || req.headers.get("authorization") !== "Bearer " + connection.token) {
         return new Response(null, { status: 401 });
       }
       if (req.method === "DELETE" && req.headers.get("mcp-session-id") === "test") {
@@ -31,8 +32,9 @@ export function fakeT3(call: (tool: Tool) => unknown) {
       return respond({ content: [], structuredContent: result });
     },
   });
+  connection.url = new URL("/mcp", server.url).href;
   return {
-    calls, closed: () => closed, connection: { url: new URL("/mcp", server.url).href, token: "synthetic" },
+    calls, closed: () => closed, connection,
     [Symbol.dispose]: () => server.stop(true),
   };
 }

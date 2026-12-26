@@ -1,13 +1,14 @@
 import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
 import type { T3Workspace } from "../shared/t3-integration";
-import { T3ConnectionError, withT3 } from "./t3-client";
+import { T3ConnectionError, withT3, type T3Call } from "./t3-client";
 
 type Status = Exclude<T3Workspace["status"], "unknown"> | "failed";
 type Adapter = { command: string; args: string[]; beforeWrite?: (id: string) => void };
 type Workspace = { id: string; title: string; path: string };
 
-const project = z.object({
+export const project = z.object({
+  title: z.string(),
   id: z.string().min(1), workspaceRoot: z.string().min(1), archivedAt: z.string().nullish(), deletedAt: z.null(),
 });
 const page = z.object({ projects: z.array(project), nextCursor: z.int().nonnegative().nullable() });
@@ -21,6 +22,17 @@ function status(entry: unknown, adapter: Adapter): Status {
   const parsed = stdio.safeParse(entry);
   return parsed.success && parsed.data.command === adapter.command && JSON.stringify(parsed.data.args) === JSON.stringify(adapter.args)
     ? "ready" : "conflict";
+}
+
+export async function listT3Projects(call: T3Call) {
+  const projects = new Map<string, z.infer<typeof project>>();
+  for (let cursor = 0; ; ) {
+    const { projects: rows, nextCursor } = page.parse(await call("t3_project_list", { cursor, limit: 100 }));
+    for (const row of rows) projects.set(row.id, row);
+    if (nextCursor === null) return projects.values();
+    if (nextCursor <= cursor) throw new T3ConnectionError("unavailable");
+    cursor = nextCursor;
+  }
 }
 
 // Only the workspace publisher supplies paths and commands. The UI selects IDs.
@@ -60,23 +72,12 @@ export async function t3Projects(
       return status(updated.servers.timeline, adapter) === "ready" ? "ready" : "failed";
     }
 
-    async function listProjects() {
-      const projects = new Map<string, z.infer<typeof project>>();
-      for (let cursor = 0; ; ) {
-        const { projects: rows, nextCursor } = page.parse(await call("t3_project_list", { cursor, limit: 100 }));
-        for (const row of rows) {
-          const previous = projects.get(row.workspaceRoot);
-          if (previous && previous.id !== row.id) throw new T3ConnectionError("unavailable");
-          projects.set(row.workspaceRoot, row);
-        }
-        if (nextCursor === null) break;
-        if (nextCursor <= cursor) throw new T3ConnectionError("unavailable");
-        cursor = nextCursor;
-      }
-      return projects;
+    const projects = new Map<string, z.infer<typeof project>>();
+    for (const row of await listT3Projects(call)) {
+      const previous = projects.get(row.workspaceRoot);
+      if (previous && previous.id !== row.id) throw new T3ConnectionError("unavailable");
+      projects.set(row.workspaceRoot, row);
     }
-
-    const projects = await listProjects();
     const inherited = servers.parse(await call("t3_mcp_servers_read", {})).servers.timeline;
     const results = [];
     for (const workspace of workspaces) {

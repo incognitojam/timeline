@@ -117,7 +117,7 @@ Open **Settings → Integrations → T3 Code** on the Mac running both apps. Tim
 
 If T3 asks for a sign-in code, open **Settings → Sharing & access → Authorized clients → Create link** in T3 Code. Leave **Standard** selected, choose **Create link**, then **Copy code only**. Paste the code only on T3 Code’s sign-in page.
 
-Choose **Full access** in T3 to allow project settings changes. This grant also permits managing threads, although Timeline uses it only to register folders and configure MCP.
+Choose **Full access** in T3 to allow project settings changes. The grant also permits managing threads. Timeline uses it to register folders, configure MCP and [deliver Discord posts to chats you choose](source-setup.md#follow-a-discord-conversation-in-t3-code).
 
 Choose individual projects or set up all available projects. Timeline matches folders by path, leaves archived projects and custom Timeline servers alone, and never starts a chat. **Automatically add new projects** covers future Claude and Memory workspaces only. After 30 days, reconnect to manage projects again and re-enable automatic setup if wanted. Projects created during a gap can be added from the list.
 
