@@ -60,7 +60,7 @@ export function discordSubscriptionRoutes(db: QueryExecutor, scheduled: boolean)
         return c.json({ active: false });
       }
       if (!id || typeof body?.stop !== "string" || !unsubscribe(id, body.stop)) {
-        return c.json({ error: "Subscription changed. Reopen to check." }, 409);
+        return c.json({ error: "Subscription changed. Check the current destination before stopping." }, 409);
       }
       if (!scheduled) return c.json({ active: false, unavailable: "The Timeline scheduler is off." });
       return c.json(await subscriptionStatus(db, id));

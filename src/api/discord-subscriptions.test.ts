@@ -265,7 +265,9 @@ test("a private T3 handoff needs a fresh owner decision and never records the se
     headers, method: "POST", body: JSON.stringify({ approve }),
   });
   try {
-    expect(JSON.stringify(await call({ event_id }))).toContain("{{body.deliveryId}}");
+    const instructions = JSON.stringify(await call({ event_id }));
+    expect(instructions).toContain("{{body.deliveryId}}");
+    expect(instructions).toContain("Info → T3 Code → Follow");
     expect((await call({ event_id: Number(post("private", dm)) })).isError).toBe(true);
     expect((await call({ event_id: "bad", webhook_url: webhook })).isError).toBe(true);
     expect((await call({ event_id, chat_title: "Test" })).isError).toBe(true);
