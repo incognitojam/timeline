@@ -70,12 +70,16 @@ function origin(c: Context) {
   return ownOrigin(c.req.url, c.req.header("X-Forwarded-Proto"));
 }
 
+export function isT3OwnerOrigin(site: string) {
+  return site.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(site);
+}
+
 // Mounted behind Timeline's /api/* authentication and cross-origin guards.
 export const t3OwnerGuard: MiddlewareHandler = async (c, next) => {
   c.header("Cache-Control", "no-store");
   const site = origin(c);
   if (!isAuthEnabled() || c.get("uploadSources") ||
-    (!site.startsWith("https://") && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(site)) ||
+    !isT3OwnerOrigin(site) ||
     (c.req.method !== "GET" && c.req.header("Origin") !== site)) {
     return c.json({ error: "Use the signed-in Timeline web app over HTTPS." }, 403);
   }

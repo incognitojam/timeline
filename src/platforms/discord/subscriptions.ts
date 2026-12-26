@@ -41,7 +41,7 @@ function secret(id: string) {
 }
 
 // Pin the whole T3 Connect tunnel, not just the shared relay host.
-function tunnel() {
+export function discordWebhookBase() {
   const configured = process.env.TIMELINE_T3_WEBHOOK_BASE;
   const base = configured ?? process.env.TIMELINE_SYNC_ALERT_WEBHOOK?.split("/").slice(0, 6).join("/");
   if (!base) return;
@@ -50,16 +50,16 @@ function tunnel() {
     && base === parsed.origin + parsed.pathname) return base;
 }
 
-function validWebhook(url: string) {
-  const base = tunnel();
+export function validWebhook(url: string) {
+  const base = discordWebhookBase();
   if (!base || !url.startsWith(base + "/")) return false;
   const alertToken = process.env.TIMELINE_SYNC_ALERT_WEBHOOK?.split("/").at(-1);
   if (alertToken && url.endsWith("/" + alertToken)) return false;
   return /^scheduled-task%3A(?:[\w.-]|%3A|%25)+\/[\w-]{43}$/.test(url.slice(base.length + 1));
 }
 
-async function eligibleConversation(db: QueryExecutor, conversationId: string) {
-  if (!tunnel()) return { unavailable: "Set TIMELINE_T3_WEBHOOK_BASE on the Timeline host to enable T3 Connect." };
+export async function eligibleConversation(db: QueryExecutor, conversationId: string) {
+  if (!discordWebhookBase()) return { unavailable: "Set TIMELINE_T3_WEBHOOK_BASE on the Timeline host to enable T3 Connect." };
   const source = await subscriptionSource(db, conversationId);
   if (!source.account) return source;
   const visible = await db.get(`SELECT 1 FROM events e
@@ -73,14 +73,18 @@ function view(row: Follow): DiscordSubscription {
   return { active: true, id: row.id, lastAccepted: row.lastAccepted, problem: row.problem };
 }
 
+export function activeSubscription(conversationId: string) {
+  return follows().find(item => item.conversationId === conversationId);
+}
+
 export async function subscriptionStatus(db: QueryExecutor, conversationId: string): Promise<DiscordSubscription> {
-  const row = follows().find(item => item.conversationId === conversationId);
+  const row = activeSubscription(conversationId);
   if (row) return view(row);
   const { unavailable } = await eligibleConversation(db, conversationId);
   return { active: false, unavailable };
 }
 
-export async function subscribe(db: QueryExecutor, conversationId: string, webhook: string) {
+export async function subscribe(db: QueryExecutor, conversationId: string, webhook: string, refusal?: (account: string) => string | undefined) {
   if (!validWebhook(webhook)) return { error: "Use a new task URL from the configured T3 Connect tunnel." };
   const check = await eligibleConversation(db, conversationId);
   if (!check.account) return { error: check.unavailable };
@@ -90,6 +94,8 @@ export async function subscribe(db: QueryExecutor, conversationId: string, webho
     id: randomUUID(), conversationId, account: check.account, since: new Date().toISOString(),
     cursor: latest.cursor, pending: [], rejected: false, lastAccepted: null, problem: null,
   };
+  const problem = refusal?.(row.account);
+  if (problem) return { error: problem };
   const created = change(rows => {
     if (rows.some(other => other.conversationId === conversationId)) return false;
     const task = webhook.split("/").at(-2);

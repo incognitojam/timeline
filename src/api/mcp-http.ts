@@ -23,6 +23,11 @@ import {
 import { hiddenContactIds } from "../mcp/hidden-contacts";
 import { mcpInstructions, registerTools } from "../mcp-tools";
 import { PRODUCT_VERSION } from "../product-version";
+import { discordWebhookBase } from "../platforms/discord/subscriptions";
+import { isAuthEnabled } from "./auth";
+import { prepareDiscordFollow } from "./discord-pairing";
+import { ownOrigin } from "./request-guard";
+import { isT3OwnerOrigin } from "./t3-connection";
 import { getMcpBearerToken, isMcpEnabled, type McpAccess, mcpAccess, mcpAccessForHash, touchMcpToken } from "./mcp-tokens";
 
 interface McpSession {
@@ -31,6 +36,7 @@ interface McpSession {
   createdAt: number;
   /** SHA-256 of the token that opened the session; only that token may use it. */
   tokenHash: string;
+  pairingOrigin?: string;
 }
 
 // Session timeout: 1 hour of inactivity
@@ -99,7 +105,7 @@ const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
  */
 export function createMcpHandler(
   readDb: QueryExecutor,
-  options: { publicUrl?: string; semanticSearch?: SemanticSearch } = {},
+  options: { schedulerEnabled?: boolean; publicUrl?: string; semanticSearch?: SemanticSearch } = {},
 ) {
   const sessions = new Map<string, McpSession>();
 
@@ -139,7 +145,7 @@ export function createMcpHandler(
     }
   }, CLEANUP_INTERVAL_MS);
 
-  function createSession(access: McpAccess, hiddenContacts: ReadonlySet<number>): {
+  function createSession(access: McpAccess, hiddenContacts: ReadonlySet<number>, origin: string): {
     transport: WebStandardStreamableHTTPServerTransport;
     server: McpServer;
   } {
@@ -204,8 +210,13 @@ export function createMcpHandler(
       }
     }
 
+    const reviewOrigin = options.publicUrl ? new URL(options.publicUrl).origin : origin;
+    const canPair = options.schedulerEnabled && !access.readOnly && isAuthEnabled() && discordWebhookBase()
+      && isT3OwnerOrigin(origin) && isT3OwnerOrigin(reviewOrigin);
     registerTools(server, readDb, {
       semanticSearch: options.semanticSearch,
+      prepareDiscordFollow: canPair
+        ? input => prepareDiscordFollow(readDb, reviewOrigin, access.hash, input) : undefined,
       recordToolCall: persistToolCall,
       readOnly: access.readOnly,
     });
@@ -219,6 +230,7 @@ export function createMcpHandler(
           server,
           createdAt: Date.now(),
           tokenHash: access.hash,
+          pairingOrigin: canPair ? origin : undefined,
         });
       },
       onsessionclosed: (sessionId: string | undefined) => {
@@ -311,11 +323,12 @@ export function createMcpHandler(
         }
       }
 
+      const origin = ownOrigin(req.url, req.headers.get("X-Forwarded-Proto") ?? undefined);
       const sessionId = req.headers.get("mcp-session-id");
 
       if (sessionId) {
         const session = sessions.get(sessionId);
-        if (session && session.tokenHash === access.hash) {
+        if (session && session.tokenHash === access.hash && (!session.pairingOrigin || session.pairingOrigin === origin)) {
           session.createdAt = Date.now();
           return session.transport.handleRequest(req);
         }
@@ -335,7 +348,7 @@ export function createMcpHandler(
         });
       }
 
-      const { transport } = createSession(access, await hiddenContactIds(readDb));
+      const { transport } = createSession(access, await hiddenContactIds(readDb), origin);
       return transport.handleRequest(req);
     },
 

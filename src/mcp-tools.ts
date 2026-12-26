@@ -90,6 +90,7 @@ import {
 import { MCP_FEEDBACK_LIMITS, recordMcpFeedback } from "./mcp/feedback";
 import { sourceFreshness } from "./mcp/freshness";
 import { GET_UPDATES_DESCRIPTION, GET_UPDATES_SCHEMA, runGetUpdates } from "./mcp/updates";
+import { DISCORD_FOLLOW_TOOL } from "./platforms/discord/shared/subscription";
 import { getDiscordComponentsText } from "./platforms/discord/shared/components";
 import { isConversationEventType } from "./shared/grouping";
 import { NOISY_MACHINE_SOURCES } from "./shared/noisy-sources";
@@ -787,6 +788,9 @@ function splitSources(value: string | undefined): string[] | undefined {
 }
 
 export interface RegisterToolsOptions {
+  /** Only the HTTP service can hold a request until the owner approves in the web app. */
+  prepareDiscordFollow?: (input: { event_id: number; chat_title?: string; webhook_url?: string }) =>
+    Promise<{ text: string } | { error: string }>;
   /** Optional recorder used by transports to persist MCP tool call metadata. */
   recordToolCall?: (rec: ToolCallRecord) => void;
   /** Optional app-state database for MCP session history tools. Resolved lazily when omitted. */
@@ -929,6 +933,27 @@ export function registerTools(
       }
     }
   }
+
+  const prepare = options.prepareDiscordFollow;
+  if (prepare) tool(
+    DISCORD_FOLLOW_TOOL,
+    "Request new Discord channel or thread posts in this T3 chat. First call with only a query_events event_id for eligibility and setup instructions. Pass webhook_url only by private tool-to-tool handoff. The owner approves in Timeline.",
+    {
+      event_id: z.number().int().positive(),
+      chat_title: z.string().max(160).optional(),
+      webhook_url: z.string().max(2048).optional(),
+    },
+    { title: "Prepare a Discord subscription", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    async (params, extra) => instrumentToolCall(DISCORD_FOLLOW_TOOL, undefined, extra, async () => {
+      const result = await prepare(params).catch(() => {
+        console.error("[Discord] Could not prepare a follow request");
+        return { error: "Could not prepare delivery. Check Discord sync." };
+      });
+      return "error" in result
+        ? { isError: true, content: [{ type: "text", text: result.error }] }
+        : { content: [{ type: "text", text: result.text }] };
+    }),
+  );
 
   // ========================================================================
   // 1. search_mcp_tool_calls — cross-session MCP call search

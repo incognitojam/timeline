@@ -3162,10 +3162,18 @@ export async function setProjectUsesAccountMemory(project: string, useAccountMem
   await parseApiJson<{ ok: true }>(res, "Failed to change the project's memory setting");
 }
 
-export async function discordSubscription(conversationId: string, change?: { webhook: string } | { stop: string }) {
+export async function discordFollowRequest(conversationId: string, follow: string) {
+  const params = new URLSearchParams({ conversationId, follow });
+  const response = await apiFetch(`${API_BASE}${DISCORD_SUBSCRIPTION}?${params}`);
+  return parseApiJson<{ chat: string; task: string }>(response, "Couldn’t check the follow request.");
+}
+
+export async function discordSubscription(
+  conversationId: string, change?: { webhook: string } | { stop: string } | { approve: string } | { decline: string },
+) {
   const url = `${API_BASE}${DISCORD_SUBSCRIPTION}?${new URLSearchParams({ conversationId })}`;
   const response = await apiFetch(url, change && {
-    method: "stop" in change ? "DELETE" : "POST",
+    method: "stop" in change || "decline" in change ? "DELETE" : "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(change),
   });
