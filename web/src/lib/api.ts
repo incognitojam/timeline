@@ -25,6 +25,7 @@ import type {
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
 import { T3_API, type T3Integration } from "@shared/t3-integration";
+import type { IndexingStatus } from "@shared/indexing";
 import type { BackupStatus } from "@shared/backup-status";
 import type { NetworkSettings } from "@shared/network-settings";
 import type { MemoryImportLinks, MemoryImportResult, MemoryIndexWithContacts, MemoryNote, MemoryVersion } from "@shared/memory";
@@ -2464,6 +2465,11 @@ export async function updateT3Integration({ action, ...body }: T3Action, signal:
 export async function fetchBackupStatus(signal: AbortSignal): Promise<BackupStatus> {
   const res = await apiFetch(`${API_BASE}/api/status/backups?history=1`, { signal, cache: "no-store" });
   return parseApiJson<BackupStatus>(res, "Couldn’t load backup status.");
+}
+
+export async function fetchIndexingStatus(signal: AbortSignal): Promise<IndexingStatus> {
+  const res = await apiFetch(`${API_BASE}/api/status/indexing`, { signal, cache: "no-store" });
+  return parseApiJson<IndexingStatus>(res, "Couldn’t load indexing status.");
 }
 
 export async function fetchNetworkSettings(signal: AbortSignal): Promise<NetworkSettings> {

@@ -200,6 +200,15 @@ abort the run immediately.
 
 ## Background indexing
 
+**Settings → Indexing** shows the current model’s indexed texts and windows
+for the selected pilot source. Turning off the pilot leaves existing windows
+in the index. Several events can share one text. Queue sizes and image
+coverage come from the last run. Older runs lack the counts needed for a
+percentage. Image descriptions
+for chat exports have separate eligibility rules and their own history.
+The time estimate uses the last successful batch that described any images
+and excludes time between runs.
+
 `bun run service` keeps the index current through the `embeddings` sync
 source: enable it on the Sync page once `[embeddings]` is configured. Each run
 embeds the corpus events added since the previous run, walking `events.id` from

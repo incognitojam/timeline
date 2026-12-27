@@ -105,9 +105,6 @@ export function summarizeHistory(recorded: Point[], range: HistoryRange, now: Da
     { described: 0, skipped: 0, failed: 0 },
   );
 
-  // Coverage stays hidden until two exact snapshots exist in the window, and
-  // then reads as one figure plus its movement: the stats header remains the
-  // live source of truth for the current percentage.
   const snapshots = points
     .map(coverageSnapshot)
     .filter((snapshot): snapshot is CoverageSnapshot => snapshot !== null);

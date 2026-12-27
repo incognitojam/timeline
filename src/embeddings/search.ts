@@ -43,7 +43,7 @@ export function openOnFirstUse(open: () => Promise<QueryExecutor>): () => Promis
   };
 }
 
-async function readSearchModelProfile(search: SemanticSearch) {
+export async function readSearchModelProfile(search: SemanticSearch) {
   const modelConfig = resolveEmbeddingProfile(search.config);
   const db = await search.embeddingsDb();
   const modelProfile = await readModelProfile(db, modelConfig.name);

@@ -570,7 +570,7 @@ describe("embeddings sync source photos", () => {
 
     const first = await run();
     expect(first.success).toBe(true);
-    expect(first.metadata).toMatchObject({ images: { embedded: 2, failed: 0, remaining: 0 }, remainingQueueDepth: 0 });
+    expect(first.metadata).toMatchObject({ images: { embedded: 2, failed: 0, remaining: 0, indexed: 2, missing: 0 }, remainingQueueDepth: 0 });
     expect(imageInputs).toBe(2);
     expect(photoDocuments()).toEqual(
       [
@@ -618,7 +618,7 @@ describe("embeddings sync source photos", () => {
 
     const second = await run();
     expect(second.success).toBe(true);
-    expect(second.metadata).toMatchObject({ images: { embedded: 0, failed: 0, remaining: 0 } });
+    expect(second.metadata).toMatchObject({ images: { embedded: 0, failed: 0, remaining: 0, missing: 1, indexed: 0, otherFailures: 0 } });
   });
 
   vecIt("fails the run when the embeddings server cannot embed images", async () => {

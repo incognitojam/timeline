@@ -437,6 +437,14 @@ const apiResponses = {
     attachments: attachmentItems,
     nextCursor: null,
   },
+  "/api/status/indexing": {
+    embeddings: { state: "power", lastRun: "2025-01-09T15:20:00Z" },
+    descriptions: { state: "off", lastRun: "2025-01-08T12:00:00Z" },
+    indexImages: true, windowSource: null, msPerDescription: 3200,
+    totals: { texts: 38420, indexed: 760, windows: 0, missing: 42, failed: 0 }, windowProgress: null,
+    imageProgress: { indexed: 760, remaining: 26, missing: 42, failed: 0 },
+    checked: 422, changed: 13, remaining: 0, imagesRemaining: 26,
+  },
   "/api/attachments/stats": {
     total: 1_284,
     byStatus: { pending: 3, stored: 1_278, failed: 2, unrecoverable: 1 },
@@ -1582,13 +1590,19 @@ test("renders search results", async ({ page }) => {
   await expect(page).toHaveScreenshot("search.png");
 });
 
-test("renders attachments", async ({ page }) => {
-  const unexpectedRequests = await openApp(page, "/attachments");
-
-  await expect(page).toHaveTitle("Attachments · Timeline");
-  await expect(page.getByRole("heading", { name: "Attachments", level: 1 })).toBeVisible();
+test("renders indexing", async ({ page }) => {
+  const unexpectedRequests = await openApp(page, "/settings/indexing");
+  await expect(page.getByRole("heading", { name: "Indexing" })).toBeVisible();
+  await expect(page.getByText("42 missing files")).toBeVisible();
+  await expect(page.getByText("731 described")).toBeVisible();
+  await expectAppReady(page, unexpectedRequests);
+  await expect(page).toHaveScreenshot("indexing.png");
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.getByText("How messages are grouped").click();
+  await expect(page.getByRole("link", { name: "Open Evaluations" })).toHaveAttribute("href", "/eval");
+  await page.getByText("Attachment storage").click();
   await expect(page.getByText("1,284")).toBeVisible();
-  await expect(page.getByText("731 / 842", { exact: true })).toBeVisible();
+  await page.getByText("History and estimated time").click();
   await page
     .getByRole("radiogroup", { name: "History range" })
     .getByText("All", { exact: true })
@@ -1596,6 +1610,17 @@ test("renders attachments", async ({ page }) => {
   await expect(page.getByRole("img", { name: /Attachment description backlog by day/ })).toBeVisible();
   await expect(page.getByText("87%", { exact: true })).toBeVisible();
   await expect(page.getByText(/\+4 pts since/)).toBeVisible();
+  const content = page.getByRole("heading", { name: "Indexing" }).locator("../..");
+  expect(await content.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(unexpectedRequests).toEqual([]);
+});
+
+test("renders attachments", async ({ page }) => {
+  const unexpectedRequests = await openApp(page, "/attachments");
+
+  await expect(page).toHaveTitle("Attachments · Timeline");
+  await expect(page.getByRole("heading", { name: "Attachments", level: 1 })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Indexing" })).toHaveAttribute("href", "/settings/indexing");
   const sourceFilter = page.getByRole("button", { name: "Filter sources, 1 hidden" });
   await sourceFilter.click();
   await expect(page.getByRole("menuitemcheckbox", { name: /Discord/ })).toHaveAttribute(
@@ -1780,6 +1805,7 @@ test("renders settings", async ({ page }) => {
   );
   await expect(page.getByRole("heading", { name: "Network", level: 2 })).toBeVisible();
   await expect(page.getByLabel("Blocked Wi-Fi networks")).toHaveValue("iPhone\nTrain WiFi");
+  await expect(page.getByRole("link", { name: /^Indexing/ })).toHaveAttribute("href", "/settings/indexing");
   await expect(page.getByRole("link", { name: /^Backups/ })).toHaveAttribute("href", "/settings/backups");
   await expect(page.getByRole("link", { name: /^T3 Code/ })).toHaveAttribute("href", "/settings/integrations/t3");
   await expect(page.getByRole("heading", { name: "Transcription", level: 2 })).toBeVisible();
@@ -1809,7 +1835,8 @@ test("opens Settings before its cards load and keeps edits while credits load", 
   const networks = page.getByLabel("Blocked Wi-Fi networks");
   try {
     await page.getByRole("link", { name: "Settings", exact: true }).click();
-    await expect(page.getByRole("link", { name: /^Backups/ })).toBeVisible();
+    await expect(page.getByRole("link", { name: /^Indexing/ })).toHaveAttribute("href", "/settings/indexing");
+  await expect(page.getByRole("link", { name: /^Backups/ })).toBeVisible();
     await expect(networks).toBeDisabled();
     await expect(networks).toHaveAttribute("placeholder", "Loading…");
     local.resolve();
