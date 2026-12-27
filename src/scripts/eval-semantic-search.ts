@@ -4,9 +4,8 @@
  * Usage: bun run src/scripts/eval-semantic-search.ts [--json] [--mode=events|windows|both] [--k=N]
  *
  * --mode picks the hits scored: single events (the default), conversation
- * windows, or both merged by distance. --k (default 10) is how deep
- * conversation coverage looks, for cases that list the conversations a query
- * should find.
+ * windows, or both merged by distance. --k sets the depth for conversation
+ * and passage coverage (default 10).
  */
 
 import { existsSync } from "node:fs";
@@ -14,7 +13,7 @@ import { getAppStateDbPath, getTimelineDbPath } from "../db/paths";
 import { openReadonlyDbAtPath, openReadonlyTimelineDb } from "../db/readonly";
 import { getEvalCase, listEvalCases, type EvalCaseDetail } from "../db/eval";
 import { hydrateEventsById } from "../db/events";
-import { wrapDatabase } from "../db/pool";
+import { type QueryExecutor, wrapDatabase } from "../db/pool";
 import {
   getEmbeddingsDb,
   getEmbeddingsDbPath,
@@ -38,14 +37,17 @@ import {
   type ConversationCoverage,
   type EvalQueryScore,
   type EvalSearchHit,
+  type PassageEvent,
   scoreConversationCoverage,
   scoreEvalQuery,
+  scorePassages,
 } from "../eval/scoring";
 
 type EvalMode = "events" | "windows" | "both";
 
 interface ScoredHit extends EvalSearchHit {
   kind: "event" | "window";
+  sourceAccount?: string | null;
   distance: number;
 }
 
@@ -56,9 +58,17 @@ interface QueryResult extends EvalQueryScore {
   text: string;
   hits: Array<{ kind: ScoredHit["kind"]; event_id: number; distance: number }>;
   conversation_coverage: ConversationCoverage | null;
+  passage_coverage: Exclude<ReturnType<typeof scorePassages>, string>;
+  passage_skip_reason?: string;
 }
 
-interface CaseResult {
+interface CoverageSummary {
+  conversations_at_k: number | null;
+  passages_at_k: number | null;
+  outside_targets_at_k: number | null;
+}
+
+interface CaseResult extends CoverageSummary {
   id: number;
   name: string;
   category: string;
@@ -68,7 +78,6 @@ interface CaseResult {
   recall_at_10: number | null;
   mrr: number | null;
   negatives_retrieved: number;
-  conversations_at_k: number | null;
 }
 
 interface EvalRunResult {
@@ -77,22 +86,52 @@ interface EvalRunResult {
   model_profile: Pick<ModelProfile, "name" | "model" | "dimensions">;
   content_profiles: IndexedContentProfile[];
   cases: CaseResult[];
-  overall: {
+  overall: CoverageSummary & {
     query_count: number;
     skipped_query_count: number;
     total_query_count: number;
     recall_at_10: number | null;
     mrr: number | null;
     negatives_retrieved: number;
-    conversations_at_k: number | null;
   };
 }
 
-/** Mean share of expected conversations found, over the queries whose case lists any. */
-function meanCoverage(queries: QueryResult[]): number | null {
-  const covered = queries.flatMap((query) => (query.conversation_coverage ? [query.conversation_coverage] : []));
-  if (covered.length === 0) return null;
-  return covered.reduce((total, coverage) => total + coverage.found / coverage.expected, 0) / covered.length;
+function summarizeCoverage(queries: QueryResult[]): CoverageSummary {
+  const conversations = queries.flatMap(q => q.conversation_coverage ?? []);
+  const passages = queries.flatMap(q => q.passage_coverage ?? []);
+  const mean = (rows: ConversationCoverage[]) =>
+    rows.length ? rows.reduce((sum, row) => sum + row.found / row.expected, 0) / rows.length : null;
+  return {
+    conversations_at_k: mean(conversations),
+    passages_at_k: mean(passages),
+    outside_targets_at_k: passages.length
+      ? passages.reduce((sum, row) => sum + row.retrieved_events - row.matched_events, 0) / passages.length : null,
+  };
+}
+
+export async function evaluatePassages(
+  db: QueryExecutor, expectations: EvalCaseDetail["expectations"], hits: ScoredHit[], k: number,
+): Promise<Pick<QueryResult, "passage_coverage" | "passage_skip_reason">> {
+  const top = hits.slice(0, k);
+  const ids = new Set(top.flatMap(hit => hit.event_ids ?? [hit.event_id]));
+  const members = await db.query<PassageEvent & { source_account: string | null }>(
+    "SELECT id, source, source_account, conversation_id, timestamp FROM events WHERE id IN (SELECT value FROM json_each(?))",
+    JSON.stringify([...ids]),
+  );
+  const coverage = scorePassages(expectations, members);
+  if (typeof coverage === "string") return { passage_coverage: null, passage_skip_reason: coverage };
+  if (coverage) {
+    if (members.length !== ids.size) return { passage_coverage: null, passage_skip_reason: "Missing indexed event" };
+    const byId = new Map(members.map(row => [row.id, row]));
+    for (const hit of top) {
+      if (hit.event_ids?.some(id => {
+        const row = byId.get(id);
+        return !row || row.source !== hit.source || row.source_account !== hit.sourceAccount ||
+          row.conversation_id !== hit.conversation_id;
+      })) return { passage_coverage: null, passage_skip_reason: "Stale window membership" };
+    }
+  }
+  return { passage_coverage: coverage };
 }
 
 function requireDatabase(path: string, label: string): void {
@@ -207,7 +246,8 @@ async function run(mode: EvalMode, k: number): Promise<EvalRunResult> {
       for (const query of evalCase.queries) {
         // Fetch past depth, since excluded sources are dropped after the nearest-neighbour search.
         const candidates = Math.max(100, depth * 2);
-        const { hits, windows } = await searchEmbeddingsWithWindows(search, query.text, candidates, candidates);
+        const { hits, windows, windowsError } = await searchEmbeddingsWithWindows(search, query.text, candidates, candidates);
+        if (mode !== "events" && windowsError !== undefined) throw new Error("Could not evaluate conversation windows", { cause: windowsError });
         const { events } = await hydrateEventsById(readDb, getSemanticSearchCandidateIds(hits));
         const eventHits: ScoredHit[] = postProcessSemanticSearch(hits, events, excludedSources, depth).map((hit) => ({
           kind: "event",
@@ -228,6 +268,7 @@ async function run(mode: EvalMode, k: number): Promise<EvalRunResult> {
               event_id: first,
               event_ids: hit.eventIds,
               source: hit.source,
+              sourceAccount: hit.sourceAccount,
               conversation_id: hit.conversationId,
               timestamp: hit.start,
               end_timestamp: hit.end,
@@ -239,6 +280,7 @@ async function run(mode: EvalMode, k: number): Promise<EvalRunResult> {
           .slice(0, depth);
         const score = scoreEvalQuery(evalCase.expectations, scored.slice(0, 10));
         queries.push({
+          ...await evaluatePassages(readDb, evalCase.expectations, scored, k),
           id: query.id,
           text: query.text,
           hits: scored.slice(0, 10).map((hit) => ({ kind: hit.kind, event_id: hit.event_id, distance: hit.distance })),
@@ -257,7 +299,7 @@ async function run(mode: EvalMode, k: number): Promise<EvalRunResult> {
         recall_at_10: aggregate.recall_at_10,
         mrr: aggregate.mrr,
         negatives_retrieved: queries.reduce((count, query) => count + query.negatives_retrieved, 0),
-        conversations_at_k: meanCoverage(queries),
+        ...summarizeCoverage(queries),
       });
     }
     const queries = cases.flatMap((evalCase) => evalCase.queries);
@@ -275,7 +317,7 @@ async function run(mode: EvalMode, k: number): Promise<EvalRunResult> {
         recall_at_10: aggregate.recall_at_10,
         mrr: aggregate.mrr,
         negatives_retrieved: queries.reduce((count, query) => count + query.negatives_retrieved, 0),
-        conversations_at_k: meanCoverage(queries),
+        ...summarizeCoverage(queries),
       },
     };
   } finally {
@@ -289,36 +331,44 @@ function printHuman(result: EvalRunResult): void {
   console.log(`Embedding model: ${result.model_profile.name} (${result.model_profile.model}, ${result.model_profile.dimensions}d)`);
   console.log(`Content profile: ${contentProfiles}`);
   console.log(`Hits scored: ${result.mode}`);
-  console.log(`\nCase | Query | Recall@10 | MRR rank | Negatives | Conversations@${result.k}`);
-  console.log("--- | --- | ---: | ---: | ---: | ---:");
+  console.log(`\nCase | Query | Recall@10 | MRR rank | Negatives | Conversations@${result.k} | Passages@${result.k} | Events outside targets@${result.k}`);
+  console.log("--- | --- | ---: | ---: | ---: | ---: | ---: | ---:");
   for (const evalCase of result.cases) {
     for (const query of evalCase.queries) {
       const coverage = query.conversation_coverage;
-      console.log(
-        `${evalCase.name} | ${query.text} | ${formatMetric(query.recall_at_10)}${query.skip_reason ? ` (${query.skip_reason})` : ""} | ${query.first_grade_2_rank ?? "-"} | ${query.negatives_retrieved} | ${coverage ? `${coverage.found}/${coverage.expected}` : "-"}`,
-      );
+      const passage = query.passage_coverage;
+      console.log([
+        evalCase.name, query.text,
+        `${formatMetric(query.recall_at_10)}${query.skip_reason ? ` (${query.skip_reason})` : ""}`,
+        query.first_grade_2_rank ?? "-", query.negatives_retrieved,
+        coverage ? `${coverage.found}/${coverage.expected}` : "-",
+        passage ? `${passage.found}/${passage.expected}` : query.passage_skip_reason ?? "-",
+        passage ? passage.retrieved_events - passage.matched_events : "-",
+      ].join(" | "));
     }
     console.log(
-      `${evalCase.name} (average) | ${evalCase.scored_query_count} scored, ${evalCase.skipped_query_count} skipped | ${formatMetric(evalCase.recall_at_10)} | ${formatMetric(evalCase.mrr)} | ${evalCase.negatives_retrieved} | ${formatMetric(evalCase.conversations_at_k)}`,
+      `${evalCase.name} (average) | ${evalCase.scored_query_count} scored, ${evalCase.skipped_query_count} skipped | ${formatMetric(evalCase.recall_at_10)} | ${formatMetric(evalCase.mrr)} | ${evalCase.negatives_retrieved} | ${formatMetric(evalCase.conversations_at_k)} | ${formatMetric(evalCase.passages_at_k)} | ${formatMetric(evalCase.outside_targets_at_k)}`,
     );
   }
   console.log(
-    `\nOverall (${result.overall.query_count} scored queries, ${result.overall.skipped_query_count} skipped unlabelled of ${result.overall.total_query_count} total): recall@10 ${formatMetric(result.overall.recall_at_10)}, MRR ${formatMetric(result.overall.mrr)}, negatives ${result.overall.negatives_retrieved}, conversations@${result.k} ${formatMetric(result.overall.conversations_at_k)}`,
+    `\nOverall (${result.overall.query_count} scored queries, ${result.overall.skipped_query_count} skipped unlabelled of ${result.overall.total_query_count} total): recall@10 ${formatMetric(result.overall.recall_at_10)}, MRR ${formatMetric(result.overall.mrr)}, negatives ${result.overall.negatives_retrieved}, conversations@${result.k} ${formatMetric(result.overall.conversations_at_k)}, passages@${result.k} ${formatMetric(result.overall.passages_at_k)}, events outside targets@${result.k} ${formatMetric(result.overall.outside_targets_at_k)}`,
   );
 }
 
-const USAGE = "Usage: bun run src/scripts/eval-semantic-search.ts [--json] [--mode=events|windows|both] [--k=N]";
-const args = process.argv.slice(2);
-let mode: EvalMode = "events";
-let k = 10;
-for (const arg of args) {
-  if (arg === "--json") continue;
-  const [flag, value] = arg.split("=", 2);
-  if (flag === "--mode" && (value === "events" || value === "windows" || value === "both")) mode = value;
-  else if (flag === "--k" && value && Number.isInteger(Number(value)) && Number(value) > 0) k = Number(value);
-  else throw new Error(USAGE);
-}
+if (import.meta.main) {
+  const USAGE = "Usage: bun run src/scripts/eval-semantic-search.ts [--json] [--mode=events|windows|both] [--k=N]";
+  const args = process.argv.slice(2);
+  let mode: EvalMode = "events";
+  let k = 10;
+  for (const arg of args) {
+    if (arg === "--json") continue;
+    const [flag, value] = arg.split("=", 2);
+    if (flag === "--mode" && (value === "events" || value === "windows" || value === "both")) mode = value;
+    else if (flag === "--k" && value && Number.isInteger(Number(value)) && Number(value) > 0) k = Number(value);
+    else throw new Error(USAGE);
+  }
 
-const result = await run(mode, k);
-if (args.includes("--json")) console.log(JSON.stringify(result, null, 2));
-else printHuman(result);
+  const result = await run(mode, k);
+  if (args.includes("--json")) console.log(JSON.stringify(result, null, 2));
+  else printHuman(result);
+}

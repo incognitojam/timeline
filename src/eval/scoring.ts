@@ -1,4 +1,5 @@
 import type { EvalExpectation } from "../db/eval";
+import type { TimelineEvent } from "../db/schema";
 
 export interface EvalSearchHit {
   event_id: number;
@@ -143,4 +144,58 @@ export function scoreConversationCoverage(
     ),
   ).length;
   return { expected: expected.size, found };
+}
+
+export type PassageEvent = Pick<TimelineEvent, "id" | "source" | "conversation_id" | "timestamp">;
+
+// Bun provides Temporal before this project's TypeScript standard library does.
+declare const Temporal: { Instant: { from(value: string): { epochNanoseconds: bigint } } };
+
+function instant(value: string | null) {
+  if (!value) return null;
+  const iso = value.length === 10 ? value + "T00:00" : value;
+  try {
+    return Temporal.Instant.from(/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? iso : iso + "Z").epochNanoseconds;
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
+}
+
+function passageMatcher(target: EvalExpectation) {
+  if (target.kind === "event") {
+    const saved = instant(target.event_timestamp);
+    return (event: PassageEvent) => event.id === target.event_id &&
+      (target.event_timestamp === null || (saved !== null && instant(event.timestamp) === saved));
+  }
+  const start = instant(target.start_timestamp);
+  const end = instant(target.end_timestamp);
+  if (start === null || end === null || start > end) return null;
+  return (event: PassageEvent) => {
+    const time = instant(event.timestamp);
+    return time !== null && time >= start && time <= end;
+  };
+}
+
+/** Score actual messages rather than the span between a window's endpoints. */
+export function scorePassages(expectations: EvalExpectation[], rows: PassageEvent[]) {
+  const positives = expectations.filter(e => e.grade > 0 && e.kind !== "none");
+  if (!positives.length) return null;
+  const events = new Map(rows.map(row => [row.id, row]));
+  const matched = new Set<number>();
+  let found = 0;
+  for (const target of positives) {
+    const matches = passageMatcher(target);
+    if (!matches) return `Invalid time range in case ${target.case_id}, expectation ${target.id}`;
+    let hit = false;
+    for (const event of events.values()) {
+      if (target.source !== null && target.source !== event.source) continue;
+      if (target.conversation_id !== null && target.conversation_id !== event.conversation_id) continue;
+      if (!matches(event)) continue;
+      matched.add(event.id);
+      hit = true;
+    }
+    if (hit) found++;
+  }
+  return { expected: positives.length, found, matched_events: matched.size, retrieved_events: events.size };
 }

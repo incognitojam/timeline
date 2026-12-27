@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { wrapDatabase } from "../db/pool";
+import { Database } from "../db/sqlite";
+import { evaluatePassages } from "../scripts/eval-semantic-search";
 import type { EvalExpectation } from "../db/eval";
-import { aggregateEvalQueryScores, matchesEvalExpectation, scoreConversationCoverage, scoreEvalQuery } from "./scoring";
+import { aggregateEvalQueryScores, matchesEvalExpectation, scoreConversationCoverage, scoreEvalQuery, scorePassages } from "./scoring";
 
 function expectation(overrides: Partial<EvalExpectation>): EvalExpectation {
   return {
@@ -159,5 +162,49 @@ describe("retrieval eval scoring", () => {
     const discordOnly = [expectation({ kind: "range", event_id: null, source: "discord", conversation_id: "c1" })];
     expect(scoreConversationCoverage(discordOnly, [{ event_id: 1, source: "skype", conversation_id: "c1", timestamp: null }], 3))
       .toEqual({ expected: 1, found: 0 });
+  });
+
+  it("requires all passage constraints and counts unique messages outside the labels", () => {
+    const target = expectation({ kind: "range", source: "discord", conversation_id: "room", event_id: null,
+      start_timestamp: "2026-01-01T00:00:00Z", end_timestamp: "2026-01-01T00:01:00Z" });
+    const match = { source: "discord", conversation_id: "room", timestamp: "2026-01-01T01:01:00+01:00", id: 1 };
+    const other = [
+      { ...match, id: 2, timestamp: "2025-12-31T23:59:59Z" },
+      { ...match, id: 3, timestamp: "2026-01-01T00:01:01Z" },
+      { ...match, id: 4, conversation_id: "another-room" },
+      { ...match, id: 5, source: "sms" },
+      { ...match, id: 6, timestamp: null },
+    ];
+    expect(scorePassages([target], other)).toEqual({ expected: 1, found: 0, retrieved_events: 5, matched_events: 0 });
+    expect(scorePassages([target, expectation({ event_id: 1 })], [match, match, ...other]))
+      .toEqual({ expected: 2, found: 2, retrieved_events: 6, matched_events: 1 });
+    expect(scorePassages([target], [])).toEqual({ expected: 1, found: 0, retrieved_events: 0, matched_events: 0 });
+    expect(scorePassages([{ ...target, grade: 0 }], [match])).toBeNull();
+    for (const end_timestamp of ["invalid", "2026-02-29", "2025-12-31"]) {
+      expect(scorePassages([{ ...target, end_timestamp }], [match])).toBe("Invalid time range in case 1, expectation 1");
+    }
+    expect(scorePassages([target], [{ ...match, timestamp: "2026-01-01 00:01:00" }])).toMatchObject({ found: 1 });
+    expect(scorePassages([target], [{ ...match, timestamp: "2026-01-01T00:01:00.000999Z" }])).toMatchObject({ found: 0 });
+    expect(scorePassages([expectation({ event_timestamp: "2025-01-01" })], [match])).toMatchObject({ found: 0 });
+  });
+
+  it("checks primary window members within k, skipping stale windows without losing other scores", async () => {
+    using db = new Database(":memory:");
+    db.exec(`CREATE TABLE events(id INTEGER, source, source_account, conversation_id, timestamp);
+      INSERT INTO events VALUES (1,'discord',NULL,'room',NULL),(2,'discord',NULL,'room',NULL)`);
+    const read = wrapDatabase(db);
+    const window = { kind: "window" as const, source: "discord", sourceAccount: null, conversation_id: "room",
+      event_id: 1, event_ids: [1, 2], timestamp: null, distance: 0 };
+    const hits = [{ kind: "event" as const, event_id: 1, conversation_id: "room", timestamp: null, distance: 0 }, window];
+    const labels = [expectation({ event_id: 2 })];
+    expect(await evaluatePassages(read, labels, hits, 1)).toMatchObject({ passage_coverage: { found: 0 } });
+    expect(await evaluatePassages(read, labels, hits, 2)).toMatchObject({ passage_coverage: { found: 1, retrieved_events: 2 } });
+    const missing = { ...window, event_ids: [1, 3] };
+    expect(await evaluatePassages(read, labels, [missing], 1)).toEqual({ passage_coverage: null, passage_skip_reason: "Missing indexed event" });
+    expect(await evaluatePassages(read, [], [missing], 1)).toEqual({ passage_coverage: null });
+    for (const hit of [{ ...window, conversation_id: "other" }, { ...window, sourceAccount: "other" }]) {
+      expect(await evaluatePassages(read, labels, [hit], 1)).toEqual({ passage_coverage: null, passage_skip_reason: "Stale window membership" });
+      expect(await evaluatePassages(read, [], [hit], 1)).toEqual({ passage_coverage: null });
+    }
   });
 });
