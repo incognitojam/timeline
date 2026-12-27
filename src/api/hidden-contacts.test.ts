@@ -201,8 +201,8 @@ describe("hidden contacts", () => {
     const guildChannelRaw = JSON.stringify({
       _channel: { guild_id: GUILD_ID, guild_name: "Hidden Test Guild", name: "general", type: "GuildText" },
     });
-    insertEvent.run("discord", "guild-hidden-msg", "message:group", `${DATE}T15:00:00Z`, `${MARKER} guild msg`, `${MARKER} guild msg content`, JSON.stringify(["discord:hidden-test-person"]), "hidden-guild-channel", guildChannelRaw);
-    insertEvent.run("discord", "guild-visible-msg", "message:group", `${DATE}T15:30:00Z`, "Shared guild channel", "Visible speaker reply", JSON.stringify(["discord:visible-test-person"]), "hidden-guild-channel", guildChannelRaw);
+    const hiddenMessage = insertEvent.run("discord", "guild-hidden-msg", "message:group", `${DATE}T15:00:00Z`, `${MARKER} guild msg`, `${MARKER} guild msg content`, JSON.stringify(["discord:hidden-test-person"]), "hidden-guild-channel", guildChannelRaw);
+    const visibleMessage = insertEvent.run("discord", "guild-visible-msg", "message:group", `${DATE}T15:30:00Z`, "Shared guild channel", "Visible speaker reply", JSON.stringify(["discord:visible-test-person"]), "hidden-guild-channel", guildChannelRaw);
     // Guild emojis: one uploaded by each person, so the server page's
     // emoji-uploader attribution is covered alongside top participants.
     const insertEmoji = db.prepare(`
@@ -267,6 +267,7 @@ describe("hidden contacts", () => {
         "/api/events/:id/jellyfin-artwork": true, // api.test.ts checks hidden and deleted plays and direct media paths.
         "/api/conversations": true,
         "/api/conversation/stats": true,
+        "/api/discord/search-context/:id": true,
         "/api/discord/servers": true,
         "/api/discord/servers/:id": true,
         "/api/discord/servers/:id/leaderboard": true,
@@ -335,6 +336,15 @@ describe("hidden contacts", () => {
       expect(groupStatsBody).toContain("Visible Test Contact");
       expect(groupStatsBody).toContain("Hidden Test Contact");
 
+      const invalidZone = await app.request(`/api/discord/search-context/${visibleMessage.lastInsertRowid}?timeZone=Unknown`);
+      expect(invalidZone.status).toBe(400);
+      for (const message of [visibleMessage, hiddenMessage]) {
+        const context = await app.request(`/api/discord/search-context/${message.lastInsertRowid}`);
+        expect(context.status).toBe(200);
+        expect(context.headers.get("Cache-Control")).toBe("private, no-store");
+        expect(await context.json()).toEqual({ messages: [] });
+      }
+
       // /api/discord/servers* : top participants drop the hidden contact.
       const servers = await app.request("/api/discord/servers");
       expect(servers.status).toBe(200);
@@ -371,6 +381,9 @@ describe("hidden contacts", () => {
 
       const unhiddenDay = await app.request(`/api/day?date=${DATE}`);
       expect(await unhiddenDay.text()).toContain(MARKER);
+
+      const contextAfter = await app.request(`/api/discord/search-context/${visibleMessage.lastInsertRowid}`);
+      expect(await contextAfter.json()).toMatchObject({ messages: [{ id: Number(hiddenMessage.lastInsertRowid) }] });
 
       // After unhiding, the contact shows up again on the cached Discord
       // server page and leaderboard, which the PATCH must have purged.

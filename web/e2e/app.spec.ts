@@ -1590,6 +1590,40 @@ test("renders search results", async ({ page }) => {
   await expect(page).toHaveScreenshot("search.png");
 });
 
+test("expands Discord search context on demand and links to a delayed reply", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  let loads = 0;
+  await page.route("**/api/search?*", route => route.fulfill({ json: {
+    events: [conversationEvents[0], searchEvents[0]], count: 2, nextCursor: null,
+  } }));
+  await page.route("**/api/identities/resolve", route => route.fulfill({ json: { resolved: apiResponses["/api/conversation"].participants } }));
+  await page.route("**/api/discord/search-context/1001?*", route => {
+    loads++;
+    return route.fulfill({ json: { messages: [
+      { id: 1002, timestamp: "2025-01-15T09:01:00Z", relation: "nearby", author: "Alice", content: "I can bring the notes from last week." },
+      { id: 1003, timestamp: "2025-01-15T09:02:00Z", relation: "nearby", author: "Bob", content: "The slides are in the shared folder." },
+      { id: 1004, timestamp: "2025-01-15T09:42:00Z", relation: "reply", author: "Bob", content: "Yes, the quiet room is booked for ten." },
+    ] } });
+  });
+  await page.goto("/search?q=library");
+  const toggle = page.getByRole("button", { name: "Show context" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expectAppReady(page, unexpected);
+  expect(loads).toBe(0);
+  await toggle.click();
+  const reply = page.getByRole("link", { name: /quiet room is booked/ });
+  await expect(reply).toHaveAttribute("href", "/conversation/discord/study-group#event-1004");
+  await expect(page.getByText("Direct reply")).toBeVisible();
+  await expect(page.getByText("Nearby")).toBeVisible();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(reply).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.getByRole("button", { name: "Hide context" }).click();
+  await expect(reply).toHaveCount(0);
+  expect(loads).toBe(1);
+  expect(unexpected).toEqual([]);
+});
+
 test("renders indexing", async ({ page }) => {
   const unexpectedRequests = await openApp(page, "/settings/indexing");
   await expect(page.getByRole("heading", { name: "Indexing" })).toBeVisible();

@@ -122,13 +122,13 @@ export function getDiscordForwardedMessageId(rawData: unknown): string | null {
     : null;
 }
 
-/**
- * Original Discord message snowflake referenced by a *reply* (not a forward).
- * Discord marks forwards with `message_reference.type === 1`; a reply is type 0
- * or has no type at all. Returns null for forwards and non-reference messages.
- */
-export function getDiscordReplyMessageId(rawData: unknown): string | null {
+/** A system notice can reference another message without being a reply. */
+export function getDiscordReplyMessageId(eventType: string, rawData: unknown): string | null {
+  // Flag-only forwards can carry a default reference. Trust the converter's verdict.
+  if (eventType.endsWith(":forward")) return null;
   const raw = asRecord(parseRawData(rawData));
+  const kind = raw?.rawType ?? raw?.type;
+  if (kind !== undefined && kind !== 19 && kind !== "Reply") return null;
   const reference = asRecord(raw?.message_reference);
   if (!reference) return null;
   if (reference.type !== undefined && reference.type !== 0) return null;

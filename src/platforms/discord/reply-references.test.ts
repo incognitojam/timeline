@@ -153,6 +153,18 @@ describe("resolveDiscordReplyTargets", () => {
     expect(target?.hasAttachment).toBe(true);
   });
 
+  test("ignores the message mentioned by a pin notice", async () => {
+    const pin = replyEvent({
+      id: 6001,
+      sourceAccount: "alice",
+      rawData: {
+        type: 6, message_reference: { type: 0, message_id: "500" },
+        referenced_message: { content: "Pinned message" },
+      },
+    });
+    expect((await resolveDiscordReplyTargets(wrapDatabase(db), [pin])).size).toBe(0);
+  });
+
   test("ignores flag-only forwards (`:forward` type with reply-shaped reference)", async () => {
     insertOriginal({
       sourceId: "500",

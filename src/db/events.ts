@@ -103,10 +103,13 @@ export function hiddenEventIdsSubquery(): string {
 }
 
 // Probe the overlap index only for recordings in the result, never for other sources.
-export function hiddenEventExclusionClause(tableAlias: string, exceptBound = false): string {
+export function hiddenEventExclusionClause(tableAlias: string, exceptBound = false, lookup: "all" | "per-event" = "all"): string {
   const except = exceptBound ? "AND contact_id NOT IN (SELECT value FROM json_each(?))" : "";
+  const visible = lookup === "per-event"
+    ? `NOT EXISTS (SELECT 1 FROM (${filedContacts}) WHERE event_id = ${tableAlias}.id ${except})`
+    : `${tableAlias}.id NOT IN (SELECT event_id FROM (${filedContacts}) WHERE 1=1 ${except})`;
   return `
-    ${tableAlias}.id NOT IN (SELECT event_id FROM (${filedContacts}) WHERE 1=1 ${except})
+    ${visible}
     AND (${tableAlias}.source != 'call-recordings' OR NOT EXISTS (
       SELECT 1 FROM hidden_recording_contacts WHERE event_id = ${tableAlias}.id ${except}
     ))

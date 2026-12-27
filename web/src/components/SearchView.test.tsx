@@ -1,10 +1,10 @@
 import { fireEvent, render } from "@solidjs/testing-library";
-import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { Suspense } from "solid-js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../lib/queries";
 import { INVALID_CONTACT_FILTER_MESSAGE, parseQuery } from "../lib/query-parser";
-import { fetchSearch } from "../lib/api";
+import { fetchDiscordSearchContext, fetchSearch } from "../lib/api";
 import type { ContactWithStats, TimelineEvent } from "../lib/types";
 import SearchView from "./SearchView";
 
@@ -25,6 +25,7 @@ vi.mock("../lib/api", async (importOriginal) => {
   return {
     ...actual,
     fetchContacts: vi.fn(() => new Promise(() => {})),
+    fetchDiscordSearchContext: vi.fn(),
     fetchSearch: vi.fn(() => new Promise(() => {})),
     fetchStats: vi.fn(() => new Promise(() => {})),
   };
@@ -229,6 +230,37 @@ describe("SearchView", () => {
 
     expect(await findByText("Event 3")).toBeInTheDocument();
     expect(await findByText("0.125")).toBeInTheDocument();
+  });
+
+  it("retries context in place for a semantic match without disturbing the result", async () => {
+    searchParams.mode = "semantic";
+    const client = createTestClient();
+    const event = { ...makeEvent(3), source: "discord", type: "message:dm", conversation_id: "dm" };
+    client.setQueryData(queryKeys.semanticSearch({ q: "term", includeNoisySources: false }), {
+      events: [event, { ...event, id: 4, type: "message:dm:call" }], count: 2,
+    });
+    const fetchContext = vi.mocked(fetchDiscordSearchContext)
+      .mockRejectedValueOnce(new Error("Request failed"))
+      .mockResolvedValueOnce({ messages: [{
+        id: 2, timestamp: "2026-07-07T10:00:00Z", relation: "parent", author: "Alice", content: "Library today?",
+      }] });
+    const view = render(() => (
+      <QueryClientProvider client={client}>
+        <SearchView />
+      </QueryClientProvider>
+    ));
+    onlineManager.setOnline(false);
+    try {
+      fireEvent.click(await view.findByRole("button", { name: "Show context" }));
+      expect(await view.findByRole("alert")).toHaveTextContent("Couldn’t load context");
+    } finally {
+      onlineManager.setOnline(true);
+    }
+    fireEvent.click(await view.findByRole("button", { name: "Retry" }));
+    expect(await view.findByText("In reply to")).toBeInTheDocument();
+    expect(view.getByRole("link", { name: /Library today/ })).toHaveAttribute("href", "/conversation/discord/dm#event-2");
+    expect(fetchContext).toHaveBeenCalledTimes(2);
+    expect(view.queryByRole("alert")).toBeNull();
   });
 
   it("suggests a contact by name and keeps its stable ID in the query", async () => {
