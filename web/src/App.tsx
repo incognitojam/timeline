@@ -1,3 +1,4 @@
+import GmailSearchReview from "./platforms/google/gmail/GmailSearchReview";
 import { Route, type RoutePreloadFunc, Router } from "@solidjs/router";
 import { type Component, Suspense } from "solid-js";
 import AgentAccessView from "./components/AgentAccessView";
@@ -234,6 +235,7 @@ export default function App() {
       <Route path={ROUTES.ATTACHMENTS} component={suspenseRoute(AttachmentsView, "attachments")} preload={preloadAttachments} />
       <Route path={ROUTES.EVAL} component={suspenseRoute(EvalView, "eval")} preload={preloadEval} />
       <Route path={ROUTES.EVAL_JUDGE} component={suspenseRoute(JudgeView, "judge")} />
+      <Route path={ROUTES.GMAIL_REVIEW} component={suspenseRoute(GmailSearchReview, "Gmail search")} />
       <Route path={ROUTES.AGENT_ACCESS} component={suspenseRoute(AgentAccessView, "agent access")} />
       <Route path={ROUTES.MCP} component={suspenseRoute(McpSessionsView, "agent activity")} preload={preloadMcpSessions} />
       <Route path={ROUTES.MEMORY} component={suspenseRoute(MemoryView, "memory")} preload={preloadMemoryIndex} />

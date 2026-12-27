@@ -199,7 +199,7 @@ export const NAV_ITEMS = [
     section: "utility",
     mobile: false,
     rail: false,
-    activePaths: [ROUTES.AGENT_ACCESS],
+    activePaths: [ROUTES.AGENT_ACCESS, ROUTES.GMAIL_REVIEW],
   },
   {
     path: ROUTES.MCP,

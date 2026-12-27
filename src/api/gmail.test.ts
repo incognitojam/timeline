@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { deleteSecret, setSecret } from "../config/secrets";
+import { fakeT3 } from "../testing/t3";
+import { T3_SECRET } from "../workspaces/t3-client";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createMcpToken, revokeMcpToken } from "./mcp-tokens";
+import { GMAIL_SEARCH_TOOL } from "../platforms/google/gmail/shared/search";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { withoutOAuthTokens } from "../backup/without-oauth-tokens";
 import { getAppStateDb, setSyncState } from "../db/app-state";
 import { getDb } from "../db/schema";
@@ -231,4 +238,252 @@ test("an old refresh cannot read a replacement mailbox after disconnect", async 
   expect(reads).toBe(0);
   expect(gmailGrant()?.account).toBe(other);
   expect(readCache()).toBeNull();
+});
+
+async function searchClient(token: string, headers: Record<string, string> = {}) {
+  const client = new Client({ name: "test", version: "1" });
+  const transport = new StreamableHTTPClientTransport(new URL(origin + "/mcp"), {
+    requestInit: { headers: { ...headers, Authorization: "Bearer " + token } },
+    fetch: async (url, init) => app.fetch(new Request(url, init)),
+  });
+  await client.connect(transport);
+  const call = async (args: Record<string, unknown>) => {
+    const result = await client.callTool({ name: GMAIL_SEARCH_TOOL, arguments: args });
+    return { text: (result.content as { text: string }[])[0].text, error: !!result.isError };
+  };
+  return {
+    call, close: () => client.close(), list: () => client.listTools(),
+    async start() {
+      const result = await call({ purpose: "Find invoices", query: "subject:brakes" });
+      expect(result.error).toBeFalse();
+      const link = new URL(result.text.split("\n").at(-1)!);
+      expect(link.origin + link.pathname).toBe(origin + "/gmail/review");
+      const pickup = result.text.match(/Private pickup: ([\w-]+)/)![1];
+      expect(link.href).not.toContain(pickup);
+      return { id: link.hash.slice(1), pickup };
+    },
+  };
+}
+
+const reviewPath = "/api/gmail/review";
+const review = (id: string, action: string, selected?: string[]) => post(reviewPath, { id, action, selected });
+
+test("read-only and public MCP sessions cannot request Gmail searches", async () => {
+  await connect();
+  for (const readOnly of [true, false]) {
+    const token = createMcpToken({ label: "Mail transport", readOnly, tailnetOnly: false });
+    const client = await searchClient(token.token, readOnly ? {} : { "Tailscale-Funnel-Request": "?1" });
+    try {
+      expect((await client.list()).tools.map(t => t.name)).not.toContain(GMAIL_SEARCH_TOOL);
+      expect((await client.call({ purpose: "Find invoices", query: "subject:brakes" })).error).toBeTrue();
+    } finally {
+      await client.close();
+      revokeMcpToken(String(token.id));
+    }
+  }
+});
+
+test("Gmail searches once on owner approval and releases only selected excerpts to the original MCP session", async () => {
+  await connect();
+  const token = createMcpToken({ label: "Mail test", readOnly: false, tailnetOnly: true });
+  const first = await searchClient(token.token);
+  const second = await searchClient(token.token);
+  const calls: URL[] = [];
+  globalThis.fetch = (async input => {
+    const url = new URL(String(input));
+    calls.push(url);
+    if (url.pathname.endsWith("/messages")) return Response.json({
+      messages: ["receipt", "other", "trash"].map(id => ({ id })), nextPageToken: "private-page",
+    });
+    const id = url.pathname.split("/").at(-1);
+    return Response.json({
+      ...message(false, id === "receipt" ? "Brake pads" : "Other purchase", {
+        From: "noreply@example.com", Bcc: "private@example.com", "Auto-Submitted": "auto-generated",
+      }), labelIds: id === "trash" ? ["TRASH"] : ["INBOX"], internalDate: "1640995200000", id,
+    });
+  }) as typeof fetch;
+  try {
+    expect((await first.call({ query: 1, purpose: "private" })).error).toBeTrue();
+    expect((await first.call({ query: "from:store\n", purpose: "private" })).error).toBeTrue();
+    const { id, pickup } = await first.start();
+    expect((await app.request(origin + reviewPath, { method: "POST" })).status).toBe(401);
+    expect((await app.request(origin + reviewPath, {
+      method: "POST", headers: { authorization, origin: "https://other.example.com", "Content-Type": "application/json" },
+      body: JSON.stringify({ id, action: "search" }),
+    })).status).toBe(403);
+    const details = await review(id, "review");
+    expect(details.headers.get("cache-control")).toContain("no-store");
+    expect(await details.json()).toMatchObject({ account, query: "subject:brakes", connection: "Mail test" });
+    expect((await review(id, "share", [crypto.randomUUID()])).status).toBe(409);
+    expect(calls).toHaveLength(0);
+    const pending = await first.call({ pickup });
+    const [search, duplicate] = await Promise.all([review(id, "search"), review(id, "search")]);
+    expect(duplicate.status).toBe(409);
+    expect(search.status).toBe(200);
+    expect(calls).toHaveLength(4);
+    expect(calls[0].searchParams.get("q")).toBe("subject:brakes");
+    expect(calls[1].searchParams.get("fields")).not.toMatch(/body|parts/);
+    const { results } = await search.json();
+    expect(results.items).toHaveLength(2);
+    expect(results.more).toBeTrue();
+    expect(JSON.stringify(results)).not.toMatch(/private|excluded-body/);
+    expect(await first.call({ pickup })).toEqual(pending);
+    const chosen = results.items[0].id;
+    expect((await review(id, "share", [chosen, chosen])).status).toBe(400);
+    expect((await review(id, "share", [crypto.randomUUID()])).status).toBe(400);
+    expect((await review(id, "share", [chosen])).status).toBe(200);
+    expect(await (await review(id, "review")).json()).toMatchObject({ waiting: true });
+    expect((await second.call({ pickup })).error).toBeTrue();
+    expect((await first.call({ pickup: id })).error).toBeTrue();
+    const result = await first.call({ pickup });
+    expect(result.text).toContain("Brake pads");
+    expect(result.text).not.toMatch(/Other purchase|private|excluded-body|receipt|to"|alex@/);
+    expect((await first.call({ pickup })).error).toBeTrue();
+    expect((await review(id, "review")).status).toBe(410);
+    expect(readCache()).toBeNull();
+    const rows = getAppStateDb().query("SELECT args_json, result_text FROM mcp_tool_calls WHERE tool_name = ?").all(GMAIL_SEARCH_TOOL);
+    expect(rows.length).toBeGreaterThanOrEqual(9);
+    for (const row of rows) expect(row).toEqual({ args_json: null, result_text: null });
+  } finally {
+    await Promise.all([first.close(), second.close()]);
+    revokeMcpToken(String(token.id));
+  }
+});
+
+test("declining, hiding a recipient, changing the connection or revoking access blocks Gmail delivery", async () => {
+  await connect();
+  const token = createMcpToken({ label: "Mail lifecycle", readOnly: false, tailnetOnly: true });
+  const client = await searchClient(token.token);
+  const db = getDb();
+  const contact = db.prepare("INSERT INTO contacts (display_name) VALUES ('Recipient')").run().lastInsertRowid;
+  try {
+    db.prepare("INSERT INTO identities (contact_id, platform, platform_id) VALUES (?, 'google-calendar', 'cc@example.com')").run(contact);
+    const expired = await client.start();
+    try {
+      setSystemTime(new Date(Date.now() + 601_000));
+      expect((await review(expired.id, "search")).status).toBe(410);
+      expect((await client.call({ pickup: expired.pickup })).error).toBeTrue();
+    } finally {
+      setSystemTime();
+    }
+    const blocked = await client.start();
+    globalThis.fetch = (async _input => new Response("private", { status: 401 })) as typeof fetch;
+    const failure = await review(blocked.id, "search");
+    expect(await failure.json()).toEqual({ error: "Reconnect Gmail in Settings. Nothing was shared." });
+    const declined = await client.start();
+    expect((await review(declined.id, "decline")).status).toBe(200);
+    expect((await review(declined.id, "search")).status).toBe(410);
+    globalThis.fetch = (async input => Response.json(String(input).includes("/messages?")
+      ? { messages: [{ id: "one" }] } : { ...message(false, "Sensitive", { Cc: "cc@example.com" }), id: "one" })) as typeof fetch;
+    const withdrawn = await client.start();
+    const prior = await (await review(withdrawn.id, "search")).json();
+    expect((await review(withdrawn.id, "share", [prior.results.items[0].id])).status).toBe(200);
+    expect((await review(withdrawn.id, "decline")).status).toBe(200);
+    expect((await client.call({ pickup: withdrawn.pickup })).error).toBeTrue();
+    const { id, pickup } = await client.start();
+    const item = (await (await review(id, "search")).json()).results.items[0];
+    expect((await review(id, "share", [item.id])).status).toBe(200);
+    db.prepare("UPDATE contacts SET hidden = 1 WHERE id = ?").run(contact);
+    expect((await client.call({ pickup })).error).toBeTrue();
+    const hidden = await client.start();
+    expect((await (await review(hidden.id, "search")).json()).results.items).toHaveLength(0);
+    const changed = await client.start();
+    disconnectGmail();
+    await connect();
+    expect((await review(changed.id, "search")).status).toBe(410);
+    const revoked = await client.start();
+    revokeMcpToken(String(token.id));
+    expect((await review(revoked.id, "review")).status).toBe(410);
+  } finally {
+    await client.close();
+    revokeMcpToken(String(token.id));
+    db.prepare("DELETE FROM identities WHERE contact_id = ?").run(contact);
+    db.prepare("DELETE FROM contacts WHERE id = ?").run(contact);
+    db.close();
+  }
+});
+
+test("a T3 review from a link or MCP queues selected mail once and rechecks the exact destination", async () => {
+  await connect();
+  const t3 = { environment: crypto.randomUUID(), project: "garden", thread: "thread:import:planning" };
+  const draft = { purpose: "Plan supplies", query: "subject:invoice", t3 };
+  let title = "Spring supplies";
+  let environment = t3.environment;
+  let moved = false;
+  let fail = false;
+  using host = fakeT3(({ name, arguments: args }) => {
+    if (name === "t3_project_read") return { id: t3.project, workspaceRoot: "/garden", title: "Club", deletedAt: null };
+    if (name === "t3_thread_list") return {
+      projectId: args.projectId, nextCursor: null, threads: [{ threadId: "another", title, link: null }, {
+        title, threadId: t3.thread, link: `[Spring](t3-thread://v2/${environment}/${t3.thread})`, movedTo: moved ? {} : null,
+      }],
+    };
+    if (name === "t3_thread_send" && !fail) return { threadId: t3.thread, delivery: "queued" };
+    return new Error("sensitive provider error");
+  });
+  setSecret(T3_SECRET, JSON.stringify({ ...host.connection, expiresAt: Date.now() + 60000 }));
+  let gmailCalls = 0;
+  globalThis.fetch = (async (input, init) => {
+    if (String(input) === host.connection.url) return originalFetch(input, init);
+    if (!String(input).startsWith(gmailRoot)) throw new Error("Unexpected request");
+    gmailCalls++;
+    if (String(input).includes("/messages?")) return Response.json({ messages: [{ id: "one" }, { id: "two" }] });
+    const id = String(input).includes("/messages/one?") ? "one" : "two";
+    return Response.json({ id, ...message(false, id === "one" ? "Selected supplies" : "Excluded purchase", { Cc: "private@example.com" }) });
+  }) as typeof fetch;
+  const open = () => post(reviewPath, { ...draft, action: "open" });
+  const sends = () => host.calls.filter(r => r.name === "t3_thread_send");
+  async function choose(id: string) {
+    const result = await (await review(id, "search")).json();
+    return () => review(id, "share", [result.results.items[0].id]);
+  }
+  const token = createMcpToken({ label: "Direct Gmail", readOnly: false, tailnetOnly: true });
+  const client = await searchClient(token.token);
+  try {
+    const response = await client.call(draft);
+    expect(response.text).not.toMatch(/pickup|invoice|garden/);
+    const link = new URL(response.text.split("\n").at(-1)!);
+    const id = link.hash.slice(1);
+    await client.close();
+    const details = await (await review(id, "review")).json();
+    expect(details.target).toMatchObject({ project: { title: "Club" }, chat: { title }, environmentId: environment });
+    expect(gmailCalls).toBe(0);
+    expect(sends()).toHaveLength(0);
+    const submit = await choose(id);
+    expect((await post(reviewPath, { id, action: "share", t3, selected: [crypto.randomUUID()] })).status).toBe(400);
+    expect(sends()).toHaveLength(0);
+    const results = await Promise.all([submit(), submit()]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 410]);
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0].arguments).toMatchObject({ threadId: t3.thread, mode: "queue", clientRequestId: id });
+    expect(sends()[0].arguments.message).toContain("Selected supplies");
+    expect(sends()[0].arguments.message).not.toMatch(/Excluded purchase|invoice|Plan supplies|private@|alex@/);
+
+    revokeMcpToken(String(token.id));
+    for (let i = 0; i < 8; i++) expect((await open()).status).toBe(200);
+    const standalone = await (await open()).json();
+    const send = await choose(standalone.id);
+    expect((await send()).status).toBe(200);
+    expect(sends()).toHaveLength(2);
+    const renamed = await choose((await (await open()).json()).id);
+    title = "Autumn supplies";
+    expect((await renamed()).status).toBe(409);
+    const relocated = await choose((await (await open()).json()).id);
+    moved = true;
+    expect((await relocated()).status).toBe(409);
+    moved = false;
+    environment = crypto.randomUUID();
+    expect((await open()).status).toBe(409);
+    expect(sends()).toHaveLength(2);
+    environment = t3.environment;
+    const uncertain = await choose((await (await open()).json()).id);
+    fail = true;
+    expect(await (await uncertain()).text()).toContain("Delivery unconfirmed");
+    expect((await uncertain()).status).toBe(410);
+    expect(sends()).toHaveLength(3);
+  } finally {
+    deleteSecret(T3_SECRET);
+    revokeMcpToken(String(token.id));
+    await client.close();
+  }
 });

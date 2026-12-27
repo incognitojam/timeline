@@ -1,6 +1,7 @@
 import { lstat, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { getAppStateDb, getSyncState } from "../../db/app-state";
+import { t3ChatUrl } from "../../shared/t3-integration";
 import type { TimelineEvent } from "../../db/schema";
 
 export interface T3CodeSyncState {
@@ -32,7 +33,7 @@ export function t3ThreadUrl(events: readonly Pick<TimelineEvent, "source" | "sou
   const environment = getSyncState<T3CodeSyncState>(getAppStateDb(), "t3code")?.environment;
   if (!environment || events.some(event => event.source_account !== environment.account)) return;
   const id = first.conversation_id;
-  if (!id || id === "." || id === "..") return;
+  if (!id) return;
   let raw: { store?: unknown; thread_deleted?: unknown; thread_id?: unknown } | null;
   try {
     raw = JSON.parse(first.raw_data);
@@ -40,5 +41,5 @@ export function t3ThreadUrl(events: readonly Pick<TimelineEvent, "source" | "sou
     return;
   }
   if (raw?.store !== "v2" || raw.thread_deleted !== false || raw.thread_id !== id) return;
-  return `t3code://threads/${environment.id}/${encodeURIComponent(id)}`;
+  return t3ChatUrl(environment.id, id);
 }

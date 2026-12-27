@@ -10,14 +10,14 @@ const threadPage = z.object({
   projectId: z.string(),
   nextCursor: z.int().nonnegative().nullable(),
   threads: z.array(z.object({
-    threadId: z.string().min(1), link: z.string(), title: z.string(), projectId: z.string().nullish(),
+    threadId: z.string().min(1), link: z.string().nullish(), title: z.string(), projectId: z.string().nullish(),
     archivedAt: z.string().nullish(), movedTo: z.unknown().optional(), readOnly: z.boolean().nullish(),
     delegatedFrom: z.unknown().optional(), relationshipToParent: z.string().nullish(),
   })),
 });
 
 async function chats(call: T3Call, projectId: string, findId?: string) {
-  const rows = new Map<string, T3Choice & { link: string }>();
+  const rows = new Map<string, T3Choice & { link: string | null | undefined }>();
   for (let cursor = 0; ; ) {
     const page = threadPage.parse(await call("t3_thread_list", {
       projectId, archived: false, includeSubagents: false, cursor, limit: 100,
@@ -55,24 +55,50 @@ export async function destinations(projectId: string | undefined, signal: AbortS
   });
 }
 
-// Check the actual owning project and chat on approval and again before each batch.
-// A changed title needs a fresh selection at approval. After that, IDs pin the destination.
+const identifier = z.string().min(1).max(512).regex(/^[\w:.-]+$/);
+export const chatAddress = z.object({ environment: z.uuid(), project: identifier, thread: identifier }).strict();
+export type ChatAddress = z.infer<typeof chatAddress>;
+
+async function lookup(call: T3Call, projectId: string, threadId: string) {
+  const owner = await activeProject(call, projectId);
+  const chat = (await chats(call, owner.id, threadId)).get(threadId);
+  if (!chat) return { error: "The T3 destination changed. Reopen and choose a chat again." } as const;
+  // The environment is in T3's thread link even when peer linking is disabled.
+  const environmentId = /(?:^|\]\()<?(?:t3-thread:\/\/v2|https:\/\/[^/]+\/threads)\/([^/\s]+)\/\S+$/.exec(chat.link ?? "")?.[1];
+  if (!environmentId) return { error: "Couldn’t verify this chat’s T3 environment. Check the T3 version." } as const;
+  return {
+    environmentId,
+    project: { id: owner.id, title: owner.title },
+    chat: { id: chat.id, title: chat.title },
+  };
+}
+
+export async function resolveChat(address: ChatAddress, signal: AbortSignal) {
+  const connection = getT3Connection();
+  if (!connection) throw new T3ConnectionError("unauthorized");
+  return withT3(connection, signal, async call => {
+    const target = await lookup(call, address.project, address.thread);
+    if ("error" in target || !target.project.title.trim() || target.environmentId !== address.environment) throw new T3ConnectionError("unavailable");
+    return target;
+  });
+}
+
+// Ongoing follows stay pinned by ID across renames. A one-off approval also pins the displayed names.
 export async function checkChat(target: T3Target, signal?: AbortSignal, batch?: {
   environmentId: string;
   deliveryId: string;
+  requireTitles?: boolean;
   prepare: (session: string) => Promise<{ message: string } | { error: string }>;
 }): Promise<{ environmentId: string } | { error: string }> {
   const connection = getT3Connection();
   if (!connection) return { error: "Reconnect T3 Code in Settings to use this chat." };
   return withT3(connection, signal, async call => {
-    const owner = await activeProject(call, target.project.id);
-    const chat = (await chats(call, owner.id, target.chat.id)).get(target.chat.id);
-    if (!chat || (!batch && (owner.title !== target.project.title || chat.title !== target.chat.title))) {
+    const result = await lookup(call, target.project.id, target.chat.id);
+    if ("error" in result) return result;
+    const { project: owner, chat, environmentId } = result;
+    if ((!batch || batch.requireTitles) && (owner.title !== target.project.title || chat.title !== target.chat.title)) {
       return { error: "The T3 destination changed. Reopen and choose a chat again." };
     }
-    // The environment is in T3's thread link even when peer linking is disabled.
-    const environmentId = /(?:^|\]\()<?(?:t3-thread:\/\/v2|https:\/\/[^/]+\/threads)\/([^/\s]+)\/\S+$/.exec(chat.link)?.[1];
-    if (!environmentId) return { error: "Couldn’t verify this chat’s T3 environment. Check the T3 version." };
     if (batch && environmentId !== batch.environmentId) return { error: "Reconnect the original T3 environment to resume." };
     if (batch) {
       // T3 deduplicates clientRequestId within one OAuth session.

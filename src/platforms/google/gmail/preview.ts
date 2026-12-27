@@ -47,7 +47,7 @@ export function readCache() {
   return getSyncState<PreviewCache>(getAppStateDb(), gmailCache);
 }
 
-export function parseThread(raw: unknown, since: string, now: number): CachedThread {
+export function parseThread(raw: unknown, since: string, now: number, includeAutomated = false): CachedThread {
   const data = thread.parse(raw);
   let historyId = data.historyId;
   const messages: CachedMessage[] = [];
@@ -63,9 +63,9 @@ export function parseThread(raw: unknown, since: string, now: number): CachedThr
       message.labelIds.some(label => ["SPAM", "TRASH", "DRAFT"].includes(label))) continue;
     const headers = message.payload.headers;
     const values = (name: string) => headers.filter(h => h.name.toLowerCase() === name).map(h => h.value);
-    if (values("auto-submitted").some(value => value.toLowerCase() !== "no") ||
+    if (!includeAutomated && (values("auto-submitted").some(value => value.toLowerCase() !== "no") ||
       values("list-id").length || values("list-unsubscribe").length ||
-      values("precedence").some(value => /^(bulk|list|junk)$/i.test(value))) continue;
+      values("precedence").some(value => /^(bulk|list|junk)$/i.test(value)))) continue;
     const addresses = (name: string) => values(name).flatMap(value =>
       addressParser(value, { flatten: true }).filter((a): a is Mailbox => !!a.address?.includes("@")));
     const authors = addresses("from");
@@ -73,7 +73,7 @@ export function parseThread(raw: unknown, since: string, now: number): CachedThr
     // bypass the hidden-contact check for co-authored mail.
     if (authors.length > 1) return { id: data.id, historyId, messages: [] };
     const from = authors[0];
-    if (!from || /^(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer-daemon)[+@]/i.test(from.address)) continue;
+    if (!from || (!includeAutomated && /^(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer-daemon)[+@]/i.test(from.address))) continue;
     const to = [...addresses("to"), ...addresses("cc"), ...addresses("bcc")];
     messages.push({
       time, sent: message.labelIds.includes("SENT"), from, to,
@@ -91,11 +91,20 @@ export function gmailPreview(db: Database, day?: string): GmailPreview {
   const grant = gmailGrant();
   const cache = grant && readCache();
   if (!cache || cache.account !== grant.account) return { syncedAt: null, threads: [] };
-  if (db.query("SELECT 1 FROM contacts WHERE is_self = 1 AND hidden = 1").get()) return { syncedAt: cache.syncedAt, threads: [] };
   const since = firstDay(Date.now());
   const candidates = cache.threads.map(t => ({ id: t.id, messages: t.messages.filter(m => m.time >= since) }))
     .filter(t => t.messages.some(m => m.sent) && (!day || t.messages.some(m => m.time.startsWith(day))));
-  if (!candidates.length) return { syncedAt: cache.syncedAt, threads: [] };
+  const threads = visibleGmailThreads(db, candidates);
+  const latest = (t: GmailThread) => {
+    const matches = day ? t.messages.filter(m => m.time.startsWith(day)) : t.messages;
+    return matches[matches.length - 1].time;
+  };
+  threads.sort((a, b) => latest(b).localeCompare(latest(a)));
+  return { syncedAt: cache.syncedAt, threads };
+}
+
+export function visibleGmailThreads(db: Database, candidates: CachedThread[]): GmailThread[] {
+  if (!candidates.length || db.query("SELECT 1 FROM contacts WHERE is_self = 1 AND hidden = 1").get()) return [];
   // SQLite lower() folds ASCII only. Match linked addresses in JS so both
   // sides use the same Unicode case folding, including hidden contacts.
   const contacts = db.query<{ email: string; id: number; name: string; hidden: number }, []>(`
@@ -127,10 +136,5 @@ export function gmailPreview(db: Database, day?: string): GmailPreview {
       })),
     });
   }
-  const latest = (t: GmailThread) => {
-    const matches = day ? t.messages.filter(m => m.time.startsWith(day)) : t.messages;
-    return matches[matches.length - 1].time;
-  };
-  threads.sort((a, b) => latest(b).localeCompare(latest(a)));
-  return { syncedAt: cache.syncedAt, threads };
+  return threads;
 }

@@ -26,6 +26,7 @@ import {
 import { hiddenEventExclusionClause } from "../db/events";
 import { t3ThreadUrl } from "../platforms/t3code/environment";
 import { driveRevision, routeNamePattern } from "../platforms/comma/parser";
+import { createGmailReviews } from "./gmail-search";
 import { gmailGrant } from "../platforms/google/gmail/auth";
 import { firstDay as gmailFirstDay, gmailPreview } from "../platforms/google/gmail/preview";
 import { routeRevision } from "../platforms/google/health/routes";
@@ -284,7 +285,9 @@ const semanticSearch: SemanticSearch | undefined = apiConfig.embeddings && {
     return embeddingsDbPool;
   }),
 };
+const gmailReviews = createGmailReviews(db);
 const { handleMcpRequest, isMcpHttpEnabled, getMcpSessionCount, getLastPublicCallAt } = createMcpHandler(readDb, {
+  gmailSession: gmailReviews.session,
   schedulerEnabled: apiConfig.scheduler.enabled,
   publicUrl: apiConfig.server.public_url,
   semanticSearch,
@@ -507,6 +510,7 @@ app.use("*", cors());
 
 // Mount sub-routes
 app.route("/", authRoutes);
+app.route("/", gmailReviews.routes);
 app.route("/", statusRoutes);
 app.route("/", jobsRoutes);
 app.route("/", backfillRoutes);

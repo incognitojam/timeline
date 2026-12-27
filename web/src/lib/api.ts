@@ -1,3 +1,4 @@
+import { GMAIL_REVIEW_API, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
 import { DISCORD_SUBSCRIPTION, type DiscordSubscription } from "@platforms/discord/shared/subscription";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
@@ -2164,6 +2165,20 @@ export interface SyncSourceInfo {
   secrets: SyncSourceSecretInfo[];
   authStatus?: "connected" | "needs-reauth" | "not-configured";
   connection?: import("@shared/oauth").GoogleHealthConnectionInfo;
+}
+
+export async function reviewGmailSearch(
+  id: string, action: GmailReviewAction, signal: AbortSignal, selected?: string[],
+): Promise<GmailReview | { waiting: true; expires: number } | { done: true }> {
+  const draft = action === "review" && id.startsWith("t3?") ? new URLSearchParams(id.slice(3)) : undefined;
+  const res = await apiFetch(API_BASE + GMAIL_REVIEW_API, {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal, cache: "no-store",
+    body: JSON.stringify(draft ? {
+      action: "open", purpose: draft.get("purpose"), query: draft.get("query"),
+      t3: { environment: draft.get("environment"), project: draft.get("project"), thread: draft.get("thread") },
+    } : { id, action, selected }),
+  });
+  return parseApiJson(res, "Couldn’t load this request.");
 }
 
 export async function fetchGmailPreview(date: string | undefined, signal: AbortSignal): Promise<GmailPreview> {
