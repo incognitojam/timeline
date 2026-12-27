@@ -3,9 +3,10 @@ import { getAppStateDb, getSyncState, setSyncState } from "../../../db/app-state
 import type { SyncSource } from "../../../sync/types";
 import { accessGmail, gmailGrant, gmailRoot, gmailRetry } from "./auth";
 import { firstDay, parseThread, readCache, threadRef, type CachedThread, type PreviewCache } from "./preview";
+import { GMAIL_SEARCH_LIMIT } from "./shared/search";
 import { gmailCache, GMAIL_THREADS } from "./shared/preview";
 
-class GmailError extends Error {}
+export class GmailError extends Error {}
 
 async function read(path: string, params: Record<string, string>, grant: Awaited<ReturnType<typeof accessGmail>>, signal?: AbortSignal) {
   const response = await fetch(gmailRoot + path + "?" + new URLSearchParams(params), {
@@ -14,7 +15,7 @@ async function read(path: string, params: Record<string, string>, grant: Awaited
   });
   if (response.ok) return response.json();
   await response.body?.cancel();
-  if (response.status === 404 && path.startsWith("threads/")) return null;
+  if (response.status === 404 && (path.startsWith("threads/") || path.startsWith("messages/"))) return null;
   const retry = response.headers.get("retry-after");
   if (retry && gmailGrant()?.grant === grant.grant) {
     const until = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
@@ -24,6 +25,36 @@ async function read(path: string, params: Record<string, string>, grant: Awaited
   if (response.status === 403) throw new GmailError("Gmail refused access. Check the Gmail API, permissions and quota.");
   if (response.status === 429) throw new GmailError("Gmail rate limit reached. Try again later.");
   throw new GmailError(`Gmail request failed (HTTP ${response.status}).`);
+}
+
+export async function searchGmail(query: string, expectedGrant: string, signal: AbortSignal) {
+  const until = getSyncState<number>(getAppStateDb(), gmailRetry);
+  if (until && until > Date.now()) throw new GmailError("Gmail rate limit reached. Try again later.");
+  const grant = await accessGmail();
+  if (grant.grant !== expectedGrant) throw new GmailError("Gmail connection changed.");
+  const listing = z.object({
+    messages: z.array(threadRef).max(GMAIL_SEARCH_LIMIT).default([]), nextPageToken: z.string().optional(),
+  }).parse(await read("messages", {
+    q: query, maxResults: String(GMAIL_SEARCH_LIMIT), fields: "messages(id),nextPageToken",
+  }, grant, signal));
+  const candidates: CachedThread[] = [];
+  async function receipt(ref: z.infer<typeof threadRef>) {
+    if (gmailGrant()?.grant !== expectedGrant) throw new GmailError("Gmail connection changed.");
+    const raw = await read("messages/" + ref.id, {
+      fields: "id,internalDate,labelIds,snippet,payload(headers(name,value))",
+    }, grant, signal);
+    if (raw === null) return;
+    if (threadRef.parse(raw).id !== ref.id) throw new GmailError("Unexpected Gmail response.");
+    // Each receipt stands alone, including automated mail outside the preview window.
+    const item = parseThread({ id: crypto.randomUUID(), messages: [raw] }, "", Date.now(), true);
+    if (item.messages.length) return item;
+  }
+  const batchSize = 3;
+  for (let i = 0; i < listing.messages.length; i += batchSize) {
+    const results = await Promise.all(listing.messages.slice(i, i + batchSize).map(receipt));
+    for (const item of results) if (item) candidates.push(item);
+  }
+  return { candidates, more: !!listing.nextPageToken };
 }
 
 async function syncPreview(now: number, signal?: AbortSignal) {

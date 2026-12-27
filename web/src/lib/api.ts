@@ -1,5 +1,6 @@
+import { GMAIL_REVIEW_API, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
-import { DISCORD_SUBSCRIPTION, type DiscordSubscription, type DiscordTarget, type T3Choice } from "@platforms/discord/shared/subscription";
+import { DISCORD_SUBSCRIPTION, type DiscordSubscription } from "@platforms/discord/shared/subscription";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
@@ -25,7 +26,7 @@ import type {
   MusicRankingsOverview,
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
-import { T3_API, type T3Integration } from "@shared/t3-integration";
+import { T3_API, type T3Integration, type T3Target, type T3Choice } from "@shared/t3-integration";
 import type { IndexingStatus } from "@shared/indexing";
 import type { BackupStatus } from "@shared/backup-status";
 import type { NetworkSettings } from "@shared/network-settings";
@@ -2166,6 +2167,20 @@ export interface SyncSourceInfo {
   connection?: import("@shared/oauth").GoogleHealthConnectionInfo;
 }
 
+export async function reviewGmailSearch(
+  id: string, action: GmailReviewAction, signal: AbortSignal, selected?: string[],
+): Promise<GmailReview | { waiting: true; expires: number } | { done: true }> {
+  const draft = action === "review" && id.startsWith("t3?") ? new URLSearchParams(id.slice(3)) : undefined;
+  const res = await apiFetch(API_BASE + GMAIL_REVIEW_API, {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal, cache: "no-store",
+    body: JSON.stringify(draft ? {
+      action: "open", purpose: draft.get("purpose"), query: draft.get("query"),
+      t3: { environment: draft.get("environment"), project: draft.get("project"), thread: draft.get("thread") },
+    } : { id, action, selected }),
+  });
+  return parseApiJson(res, "Couldn’t load this request.");
+}
+
 export async function fetchGmailPreview(date: string | undefined, signal: AbortSignal): Promise<GmailPreview> {
   const url = API_BASE + "/api/gmail/preview" + (date ? "?date=" + encodeURIComponent(date) : "");
   return parseApiJson(await apiFetch(url, { signal, cache: "no-store" }), "Couldn’t load Gmail preview.");
@@ -3188,7 +3203,7 @@ export async function discordDestinations(conversationId: string, projectId: str
 }
 
 export async function discordSubscription(
-  conversationId: string, change?: { target: DiscordTarget } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
+  conversationId: string, change?: { target: T3Target } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
 ) {
   const url = `${API_BASE}${DISCORD_SUBSCRIPTION}?${new URLSearchParams({ conversationId })}`;
   const response = await apiFetch(url, change && {

@@ -7,6 +7,11 @@ export function isLocalT3McpUrl(url: string): boolean {
   return /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?\/mcp\/?$/.test(url) && URL.canParse(url);
 }
 
+export function t3ChatUrl(environment: string, id: string) {
+  if (!id || id === "." || id === "..") return;
+  return `t3code://threads/${environment}/${encodeURIComponent(id)}`;
+}
+
 export interface T3Workspace {
   id: string;
   title: string;
@@ -25,4 +30,14 @@ export interface T3Integration {
   restoreAccess?: boolean;
   workspaces: T3Workspace[];
   error?: string;
+}
+
+export interface T3Choice {
+  id: string;
+  title: string;
+}
+
+export interface T3Target {
+  project: T3Choice;
+  chat: T3Choice;
 }

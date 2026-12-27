@@ -90,6 +90,8 @@ import {
 import { MCP_FEEDBACK_LIMITS, recordMcpFeedback } from "./mcp/feedback";
 import { sourceFreshness } from "./mcp/freshness";
 import { GET_UPDATES_DESCRIPTION, GET_UPDATES_SCHEMA, runGetUpdates } from "./mcp/updates";
+import { gmailInput, type GmailSearchInput } from "./mcp/gmail";
+import { GMAIL_SEARCH_TOOL } from "./platforms/google/gmail/shared/search";
 import { DISCORD_FOLLOW_TOOL } from "./platforms/discord/shared/subscription";
 import { getDiscordComponentsText } from "./platforms/discord/shared/components";
 import { isConversationEventType } from "./shared/grouping";
@@ -789,6 +791,7 @@ function splitSources(value: string | undefined): string[] | undefined {
 
 export interface RegisterToolsOptions {
   /** Only the HTTP service can hold a request until the owner approves in the web app. */
+  gmailSearch?: (input: GmailSearchInput) => { text: string } | { error: string };
   prepareDiscordFollow?: (input: { event_id: number; chat_title?: string; webhook_url?: string }) =>
     Promise<{ text: string } | { error: string }>;
   /** Optional recorder used by transports to persist MCP tool call metadata. */
@@ -933,6 +936,20 @@ export function registerTools(
       }
     }
   }
+
+  const gmailSearch = options.gmailSearch;
+  if (gmailSearch) tool(
+    GMAIL_SEARCH_TOOL,
+    "Request one Gmail search with purpose and query. In T3 include t3 with current environment, project and thread IDs for automatic delivery. Show the review link. Otherwise use pickup alone after sharing.",
+    gmailInput.shape,
+    { title: "Request Gmail excerpts", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    async (params, extra) => instrumentToolCall(GMAIL_SEARCH_TOOL, undefined, extra, () => {
+      const result = gmailSearch(params);
+      return "error" in result
+        ? { isError: true, content: [{ type: "text", text: result.error }] }
+        : { content: [{ type: "text", text: result.text }] };
+    }),
+  );
 
   const prepare = options.prepareDiscordFollow;
   if (prepare) tool(

@@ -15,16 +15,16 @@ import { registerTools } from "./mcp-tools";
  * the constant in the same diff, deliberately. Measured with cl100k_base as
  * an estimate — Claude's tokenizer differs by roughly ±15%.
  *
- * Measure a writable HTTP session with optional subscription setup enabled.
+ * Measure a writable HTTP session with optional subscription and Gmail requests enabled.
  */
-const TOOL_SCHEMA_TOKEN_BUDGET = 3928;
+const TOOL_SCHEMA_TOKEN_BUDGET = 4355;
 
 describe("MCP tool schema context cost", () => {
   test(`tools/list payload stays within ${TOOL_SCHEMA_TOKEN_BUDGET} tokens`, async () => {
     const db = getDb();
     initDb(db);
     const server = new McpServer({ name: "timeline", version: "0.0.0" });
-    registerTools(server, wrapDatabase(db), { prepareDiscordFollow: async () => ({ text: "" }) });
+    registerTools(server, wrapDatabase(db), { gmailSearch: () => ({ text: "" }), prepareDiscordFollow: async () => ({ text: "" }) });
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);

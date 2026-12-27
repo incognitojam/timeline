@@ -26,6 +26,7 @@ import { PRODUCT_VERSION } from "../product-version";
 import { discordWebhookBase } from "../platforms/discord/subscriptions";
 import { isAuthEnabled } from "./auth";
 import { prepareDiscordFollow } from "./discord-pairing";
+import type { createGmailReviews } from "./gmail-search";
 import { ownOrigin } from "./request-guard";
 import { isT3OwnerOrigin } from "./t3-connection";
 import { getMcpBearerToken, isMcpEnabled, type McpAccess, mcpAccess, mcpAccessForHash, touchMcpToken } from "./mcp-tokens";
@@ -36,7 +37,8 @@ interface McpSession {
   createdAt: number;
   /** SHA-256 of the token that opened the session; only that token may use it. */
   tokenHash: string;
-  pairingOrigin?: string;
+  reviewOrigin?: string;
+  closeMail?: () => void;
 }
 
 // Session timeout: 1 hour of inactivity
@@ -105,7 +107,7 @@ const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
  */
 export function createMcpHandler(
   readDb: QueryExecutor,
-  options: { schedulerEnabled?: boolean; publicUrl?: string; semanticSearch?: SemanticSearch } = {},
+  options: { gmailSession?: ReturnType<typeof createGmailReviews>["session"]; schedulerEnabled?: boolean; publicUrl?: string; semanticSearch?: SemanticSearch } = {},
 ) {
   const sessions = new Map<string, McpSession>();
 
@@ -135,6 +137,7 @@ export function createMcpHandler(
       for (const [sessionId, session] of sessions) {
         if (now - session.createdAt > SESSION_TIMEOUT_MS || !mcpAccessForHash(session.tokenHash)) {
           console.log(`[MCP] Cleaning up stale session: ${sessionId}`);
+          session.closeMail?.();
           session.transport.close();
           sessions.delete(sessionId);
         }
@@ -145,7 +148,7 @@ export function createMcpHandler(
     }
   }, CLEANUP_INTERVAL_MS);
 
-  function createSession(access: McpAccess, hiddenContacts: ReadonlySet<number>, origin: string): {
+  function createSession(access: McpAccess, hiddenContacts: ReadonlySet<number>, origin: string, funnel: boolean): {
     transport: WebStandardStreamableHTTPServerTransport;
     server: McpServer;
   } {
@@ -211,10 +214,12 @@ export function createMcpHandler(
     }
 
     const reviewOrigin = options.publicUrl ? new URL(options.publicUrl).origin : origin;
-    const canPair = options.schedulerEnabled && !access.readOnly && isAuthEnabled() && discordWebhookBase()
-      && isT3OwnerOrigin(origin) && isT3OwnerOrigin(reviewOrigin);
+    const canReview = !access.readOnly && isAuthEnabled() && isT3OwnerOrigin(origin) && isT3OwnerOrigin(reviewOrigin);
+    const canPair = canReview && options.schedulerEnabled && discordWebhookBase();
+    const mail = canReview && !funnel ? options.gmailSession?.(access.hash, reviewOrigin) : undefined;
     registerTools(server, readDb, {
       semanticSearch: options.semanticSearch,
+      gmailSearch: mail?.call,
       prepareDiscordFollow: canPair
         ? input => prepareDiscordFollow(readDb, reviewOrigin, access.hash, input) : undefined,
       recordToolCall: persistToolCall,
@@ -230,11 +235,13 @@ export function createMcpHandler(
           server,
           createdAt: Date.now(),
           tokenHash: access.hash,
-          pairingOrigin: canPair ? origin : undefined,
+          closeMail: mail?.close,
+          reviewOrigin: canPair || mail ? origin : undefined,
         });
       },
       onsessionclosed: (sessionId: string | undefined) => {
         if (sessionId) {
+          mail?.close();
           console.log(`[MCP] Session closed: ${sessionId}`);
           sessions.delete(sessionId);
         }
@@ -328,7 +335,8 @@ export function createMcpHandler(
 
       if (sessionId) {
         const session = sessions.get(sessionId);
-        if (session && session.tokenHash === access.hash && (!session.pairingOrigin || session.pairingOrigin === origin)) {
+        if (session && session.tokenHash === access.hash && !(funnel && session.closeMail)
+          && (!session.reviewOrigin || session.reviewOrigin === origin)) {
           session.createdAt = Date.now();
           return session.transport.handleRequest(req);
         }
@@ -348,7 +356,7 @@ export function createMcpHandler(
         });
       }
 
-      const { transport } = createSession(access, await hiddenContactIds(readDb), origin);
+      const { transport } = createSession(access, await hiddenContactIds(readDb), origin, funnel);
       return transport.handleRequest(req);
     },
 

@@ -70,6 +70,27 @@ Elsewhere, or for Claude Code started only from a terminal, the header can come 
 
 If you added Timeline earlier with the token in the URL (`/mcp/<token>`), that token may be sitting in config files, logs and shell history. Create a new token, then remove the old entry from the scope it was added in: `claude mcp get timeline` shows the scope, and `claude mcp add` without `-s` adds to the local scope, which takes precedence in that project. Add the server as above, check that `claude mcp get timeline` shows the new URL, and then revoke the old token.
 
+## One-time Gmail search
+
+With [Gmail connected](source-setup.md#gmail), ask a chat to find a receipt or earlier correspondence. The `request_gmail_search` tool is available to full-access HTTP sessions on HTTPS or loopback with Timeline sign-in enabled. Public Funnel connections, read-only tokens and standalone stdio sessions cannot use it.
+
+1. Open the review link. Check the account, purpose, exact query and destination. The agent suggests the search. Timeline looks up the project and chat in T3 but cannot prove who created a link. Only approve requests you initiated.
+2. **Allow once** sends the query to Gmail. Timeline checks up to ten matching messages from any date, including automated receipts. It skips spam, trash, drafts and messages with a hidden participant matched by linked email address. Names or addresses in the excerpt can still appear.
+3. Check the excerpts to share. Each includes its sender, UTC date and subject. No full bodies or attachments are fetched. **Decline** discards the request.
+4. For a named T3 chat, **Send & continue** queues the selected excerpts as a new turn there. This can use AI credits. If delivery is uncertain, check that chat before trying again. For manual pickup, choose **Share** and tell the original chat “done”. Only the original MCP session can collect the selection once with its private pickup code. You can withdraw it on the review page until it is collected.
+
+Reviews expire after ten minutes or a service restart. A direct T3 request can outlive its originating MCP session. Revoking the requesting token or disconnecting Gmail invalidates it. The activity log records calls and status, omitting the tool arguments and results. The mail search stays out of the archive. Chat records, including any imported into Timeline, can retain shared excerpts.
+
+### Continue in T3 Code
+
+[Connect T3 Code](#personal-chat-workspaces-on-the-mac) with permission to manage threads. The destination must be an existing writable top-level chat in that T3 environment. To open a managed project's review link on a phone, set `[server].public_url` to Timeline’s private HTTPS address. Without it, the local adapter generates a link that opens only on the Mac. The agent can get its current thread ID from `t3_thread_list`, the project ID from the matching row and the environment ID from its thread link. In a project with Timeline MCP, pass these as `t3: { environment, project, thread }` alongside `purpose` and `query`. Show the returned link and end the turn. Without a T3 destination the tool uses manual pickup.
+
+**Projects without Timeline MCP** can use this link template with your private Timeline web address. Fill in the five values with URL-encoded text, for example using `URLSearchParams`. The query and purpose are visible in the chat and browser history. The link is a reusable suggestion, grants no access and requires a fresh signed-in review each time.
+
+```text
+https://timeline.example.com/gmail/review#t3?environment=ENVIRONMENT&project=PROJECT&thread=THREAD&purpose=PURPOSE&query=QUERY
+```
+
 ## Checkpoints
 
 `get_updates` can keep an agent's place under a name: put a line such as "Catch me up with `get_updates` and checkpoint `morning-brief`" in the agent's standing instructions, and each catch-up starts where that name last finished. Names are shared by every token, so give each agent its own; two agents on one name see each other's catch-ups as already read. A checkpoint moves on the last page of a catch-up with no `sources` or `conversation_id`, and only when the catch-up started at or before it. Read-only connections, such as a claude.ai connector made with `--read-only`, create and move checkpoints like any other, since a checkpoint is a bookmark, not your data; so a read-only client can move any checkpoint it names, another agent's included. A reply from a checkpoint lists where its last three moves started, so an agent can catch up again from before a move it didn't make. A checkpoint no call has used for 90 days is deleted the next time any checkpoint is created or moved.

@@ -402,6 +402,12 @@ test("the owner selects an unmanaged T3 chat and only new posts are queued there
   expect(await (await api.request(options, { headers })).json()).toEqual([project]);
   expect(await (await api.request(options + "&projectId=external", { headers })).json()).toEqual([chat]);
   expect((await choose({ target: { project, chat: { ...chat, title: "Renamed" } } })).status).toBe(409);
+  moved = true;
+  expect(await (await choose({ target })).text()).toContain("destination changed");
+  moved = false;
+  environmentId = "";
+  expect(await (await choose({ target })).text()).toContain("Check the T3 version");
+  environmentId = "local";
   invalidPage = true;
   expect((await choose({ target })).status).toBe(409);
   invalidPage = false;

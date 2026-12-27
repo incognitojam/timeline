@@ -16,6 +16,7 @@ import {
   isJSONRPCRequest,
   isJSONRPCResultResponse,
 } from "@modelcontextprotocol/sdk/types.js";
+import { GMAIL_SEARCH_TOOL } from "../platforms/google/gmail/shared/search";
 import { DISCORD_FOLLOW_TOOL } from "../platforms/discord/shared/subscription";
 import { getAppStateDb } from "../db/app-state";
 
@@ -176,7 +177,8 @@ export function recordMcpToolCall(
 ): void {
   // Never replay bearer URLs or pending review links, including SDK validation errors.
   const raw = stringifyArgs(input.toolName === "send_feedback" ? feedbackArgsShape(input.args) : input.args);
-  const privateCall = input.toolName === DISCORD_FOLLOW_TOOL || (raw && /"webhook_?url":|\/v1\/hooks\//i.test(raw));
+  const privateCall = input.toolName === DISCORD_FOLLOW_TOOL || input.toolName.endsWith(GMAIL_SEARCH_TOOL) ||
+    (raw && /"(pickup|webhook_?url)":|\/v1\/hooks\//i.test(raw));
   const args = truncateBody(privateCall ? null : raw);
   const result = truncateBody(privateCall ? null : input.resultText);
   const truncated = args.truncated || result.truncated;

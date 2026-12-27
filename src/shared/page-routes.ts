@@ -18,6 +18,7 @@ export const ROUTES = {
   BACKUPS: "/settings/backups",
   T3_INTEGRATION: "/settings/integrations/t3",
   ATTACHMENTS: "/attachments",
+  GMAIL_REVIEW: "/gmail/review",
   AGENT_ACCESS: "/agent-access",
   MCP: "/mcp-sessions",
   EVAL: "/eval",

@@ -1,4 +1,5 @@
-import { DISCORD_TASK_PROMPT, DISCORD_REPLAY_KEY, type DiscordSubscription, type DiscordTarget, type T3Choice } from "@platforms/discord/shared/subscription";
+import type { T3Target, T3Choice } from "@shared/t3-integration";
+import { DISCORD_TASK_PROMPT, DISCORD_REPLAY_KEY, type DiscordSubscription } from "@platforms/discord/shared/subscription";
 import { createMemo, createSignal, createUniqueId, For, type JSX, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import { ROUTES } from "../../lib/routes";
 import { discordDestinations, discordFollowRequest, discordSubscription } from "../../lib/api";
@@ -124,7 +125,7 @@ function ChooseChat(props: {
   conversationId: string;
   busy: boolean;
   cancel: () => void;
-  approve: (target: DiscordTarget) => void;
+  approve: (target: T3Target) => void;
 }) {
   const [project, setProject] = createSignal<T3Choice>();
   const [chat, setChat] = createSignal<T3Choice>();
@@ -194,7 +195,7 @@ export default function DiscordFollow(props: { conversationId: string; title: st
     }
   }
 
-  async function request(change?: { target: DiscordTarget } | { webhook: string } | { stop: string }) {
+  async function request(change?: { target: T3Target } | { webhook: string } | { stop: string }) {
     if (busy()) return;
     ++revision;
     setBusy(true);

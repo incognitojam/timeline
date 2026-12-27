@@ -330,6 +330,8 @@ Each refresh checks up to 30 threads with sent mail in the last 30 UTC days. Gma
 
 The preview and credentials live in local app state. They stay outside the main archive, global search, AI summaries, MCP and Timeline’s database backups. System backups may still copy them. A failed refresh keeps the previous preview. Older messages disappear from view when they age out and leave storage on the next successful refresh. **Disconnect and clear preview** stops syncing and removes the local preview and credentials. To revoke the grant at Google, also remove it from [your Google account](https://myaccount.google.com/connections).
 
+For an agent to find older mail, see [One-time Gmail search](mcp.md#one-time-gmail-search).
+
 ## Google Health Setup
 
 Google Health replaces the Fitbit Web API sync for current health metrics. Existing Fitbit history remains readable, and Fitbit Google Takeout imports still work. VO2 max is not available from Google Health.

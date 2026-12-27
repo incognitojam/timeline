@@ -1,3 +1,4 @@
+import type { T3Target } from "../../shared/t3-integration";
 import { randomUUID } from "node:crypto";
 import { deleteSecret, getSecret, setSecret } from "../../config/secrets";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
@@ -6,15 +7,15 @@ import { hiddenEventExclusionClause } from "../../db/events";
 import { wrapDatabase, type QueryExecutor } from "../../db/pool";
 import { openReadonlyTimelineDb } from "../../db/readonly";
 import { getT3Connection } from "../../workspaces/t3-client";
-import { checkChat } from "./t3-chats";
+import { checkChat } from "../../workspaces/t3-chats";
 import { subscriptionSource } from "./refresh";
-import { DISCORD_SUBSCRIPTIONS_KEY, type DiscordSubscription, type DiscordTarget } from "./shared/subscription";
+import { DISCORD_SUBSCRIPTIONS_KEY, type DiscordSubscription } from "./shared/subscription";
 
 interface Follow {
   id: string;
   account: string;
   conversationId: string;
-  target?: DiscordTarget & { environmentId: string };
+  target?: T3Target & { environmentId: string };
   pendingSession?: string;
   since: string;
   cursor: number;
@@ -94,7 +95,7 @@ export async function subscriptionStatus(db: QueryExecutor, conversationId: stri
   }
 }
 
-export async function subscribe(db: QueryExecutor, conversationId: string, destination: string | DiscordTarget, refusal?: (account: string) => string | undefined) {
+export async function subscribe(db: QueryExecutor, conversationId: string, destination: string | T3Target, refusal?: (account: string) => string | undefined) {
   if (typeof destination === "string" && !validWebhook(destination)) return { error: "Use a new task URL from the configured T3 Connect tunnel." };
   const check = await eligibleConversation(db, conversationId);
   if (!check.account) return { error: check.unavailable };
