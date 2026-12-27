@@ -328,12 +328,31 @@ bun run src/scripts/eval-semantic-search.ts --mode=windows  # windows only
 bun run src/scripts/eval-semantic-search.ts --mode=both     # both, merged by distance
 ```
 
-A window hit matches an event expectation when the event is one of the
-window's own messages, and a range when their spans overlap. For "every
-conversation about X" cases, give the case a range expectation carrying the
-`conversation_id` of each conversation it should find (an eval fixture's
-`expect.conversations` list imports as these); the script reports how many of
-them reach the top `--k` hits (default 10) as `conversations@k`.
+Recall@10 and MRR keep their original scoring. An event ID can match any
+primary message in a window. Overlap provides context only. A range can
+match either the conversation or an overlapping time span, so even a hit on
+the wrong day can earn credit.
+
+To compare the top `--k` hits (default 10), use these measures together.
+
+- **Conversations@k** counts the share of expected conversations found. List
+  them in the fixture’s `expect.conversations` with a `conversation_id`,
+  `start` and `end`.
+- **Passages@k** counts the share of positive targets found. An exact event
+  must be present. For a range, at least one returned message must fall
+  within the time bounds, including the endpoints. The source and
+  conversation must also match when specified. Use ISO timestamps. Times
+  without an offset are treated as UTC.
+- **Events outside targets@k** counts distinct events outside all positive
+  targets. A larger window can bring back useful context as well as unrelated
+  messages. An event returned both individually and in a window counts once.
+
+Case and overall summaries average each measure across queries with applicable
+targets. Duplicate positive labels count separately, as in recall. If a range
+is invalid or a window’s messages are missing or in a different conversation,
+the report explains why it skipped the passage measures for that query.
+A failed window search stops a run that requires windows. Use `--json` for
+individual counts.
 
 ## Semantic search via MCP
 
