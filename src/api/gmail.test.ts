@@ -350,6 +350,28 @@ test("Gmail searches once on owner approval and releases only selected excerpts 
   }
 });
 
+test("a Gmail search with no content returns an empty review and consumes the approval", async () => {
+  await connect();
+  const token = createMcpToken({ label: "Empty search", readOnly: false, tailnetOnly: true });
+  const client = await searchClient(token.token);
+  try {
+    const { id } = await client.start();
+    const calls: string[] = [];
+    globalThis.fetch = (async input => {
+      calls.push(new URL(String(input)).pathname);
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    const response = await review(id, "search");
+    expect(response.status).toBe(200);
+    expect((await response.json()).results).toEqual({ items: [], more: false });
+    expect((await review(id, "search")).status).toBe(409);
+    expect(calls).toEqual([new URL("messages", gmailRoot).pathname]);
+  } finally {
+    await client.close();
+    revokeMcpToken(String(token.id));
+  }
+});
+
 test("declining, hiding a recipient, changing the connection or revoking access blocks Gmail delivery", async () => {
   await connect();
   const token = createMcpToken({ label: "Mail lifecycle", readOnly: false, tailnetOnly: true });

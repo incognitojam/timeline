@@ -13,6 +13,7 @@ async function read(path: string, params: Record<string, string>, grant: Awaited
     headers: { Authorization: "Bearer " + grant.access_token }, redirect: "error",
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
   });
+  if (path === "messages" && response.status === 204) return { messages: [] };
   if (response.ok) return response.json();
   await response.body?.cancel();
   if (response.status === 404 && (path.startsWith("threads/") || path.startsWith("messages/"))) return null;

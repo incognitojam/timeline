@@ -112,7 +112,9 @@ function Request(props: { id: string }) {
           }>
             {(results) => (
               <>
-                <Show when={results().items.length} fallback={<p class="mt-5">No excerpts available to share.</p>}>
+                <Show when={results().items.length} fallback={
+                  <p class="mt-5">{results().more ? "No emails to share from this page." : "No matching emails available to share."}</p>
+                }>
                   <p class="mt-3 text-sm leading-relaxed">{request().target
                     ? "Selected excerpts and the details shown with them will stay in the chat. Sending starts an AI turn and may use credits."
                     : "Only checked excerpts and the details shown with them will go to the agent. They may stay in the chat."}</p>
