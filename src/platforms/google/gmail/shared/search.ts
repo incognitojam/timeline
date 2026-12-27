@@ -3,11 +3,13 @@ import type { GmailMessage } from "./preview";
 
 export const GMAIL_SEARCH_TOOL = "request_gmail_search";
 export const GMAIL_REVIEW_API = "/api/gmail/review";
-export const GMAIL_REVIEW_ACTIONS = ["review", "search", "decline", "share"] as const;
+export const GMAIL_REVIEW_ACTIONS = ["review", "sendOnce", "search", "preview", "decline", "share"] as const;
 export type GmailReviewAction = typeof GMAIL_REVIEW_ACTIONS[number];
 export const GMAIL_SEARCH_LIMIT = 10;
 
 export type GmailExcerpt = Pick<GmailMessage, "from" | "subject" | "excerpt"> & { date: string };
+
+export interface GmailBody { id: string; text: string; truncated: boolean }
 
 export interface GmailReview {
   purpose: string;
@@ -17,5 +19,5 @@ export interface GmailReview {
   connection?: string;
   target?: T3Target & { environmentId: string };
   expires: number;
-  results?: { items: (GmailExcerpt & { id: string })[]; more: boolean };
+  results?: { items: (GmailExcerpt & { id: string; body?: GmailBody | null })[]; more: boolean };
 }

@@ -57,6 +57,7 @@
     "date-fns": "^4.4.0",
     "effect": "^4.2.2",
     "hono": "^5.0.5",
+    "htmlparser2": "12.0.0",
     "jose": "^6.3.1",
     "js-tiktoken": "^1.0.21",
     "marked": "^18.4.4",

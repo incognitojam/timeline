@@ -134,7 +134,7 @@ export const REPLY_CHAR_BUDGET = 40_000;
  * The reply for as many of `count` items as fit the budget: at least one, which
  * cutToBudget may still cut. `reply(n)` renders the first n, and grows with n.
  */
-async function fitReply(count: number, reply: (n: number) => string | Promise<string>): Promise<string> {
+export async function fitReply(count: number, reply: (n: number) => string | Promise<string>): Promise<string> {
   const all = await reply(count);
   if (count <= 1 || all.length <= REPLY_CHAR_BUDGET) return all;
   let fits = 1;
@@ -942,7 +942,7 @@ export function registerTools(
     GMAIL_SEARCH_TOOL,
     "Request one Gmail search with purpose and query. In T3 include t3 with current environment, project and thread IDs for automatic delivery. Show the review link. Otherwise use pickup alone after sharing.",
     gmailInput.shape,
-    { title: "Request Gmail excerpts", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    { title: "Request Gmail search", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     async (params, extra) => instrumentToolCall(GMAIL_SEARCH_TOOL, undefined, extra, () => {
       const result = gmailSearch(params);
       return "error" in result

@@ -92,7 +92,7 @@ export default function GoogleConnection(props: {
           </p>
         </>}>
             <h3 class="font-medium">Private preview</h3>
-            <p class="mt-1 text-muted-foreground">Up to {GMAIL_THREADS} threads from the last {GMAIL_DAYS} days. Timeline keeps subjects, participants and short excerpts locally, outside AI summaries, MCP and Timeline backups. Agents can separately request a one-time Gmail search. You approve the query and choose any excerpts to share.</p>
+            <p class="mt-1 text-muted-foreground">Up to {GMAIL_THREADS} threads from the last {GMAIL_DAYS} days. Timeline keeps subjects, participants and short excerpts locally, outside AI summaries, MCP and Timeline backups. Agents can separately request a one-time Gmail search. You can approve the search and share matching email text in one step or review the results first.</p>
             <Show when={connected()}>
               <button type="button" class="mt-2 text-primary hover:underline" disabled={busy()} onClick={disconnect}>Disconnect and clear preview</button>
             </Show>

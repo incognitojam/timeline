@@ -3,10 +3,13 @@ import { getAppStateDb, getSyncState, setSyncState } from "../../../db/app-state
 import type { SyncSource } from "../../../sync/types";
 import { accessGmail, gmailGrant, gmailRoot, gmailRetry } from "./auth";
 import { firstDay, parseThread, readCache, threadRef, type CachedThread, type PreviewCache } from "./preview";
+import { gmailText } from "./text";
 import { GMAIL_SEARCH_LIMIT } from "./shared/search";
 import { gmailCache, GMAIL_THREADS } from "./shared/preview";
 
 export class GmailError extends Error {}
+class TemporaryGmailError extends GmailError {}
+export const GMAIL_BATCH_SIZE = 3;
 
 async function read(path: string, params: Record<string, string>, grant: Awaited<ReturnType<typeof accessGmail>>, signal?: AbortSignal) {
   const response = await fetch(gmailRoot + path + "?" + new URLSearchParams(params), {
@@ -25,20 +28,57 @@ async function read(path: string, params: Record<string, string>, grant: Awaited
   if (response.status === 401) throw new GmailError("Reconnect Gmail in Settings.");
   if (response.status === 403) throw new GmailError("Gmail refused access. Check the Gmail API, permissions and quota.");
   if (response.status === 429) throw new GmailError("Gmail rate limit reached. Try again later.");
-  throw new GmailError(`Gmail request failed (HTTP ${response.status}).`);
+  const Failure = response.status >= 500 ? TemporaryGmailError : GmailError;
+  throw new Failure(`Gmail request failed (HTTP ${response.status}).`);
+}
+
+export type GmailCandidate = CachedThread & { messageId: string };
+
+async function searchGrant(expectedGrant: string) {
+  const until = getSyncState<number>(getAppStateDb(), gmailRetry);
+  if (until && until > Date.now()) throw new TemporaryGmailError("Gmail rate limit reached. Try again later.");
+  const grant = await accessGmail();
+  if (grant.grant !== expectedGrant) throw new GmailError("Gmail connection changed.");
+  return grant;
+}
+
+export async function readGmailBodies(candidates: GmailCandidate[], expectedGrant: string, signal: AbortSignal) {
+  const grant = await searchGrant(expectedGrant).catch(error => {
+    if (error instanceof TemporaryGmailError) return null;
+    throw error;
+  });
+  if (!grant) return candidates.map(() => null);
+  signal.throwIfAborted();
+  return Promise.all(candidates.map(candidate => readGmailBody(candidate, grant, signal)));
+}
+
+async function readGmailBody(candidate: GmailCandidate, grant: Awaited<ReturnType<typeof accessGmail>>, signal: AbortSignal) {
+  const raw = await read("messages/" + candidate.messageId, {
+    format: "full", fields: "id,internalDate,labelIds,snippet,payload",
+  }, grant, signal).catch(error => {
+    // An unavailable body can fall back to the search excerpt. A change
+    // to the message or permission to read it must still stop the request.
+    if (error instanceof TemporaryGmailError || error instanceof TypeError || error?.name === "TimeoutError") return undefined;
+    throw error;
+  });
+  if (raw === undefined) return null;
+  if (raw === null) throw new GmailError("An email is no longer available. Request a new search.");
+  const message = threadRef.extend({ payload: z.unknown() }).parse(raw);
+  const current = parseThread({ id: candidate.id, messages: [raw] }, "", Date.now(), true);
+  if (message.id !== candidate.messageId || JSON.stringify(current.messages) !== JSON.stringify(candidate.messages)) {
+    throw new GmailError("The matching email changed. Request a new search.");
+  }
+  return gmailText(message.payload);
 }
 
 export async function searchGmail(query: string, expectedGrant: string, signal: AbortSignal) {
-  const until = getSyncState<number>(getAppStateDb(), gmailRetry);
-  if (until && until > Date.now()) throw new GmailError("Gmail rate limit reached. Try again later.");
-  const grant = await accessGmail();
-  if (grant.grant !== expectedGrant) throw new GmailError("Gmail connection changed.");
+  const grant = await searchGrant(expectedGrant);
   const listing = z.object({
     messages: z.array(threadRef).max(GMAIL_SEARCH_LIMIT).default([]), nextPageToken: z.string().optional(),
   }).parse(await read("messages", {
     q: query, maxResults: String(GMAIL_SEARCH_LIMIT), fields: "messages(id),nextPageToken",
   }, grant, signal));
-  const candidates: CachedThread[] = [];
+  const candidates: GmailCandidate[] = [];
   async function receipt(ref: z.infer<typeof threadRef>) {
     if (gmailGrant()?.grant !== expectedGrant) throw new GmailError("Gmail connection changed.");
     const raw = await read("messages/" + ref.id, {
@@ -48,11 +88,10 @@ export async function searchGmail(query: string, expectedGrant: string, signal: 
     if (threadRef.parse(raw).id !== ref.id) throw new GmailError("Unexpected Gmail response.");
     // Each receipt stands alone, including automated mail outside the preview window.
     const item = parseThread({ id: crypto.randomUUID(), messages: [raw] }, "", Date.now(), true);
-    if (item.messages.length) return item;
+    if (item.messages.length) return { ...item, messageId: ref.id };
   }
-  const batchSize = 3;
-  for (let i = 0; i < listing.messages.length; i += batchSize) {
-    const results = await Promise.all(listing.messages.slice(i, i + batchSize).map(receipt));
+  for (let i = 0; i < listing.messages.length; i += GMAIL_BATCH_SIZE) {
+    const results = await Promise.all(listing.messages.slice(i, i + GMAIL_BATCH_SIZE).map(receipt));
     for (const item of results) if (item) candidates.push(item);
   }
   return { candidates, more: !!listing.nextPageToken };
