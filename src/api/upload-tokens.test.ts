@@ -78,11 +78,11 @@ function request(path: string, init: RequestInit = {}, peerAddress = "127.0.0.1"
   } }, { peerAddress });
 }
 
-function upload(source: string, filename = "calls.xml", contents = "<calls/>") {
+function upload(source: string, filename = "calls.xml", contents = "<calls/>", headers?: Record<string, string>) {
   const body = new FormData();
   body.append("source", source);
   body.append("file", new File([contents], filename));
-  return request("/api/inbox/upload", { method: "POST", body });
+  return request("/api/inbox/upload", { method: "POST", body, headers });
 }
 
 test("Pixel-scoped uploads preserve the Recorder name and import once", async () => {
@@ -201,6 +201,23 @@ test("other paths refuse a token", async () => {
 });
 
 const whoami = "/api/upload/whoami";
+test("token list reports only the last successful request's companion build", async () => {
+  const build = () => JSON.parse(cli("list").stdout.toString()).find((row: { label: string }) => row.label === "test-phone").companion_build;
+  const headers = { "X-Timeline-Companion-Build": "2048" };
+  expect((await request(whoami, { headers })).status).toBe(200);
+  expect(build()).toBe(2048);
+  expect((await request(whoami, {}, "192.0.2.1")).status).toBe(403);
+  expect(build()).toBe(2048);
+  expect((await request(whoami, { headers: { "X-Timeline-Companion-Build": "unknown" } })).status).toBe(200);
+  expect(build()).toBeNull();
+  expect((await put("calls/build.xml", "<calls/>", headers)).status).toBe(200);
+  expect(build()).toBe(2048);
+  expect((await request(whoami)).status).toBe(200);
+  expect(build()).toBeNull();
+  expect((await upload("calls", "build-form.xml", "<calls/>", headers)).status).toBe(200);
+  expect(build()).toBe(2048);
+});
+
 test("identity requires a loopback peer and matching login", async () => {
   const missing = await app.request(whoami, { headers: { Authorization: `Bearer ${secret}` } }, { peerAddress: "127.0.0.1" });
   expect(missing.status).toBe(403);

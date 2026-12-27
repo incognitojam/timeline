@@ -2,6 +2,8 @@ plugins {
     id("com.android.application")
 }
 
+val companionBuild = providers.gradleProperty("companionBuild").orNull?.toInt()
+
 android {
     namespace = "dev.incognitojam.timeline.companion"
     compileSdk = 36
@@ -10,14 +12,15 @@ android {
         applicationId = "dev.incognitojam.timeline.companion"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = companionBuild ?: 1
+        versionName = companionBuild?.let { "android-$it" } ?: "0.1"
     }
+    buildFeatures { buildConfig = true }
+    buildTypes { getByName("debug") { versionNameSuffix = "-debug" } }
 }
 
-// Debug builds only: no release signing key exists.
 androidComponents {
-    beforeVariants(selector().withBuildType("release")) { it.enable = false }
+    beforeVariants(selector().withBuildType("release")) { it.enable = companionBuild != null }
 }
 
 // CallLogTest compares the app's output with Timeline's parser fixture.

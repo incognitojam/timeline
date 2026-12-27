@@ -49,6 +49,10 @@ function confirmedWhatsAppImport(sources: string[], digest: string | undefined) 
   `).get(source, digest)?.time;
 }
 
+function companionBuild(value: string | undefined) {
+  return value && /^[1-9]\d{0,8}$/.test(value) ? Number(value) : null;
+}
+
 export const uploadAuth: MiddlewareHandler<{ Bindings: { peerAddress?: string } }> = async (c, next) => {
   const secret = getMcpBearerToken(c.req.header("Authorization") ?? null);
   if (!secret?.startsWith("tlu_")) return next();
@@ -81,7 +85,7 @@ export const uploadAuth: MiddlewareHandler<{ Bindings: { peerAddress?: string } 
   } else if (c.req.method === "POST" && c.req.path === "/api/inbox/upload") {
     c.set("uploadSources", sources);
     const limited = await limitBody(c, next);
-    if (limited) return limited;
+    if (limited instanceof Response) return limited;
   } else if (c.req.method === "PUT" && c.req.path.startsWith("/api/inbox/upload/")) {
     // The route streams the body to disk and enforces its own limit.
     c.set("uploadSources", sources);
@@ -89,6 +93,10 @@ export const uploadAuth: MiddlewareHandler<{ Bindings: { peerAddress?: string } 
   } else {
     return c.json({ error: "forbidden" }, 403);
   }
-  if (c.res.ok) db.run("UPDATE upload_tokens SET last_used_at=CURRENT_TIMESTAMP WHERE id=?", [token.id]);
+  if (c.res.ok) {
+    db.run("UPDATE upload_tokens SET last_used_at=CURRENT_TIMESTAMP, companion_build=? WHERE id=?", [
+      companionBuild(c.req.header("X-Timeline-Companion-Build")), token.id,
+    ]);
+  }
   return c.res;
 };

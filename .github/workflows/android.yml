@@ -6,26 +6,120 @@ on:
     types: [opened, synchronize, reopened, edited]
     paths:
       - tools/timeline-android/**
-      - src/platforms/phone/fixtures/companion-calls.xml # read by the app's CallLogTest
+      - src/platforms/phone/fixtures/companion-calls.xml
+      - scripts/print-build-number.sh
       - .github/workflows/android.yml
+  workflow_run:
+    workflows: [Trusted CI]
+    types: [completed]
+    branches: [main]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: android-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: android-${{ github.event.pull_request.number || github.event.workflow_run.conclusion }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     name: Android app
+    if: >-
+      github.event_name == 'pull_request' ||
+      (vars.ANDROID_RELEASES_ENABLED == 'true' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.version.outputs.build }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - id: version
+        name: Select companion changes
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            git merge-base --is-ancestor HEAD origin/main
+            # A later green push can pick up changes from a failed or superseded run.
+            previous=$(git tag --list 'android-[0-9]*' --sort=-version:refname | sed -n '1p')
+            if [[ -n "$previous" ]]; then
+              if git merge-base --is-ancestor HEAD "$previous"; then exit 0; fi
+              git merge-base --is-ancestor "$previous" HEAD
+              if git diff --quiet "$previous" HEAD -- tools/timeline-android ':!tools/timeline-android/README.md'; then
+                exit 0
+              fi
+            fi
+          fi
+          build=$(scripts/print-build-number.sh)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - uses: gradle/actions/wrapper-validation@v6
-      # The runner image provides JDK 17 and the Android SDK.
-      - name: Unit tests and debug APK
+        if: steps.version.outputs.build
+      - name: Test and build without signing credentials
+        if: steps.version.outputs.build
         working-directory: tools/timeline-android
-        run: ./gradlew --no-daemon test assembleDebug
+        env:
+          BUILD: ${{ steps.version.outputs.build }}
+        run: ./gradlew --no-daemon -PcompanionBuild="$BUILD" test assembleDebug assembleRelease
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_run' && steps.version.outputs.build
+        with:
+          name: unsigned-companion
+          path: tools/timeline-android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.event_name == 'workflow_run' && needs.build.outputs.build
+    needs: build
+    runs-on: ubuntu-latest
+    environment: android-release
+    permissions:
+      contents: write
+    env:
+      BUILD: ${{ needs.build.outputs.build }}
+      COMMIT: ${{ github.event.workflow_run.head_sha }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_TOOLS: "36.0.0"
+    steps:
+      - name: Ensure Android signing tools are installed
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;$BUILD_TOOLS"
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-companion
+      - name: Sign the numbered APK
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LINEAGE: ${{ secrets.ANDROID_LINEAGE_BASE64 }}
+          ORIGINAL_SIGNER: ${{ vars.ANDROID_ORIGINAL_SIGNER_SHA256 }}
+        shell: bash
+        run: |
+          umask 077
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          apk=app-release-unsigned.apk
+          manifest=$("$tools/aapt" dump badging "$apk")
+          grep -Fq "package: name='dev.incognitojam.timeline.companion' versionCode='$BUILD' versionName='android-$BUILD'" <<< "$manifest"
+          if grep -q '^application-debuggable' <<< "$manifest"; then exit 1; fi
+          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/key.p12"
+          printf '%s' "$LINEAGE" | base64 -d > "$RUNNER_TEMP/lineage"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/key.p12" --ks-pass env:PASSWORD \
+            --lineage "$RUNNER_TEMP/lineage" --v1-signing-enabled false --v2-signing-enabled false \
+            --out Timeline-Companion.apk "$apk"
+          "$tools/apksigner" verify --verbose --print-certs Timeline-Companion.apk
+          certs=$("$tools/apksigner" lineage --in Timeline-Companion.apk --print-certs)
+          grep -Fxq "Signer #1 in lineage certificate SHA-256 digest: $ORIGINAL_SIGNER" <<< "$certs"
+      - name: Publish separately from the Mac feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "android-$BUILD" Timeline-Companion.apk --target "$COMMIT" \
+            --prerelease --latest=false --title "Timeline Companion $BUILD" \
+            --notes "Android 13 or later. [Install and update](https://github.com/$GH_REPO/blob/$COMMIT/docs/user/source-setup.md#companion-app)."
