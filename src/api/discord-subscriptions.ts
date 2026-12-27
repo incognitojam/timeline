@@ -1,11 +1,23 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { QueryExecutor } from "../db/pool";
 import { DISCORD_SUBSCRIPTION } from "../platforms/discord/shared/subscription";
-import { subscribe, subscriptionStatus, unsubscribe } from "../platforms/discord/subscriptions";
-import { destinations, targetSchema } from "../workspaces/t3-chats";
+import { activeSubscription, subscribe, subscriptionStatus, unsubscribe } from "../platforms/discord/subscriptions";
+import { destinations, readProjectIcon, targetSchema } from "../workspaces/t3-chats";
 import { cancelPairings, declinePairing, expired, pairing } from "./discord-pairing";
 import { t3OwnerGuard } from "./t3-connection";
+
+async function followIcon(c: Context, conversationId: string, followId: string) {
+  const follow = activeSubscription(conversationId);
+  const changed = () => c.json({ error: "Subscription changed." }, 409);
+  if (!follow?.target || follow.id !== followId) return changed();
+  try {
+    const icon = await readProjectIcon(follow.target, c.req.raw.signal);
+    return activeSubscription(conversationId)?.id === followId ? c.json({ icon }) : changed();
+  } catch {
+    return c.json({ error: "Couldn’t load the T3 project icon." }, 503);
+  }
+}
 
 export function discordSubscriptionRoutes(db: QueryExecutor, scheduled: boolean) {
   return new Hono()
@@ -13,6 +25,8 @@ export function discordSubscriptionRoutes(db: QueryExecutor, scheduled: boolean)
     .get(DISCORD_SUBSCRIPTION, async c => {
       const id = c.req.query("conversationId");
       if (!id) return c.json({ error: "Choose a conversation." }, 400);
+      const iconFor = c.req.query("iconFor");
+      if (iconFor !== undefined) return followIcon(c, id, iconFor);
       const status = await subscriptionStatus(db, id);
       if (!scheduled) {
         if (c.req.query("follow") !== undefined || c.req.query("destinations") !== undefined) return c.json({ error: "The Timeline scheduler is off." }, 409);

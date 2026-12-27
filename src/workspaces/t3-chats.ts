@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { parseT3ProjectIcon } from "../platforms/t3code/shared/project-icon";
 import { getT3Connection, type T3Call, T3ConnectionError, withT3 } from "./t3-client";
 import { listT3Projects, project } from "./t3-projects";
 import type { T3Target, T3Choice } from "../shared/t3-integration";
@@ -36,10 +37,21 @@ async function chats(call: T3Call, projectId: string, findId?: string) {
   }
 }
 
-async function activeProject(call: T3Call, projectId: string) {
-  const row = project.parse(await call("t3_project_read", { projectId }));
+const projectDetails = project.extend({ projectIcon: z.unknown().optional() });
+
+async function activeProject(call: T3Call, projectId: string, environmentId?: string) {
+  const row = projectDetails.parse(await call("t3_project_read", { projectId, environmentId }));
   if (row.archivedAt || row.id !== projectId) throw new T3ConnectionError("unavailable");
   return row;
+}
+
+export async function readProjectIcon(target: T3Target & { environmentId: string }, signal: AbortSignal) {
+  const connection = getT3Connection();
+  if (!connection) throw new T3ConnectionError("unauthorized");
+  return withT3(connection, signal, async call => {
+    const row = await activeProject(call, target.project.id, target.environmentId);
+    return parseT3ProjectIcon(row.projectIcon);
+  });
 }
 
 export async function destinations(projectId: string | undefined, signal: AbortSignal) {

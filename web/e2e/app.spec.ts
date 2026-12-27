@@ -3578,6 +3578,8 @@ test("refreshes Discord delivery without stopping a replacement follow", async (
   let delivered: string | null = null;
   await page.route("**/api/discord/subscription?*", async route => {
     const request = route.request();
+    const iconFor = new URL(request.url()).searchParams.get("iconFor");
+    if (iconFor) return route.fulfill({ json: { icon: iconFor === "original" ? null : { kind: "emoji", emoji: "📖" } } });
     if (request.method() === "DELETE") {
       const { stop } = request.postDataJSON();
       stopped.push(stop);
@@ -3592,6 +3594,7 @@ test("refreshes Discord delivery without stopping a replacement follow", async (
   await page.goto("/conversation/discord/study-group");
   const section = page.getByRole("region", { name: "T3 Code" });
   await expect(section).toContainText("original");
+  await expect(section.getByText("SY", { exact: true })).toBeVisible();
   delivered = "2025-01-15T09:30:00Z";
   await page.clock.fastForward(61_000);
   await expect(section.locator("time")).toHaveAttribute("datetime", delivered);
@@ -3599,6 +3602,7 @@ test("refreshes Discord delivery without stopping a replacement follow", async (
   const stop = section.getByRole("button", { name: "Stop following" });
   await stop.click();
   await expect(section).toContainText("replacement");
+  await expect(section.getByText("📖")).toBeVisible();
   await expect(section.getByRole("alert")).toHaveText("Subscription changed.");
   expect(stopped).toEqual(["original"]);
   await stop.click();
@@ -3675,6 +3679,7 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   await page.route("**/api/discord/subscription?*", async route => {
     const request = route.request();
     const params = new URL(request.url()).searchParams;
+    if (params.get("iconFor") === "follow") return route.fulfill({ json: { icon: { kind: "emoji", emoji: "📚" } } });
     if (params.has("destinations")) {
       const id = params.get("projectId");
       return route.fulfill({ json: id ? (id === project.id ? [chat, { id: "second", title: "Exam  planning" }] : []) : [{ id: "other", title: "Other" }, project] });
@@ -3707,8 +3712,10 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   await expect(page.locator(":focus")).toHaveText("Following");
   await expect(section.getByText(chat.title, { exact: true })).toBeVisible();
   await expect(section.getByText(project.title, { exact: true })).toBeVisible();
+  await expect(section.getByText("📚")).toBeVisible();
   await section.getByRole("button", { name: "Stop following" }).click();
   await expect(section).toContainText("Not following");
+  await expect(section.getByText("📚")).toHaveCount(0);
   await expect(dialog).toHaveCount(0);
   await page.getByRole("button", { name: "Follow in T3 Code" }).click();
   await dialog.getByRole("button", { name: "Use a webhook instead" }).click();
