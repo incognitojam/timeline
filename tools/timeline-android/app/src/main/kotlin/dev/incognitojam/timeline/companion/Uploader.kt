@@ -459,13 +459,18 @@ object Uploader {
         try {
             connection.connectTimeout = 10_000
             connection.readTimeout = 10_000
-            connection.setRequestProperty("Authorization", "Bearer $secret")
+            connection.authorize(secret)
             connection.instanceFollowRedirects = false
             if (pending != null) connection.setRequestProperty("X-Timeline-WhatsApp-SHA256", pending)
             return read(connection)
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun HttpURLConnection.authorize(secret: String) {
+        setRequestProperty("Authorization", "Bearer $secret")
+        if (!BuildConfig.DEBUG) setRequestProperty("X-Timeline-Companion-Build", BuildConfig.VERSION_CODE.toString())
     }
 
     private fun read(connection: HttpURLConnection, streamed: Boolean = false): Response {
@@ -526,7 +531,7 @@ object Uploader {
             connection.connectTimeout = 15_000
             connection.readTimeout = 60_000
             connection.doOutput = true
-            connection.setRequestProperty("Authorization", "Bearer $secret")
+            connection.authorize(secret)
             connection.setRequestProperty("Content-Type", type)
             connection.setFixedLengthStreamingMode(length)
             active = connection

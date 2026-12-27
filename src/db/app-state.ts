@@ -49,6 +49,12 @@ export function initAppStateDb(db: Database) {
     CREATE UNIQUE INDEX IF NOT EXISTS mcp_tokens_active_label ON mcp_tokens(label) WHERE revoked_at IS NULL;
   `);
 
+  db.transaction(() => {
+    if (!db.query("SELECT 1 FROM pragma_table_info('upload_tokens') WHERE name = 'companion_build'").get()) {
+      db.exec("ALTER TABLE upload_tokens ADD COLUMN companion_build INTEGER");
+    }
+  }).immediate();
+
   // Day summaries cache
   db.exec(`
     CREATE TABLE IF NOT EXISTS day_summaries (

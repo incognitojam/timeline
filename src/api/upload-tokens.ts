@@ -30,7 +30,7 @@ export async function runUploadTokenCommand(config: ServiceConfig, args: string[
   const db = getAppStateDb();
   if (command === "list" && !rest.length) {
     const rows = db.query<{ sources: string }, []>(
-      "SELECT label, sources, tailnet_login, created_at, last_used_at, revoked_at FROM upload_tokens ORDER BY label"
+      "SELECT label, sources, tailnet_login, created_at, last_used_at, companion_build, revoked_at FROM upload_tokens ORDER BY label"
     ).all();
     console.log(JSON.stringify(rows.map(row => ({ ...row, sources: JSON.parse(row.sources) }))));
     return;

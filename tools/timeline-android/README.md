@@ -14,7 +14,7 @@ export ANDROID_HOME=~/Library/Android/sdk   # or wherever the SDK lives
 ./gradlew test assembleDebug
 ```
 
-The APK is `app/build/outputs/apk/debug/app-debug.apk`. Only debug builds exist, signed with the SDK's debug key on the machine that built them. Install updates from the same machine, or uninstall first and set the app up again.
+The APK is `app/build/outputs/apk/debug/app-debug.apk`. A debug APK can update only a debug install signed by the same SDK key. Use a separate test device or emulator after switching to [published releases](../../docs/operations/releases.md#android-companion).
 
 ## Install
 
@@ -24,7 +24,7 @@ Turn on USB debugging on the phone (Settings → System → Developer options), 
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`-r` keeps the app's settings and its list of uploaded files. Open the app once afterwards to apply changes to background schedules.
+For a matching debug installation, `-r` keeps the app's settings and its list of uploaded files. If Android refuses the update, don't uninstall to force it. Open the app once afterwards to apply changes to background schedules.
 
 ## Trying it on an emulator
 
