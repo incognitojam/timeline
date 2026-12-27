@@ -1,12 +1,13 @@
 import { DEFAULT_HIDDEN_SOURCES } from "@shared/sources";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { AttachmentListItem, AttachmentsStats } from "../lib/api";
+import type { AttachmentListItem } from "../lib/api";
 import { createKeyedRecords } from "../lib/createKeyedRecords";
 import { useAttachments, useAttachmentsStats } from "../lib/queries";
 import { ATTACHMENTS_PAGE_SIZE } from "../lib/query-params";
-import { buildEventUrl } from "../lib/routes";
+import { buildEventUrl, ROUTES } from "../lib/routes";
 import SegmentedControl from "../ui/SegmentedControl";
-import AttachmentDescriptionHistoryCard from "./AttachmentDescriptionHistoryCard";
+import { A } from "@solidjs/router";
+import { IconChevronRight } from "../ui/icons";
 import AttachmentDetailModal from "./AttachmentDetailModal";
 import InfiniteScrollSentinel from "./media/InfiniteScrollSentinel";
 import { type MediaThumbItem, MediaTile } from "./media/MediaThumbnail";
@@ -29,17 +30,6 @@ const DESCRIBED_OPTIONS = [
   { value: "undescribed", label: "Undescribed" },
 ] as const satisfies readonly { value: DescribedFilter; label: string }[];
 
-/** Abnormal statuses surfaced prominently in the stats header. */
-const ABNORMAL_STATUSES = [
-  { key: "pending", label: "Pending", tone: "text-amber-500" },
-  { key: "failed", label: "Failed", tone: "text-red-500" },
-  { key: "unrecoverable", label: "Unrecoverable", tone: "text-red-500" },
-] as const;
-
-function fmt(n: number): string {
-  return n.toLocaleString();
-}
-
 function toMediaItem(attachment: AttachmentListItem): MediaThumbItem {
   return {
     thumbhash: attachment.thumbhash,
@@ -48,72 +38,6 @@ function toMediaItem(attachment: AttachmentListItem): MediaThumbItem {
     durationMs: attachment.durationMs,
     description: attachment.description,
   };
-}
-
-function Stat(props: { label: string; value: string; tone?: string; hint?: string }) {
-  return (
-    <div class="flex flex-col">
-      <span class="text-[11px] uppercase tracking-wide text-muted-foreground">{props.label}</span>
-      <span class={`font-mono text-lg leading-tight ${props.tone ?? "text-foreground"}`}>
-        {props.value}
-      </span>
-      <Show when={props.hint}>
-        <span class="text-[11px] text-muted-foreground">{props.hint}</span>
-      </Show>
-    </div>
-  );
-}
-
-function StatsHeader(props: { stats: AttachmentsStats }) {
-  const describedPct = () =>
-    props.stats.descriptionEligibleHashes > 0
-      ? Math.round((props.stats.describedHashes / props.stats.descriptionEligibleHashes) * 100)
-      : 0;
-
-  return (
-    <div class="rounded-lg border border-border bg-card p-4">
-      <div class="flex flex-wrap gap-x-8 gap-y-4">
-        <Stat label="Total" value={fmt(props.stats.total)} />
-        <Stat label="Stored" value={fmt(props.stats.byStatus.stored)} />
-        <For each={ABNORMAL_STATUSES}>
-          {(status) => (
-            <Show when={props.stats.byStatus[status.key] > 0}>
-              <Stat
-                label={status.label}
-                value={fmt(props.stats.byStatus[status.key])}
-                tone={status.tone}
-              />
-            </Show>
-          )}
-        </For>
-        <Stat label="Unique files" value={fmt(props.stats.distinctHashes)} />
-        <Stat
-          label="Described"
-          value={`${fmt(props.stats.describedHashes)} / ${fmt(props.stats.descriptionEligibleHashes)}`}
-          hint={`${describedPct()}% of eligible files`}
-        />
-        <Stat
-          label="Needs description"
-          value={fmt(props.stats.needingDescription)}
-          tone={props.stats.needingDescription > 0 ? "text-amber-500" : "text-foreground"}
-        />
-      </div>
-
-      <Show when={props.stats.byModel.length > 0}>
-        <div class="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-          <span class="text-[11px] uppercase tracking-wide text-muted-foreground">By model</span>
-          <For each={props.stats.byModel}>
-            {(model) => (
-              <span class="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs">
-                <span class="text-foreground">{model.model}</span>
-                <span class="font-mono text-muted-foreground">{fmt(model.count)}</span>
-              </span>
-            )}
-          </For>
-        </div>
-      </Show>
-    </div>
-  );
 }
 
 export default function AttachmentsView() {
@@ -175,18 +99,12 @@ export default function AttachmentsView() {
   return (
     <div class="h-full overflow-auto">
       <div class="max-w-6xl mx-auto px-4 py-6">
-        <h1 class="mb-6 font-display text-2xl font-medium">Attachments</h1>
-
-        <Show when={stats()}>
-          {(loaded) => (
-            <div class="mb-6">
-              <StatsHeader stats={loaded()} />
-            </div>
-          )}
-        </Show>
-
-        {/* Long-horizon description backlog; loads independently of the gallery */}
-        <AttachmentDescriptionHistoryCard />
+        <div class="mb-6 flex items-center justify-between gap-2">
+          <h1 class="font-display text-2xl font-medium">Attachments</h1>
+          <A href={ROUTES.INDEXING} class="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+            Indexing <IconChevronRight class="size-4" aria-hidden />
+          </A>
+        </div>
 
         {/* Filters */}
         <div class="mb-6 flex flex-wrap items-center gap-3">

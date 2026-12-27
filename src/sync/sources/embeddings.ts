@@ -82,6 +82,7 @@ interface ImagePhase {
 }
 
 interface WindowPhase {
+  source: string;
   counts: WindowIndexCounts;
   outcome: WindowIndexOutcome;
 }
@@ -108,10 +109,10 @@ export function embeddingsSyncResult(
   const metadata = {
     ...counts,
     ...outcome,
-    ...(windows ? { windows: { ...windows.counts, ...windows.outcome } } : {}),
+    ...(windows ? { windows: { source: windows.source, ...windows.counts, ...windows.outcome } } : {}),
     ...(images
       ? {
-          images: { ...images.counts, remaining: images.outcome.remaining },
+          images: { ...images.counts, ...images.outcome },
           remainingQueueDepth: outcome.remainingQueueDepth + images.outcome.remaining,
         }
       : {}),
@@ -242,7 +243,7 @@ export const embeddingsSyncSource: SyncSource = {
           return failure(windowOutcome.failure.message, startedAt, { ...counts, windows: { ...windowCounts } });
         }
         logEmbeddingRate(`embeddings windows ${settings.windowSource}`, windowCounts.embedded, windowCounts.embeddedBytes, windowsStartedAt);
-        windows = { counts: windowCounts, outcome: windowOutcome.success };
+        windows = { source: settings.windowSource, counts: windowCounts, outcome: windowOutcome.success };
       }
       if (!settings.indexImages) return embeddingsSyncResult(counts, outcome.success, startedAt, undefined, windows);
 

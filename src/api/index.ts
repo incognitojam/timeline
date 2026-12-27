@@ -53,7 +53,8 @@ import {
 import { MUSIC_PERIODS, type MusicExclusionRequest, type MusicExclusionsResponse } from "../platforms/spotify/shared/music";
 import { streamJournalQuestions, streamJournalReflection } from "../journal/questions";
 import { clampLimit, clampOffset } from "./query-params";
-import { statusRoutes } from "./status";
+import { getServiceState, statusRoutes } from "./status";
+import { getIndexingStatus } from "./indexing";
 import { backfillRoutes } from "./discord-backfill";
 import { contactPhotoRoutes } from "./contact-photos";
 import { jobsRoutes } from "./jobs";
@@ -805,6 +806,11 @@ app.get("/api/attachments", async (c) => {
     }
     throw error;
   }
+});
+
+app.get("/api/status/indexing", async (c) => {
+  c.header("Cache-Control", "private, no-store");
+  return c.json(await getIndexingStatus(getAppStateDb(), getServiceState().schedulerEnabled, semanticSearch));
 });
 
 app.get("/api/attachments/stats", async (c) =>

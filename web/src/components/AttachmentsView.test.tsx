@@ -4,23 +4,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { Suspense } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
-  AttachmentDescriptionHistoryPoint,
-  AttachmentDescriptionHistoryResponse,
   AttachmentsListResponse,
   AttachmentsStats,
 } from "../lib/api";
 import AttachmentsView from "./AttachmentsView";
-
-vi.mock("../ui/echarts", () => ({
-  EChartsAutoSize: () => <div data-testid="history-chart" />,
-}));
-
-vi.mock("../lib/echarts-theme", () => ({
-  useChartTheme: () => ({
-    option: (option: unknown) => option,
-    palette: () => ["#625690", "#4c7c8c", "#8c7c4c", "#3d3560", "#2b2740", "#b4544c"],
-  }),
-}));
 
 class NoopIntersectionObserver implements IntersectionObserver {
   readonly root = null;
@@ -74,29 +61,6 @@ const LIST: AttachmentsListResponse = {
   nextCursor: null,
 };
 
-/**
- * Three synthetic daily points ending today, so the card's rolling 90-day
- * window contains them regardless of when the suite runs.
- */
-function historyResponse(): AttachmentDescriptionHistoryResponse {
-  const queueByDay = [1450, 1320, 1204];
-  const points = queueByDay.map((queueDepth, index): AttachmentDescriptionHistoryPoint => ({
-    date: new Date(Date.now() - (queueByDay.length - 1 - index) * 86_400_000)
-      .toISOString()
-      .slice(0, 10),
-    queueDepth,
-    descriptionEligibleHashes: null,
-    describedHashes: null,
-    described: 120 - index * 20,
-    skipped: 3,
-    failed: index,
-    runs: 48 - index * 4,
-    failedRuns: 1,
-    deferredRuns: 0,
-  }));
-  return { points };
-}
-
 function renderView(client: QueryClient) {
   const history = createMemoryHistory();
   history.set({ value: "/attachments", replace: true });
@@ -126,9 +90,6 @@ function stubAttachmentsFetch() {
   const fetchMock = vi.fn((input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/api/attachments/stats")) return Promise.resolve(Response.json(STATS));
-    if (url.includes("/api/attachments/description-history")) {
-      return Promise.resolve(Response.json(historyResponse()));
-    }
     return Promise.resolve(Response.json(LIST));
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -170,16 +131,14 @@ describe("AttachmentsView", () => {
     expect(view.queryByText("Route fallback")).not.toBeInTheDocument();
   });
 
-  it("renders stats, source filter, and a month-grouped attachment tile", async () => {
+  it("renders an indexing shortcut, source filter, and a month-grouped attachment tile", async () => {
     const fetchMock = stubAttachmentsFetch();
 
     const view = renderView(newClient());
 
-    // Stats header: total + described breakdown + per-model chip
-    expect(await view.findByText("1,234")).toBeInTheDocument();
-    expect(view.getByText("400 / 500")).toBeInTheDocument();
-    expect(view.getByText("80% of eligible files")).toBeInTheDocument();
-    expect(view.getByText("test/model-a")).toBeInTheDocument();
+    expect(view.getByRole("link", { name: "Indexing" })).toHaveAttribute("href", "/settings/indexing");
+    await view.findByTitle("A red bicycle");
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("description-history"))).toBe(false);
 
     // Gallery filters use the shared, accessible segmented-control grammar.
     const mediaType = view.getByRole("radiogroup", { name: "Media type" });
@@ -211,53 +170,6 @@ describe("AttachmentsView", () => {
     expect(view.getByRole("img", { name: "photo.jpg" })).toHaveAttribute("loading", "lazy");
     expect(view.getByRole("img", { name: "photo.jpg" })).toHaveAttribute("fetchpriority", "low");
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/attachments?limit=40"))).toBe(true);
-  });
-
-  it("shows the description history card between the stats header and the filters", async () => {
-    stubAttachmentsFetch();
-
-    const view = renderView(newClient());
-
-    expect(view.getByText("Description backlog")).toBeInTheDocument();
-    expect(view.getByRole("radio", { name: "90d" })).toBeChecked();
-
-    // Latest end-of-day queue reading from the recorded history.
-    expect(await view.findByText("1,204")).toBeInTheDocument();
-    expect(view.getByTestId("history-chart")).toBeInTheDocument();
-
-    // Coverage stays hidden while snapshot denominators are null.
-    expect(view.queryByText("Eligible described")).not.toBeInTheDocument();
-    expect(await view.findByText("80% of eligible files")).toBeInTheDocument();
-
-    const stats = await view.findByText("Unique files");
-    const history = view.getByText("Description backlog");
-    const filters = view.getByRole("radiogroup", { name: "Media type" });
-    expect(stats.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(history.compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    // The gallery below is unaffected.
-    expect(await view.findByText("May 2026")).toBeInTheDocument();
-  });
-
-  it("keeps the gallery visible when description history fails to load", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.includes("/api/attachments/stats")) return Promise.resolve(Response.json(STATS));
-        if (url.includes("/api/attachments/description-history")) {
-          return Promise.resolve(Response.json({ error: "boom" }, { status: 500 }));
-        }
-        return Promise.resolve(Response.json(LIST));
-      }),
-    );
-
-    const view = renderView(newClient());
-
-    expect(await view.findByText("Could not load description history.")).toBeInTheDocument();
-    expect(view.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    expect(await view.findByText("May 2026")).toBeInTheDocument();
-    expect(view.queryByText("Route fallback")).not.toBeInTheDocument();
   });
 
   it("keeps the gallery mounted while the attachment model list loads", async () => {

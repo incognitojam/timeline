@@ -10,6 +10,7 @@ import {
   listFailedSourceKeys,
   recordEmbeddingFailure,
   upsertDocument,
+  vecTableName,
 } from "./db";
 import type { IndexTarget } from "./indexer";
 
@@ -22,6 +23,15 @@ export const ATTACHMENT_IMAGE_PROFILE = {
 
 /** Formats the image preparation step decodes. */
 export const EMBEDDABLE_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
+export const MISSING_IMAGE_REASON = "missing from media storage";
+export const imageCountsSql = (modelId: number) => `
+  SELECT (SELECT count(*) FROM ${vecTableName(modelId, "attachment")}) AS indexed,
+    count(*) FILTER (WHERE reason = ?) AS missing, count(*) FILTER (WHERE reason <> ?) AS otherFailures
+  FROM embedding_failures WHERE content_profile_id = (
+    SELECT id FROM content_profiles WHERE name = ? AND version = ?
+  ) AND model_profile_id = ?`;
+export const imageCountParams = (modelId: number) =>
+  [MISSING_IMAGE_REASON, MISSING_IMAGE_REASON, ATTACHMENT_IMAGE_PROFILE.name, ATTACHMENT_IMAGE_PROFILE.version, modelId] as const;
 
 /**
  * Longest side, in pixels, of the image sent to the model. The server's cost
@@ -45,6 +55,9 @@ export interface ImageIndexCounts {
 export interface ImageIndexOutcome {
   /** Photos still waiting to be embedded after this run. */
   remaining: number;
+  indexed: number;
+  missing: number;
+  otherFailures: number;
 }
 
 /** Downscale to IMAGE_MAX_SIDE as a JPEG: the first frame of a GIF, transparency on white. */
@@ -117,7 +130,7 @@ export function indexNewImages(
     }).pipe(
       Effect.flatMap(result =>
         "missing" in result
-          ? fail(candidate.content_hash, "missing from media storage").pipe(Effect.as(null))
+          ? fail(candidate.content_hash, MISSING_IMAGE_REASON).pipe(Effect.as(null))
           : Effect.succeed({ contentHash: candidate.content_hash, image: result.image })
       ),
       Effect.catch(cause => fail(candidate.content_hash, `could not read or decode: ${errorMessage(cause)}`).pipe(Effect.as(null))),
@@ -178,6 +191,9 @@ export function indexNewImages(
       Stream.mapEffect(embed, { concurrency: options.concurrency }),
       Stream.runDrain
     );
-    return { remaining: pending.length - started };
+    const totals = embeddingsDb.prepare(imageCountsSql(modelProfile.id)).get(...imageCountParams(modelProfile.id)) as
+      Omit<ImageIndexOutcome, "remaining"> | null;
+    if (!totals) throw new Error("Missing image counts");
+    return { remaining: pending.length - started, ...totals };
   });
 }

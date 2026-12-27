@@ -103,6 +103,7 @@ const exempt = {
   "/api/stats": "Statistics already apply hidden-contact filtering.",
   "/api/status": "Returns service status only.",
   "/api/status/backups": "Returns backup schedules and run summaries only.",
+  "/api/status/indexing": "Returns aggregate indexing counts and job states only.",
   "/api/status/storage": "Returns storage status only.",
   "/api/status/sync-history": "Returns sync metadata only.",
   "/api/status/trigger-sync": "Returns sync capability metadata only.",

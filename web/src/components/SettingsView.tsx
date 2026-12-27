@@ -8,7 +8,7 @@ import {
 } from "../lib/queries";
 import { A } from "@solidjs/router";
 import { ROUTES } from "../lib/routes";
-import { IconChevronRight, IconSettings, IconSettingsBackupRestore, IconT3Code } from "../ui/icons";
+import { IconChevronRight, IconSearch, IconSettings, IconSettingsBackupRestore, IconT3Code } from "../ui/icons";
 import NetworkSettingsCard from "./NetworkSettingsCard";
 import ServiceVersionCard from "./ServiceVersionCard";
 import ReleaseCard from "./ReleaseCard";
@@ -96,17 +96,30 @@ export default function SettingsView() {
             class="grid gap-4 border-t border-border pt-6 md:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] md:gap-8"
           >
             <h2 id="settings-storage-heading" class="text-sm font-medium">Storage</h2>
-            <A href={ROUTES.BACKUPS}
-              class="flex items-center gap-3 rounded-lg border border-border bg-card p-4 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
-              <IconSettingsBackupRestore class="size-6 shrink-0 text-primary" aria-hidden />
-              <span class="flex-1 text-sm font-medium">
-                Backups
-                <span class="mt-1 block text-xs font-normal text-muted-foreground">
-                  Check database backups and media uploads.
+            <div class="grid gap-3">
+              <A href={ROUTES.BACKUPS}
+                class="flex items-center gap-3 rounded-lg border border-border bg-card p-4 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
+                <IconSettingsBackupRestore class="size-6 shrink-0 text-primary" aria-hidden />
+                <span class="flex-1 text-sm font-medium">
+                  Backups
+                  <span class="mt-1 block text-xs font-normal text-muted-foreground">
+                    Check database backups and media uploads.
+                  </span>
                 </span>
-              </span>
-              <IconChevronRight class="size-5 shrink-0 text-muted-foreground" aria-hidden />
-            </A>
+                <IconChevronRight class="size-5 shrink-0 text-muted-foreground" aria-hidden />
+              </A>
+              <A href={ROUTES.INDEXING}
+                class="flex items-center gap-3 rounded-lg border border-border bg-card p-4 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
+                <IconSearch class="size-6 shrink-0 text-primary" aria-hidden />
+                <span class="flex-1 text-sm font-medium">
+                  Indexing
+                  <span class="mt-1 block text-xs font-normal text-muted-foreground">
+                    Check search embeddings and image descriptions.
+                  </span>
+                </span>
+                <IconChevronRight class="size-5 shrink-0 text-muted-foreground" aria-hidden />
+              </A>
+            </div>
           </section>
           <section
             aria-labelledby="settings-transcription-heading"

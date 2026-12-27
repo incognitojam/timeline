@@ -62,9 +62,6 @@ type Point = AttachmentDescriptionHistoryPoint;
  * the daily description backlog line over one stacked bar of daily file
  * outcomes, plus a single coverage reading that only appears once two exact
  * snapshots exist.
- *
- * Every state renders inside its own card so the stats header, filters, and
- * gallery below never wait on this query.
  */
 export default function AttachmentDescriptionHistoryCard() {
   const chart = useChartTheme();
@@ -75,8 +72,6 @@ export default function AttachmentDescriptionHistoryCard() {
   // color scheme, while the outcome hues stay fixed and semantic.
   const queueColor = createMemo(() => chart.palette()[0] ?? "#625690");
 
-  // Guarded like the other queries on this page: never read `data` while the
-  // query is pending, so the surrounding Suspense boundary can't be triggered.
   const allPoints = createMemo<Point[]>(() =>
     historyQuery.isPending || historyQuery.isLoadingError ? [] : historyQuery.data?.points ?? []
   );
@@ -259,7 +254,6 @@ export default function AttachmentDescriptionHistoryCard() {
           />
         </div>
 
-        {/* Loading: a quiet placeholder that never blocks the gallery below. */}
         <Show when={historyQuery.isPending}>
           <div
             class="mt-3 h-40 animate-pulse rounded-md bg-accent/60 motion-reduce:animate-none sm:h-48"

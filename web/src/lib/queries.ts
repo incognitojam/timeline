@@ -287,6 +287,7 @@ export const queryKeys = {
   recordingTranscriptRoot: () => ["recordingTranscript"] as const,
   recordingTranscript: (eventId: number) => ["recordingTranscript", eventId] as const,
   transcriptComparison: (eventId: number, currentRunId: number, runId: number) => ["recordingTranscript", eventId, "compare", currentRunId, runId] as const,
+  indexingStatus: () => ["indexingStatus"] as const,
   syncSources: () => ["syncSources"] as const,
   remoteAgentsSsh: () => ["remoteAgentsSsh"] as const,
   syncHistoryRoot: () => ["syncHistory"] as const,
@@ -2574,6 +2575,9 @@ export function useUpdateSyncSourceConfiguration() {
       }
       queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });
       queryClient.invalidateQueries({ queryKey: queryKeys.syncSources() });
+      if (source === "embeddings" || source === "attachment-descriptions") {
+        queryClient.invalidateQueries({ queryKey: queryKeys.indexingStatus() });
+      }
       if (source === "discord") {
         queryClient.invalidateQueries({ queryKey: queryKeys.dayEventsRoot() });
       }
