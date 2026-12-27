@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { getT3Connection, type T3Call, T3ConnectionError, withT3 } from "../../workspaces/t3-client";
-import { listT3Projects, project } from "../../workspaces/t3-projects";
-import type { DiscordTarget, T3Choice } from "./shared/subscription";
+import { getT3Connection, type T3Call, T3ConnectionError, withT3 } from "./t3-client";
+import { listT3Projects, project } from "./t3-projects";
+import type { T3Target, T3Choice } from "../shared/t3-integration";
 
 const choice: z.ZodType<T3Choice> = z.object({ id: z.string().min(1), title: z.string().min(1) });
-export const targetSchema: z.ZodType<DiscordTarget> = z.object({ project: choice, chat: choice });
+export const targetSchema: z.ZodType<T3Target> = z.object({ project: choice, chat: choice });
 const threadPage = z.object({
   projectId: z.string(),
   nextCursor: z.int().nonnegative().nullable(),
@@ -57,7 +57,7 @@ export async function destinations(projectId: string | undefined, signal: AbortS
 
 // Check the actual owning project and chat on approval and again before each batch.
 // A changed title needs a fresh selection at approval. After that, IDs pin the destination.
-export async function checkChat(target: DiscordTarget, signal?: AbortSignal, batch?: {
+export async function checkChat(target: T3Target, signal?: AbortSignal, batch?: {
   environmentId: string;
   deliveryId: string;
   prepare: (session: string) => Promise<{ message: string } | { error: string }>;

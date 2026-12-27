@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { QueryExecutor } from "../db/pool";
 import { DISCORD_SUBSCRIPTION } from "../platforms/discord/shared/subscription";
 import { subscribe, subscriptionStatus, unsubscribe } from "../platforms/discord/subscriptions";
-import { destinations, targetSchema } from "../platforms/discord/t3-chats";
+import { destinations, targetSchema } from "../workspaces/t3-chats";
 import { cancelPairings, declinePairing, expired, pairing } from "./discord-pairing";
 import { t3OwnerGuard } from "./t3-connection";
 

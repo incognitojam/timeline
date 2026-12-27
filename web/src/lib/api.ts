@@ -1,5 +1,5 @@
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
-import { DISCORD_SUBSCRIPTION, type DiscordSubscription, type DiscordTarget, type T3Choice } from "@platforms/discord/shared/subscription";
+import { DISCORD_SUBSCRIPTION, type DiscordSubscription } from "@platforms/discord/shared/subscription";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
@@ -25,7 +25,7 @@ import type {
   MusicRankingsOverview,
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
-import { T3_API, type T3Integration } from "@shared/t3-integration";
+import { T3_API, type T3Integration, type T3Target, type T3Choice } from "@shared/t3-integration";
 import type { IndexingStatus } from "@shared/indexing";
 import type { BackupStatus } from "@shared/backup-status";
 import type { NetworkSettings } from "@shared/network-settings";
@@ -3188,7 +3188,7 @@ export async function discordDestinations(conversationId: string, projectId: str
 }
 
 export async function discordSubscription(
-  conversationId: string, change?: { target: DiscordTarget } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
+  conversationId: string, change?: { target: T3Target } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
 ) {
   const url = `${API_BASE}${DISCORD_SUBSCRIPTION}?${new URLSearchParams({ conversationId })}`;
   const response = await apiFetch(url, change && {

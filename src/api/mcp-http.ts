@@ -36,7 +36,7 @@ interface McpSession {
   createdAt: number;
   /** SHA-256 of the token that opened the session; only that token may use it. */
   tokenHash: string;
-  pairingOrigin?: string;
+  reviewOrigin?: string;
 }
 
 // Session timeout: 1 hour of inactivity
@@ -230,7 +230,7 @@ export function createMcpHandler(
           server,
           createdAt: Date.now(),
           tokenHash: access.hash,
-          pairingOrigin: canPair ? origin : undefined,
+          reviewOrigin: canPair ? origin : undefined,
         });
       },
       onsessionclosed: (sessionId: string | undefined) => {
@@ -328,7 +328,7 @@ export function createMcpHandler(
 
       if (sessionId) {
         const session = sessions.get(sessionId);
-        if (session && session.tokenHash === access.hash && (!session.pairingOrigin || session.pairingOrigin === origin)) {
+        if (session && session.tokenHash === access.hash && (!session.reviewOrigin || session.reviewOrigin === origin)) {
           session.createdAt = Date.now();
           return session.transport.handleRequest(req);
         }

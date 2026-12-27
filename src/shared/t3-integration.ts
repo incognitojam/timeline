@@ -26,3 +26,13 @@ export interface T3Integration {
   workspaces: T3Workspace[];
   error?: string;
 }
+
+export interface T3Choice {
+  id: string;
+  title: string;
+}
+
+export interface T3Target {
+  project: T3Choice;
+  chat: T3Choice;
+}
