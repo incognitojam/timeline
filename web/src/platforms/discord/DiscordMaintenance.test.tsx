@@ -18,6 +18,31 @@ const stats = { candidates: 4, messages: 3, channels: 1, saved: 2, changed: 0, d
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+test("Maintenance shows loading only until the first status arrives", async () => {
+  const [enabled, setEnabled] = createSignal(false);
+  const initial = Promise.withResolvers<Response>();
+  const refresh = Promise.withResolvers<Response>();
+  const fetch = vi.fn().mockReturnValueOnce(initial.promise).mockReturnValueOnce(refresh.promise);
+  vi.stubGlobal("fetch", fetch);
+  const [visible, setVisible] = createSignal(true);
+  const view = render(() => <DiscordMaintenance source={{ ...source, enabled: enabled() }} visible={visible()} onProgress={() => {}} />);
+  expect(view.getByText(/Enable Discord sync/)).toBeVisible();
+  expect(view.queryByText("Loading servers…")).toBeNull();
+  setEnabled(true);
+  expect(view.getByRole("status")).toHaveTextContent("Loading servers…");
+  initial.resolve(Response.json({ bot: "store" }));
+  expect(await view.findByLabelText("Server")).toBeEnabled();
+  expect(view.queryByText("Loading servers…")).toBeNull();
+
+  setVisible(false);
+  setVisible(true);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(view.getByLabelText("Server")).toBeVisible();
+  expect(view.queryByText("Loading servers…")).toBeNull();
+  refresh.resolve(Response.json({ bot: "store" }));
+  await waitFor(() => expect(view.getByLabelText("Server")).toBeEnabled());
+});
+
 test("background progress clears on worker restart and the notice survives reopening Maintenance", async () => {
   vi.useFakeTimers();
   const [visible, setVisible] = createSignal(true);
