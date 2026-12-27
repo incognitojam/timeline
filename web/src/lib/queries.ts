@@ -224,6 +224,7 @@ export const queryKeys = {
   identityEvents: (identifier: string, platform: string, options?: object) =>
     ["identityEvents", identifier, platform, options] as const,
   searchEventsRoot: () => ["searchEvents"] as const,
+  discordSearchContext: (id: number) => ["searchEvents", "discordContext", id] as const,
   searchEvents: (params: SearchParams, includeNoisySources: boolean) =>
     ["searchEvents", params, includeNoisySources] as const,
   semanticSearch: (params: { q: string; includeNoisySources?: boolean }) =>

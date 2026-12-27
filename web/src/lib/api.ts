@@ -1,3 +1,4 @@
+import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
 import { DISCORD_SUBSCRIPTION, type DiscordSubscription, type DiscordTarget, type T3Choice } from "@platforms/discord/shared/subscription";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
@@ -1756,6 +1757,11 @@ export async function fetchJudgementSummary(signal: AbortSignal): Promise<{ summ
 
 /** A timeline event returned by semantic search, with its vector distance (lower = closer). */
 export type SemanticSearchEvent = TimelineEvent & { distance?: number };
+
+export async function fetchDiscordSearchContext(id: number, timeZone: string, signal: AbortSignal) {
+  const res = await apiFetch(`${API_BASE}/api/discord/search-context/${id}?${new URLSearchParams({ timeZone })}`, { signal });
+  return parseApiJson<{ messages: DiscordContextMessage[] }>(res, "Could not load Discord context");
+}
 
 export async function fetchSemanticSearch(params: {
   q: string;

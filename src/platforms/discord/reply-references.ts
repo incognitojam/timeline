@@ -60,10 +60,7 @@ export async function resolveDiscordReplyTargets(
 ): Promise<Map<number, DiscordReplyTarget>> {
   const references = events.flatMap((event) => {
     if (event.source !== "discord") return [];
-    // Forwards also carry a message_reference (flag-only forwards with
-    // type 0/absent included) — the event type is the converter's verdict.
-    if (event.type.endsWith(":forward")) return [];
-    const messageId = getDiscordReplyMessageId(event.raw_data);
+    const messageId = getDiscordReplyMessageId(event.type, event.raw_data);
     return messageId ? [{ event, messageId }] : [];
   });
   if (references.length === 0) return new Map();

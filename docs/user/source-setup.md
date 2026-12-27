@@ -217,6 +217,10 @@ The run continues if you leave the page. **Stop** keeps completed lists. Preview
 
 **Sync state:** Stored under `discord-api` key in app-state.db. Tracks channel cursors, known DM channels (including hidden/closed ones), sparse guild cursors, and thread discovery progress.
 
+### Discord messages in Search
+
+In **Keyword** or **Semantic** search, choose **Show context** under a Discord message. Timeline shows the original message it replied to when available, up to three direct replies from the next 100 events in that conversation, and up to three nearby messages on either side within 30 minutes. Nearby messages can be about a different topic. Select a message to jump to it in the conversation.
+
 ### Follow a Discord conversation in T3 Code
 
 In **Messages**, open a synced server channel or thread, then **Info → T3 Code → Follow**. Choose a project and an existing chat, check both, then select **Start following**. The chat doesn't need Timeline MCP, and its access stays unchanged.

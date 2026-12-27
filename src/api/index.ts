@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from "fs";
 import { join, extname, normalize } from "path";
 import { DEFAULT_SERVER_PORT, loadConfig } from "../config";
 import { getDb, initDb, type TimelineEvent, type Contact, type Identity, type Attachment, type DiscordEmoji } from "../db/schema";
+import { discordSearchContext } from "../platforms/discord/search-context";
 import { fetchEmojiOnDemand } from "../platforms/discord/emoji-downloader";
 import {
   DbPool,
@@ -1023,6 +1024,19 @@ app.get("/api/call-recordings/:id/waveform", async (c) => {
   const id = parseIntStrict(c.req.param("id"));
   if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: "Recording not found" }, 404);
   return recordingWaveformResponse(readDb, id, c.req.raw.signal);
+});
+
+app.get("/api/discord/search-context/:id", async (c) => {
+  const id = parseIntStrict(c.req.param("id"));
+  if (!Number.isSafeInteger(id) || id < 1) return c.json({ error: "Invalid event ID" }, 400);
+  const timeZone = c.req.query("timeZone");
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone });
+  } catch {
+    return c.json({ error: "Invalid time zone" }, 400);
+  }
+  c.header("Cache-Control", "private, no-store");
+  return c.json({ messages: await discordSearchContext(readDb, id, timeZone) });
 });
 
 // Discord custom emoji image serving. The :id may include an extension

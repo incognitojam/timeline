@@ -46,6 +46,7 @@ import { staleContentClass } from "../lib/stale-content";
 import type { TimelineEvent } from "../lib/types";
 import { IconClose, IconInfo, IconProgress } from "../ui/icons";
 import SegmentedControl from "../ui/SegmentedControl";
+import DiscordSearchContext from "../platforms/discord/DiscordSearchContext";
 import Avatar from "./Avatar";
 
 const DEBOUNCE_MS = 300;
@@ -727,23 +728,25 @@ export default function SearchView() {
               <For each={events()}>
                 {(event) => {
                   const isMessage = event.type.startsWith("message");
+                  const discordChat = event.source === "discord" && isMessage && !event.type.endsWith(":call") &&
+                    event.timestamp && !event.source_deleted_observed_at && event.conversation_id;
                   const isWakaTime = event.source === "wakatime" && event.type === "code:session";
                   return (
                     <div
                       class="rounded-lg bg-card p-3 transition-colors hover:bg-accent/50"
                     >
-                      <div class="flex items-start gap-3">
-                        <div class="flex flex-col gap-1 shrink-0">
+                      <div class="flex items-start gap-3" classList={{ "max-sm:flex-wrap max-sm:gap-y-1": !!discordChat }}>
+                        <div class="flex flex-col gap-1 shrink-0" classList={{ "max-sm:flex-row max-sm:items-center": !!discordChat }}>
                           <span
                             class="inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium source-badge"
                             style={getSourceColorStyle(event.source)}
                           >
                             {sourceLabel(event.source)}
                           </span>
-                          <span class="text-xs text-muted-foreground">{event.type}</span>
+                          <span class="text-xs text-muted-foreground" classList={{ "max-sm:hidden": !!discordChat && !!event.content?.trim() && event.content !== event.title }}>{event.type}</span>
                         </div>
 
-                        <div class="flex-1 min-w-0">
+                        <div class="flex-1 min-w-0" classList={{ "max-sm:order-last max-sm:basis-full": !!discordChat }}>
                           <Show when={event.title}>
                             {(title) => (
                               <a
@@ -781,9 +784,12 @@ export default function SearchView() {
                           <Show when={event.location_name}>
                             <p class="text-xs text-muted-foreground mt-1">@ {event.location_name}</p>
                           </Show>
+                          <Show when={discordChat}>
+                            {conversation => <DiscordSearchContext eventId={event.id} conversationId={conversation()} />}
+                          </Show>
                         </div>
 
-                        <div class="flex flex-col items-end gap-1 shrink-0">
+                        <div class="flex flex-col items-end gap-1 shrink-0" classList={{ "max-sm:ml-auto max-sm:flex-row max-sm:flex-wrap max-sm:max-w-full": !!discordChat }}>
                           <div class="text-xs text-muted-foreground font-mono">
                             {formatTimestamp(event.timestamp)}
                           </div>
