@@ -12,9 +12,10 @@ class UploadJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         val prefs = Uploader.prefs(this)
-        val ready = when (params.jobId) {
-            PIXEL_JOB_ID -> Uploader.pixelReady(prefs) && prefs.getBoolean("pixel_auto", false)
-            WHATSAPP_JOB_ID -> Uploader.whatsAppProblem(prefs) == null
+        val backup = BackupCheck.entries.firstOrNull { it.jobId != 0 && it.jobId == params.jobId }
+        val ready = when {
+            params.jobId == PIXEL_JOB_ID -> Uploader.pixelReady(prefs) && prefs.getBoolean("pixel_auto", false)
+            backup != null -> Uploader.whatsAppProblem(prefs) == null
             else -> Uploader.problem(prefs) == null
         }
         if (!ready) return false
@@ -22,9 +23,9 @@ class UploadJob : JobService() {
         Thread {
             val retry = synchronized(backgroundPass) {
                 if (stopped.get()) return@Thread
-                when (params.jobId) {
-                    PIXEL_JOB_ID -> Uploader.uploadPixel(applicationContext, background = true, cancelled = stopped::get)
-                    WHATSAPP_JOB_ID -> Uploader.uploadWhatsApp(applicationContext, BackupCheck.AUTOMATIC, cancelled = stopped::get)
+                when {
+                    params.jobId == PIXEL_JOB_ID -> Uploader.uploadPixel(applicationContext, background = true, cancelled = stopped::get)
+                    backup != null -> Uploader.uploadWhatsApp(applicationContext, backup, cancelled = stopped::get)
                     else -> Uploader.run(applicationContext, "Background", background = true, cancelled = stopped::get)
                 }
             }
