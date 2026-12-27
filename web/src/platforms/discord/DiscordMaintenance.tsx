@@ -251,8 +251,10 @@ export default function DiscordMaintenance(props: {
           <Show when={interrupted()}>
             <p role="status">Worker restarted. Preview again to resume.</p>
           </Show>
-          <Show when={!props.source.enabled || !servers().length}>
-            <p>Enable Discord sync and a server first.</p>
+          <Show when={props.source.enabled && servers().length} fallback={<p>Enable Discord sync and a server first.</p>}>
+            <Show when={pending() === "status" && bot() === undefined}>
+              <p role="status" class="text-muted-foreground">Loading servers…</p>
+            </Show>
           </Show>
           <Show when={bot() !== undefined}>
             <div class="grid items-center gap-2 sm:grid-cols-[1fr_auto]">
