@@ -33,6 +33,7 @@ private const val PERIOD_MILLIS = 15 * 60 * 1000L
 private const val BACKOFF_MILLIS = 5 * 60 * 1000L
 const val PIXEL_JOB_ID = 3
 const val WHATSAPP_JOB_ID = 2
+const val WHATSAPP_NOTICE_JOB_ID = 4
 
 /** Runs passes from the saved settings, for the screen and the background job alike, one at a time. */
 object Uploader {
@@ -184,6 +185,7 @@ object Uploader {
     /** The last backup the service accepted at [server], as [backupKey], and when. */
     fun backupSentKey(server: String) = "whatsapp_sent $server"
     fun backupSentAtKey(server: String) = "whatsapp_sent_at $server"
+    private fun backupRetryKey(server: String) = "whatsapp_retry_after $server"
 
     fun backupPendingKey(server: String) = "whatsapp_pending $server"
     fun backupImportedKey(server: String) = "whatsapp_imported_at $server"
@@ -211,20 +213,24 @@ object Uploader {
         else scheduler.cancel(PIXEL_JOB_ID)
     }
 
-    /** Schedules the periodic pass, unless it already is; it survives reboots. A refusal shows as not scheduled. */
+    /** Keep an existing job, including one already uploading. Only periodic checks survive reboots. */
     fun schedule(context: Context, id: Int = JOB_ID) {
         val scheduler = context.getSystemService(JobScheduler::class.java)
         // Replace the persisted hourly WhatsApp job on upgrade, without resetting retry delays on every open.
         val pending = scheduler.getPendingJob(id)
         if (pending != null && (id != WHATSAPP_JOB_ID || pending.intervalMillis == PERIOD_MILLIS)) return
         val job = JobInfo.Builder(id, ComponentName(context, UploadJob::class.java))
-            .setPeriodic(PERIOD_MILLIS)
+            .apply {
+                if (id == WHATSAPP_NOTICE_JOB_ID) setMinimumLatency(20_000L)
+                else setPeriodic(PERIOD_MILLIS).setPersisted(true)
+            }
             .setRequiredNetworkType(if (id == PIXEL_JOB_ID) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
             .setRequiresBatteryNotLow(id != JOB_ID)
-            .setPersisted(true)
             .setBackoffCriteria(BACKOFF_MILLIS, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .build()
-        scheduler.schedule(job)
+        if (scheduler.schedule(job) == JobScheduler.RESULT_FAILURE) {
+            android.util.Log.w("Timeline", "Android declined to schedule upload job $id")
+        }
     }
 
     /**
@@ -318,11 +324,18 @@ object Uploader {
     fun uploadWhatsApp(context: Context, check: BackupCheck, cancelled: () -> Boolean = { false }): Boolean {
         if (!busy.compareAndSet(false, true)) return true
         val prefs = prefs(context)
-        activeJob = if (check == BackupCheck.AUTOMATIC) WHATSAPP_JOB_ID else 0
+        activeJob = check.jobId
         var uploaded = false
         try {
-            if (check == BackupCheck.AUTOMATIC && hold(prefs).pausedUntil > System.currentTimeMillis()) return false
-            val result = checkBackup(context, prefs, prefs.all, check, cancelled)
+            if (check == BackupCheck.NOTIFICATION && !backupNoticesAllowed(context)) return false
+            val settings = prefs.all
+            // Android backs off each job separately. A second automatic check must not immediately retry the first.
+            if (check.jobId != 0) {
+                val server = settings["url"] as? String ?: ""
+                val until = maxOf(hold(prefs).pausedUntil, prefs.getLong(backupRetryKey(server), 0))
+                if (until > System.currentTimeMillis()) return false
+            }
+            val result = checkBackup(context, prefs, settings, check, cancelled)
             uploaded = result.uploaded
             return result.retry
         } finally {
@@ -349,7 +362,11 @@ object Uploader {
                     else -> BackupResult("Upload failed: $e", retry = e is IOException)
                 }
             }
-            prefs.edit().putString("whatsapp_report $server", "${stamp()} (${check.label}): ${result.message}").commit()
+            val update = prefs.edit()
+            if (result.retry && check.jobId != 0) {
+                update.putLong(backupRetryKey(server), System.currentTimeMillis() + BACKOFF_MILLIS)
+            }
+            update.putString("whatsapp_report $server", "${stamp()} (${check.label}): ${result.message}").commit()
             return result
         } finally {
             sendingBackup = false
@@ -416,6 +433,7 @@ object Uploader {
         val receipt = digest ?: return BackupResult("Upload did not finish. The next check will try again.", retry = true)
         synchronized(prefs) {
             prefs.edit().putString(backupSentKey(server), backupKey(backup))
+                .remove(backupRetryKey(server))
                 .putLong(backupSentAtKey(server), System.currentTimeMillis())
                 .putString(backupPendingKey(server), receipt).commit()
         }

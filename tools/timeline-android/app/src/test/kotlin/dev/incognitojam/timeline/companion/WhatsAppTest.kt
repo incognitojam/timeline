@@ -57,10 +57,26 @@ class WhatsAppTest {
     }
 
     @Test
+    fun checkWhenTheBackupNoticeEndsEvenIfItChangesInPlace() {
+        val notices = BackupNotices()
+        val channel = "example_BACKUP_v2"
+        assertEquals(false, notices.finished("a", null, ongoing = true, removed = true))
+        assertEquals(false, notices.finished("a", "calls", ongoing = true, removed = true))
+        assertEquals(false, notices.finished("a", channel, ongoing = false, removed = false))
+        repeat(8) { assertEquals(false, notices.finished("a", channel, ongoing = true, removed = false)) }
+        assertEquals(false, notices.finished("b", channel, ongoing = false, removed = true))
+        assertTrue(notices.finished("a", channel, ongoing = false, removed = false))
+        assertEquals(false, notices.finished("a", channel, ongoing = false, removed = true))
+        assertEquals(false, notices.finished("a", channel, ongoing = true, removed = false))
+        assertTrue(notices.finished("a", channel, ongoing = true, removed = true))
+        assertTrue(BackupNotices().finished("a", channel, ongoing = true, removed = true))
+    }
+
+    @Test
     fun combinedAndAutomaticChecksSendOnlySmallChangesOnMeteredNetworks() {
         val small = Recording("backup", WHATSAPP_BACKUP, 5L * 1024 * 1024, 100L)
         val large = small.copy(size = small.size + 1)
-        for (check in listOf(BackupCheck.AUTOMATIC, BackupCheck.COMBINED)) {
+        for (check in listOf(BackupCheck.AUTOMATIC, BackupCheck.NOTIFICATION, BackupCheck.COMBINED)) {
             assertEquals(false, requiresUnmetered(check, small.size))
             assertEquals(true, requiresUnmetered(check, large.size))
         }

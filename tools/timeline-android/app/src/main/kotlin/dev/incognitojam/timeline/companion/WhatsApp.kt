@@ -19,8 +19,26 @@ const val MAX_WHATSAPP_BYTES = 1024L * 1024 * 1024
 
 const val METERED_BACKUP_MIB = 5
 
-enum class BackupCheck(val label: String) {
-    AUTOMATIC("Automatic check"), COMBINED("Upload now"), EXPLICIT("Upload WhatsApp backup"),
+enum class BackupCheck(val label: String, val jobId: Int = 0) {
+    AUTOMATIC("Automatic check", WHATSAPP_JOB_ID),
+    NOTIFICATION("Backup notification", WHATSAPP_NOTICE_JOB_ID),
+    COMBINED("Upload now"),
+    EXPLICIT("Upload WhatsApp backup"),
+}
+
+/** A progress notice may disappear or be replaced in place with a finished notice. */
+internal class BackupNotices {
+    private val active = mutableSetOf<String>()
+
+    fun finished(key: String, channel: String?, ongoing: Boolean, removed: Boolean): Boolean {
+        if (channel?.contains("backup", ignoreCase = true) != true) return false
+        if (ongoing && !removed) {
+            active.add(key)
+            return false
+        }
+        // A listener connected mid-backup may see only the removal.
+        return active.remove(key) || (removed && ongoing)
+    }
 }
 
 data class BackupResult(val message: String, val uploaded: Boolean = false, val retry: Boolean = false)
