@@ -26,7 +26,8 @@ import {
 import { hiddenEventExclusionClause } from "../db/events";
 import { t3ThreadUrl } from "../platforms/t3code/environment";
 import { driveRevision, routeNamePattern } from "../platforms/comma/parser";
-import { createGmailReviews } from "./gmail-search";
+import { createGmailReviews, GMAIL_REVIEW_TIMEOUT_SECONDS } from "./gmail-search";
+import { GMAIL_REVIEW_API } from "../platforms/google/gmail/shared/search";
 import { gmailGrant } from "../platforms/google/gmail/auth";
 import { firstDay as gmailFirstDay, gmailPreview } from "../platforms/google/gmail/preview";
 import { routeRevision } from "../platforms/google/health/routes";
@@ -3154,6 +3155,9 @@ export function fetchApiRequest(request: Request, server: RequestTimeoutServer) 
   const path = new URL(request.url).pathname;
   if (!request.headers.has(FUNNEL_HEADER) && request.method === "POST" && manualAttachmentDescriptionPath.test(path)) {
     server.timeout(request, 0);
+  }
+  if (!request.headers.has(FUNNEL_HEADER) && request.method === "POST" && path === GMAIL_REVIEW_API) {
+    server.timeout(request, GMAIL_REVIEW_TIMEOUT_SECONDS);
   }
   return app.fetch(request, { peerAddress: server.requestIP?.(request)?.address });
 }

@@ -3717,7 +3717,8 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   expect(unexpected).toEqual([]);
 });
 
-for (const direct of [false, true]) test(`Gmail search needs approval for ${direct ? "T3 links" : "manual pickup"}`, async ({ page }) => {
+for (const direct of [false, true]) for (const automatic of [true, false]) test(
+  `Gmail search needs approval for ${direct ? "T3 links" : "manual pickup"} (${automatic ? "automatic" : "review first"})`, async ({ page }) => {
   const unexpected = await mockApi(page);
   await page.setViewportSize({ width: 395, height: 844 });
   const id = "f30c1946-26f4-44ef-a86d-b6726c8bc97a";
@@ -3735,6 +3736,7 @@ for (const direct of [false, true]) test(`Gmail search needs approval for ${dire
     { id: "second", date: "2024-08-27", subject: "Bike service receipt", from: "Bike Works <shop@example.com>",
       excerpt: "We adjusted your gears and checked the brake pads. Your next service is due in six months." },
   ];
+  const mailText = { id: "reviewed", text: "Order summary\nBrake pads £24 <img src=x>", truncated: false };
   const actions: unknown[] = [];
   if (direct) await page.clock.install();
   const sending = Promise.withResolvers<void>();
@@ -3744,10 +3746,16 @@ for (const direct of [false, true]) test(`Gmail search needs approval for ${dire
     actions.push(body);
     if (body.action === "review" || body.action === "open") return route.fulfill({ json: review });
     if (body.action === "search") return route.fulfill({ json: { ...review, results: { items, more: false } } });
+    if (body.action === "preview") return route.fulfill({ json: {
+      ...review, results: { items: [{ ...items[0], body: mailText }], more: false },
+    } });
+    if (body.action === "share" && body.selected?.includes(mailText.id)) return route.fulfill({ json: { tooLarge: true } });
     if (direct) {
       sending.resolve();
       await sent.promise;
-    } else if (body.action === "share") return route.fulfill({ json: { waiting: true, expires: review.expires } });
+    } else if (body.action === "share" || body.action === "sendOnce") {
+      return route.fulfill({ json: { waiting: true, expires: review.expires } });
+    }
     return route.fulfill({ json: { done: true } });
   });
   const { purpose, query } = review;
@@ -3757,13 +3765,48 @@ for (const direct of [false, true]) test(`Gmail search needs approval for ${dire
   if (direct) await expect(page.getByRole("link", { name: /Bike repairs/ })).toHaveAttribute("href",
     "t3code://threads/" + t3.environment + "/thread%3Aimport%3Abike-1248cdea");
   if (direct) await expect(page.getByText("…1248cdea")).toBeVisible();
+  if (direct) await expect(page.getByText(/can’t verify who created this link/)).toBeVisible();
   await expect(page.getByText(review.query)).toBeVisible();
   expect(actions).toEqual([firstAction]);
-  await page.getByRole("button", { name: "Allow once" }).click();
-  const share = page.getByRole("button", { name: direct ? "Send & continue" : /^Share.*excerpt/ });
-  await expect(share).toBeDisabled();
+  const sendOnce = page.getByRole("button", { name: direct ? "Search & send once" : "Search & share once" });
+  await expect(sendOnce).toBeVisible();
+  await expect(page.getByText("up to 10 matching emails")).toBeVisible();
+  if (automatic) {
+    await sendOnce.click();
+    if (direct) {
+      await sending.promise;
+      await expect(page.getByRole("button", { name: "Searching and sharing…" })).toBeDisabled();
+      await page.clock.fastForward(601_000);
+      sent.resolve();
+    }
+    await expect(page.getByText(direct ? /Sent to T3 Code/ : /Ready to collect/)).toBeVisible();
+    expect(actions).toEqual([firstAction, { id, action: "sendOnce" }]);
+    expect(unexpected).toEqual([]);
+    return;
+  }
+  await page.getByRole("button", { name: "Review results first" }).click();
+  await expect(sendOnce).toHaveCount(0);
+  const preview = page.getByRole("button", { name: "Review text" });
+  const share = page.getByRole("button", { name: direct ? "Send & continue" : "Share", exact: true });
+  await expect(preview).toBeDisabled();
   await page.getByRole("checkbox", { name: /Your order/ }).check();
-  await expect(share).toHaveText(direct ? "Send & continue" : "Share 1 excerpt");
+  await expect(share).toHaveCount(0);
+  await preview.click();
+  await expect(page.getByText(mailText.text)).toBeVisible();
+  await expect(page.getByText(items[1].subject)).toHaveCount(0);
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("checkbox", { name: /Your order/ })).toBeChecked();
+  await preview.click();
+  await share.click();
+  await expect(page.getByText(/Too much text/)).toBeVisible();
+  await page.getByRole("button", { name: "Use excerpt" }).click();
+  await expect(page.getByText(items[0].excerpt)).toBeVisible();
+  await expect(page.getByText(mailText.text)).toHaveCount(0);
+  if (direct) {
+    await page.getByRole("button", { name: "Use full text" }).click();
+    await expect(page.getByText(mailText.text)).toBeVisible();
+    await page.getByRole("button", { name: "Use excerpt" }).click();
+  }
   await share.click();
   if (direct) {
     await sending.promise;
@@ -3772,10 +3815,13 @@ for (const direct of [false, true]) test(`Gmail search needs approval for ${dire
   }
   await expect(page.getByText(direct ? /Sent to T3 Code/ : /Ready to collect/)).toBeVisible();
   await expect(page.getByText(items[0].excerpt)).toHaveCount(0);
-  expect(actions).toEqual([firstAction, { id, action: "search" }, { id, action: "share", selected: ["first"] }]);
+  await expect(page.getByText(mailText.text)).toHaveCount(0);
+  const load = { id, action: "preview", selected: ["first"] };
+  const full = { id, action: "share", selected: [mailText.id] };
+  expect(actions).toEqual([firstAction, { id, action: "search" }, load, load, full, { id, action: "share", selected: ["first"] }]);
   if (!direct) {
-    await page.getByRole("button", { name: "Withdraw excerpts" }).click();
-    await expect(page.getByText("Excerpts withdrawn.")).toBeVisible();
+    await page.getByRole("button", { name: "Withdraw selection" }).click();
+    await expect(page.getByText("Selection withdrawn.")).toBeVisible();
     expect(actions.at(-1)).toEqual({ id, action: "decline" });
   }
   expect(unexpected).toEqual([]);

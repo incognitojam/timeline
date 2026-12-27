@@ -74,12 +74,17 @@ If you added Timeline earlier with the token in the URL (`/mcp/<token>`), that t
 
 With [Gmail connected](source-setup.md#gmail), ask a chat to find a receipt or earlier correspondence. The `request_gmail_search` tool is available to full-access HTTP sessions on HTTPS or loopback with Timeline sign-in enabled. Public Funnel connections, read-only tokens and standalone stdio sessions cannot use it.
 
-1. Open the review link. Check the account, purpose, exact query and destination. The agent suggests the search. Timeline looks up the project and chat in T3 but cannot prove who created a link. Only approve requests you initiated.
-2. **Allow once** sends the query to Gmail. Timeline checks up to ten matching messages from any date, including automated receipts. It skips spam, trash, drafts and messages with a hidden participant matched by linked email address. Names or addresses in the excerpt can still appear.
-3. Check the excerpts to share. Each includes its sender, UTC date and subject. No full bodies or attachments are fetched. **Decline** discards the request.
-4. For a named T3 chat, **Send & continue** queues the selected excerpts as a new turn there. This can use AI credits. If delivery is uncertain, check that chat before trying again. For manual pickup, choose **Share** and tell the original chat “done”. Only the original MCP session can collect the selection once with its private pickup code. You can withdraw it on the review page until it is collected.
+Open the review link and check the account, purpose, exact query and destination. Timeline looks up the project and chat in T3 but cannot prove who created a link. Only approve requests you initiated.
 
-Reviews expire after ten minutes or a service restart. A direct T3 request can outlive its originating MCP session. Revoking the requesting token or disconnecting Gmail invalidates it. The activity log records calls and status, omitting the tool arguments and results. The mail search stays out of the archive. Chat records, including any imported into Timeline, can retain shared excerpts.
+- **Search & send once** runs that query, shares eligible results directly with the named T3 chat and starts a new turn, even for an empty result. This can use AI credits. Check the chat before retrying an uncertain delivery.
+- **Search & share once** does the same search for an MCP client without a T3 destination. Return to the chat and say “done”. Only the original MCP session can collect the results once with its private pickup code. You can withdraw them until it does.
+- **Review results first** runs the query without sharing. Choose emails and click **Review text**. Check each message, switch to **Use excerpt** for a short preview or go **Back** to change your selection. **Send & continue** or **Share** releases only the reviewed text and the details shown with it. **Decline** discards the request.
+
+Timeline checks the first ten matches from any date, including automated receipts. It skips drafts, spam, trash and messages with a hidden participant matched by linked email address. Automatic sharing includes the sender, UTC date, subject and cleaned text of every eligible match. This can include unrelated mail, quoted replies, names and text hidden by styling. Choose review first for broad searches.
+
+Timeline converts the messages to plain text in memory. It marks partial results, shortens long messages to 8,000 characters and uses the excerpt when a body is unavailable. Automatic sharing may shorten long results further to fit a single reply. When you review first, Timeline asks you to reduce oversized selections before sending. Gmail may include inline files in its response. Timeline never requests separate attachments or loads remote images.
+
+Reviews expire after ten minutes or a service restart. A direct T3 request can outlive its originating MCP session. Revoking the requesting token or disconnecting Gmail invalidates it. The activity log records calls and status, omitting the tool arguments and results. The mail search stays out of the archive. The chat and model provider may retain shared text, including in chat history imported into Timeline.
 
 ### Continue in T3 Code
 

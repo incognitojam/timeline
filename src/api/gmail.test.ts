@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createMcpToken, revokeMcpToken } from "./mcp-tokens";
 import { GMAIL_SEARCH_TOOL } from "../platforms/google/gmail/shared/search";
+import { REPLY_CHAR_BUDGET } from "../mcp-tools";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { withoutOAuthTokens } from "../backup/without-oauth-tokens";
 import { getAppStateDb, setSyncState } from "../db/app-state";
@@ -14,7 +15,7 @@ import { readCache } from "../platforms/google/gmail/preview";
 import { GMAIL_CONNECT, OAUTH_WEB_CALLBACK } from "../shared/oauth";
 import { getSyncSourceRow } from "../sync/config";
 import { runSourceOnce } from "../sync/once";
-import { app } from "./index";
+import { app, fetchApiRequest } from "./index";
 
 const originalFetch = globalThis.fetch;
 const password = process.env.AUTH_PASSWORD;
@@ -296,15 +297,19 @@ test("Gmail searches once on owner approval and releases only selected excerpts 
       messages: ["receipt", "other", "trash"].map(id => ({ id })), nextPageToken: "private-page",
     });
     const id = url.pathname.split("/").at(-1);
-    return Response.json({
+    const item = {
       ...message(false, id === "receipt" ? "Brake pads" : "Other purchase", {
         From: "noreply@example.com", Bcc: "private@example.com", "Auto-Submitted": "auto-generated",
       }), labelIds: id === "trash" ? ["TRASH"] : ["INBOX"], internalDate: "1640995200000", id,
-    });
+    };
+    return Response.json({ ...item, payload: { ...item.payload, mimeType: "text/plain", body: {
+      data: Buffer.from("Full invoice").toString("base64url"),
+    } } });
   }) as typeof fetch;
   try {
     expect((await first.call({ query: 1, purpose: "private" })).error).toBeTrue();
     expect((await first.call({ query: "from:store\n", purpose: "private" })).error).toBeTrue();
+    expect((await first.call({ query: "receipt", purpose: "Find my ❤️ receipt" })).text).toContain("invisible characters");
     const { id, pickup } = await first.start();
     expect((await app.request(origin + reviewPath, { method: "POST" })).status).toBe(401);
     expect((await app.request(origin + reviewPath, {
@@ -329,6 +334,18 @@ test("Gmail searches once on owner approval and releases only selected excerpts 
     expect(JSON.stringify(results)).not.toMatch(/private|excluded-body/);
     expect(await first.call({ pickup })).toEqual(pending);
     const chosen = results.items[0].id;
+    expect((await review(id, "preview", [chosen, chosen])).status).toBe(400);
+    expect(calls).toHaveLength(4);
+    const preview = await review(id, "preview", [chosen]);
+    expect(preview.headers.get("cache-control")).toContain("no-store");
+    const visible = (await preview.json()).results.items;
+    expect(visible).toHaveLength(1);
+    expect(visible[0].body.text).toBe("Full invoice");
+    expect(visible[0].body.id).not.toBe(chosen);
+    expect(calls.slice(4).map(url => url.pathname.split("/").at(-1))).toEqual(["receipt"]);
+    expect(await (await review(id, "review")).text()).not.toContain("Full invoice");
+    expect(await first.call({ pickup })).toEqual(pending);
+    expect((await review(id, "share", [chosen, visible[0].body.id])).status).toBe(400);
     expect((await review(id, "share", [chosen, chosen])).status).toBe(400);
     expect((await review(id, "share", [crypto.randomUUID()])).status).toBe(400);
     expect((await review(id, "share", [chosen])).status).toBe(200);
@@ -337,7 +354,7 @@ test("Gmail searches once on owner approval and releases only selected excerpts 
     expect((await first.call({ pickup: id })).error).toBeTrue();
     const result = await first.call({ pickup });
     expect(result.text).toContain("Brake pads");
-    expect(result.text).not.toMatch(/Other purchase|private|excluded-body|receipt|to"|alex@/);
+    expect(result.text).not.toMatch(/Full invoice|Other purchase|private|excluded-body|receipt|to"|alex@/);
     expect((await first.call({ pickup })).error).toBeTrue();
     expect((await review(id, "review")).status).toBe(410);
     expect(readCache()).toBeNull();
@@ -346,6 +363,145 @@ test("Gmail searches once on owner approval and releases only selected excerpts 
     for (const row of rows) expect(row).toEqual({ args_json: null, result_text: null });
   } finally {
     await Promise.all([first.close(), second.close()]);
+    revokeMcpToken(String(token.id));
+  }
+});
+
+test("previewed mail is bound to its selection, rechecked and collected only once", async () => {
+  await connect();
+  const token = createMcpToken({ label: "Mail text", readOnly: false, tailnetOnly: true });
+  const client = await searchClient(token.token);
+  let changed = false;
+  let loads = 0;
+  globalThis.fetch = (async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/messages")) return Response.json({ messages: [{ id: "first" }, { id: "other" }] });
+    const id = url.pathname.split("/").at(-1);
+    const item = message(false, id === "first" ? "Thank you" : "Second excerpt");
+    if (url.searchParams.get("format") !== "full") return Response.json({ ...item, id });
+    loads++;
+    if (changed && id === "other") return new Response("private", { status: 404 });
+    const data = Buffer.from("<p>Valve &amp; gasket</p><img src='private'>").toString("base64url");
+    return Response.json({ ...item, id, labelIds: changed ? ["TRASH"] : ["INBOX"],
+      payload: { headers: item.payload.headers, mimeType: "text/html", body: id === "first" ? { data } : { attachmentId: "private" } } });
+  }) as typeof fetch;
+  try {
+    const { id, pickup } = await client.start();
+    const { items } = (await (await review(id, "search")).json()).results;
+    const ids = [items[0].id, items[1].id];
+    const load = () => review(id, "preview", ids);
+    const text = (await (await load()).json()).results.items;
+    expect(text[0].body.text).toBe("Valve & gasket");
+    expect(text[1].body).toBeNull();
+    expect((await (await load()).json()).results.items).toEqual(text);
+    expect(loads).toBe(2);
+    const other = await client.start();
+    const otherId = (await (await review(other.id, "search")).json()).results.items[0].id;
+    expect((await review(other.id, "share", [text[0].body.id])).status).toBe(400);
+    changed = true;
+    const stale = await review(other.id, "preview", [otherId]);
+    expect(stale.status).toBe(502);
+    expect(await stale.text()).not.toMatch(/Valve|private/);
+    const deleted = await client.start();
+    const missing = (await (await review(deleted.id, "search")).json()).results.items[1];
+    expect(await (await review(deleted.id, "preview", [missing.id])).text()).toContain("no longer available");
+    expect((await review(deleted.id, "share", [missing.id])).status).toBe(410);
+    expect((await review(id, "share", [text[0].body.id, text[1].id])).status).toBe(200);
+    const collected = await client.call({ pickup });
+    expect(collected.text).toContain("Valve & gasket");
+    expect(collected.text).toContain("Second excerpt");
+    expect(collected.text).not.toMatch(/Thank you|private|img/);
+    expect((await client.call({ pickup })).error).toBeTrue();
+    expect(readCache()).toBeNull();
+  } finally {
+    await client.close();
+    revokeMcpToken(String(token.id));
+  }
+});
+
+test("a temporary body failure leaves the excerpt and oversized pickup can be reduced before sharing", async () => {
+  await connect();
+  const token = createMcpToken({ label: "Large mail", readOnly: false, tailnetOnly: true });
+  const client = await searchClient(token.token);
+  const messages = Array.from({ length: 7 }, (_, index) => ({ id: String(index) }));
+  const receipt = "Order ".repeat(99) + "£12.25";
+  globalThis.fetch = (async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/messages")) return Response.json({ messages });
+    const id = url.pathname.split("/").at(-1);
+    if (id === "5" && url.searchParams.get("format") === "full") return new Response("private", { status: 500 });
+    const item = message(false, "Excerpt " + id);
+    const data = Buffer.from(id === "6" ? receipt : "x".repeat(8000)).toString("base64url");
+    return Response.json({ ...item, id, payload: { headers: item.payload.headers, mimeType: "text/plain", body: { data } } });
+  }) as typeof fetch;
+  try {
+    const { id, pickup } = await client.start();
+    const items = (await (await review(id, "search")).json()).results.items;
+    const ids = items.map((item: { id: string }) => item.id);
+    const loaded = (await (await review(id, "preview", ids)).json()).results.items;
+    expect(loaded[5].body).toBeNull();
+    const selected = loaded.map((item: { id: string; body: { id: string } | null }) => item.body?.id ?? item.id);
+    expect(await (await review(id, "share", selected)).json()).toEqual({ tooLarge: true });
+    expect((await client.call({ pickup })).text).toContain("Awaiting");
+    selected[0] = ids[0];
+    expect((await review(id, "share", selected)).status).toBe(200);
+    const output = (await client.call({ pickup })).text;
+    const delivered = JSON.parse(output.slice(output.indexOf("\n") + 1));
+    expect(delivered).toHaveLength(7);
+    expect(delivered[0].excerpt).toBe("Excerpt 0");
+    expect(delivered[4].text).toHaveLength(8000);
+    expect(delivered[5].excerpt).toBe("Excerpt 5");
+
+    const automatic = await client.start();
+    const request = new Request(origin + reviewPath, {
+      method: "POST", headers: { origin, authorization, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: automatic.id, action: "sendOnce" }),
+    });
+    let timeout = 0;
+    const ready = await fetchApiRequest(request, { timeout: (_, seconds) => { timeout = seconds; } });
+    expect(timeout).toBeGreaterThan(75);
+    expect(await ready.json()).toMatchObject({ waiting: true });
+    const reply = await client.call({ pickup: automatic.pickup });
+    expect(reply.text).toContain("did not review individual emails");
+    const batch = JSON.parse(reply.text.slice(reply.text.indexOf("\n") + 1));
+    expect(batch).toHaveLength(7);
+    expect(reply.text.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+    expect(batch[0].text.length).toBeGreaterThan(7000);
+    expect(batch[0].truncated).toBeTrue();
+    expect(batch[5].excerpt).toBe("Excerpt 5");
+    expect(batch[6]).toMatchObject({ text: receipt, truncated: false });
+    expect((await client.call({ pickup: automatic.pickup })).error).toBeTrue();
+  } finally {
+    await client.close();
+    revokeMcpToken(String(token.id));
+  }
+});
+
+test("a temporary Gmail cooldown keeps excerpts for later batches without more body requests", async () => {
+  await connect();
+  const token = createMcpToken({ label: "Cooldown", readOnly: false, tailnetOnly: true });
+  const client = await searchClient(token.token);
+  const messages = ["a", "b", "c", "d"].map(id => ({ id }));
+  const reads: string[] = [];
+  globalThis.fetch = (async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/messages")) return Response.json({ messages });
+    const id = url.pathname.split("/").at(-1)!;
+    if (url.searchParams.get("format") === "full") {
+      reads.push(id);
+      return new Response(null, { status: 503, headers: { "Retry-After": "60" } });
+    }
+    return Response.json({ ...message(false, "Excerpt " + id), id });
+  }) as typeof fetch;
+  try {
+    const { id, pickup } = await client.start();
+    expect(await (await review(id, "sendOnce")).json()).toMatchObject({ waiting: true });
+    expect(reads).not.toContain("d");
+    const delivered = (await client.call({ pickup })).text;
+    expect(delivered).toContain("Excerpt a");
+    expect(delivered).toContain("Excerpt d");
+  } finally {
+    await client.close();
     revokeMcpToken(String(token.id));
   }
 });
@@ -365,6 +521,7 @@ test("a Gmail search with no content returns an empty review and consumes the ap
     expect(response.status).toBe(200);
     expect((await response.json()).results).toEqual({ items: [], more: false });
     expect((await review(id, "search")).status).toBe(409);
+    expect((await review(id, "sendOnce")).status).toBe(409);
     expect(calls).toEqual([new URL("messages", gmailRoot).pathname]);
   } finally {
     await client.close();
@@ -402,6 +559,17 @@ test("declining, hiding a recipient, changing the connection or revoking access 
     expect((await review(withdrawn.id, "share", [prior.results.items[0].id])).status).toBe(200);
     expect((await review(withdrawn.id, "decline")).status).toBe(200);
     expect((await client.call({ pickup: withdrawn.pickup })).error).toBeTrue();
+    const pending = await client.start();
+    const before = (await (await review(pending.id, "search")).json()).results.items[0];
+    const metadata = globalThis.fetch;
+    globalThis.fetch = (async input => {
+      db.prepare("UPDATE contacts SET hidden = 1 WHERE id = ?").run(contact);
+      return metadata(input);
+    }) as typeof fetch;
+    expect((await review(pending.id, "preview", [before.id])).status).toBe(410);
+    expect((await client.call({ pickup: pending.pickup })).error).toBeTrue();
+    globalThis.fetch = metadata;
+    db.prepare("UPDATE contacts SET hidden = 0 WHERE id = ?").run(contact);
     const { id, pickup } = await client.start();
     const item = (await (await review(id, "search")).json()).results.items[0];
     expect((await review(id, "share", [item.id])).status).toBe(200);
@@ -451,13 +619,16 @@ test("a T3 review from a link or MCP queues selected mail once and rechecks the 
     gmailCalls++;
     if (String(input).includes("/messages?")) return Response.json({ messages: [{ id: "one" }, { id: "two" }] });
     const id = String(input).includes("/messages/one?") ? "one" : "two";
-    return Response.json({ id, ...message(false, id === "one" ? "Selected supplies" : "Excluded purchase", { Cc: "private@example.com" }) });
+    const item = message(false, id === "one" ? "Selected supplies" : "Excluded purchase", { Cc: "private@example.com" });
+    return Response.json({ id, ...item, payload: { headers: item.payload.headers, mimeType: "text/plain",
+      body: { data: Buffer.from(id === "one" ? "Selected supplies: two pots" : "Other supplies: compost").toString("base64url") } } });
   }) as typeof fetch;
   const open = () => post(reviewPath, { ...draft, action: "open" });
   const sends = () => host.calls.filter(r => r.name === "t3_thread_send");
   async function choose(id: string) {
     const result = await (await review(id, "search")).json();
-    return () => review(id, "share", [result.results.items[0].id]);
+    const reviewed = await (await review(id, "preview", [result.results.items[0].id])).json();
+    return () => review(id, "share", [reviewed.results.items[0].body.id]);
   }
   const token = createMcpToken({ label: "Direct Gmail", readOnly: false, tailnetOnly: true });
   const client = await searchClient(token.token);
@@ -478,18 +649,30 @@ test("a T3 review from a link or MCP queues selected mail once and rechecks the 
     expect(results.map(r => r.status).sort()).toEqual([200, 410]);
     expect(sends()).toHaveLength(1);
     expect(sends()[0].arguments).toMatchObject({ threadId: t3.thread, mode: "queue", clientRequestId: id });
-    expect(sends()[0].arguments.message).toContain("Selected supplies");
+    expect(sends()[0].arguments.message).toContain("Selected supplies: two pots");
     expect(sends()[0].arguments.message).not.toMatch(/Excluded purchase|invoice|Plan supplies|private@|alex@/);
 
     revokeMcpToken(String(token.id));
     for (let i = 0; i < 8; i++) expect((await open()).status).toBe(200);
     const standalone = await (await open()).json();
-    const send = await choose(standalone.id);
-    expect((await send()).status).toBe(200);
+    const before = gmailCalls;
+    expect((await review(standalone.id, "sendOnce", [crypto.randomUUID()])).status).toBe(400);
+    expect(gmailCalls).toBe(before);
+    const attempts = await Promise.all([review(standalone.id, "sendOnce"), review(standalone.id, "sendOnce")]);
+    // The second approval can arrive during the search (409) or after delivery starts (410).
+    const [sent, blocked] = attempts.sort((a, b) => a.status - b.status);
+    expect([409, 410]).toContain(blocked.status);
+    expect(await sent.json()).toEqual({ done: true });
+    expect(gmailCalls - before).toBe(5);
+    expect(sends()[1].arguments.message).toContain("did not review individual emails");
+    expect(sends()[1].arguments.message).toContain("Selected supplies: two pots");
+    expect(sends()[1].arguments.message).toContain("Other supplies: compost");
+    expect(sends()[1].arguments.message).not.toMatch(/private@|alex@|invoice/);
+    expect((await review(standalone.id, "sendOnce")).status).toBe(410);
     expect(sends()).toHaveLength(2);
-    const renamed = await choose((await (await open()).json()).id);
+    const renamed = await (await open()).json();
     title = "Autumn supplies";
-    expect((await renamed()).status).toBe(409);
+    expect((await review(renamed.id, "sendOnce")).status).toBe(409);
     const relocated = await choose((await (await open()).json()).id);
     moved = true;
     expect((await relocated()).status).toBe(409);
@@ -503,6 +686,28 @@ test("a T3 review from a link or MCP queues selected mail once and rechecks the 
     expect(await (await uncertain()).text()).toContain("Delivery unconfirmed");
     expect((await uncertain()).status).toBe(410);
     expect(sends()).toHaveLength(3);
+
+    fail = false;
+    const messages = Array.from({ length: 5 }, (_, index) => ({ id: String(index) }));
+    const data = Buffer.from("x".repeat(8000)).toString("base64url");
+    globalThis.fetch = (async (input, init) => {
+      if (String(input) === host.connection.url) return originalFetch(input, init);
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/messages")) return Response.json({ messages });
+      const id = url.pathname.split("/").at(-1);
+      const item = message(false, "Short " + id);
+      return Response.json({ ...item, id, payload: { headers: item.payload.headers, mimeType: "text/plain", body: { data } } });
+    }) as typeof fetch;
+    const large = await (await open()).json();
+    const items = (await (await review(large.id, "search")).json()).results.items;
+    const ids = items.map((item: { id: string }) => item.id);
+    const loaded = (await (await review(large.id, "preview", ids)).json()).results.items;
+    const selection = loaded.map((item: { body: { id: string } }) => item.body.id);
+    expect(await (await review(large.id, "share", selection)).json()).toEqual({ tooLarge: true });
+    expect(sends()).toHaveLength(3);
+    selection[0] = ids[0];
+    expect((await review(large.id, "share", selection)).status).toBe(200);
+    expect(sends()[3].arguments.message).toContain("Short 0");
   } finally {
     deleteSecret(T3_SECRET);
     revokeMcpToken(String(token.id));

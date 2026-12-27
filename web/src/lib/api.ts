@@ -2169,7 +2169,7 @@ export interface SyncSourceInfo {
 
 export async function reviewGmailSearch(
   id: string, action: GmailReviewAction, signal: AbortSignal, selected?: string[],
-): Promise<GmailReview | { waiting: true; expires: number } | { done: true }> {
+): Promise<GmailReview | { tooLarge: true } | { waiting: true; expires: number } | { done: true }> {
   const draft = action === "review" && id.startsWith("t3?") ? new URLSearchParams(id.slice(3)) : undefined;
   const res = await apiFetch(API_BASE + GMAIL_REVIEW_API, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal, cache: "no-store",

@@ -39,13 +39,14 @@ export function t3ConnectionStatus() {
 }
 
 export type T3Call = (name: string, args: Record<string, unknown>) => Promise<unknown>;
+export const T3_TIMEOUT_MS = 25_000;
 
 export async function withT3<T>(
   connection: { url: string; token: string }, signal: AbortSignal | undefined,
   run: (call: T3Call, deadline: AbortSignal) => Promise<T>,
 ): Promise<T> {
   if (!isLocalT3McpUrl(connection.url)) throw new T3ConnectionError("unavailable");
-  const timeout = AbortSignal.timeout(25_000);
+  const timeout = AbortSignal.timeout(T3_TIMEOUT_MS);
   const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const client = new Client({ name: "timeline", version: PRODUCT_VERSION });
   const endpoint = new URL(connection.url);
