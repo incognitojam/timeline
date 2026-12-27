@@ -365,7 +365,8 @@ test("the owner selects an unmanaged T3 chat and only new posts are queued there
   const project = { id: "external", title: "Evening classes" };
   const chat = { id: "study", title: "Exam planning" };
   const target = { project, chat };
-  const record = { ...project, workspaceRoot: "/private", deletedAt: null };
+  const icon = { kind: "emoji", emoji: "📚" };
+  const record = { ...project, workspaceRoot: "/private", deletedAt: null, projectIcon: icon };
   let moved = false;
   let invalidPage = false;
   let failSend = true;
@@ -417,7 +418,14 @@ test("the owner selects an unmanaged T3 chat and only new posts are queued there
   expect(sends).toHaveLength(0);
   expect(t3.calls.every(c => ["t3_project_list", "t3_project_read", "t3_thread_list"].includes(c.name))).toBe(true);
   expect(active.target).toEqual(target);
+  const iconUrl = path() + "&iconFor=" + active.id;
+  const beforeIcon = t3.calls.length;
+  expect((await api.request(iconUrl)).status).toBe(401);
+  expect((await api.request(path() + "&iconFor=old", { headers })).status).toBe(409);
+  expect(await (await api.request(iconUrl + "&projectId=other&environmentId=other", { headers })).json()).toEqual({ icon });
+  expect(t3.calls.slice(beforeIcon)).toEqual([{ name: "t3_project_read", arguments: { projectId: project.id, environmentId: "local" } }]);
   secrets.deleteSecret(T3_SECRET);
+  expect((await api.request(iconUrl, { headers })).status).toBe(503);
   await tick();
   expect((await (await check()).json()).problem).toContain("Reconnect");
   connect();

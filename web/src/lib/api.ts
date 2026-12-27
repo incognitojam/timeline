@@ -3202,6 +3202,12 @@ export async function discordDestinations(conversationId: string, projectId: str
   return parseApiJson<T3Choice[]>(response, "Couldn’t load T3 destinations.");
 }
 
+export async function discordFollowIcon(conversationId: string, iconFor: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ conversationId, iconFor });
+  const response = await apiFetch(`${API_BASE}${DISCORD_SUBSCRIPTION}?${params}`, { signal, cache: "no-store" });
+  return parseApiJson<{ icon: T3ProjectIcon | null }>(response, "Couldn’t load the T3 project icon.");
+}
+
 export async function discordSubscription(
   conversationId: string, change?: { target: T3Target } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
 ) {

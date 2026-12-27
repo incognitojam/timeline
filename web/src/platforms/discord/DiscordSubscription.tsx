@@ -1,10 +1,12 @@
 import type { T3Target, T3Choice } from "@shared/t3-integration";
 import { DISCORD_TASK_PROMPT, DISCORD_REPLAY_KEY, type DiscordSubscription } from "@platforms/discord/shared/subscription";
-import { createMemo, createSignal, createUniqueId, For, type JSX, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createQuery } from "@tanstack/solid-query";
+import { createMemo, createSignal, createUniqueId, For, type JSX, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
 import { ROUTES } from "../../lib/routes";
-import { discordDestinations, discordFollowRequest, discordSubscription } from "../../lib/api";
+import { discordDestinations, discordFollowIcon, discordFollowRequest, discordSubscription } from "../../lib/api";
 import Dialog from "../../ui/Dialog";
 import { IconCheck, IconWarning } from "../../ui/icons";
+import { DayProjectIcon as ProjectIcon } from "../t3code/T3ProjectIcon";
 
 const setup = `Create an enabled webhook task bound to this T3 chat for Discord updates from Timeline. Use replayKey "${DISCORD_REPLAY_KEY}" without coalescing or filters. Use this exact prompt: "${DISCORD_TASK_PROMPT}" Tell me where to copy the URL in Settings. Keep the secret URL out of chat.`;
 const secondary = "text-sm rounded-md border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50";
@@ -150,6 +152,20 @@ function ChooseChat(props: {
         <button class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50" disabled={!chat() || props.busy}>Start following</button>
       </div>
     </form>
+  );
+}
+
+function FollowIcon(props: { conversationId: string; followId: string; title: string }) {
+  const icon = createQuery(() => ({
+    queryKey: ["discordFollowIcon", props.conversationId, props.followId] as const,
+    queryFn: ({ queryKey: [, conversationId, followId], signal }) => discordFollowIcon(conversationId, followId, signal),
+    retry: 1,
+    refetchOnWindowFocus: true,
+  }));
+  return (
+    <Suspense fallback={null}>
+      <ProjectIcon project={props.title} icon={icon.data?.icon ?? undefined} />
+    </Suspense>
   );
 }
 
@@ -299,7 +315,12 @@ export default function DiscordFollow(props: { conversationId: string; title: st
               <Show when={subscription().target} fallback={<Row label="Destination">Webhook</Row>}>{target => (
                 <>
                   <Row label="Chat"><bdi title={target().chat.id.slice(-8)}>{target().chat.title}</bdi></Row>
-                  <Row label="Project"><bdi title={target().project.id.slice(-8)}>{target().project.title}</bdi></Row>
+                  <Row label="Project">
+                    <span class="flex items-center justify-end gap-1.5">
+                      <FollowIcon conversationId={props.conversationId} followId={subscription().id} title={target().project.title} />
+                      <bdi class="min-w-0 wrap-anywhere" title={target().project.id.slice(-8)}>{target().project.title}</bdi>
+                    </span>
+                  </Row>
                 </>
               )}</Show>
               <Show when={subscription().lastAccepted}>{time => (
