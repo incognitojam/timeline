@@ -24,14 +24,6 @@ import { initDb } from "./schema";
 
 // Use the test database set up by test/setup.ts
 const dbPath = getTimelineDbPath();
-const LONG_RUNNING_QUERY = `
-  WITH RECURSIVE counter(value) AS (
-    VALUES(0)
-    UNION ALL
-    SELECT value + 1 FROM counter WHERE value < 1000000000
-  )
-  SELECT SUM(value) AS total FROM counter
-`;
 
 // Seed test data once before all tests.
 {
@@ -197,18 +189,15 @@ describe("DbPool lifecycle", () => {
     };
     const failedWorker = internals.workers[0].worker;
     try {
-      const query = p.get(LONG_RUNNING_QUERY);
+      // Terminate first: a query already running in SQLite would keep the worker from exiting.
       failedWorker.terminate();
+      const query = p.get("SELECT 1");
 
       await expect(query).rejects.toThrow("Database worker exited unexpectedly");
-      for (let attempt = 0; attempt < 100; attempt++) {
-        if (internals.workers[0].available && internals.workers[0].worker !== failedWorker) break;
-        await Bun.sleep(5);
-      }
-
+      // The pool queues this until the replacement is ready.
+      await expect(p.get<{ value: number }>("SELECT 1 AS value")).resolves.toEqual({ value: 1 });
       expect(internals.workers[0].available).toBe(true);
       expect(internals.workers[0].worker).not.toBe(failedWorker);
-      await expect(p.get<{ value: number }>("SELECT 1 AS value")).resolves.toEqual({ value: 1 });
     } finally {
       p.close();
     }
