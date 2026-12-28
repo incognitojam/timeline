@@ -9,6 +9,7 @@ import { IconCheck, IconWarning } from "../../ui/icons";
 import { DayProjectIcon as ProjectIcon } from "../t3code/T3ProjectIcon";
 
 const setup = `Create an enabled webhook task bound to this T3 chat for Discord updates from Timeline. Use replayKey "${DISCORD_REPLAY_KEY}" without coalescing or filters. Use this exact prompt: "${DISCORD_TASK_PROMPT}" Tell me where to copy the URL in Settings. Keep the secret URL out of chat.`;
+const shared = "server, channel and thread names, usernames, linked contact names (including which is you), times and text";
 const secondary = "text-sm rounded-md border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50";
 // Sized to sit in a row of the Info column; a full touch target on a phone.
 const rowAction = "shrink-0 rounded-md border border-border px-2.5 py-0.5 text-sm hover:bg-accent disabled:opacity-50 max-md:min-h-11 max-md:px-4";
@@ -61,7 +62,7 @@ export function DiscordFollowReview(props: {
                 </dl>
                 <Show when={!approved()} fallback={<p>New posts will arrive after sync. Stop following from the conversation’s Info panel.</p>}>
                   <p>Only approve if you requested this in the receiving chat. Timeline can’t verify the chat name.</p>
-                  <p>New posts only. T3 Connect and the chat’s AI provider receive usernames, times and text. No history or files. Each batch can use AI credits.</p>
+                  <p>New posts only. T3 Connect and the chat’s AI provider receive {shared}. No history or files. Each batch can use AI credits.</p>
                   <div class="flex flex-wrap justify-end gap-2">
                     <button class={secondary} disabled={busy()} onClick={() => void decide(false)}>Decline</button>
                     <button class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50"
@@ -146,7 +147,7 @@ function ChooseChat(props: {
           {selected => <Destination conversationId={props.conversationId} projectId={selected.id} onChoose={setChat} />}
         </Show>
       </fieldset>
-      <p class="text-xs leading-relaxed text-muted-foreground">The chat and its AI provider receive usernames, times and text. No history, files or other threads. Each batch can use AI credits.</p>
+      <p class="text-xs leading-relaxed text-muted-foreground">The chat and its AI provider receive {shared}. No history, files or other threads. Each batch can use AI credits.</p>
       <div class="flex justify-end gap-2">
         <button type="button" class={secondary} disabled={props.busy} onClick={props.cancel}>Cancel</button>
         <button class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50" disabled={!chat() || props.busy}>Start following</button>
@@ -372,7 +373,7 @@ export default function DiscordFollow(props: { conversationId: string; title: st
                       <input id="discord-hook" name="webhook" class="w-full rounded-md border border-border bg-background px-3 py-2"
                         type="password" autocomplete="off" required placeholder="T3 Connect webhook URL" />
                     </div>
-                    <p class="text-xs leading-relaxed text-muted-foreground">Each batch starts an AI turn. Discord usernames, times and message text go through T3 Connect to the chat’s AI provider.</p>
+                    <p class="text-xs leading-relaxed text-muted-foreground">Each batch starts an AI turn. T3 Connect and the chat’s AI provider receive {shared}.</p>
                     <div class="flex justify-end gap-2">
                       <button type="button" class={secondary} onClick={close}>Cancel</button>
                       <button class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50" disabled={busy()}>Start following</button>
