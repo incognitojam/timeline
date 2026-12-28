@@ -226,6 +226,7 @@ export const backupSyncSource: SyncSource = {
   name: "backup",
   description: "Backup timeline database to NAS",
   enabled: true,
+  protectedFromUpdates: true,
   configSchema: [
     {
       key: "destination",

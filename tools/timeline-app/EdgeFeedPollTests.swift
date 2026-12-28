@@ -38,5 +38,11 @@ struct EdgeFeedPollTests {
         precondition(!unchanged && poll.delay == 60)
         poll.retry()
         precondition(poll.delay == 120)
+        // An install waiting for a job asks again a minute later, however often.
+        for _ in 1...3 {
+            let waiting = try reply(200, ["ETag": "two"])
+            poll.recheck()
+            precondition(waiting && poll.delay == 60)
+        }
     }
 }

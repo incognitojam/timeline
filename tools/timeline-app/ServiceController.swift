@@ -122,6 +122,12 @@ final class ServiceController: ObservableObject {
         return health
     }
 
+    // The body of a healthy reply. Unlike checkHealthAndApply's result, a newer
+    // check does not discard it, so nil always means no healthy reply.
+    func healthReply() async -> Data? {
+        await Self.fetchHealth(url: healthURL)
+    }
+
     private func checkConfiguration() {
         guard !configurationCheckInFlight, !isServiceMaintenanceHoldActive() else { return }
         if let last = lastConfigurationCheck, Date().timeIntervalSince(last) < 60 { return }
@@ -165,6 +171,17 @@ final class ServiceController: ObservableObject {
     // nil = not responding; non-nil = healthy, with whatever version fields
     // the health payload carried.
     nonisolated private static func checkHealth(url: URL) async -> ServiceVersion? {
+        guard let data = await fetchHealth(url: url) else { return nil }
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let version = json?["version"] as? [String: Any]
+        return ServiceVersion(
+            version: version?["version"] as? String,
+            build: version?["build"] as? String,
+            commit: version?["commit"] as? String
+        )
+    }
+
+    nonisolated private static func fetchHealth(url: URL) async -> Data? {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "GET"
 
@@ -172,13 +189,7 @@ final class ServiceController: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode) else { return nil }
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let version = json?["version"] as? [String: Any]
-            return ServiceVersion(
-                version: version?["version"] as? String,
-                build: version?["build"] as? String,
-                commit: version?["commit"] as? String
-            )
+            return data
         } catch {
             return nil
         }

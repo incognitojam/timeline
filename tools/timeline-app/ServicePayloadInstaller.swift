@@ -13,7 +13,14 @@ final class ServicePayloadInstaller: ObservableObject {
     // Settings' "Service build N, app build M" line already says so.
     @Published private(set) var progress: String?
     @Published private(set) var status: MenuStatus?
-    var statusLine: MenuStatus? { progress.map { MenuStatus(line: $0) } ?? status }
+    // An unattended install's wait for a job, from the first attempt that finds
+    // one running until an attempt ends any other way.
+    @Published private var jobWait = ProtectedJobWait()
+    var statusLine: MenuStatus? {
+        if let progress { return MenuStatus(line: progress) }
+        if jobWait.waiting { return MenuStatus(line: "Service update waiting for a job to finish", detail: ProtectedJobWait.message) }
+        return status
+    }
 
     private let directory = servicePayloadsDirectory()
     // Migrations run before health answers, and can take minutes on a large
@@ -51,9 +58,6 @@ final class ServicePayloadInstaller: ObservableObject {
         }
     }
 
-    // Installs `published`, the manifest just fetched, without asking. The menu
-    // shows its progress and failures, never an alert. `wanted` says whether
-    // unattended installs are still allowed. Returns false to try again later.
     // Finishes a trial an earlier run left unfinished, before anything newer
     // is installed; UpdateController also calls it at launch, before any
     // manifest is fetched.
@@ -83,24 +87,42 @@ final class ServicePayloadInstaller: ObservableObject {
         return try await awaitHealth(build: pending.build, appBuild: appBuild, service: service, resumed: true)
     }
 
+    enum UnattendedOutcome { case settled, retryLater, waitingForJob }
+
+    // Installs `published`, the manifest just fetched, without asking. The menu
+    // shows its progress, failures and wait for a job, never an alert. `wanted`
+    // says whether unattended installs are still allowed.
     func installUnattended(service: ServiceController, published: Data, updateStaged: @MainActor () -> Bool,
-                           wanted: @MainActor () -> Bool) async -> Bool {
-        guard !installing else { return false }
+                           wanted: @MainActor () -> Bool) async -> UnattendedOutcome {
+        guard !installing else { return .retryLater }
         installing = true
         defer { installing = false; progress = nil }
+        let alreadyWaiting = jobWait.waiting
         do {
             if let outcome = try await run(service: service, published: published, updateStaged: updateStaged, wanted: wanted) {
                 status = outcome
             }
-            return true
+            endJobWait()
+            return .settled
+        } catch let error as ServicePayloadError where error.kind == .waitingForJob {
+            // One line per wait, not one a minute.
+            if !alreadyWaiting { logServicePayloadOutcome("Automatic service update", error) }
+            return .waitingForJob
         } catch let error as ServicePayloadError where error.kind != .failure {
+            endJobWait()
             logServicePayloadOutcome("Automatic service update", error)
-            return error.kind == .upToDate
+            return error.kind == .upToDate ? .settled : .retryLater
         } catch {
+            endJobWait()
             logServicePayloadOutcome("Automatic service update", error)
             status = MenuStatus(line: "Service update failed", detail: error.localizedDescription)
-            return false
+            return .retryLater
         }
+    }
+
+    // Also called when unattended installs stop being wanted.
+    func endJobWait() {
+        if jobWait.waiting { jobWait = ProtectedJobWait() }
     }
 
     private func refuseWhileHeld(_ updateStaged: Bool) throws {
@@ -127,6 +149,11 @@ final class ServicePayloadInstaller: ObservableObject {
             guard wanted() else {
                 throw ServicePayloadError("Automatic installation was turned off, or an app update began.", kind: .waiting)
             }
+        }
+        func waitForJob() async throws {
+            let unattended = published != nil
+            let health = unattended ? await service.healthReply() : nil
+            try jobWait.check(unattended: unattended, health: health)
         }
         try refuse()
         let info = Bundle.main.infoDictionary
@@ -166,6 +193,7 @@ final class ServicePayloadInstaller: ObservableObject {
             NSApp.activate()
             guard confirm.runModal() == .alertFirstButtonReturn else { return nil }
         }
+        try await waitForJob()
         try refuse()
 
         status = nil
@@ -201,6 +229,9 @@ final class ServicePayloadInstaller: ObservableObject {
                     throw ServicePayloadError("The new service failed its configuration check: \(reason)")
                 }
             }.value
+            // A job may have started meanwhile. refuse() comes last, with
+            // nothing awaited between it and the switch.
+            try await waitForJob()
             try refuse()
             try activateServicePayload(payload, build: release.build, in: directory)
             logServicePayloadEvent("Switched to service payload \(release.build), requiring app build \(release.requiresAppBuild), on app build \(appBuild)\(published == nil ? "" : ", unattended")")

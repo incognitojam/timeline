@@ -56,7 +56,7 @@ import {
 import { MUSIC_PERIODS, type MusicExclusionRequest, type MusicExclusionsResponse } from "../platforms/spotify/shared/music";
 import { streamJournalQuestions, streamJournalReflection } from "../journal/questions";
 import { clampLimit, clampOffset } from "./query-params";
-import { getServiceState, statusRoutes } from "./status";
+import { getServiceState, isProtectedJobRunning, statusRoutes } from "./status";
 import { getIndexingStatus } from "./indexing";
 import { backfillRoutes } from "./discord-backfill";
 import { contactPhotoRoutes } from "./contact-photos";
@@ -566,8 +566,17 @@ app.post("/api/page-timing", bodyLimit({ maxSize: 512, onError: (c) => c.body(nu
   return c.body(null, 204);
 });
 
-// Health check endpoint
+// Health check endpoint. It needs no login, so it says only whether a protected
+// job is running, never which.
 app.get("/api/health", async (c) => {
+  // Timeline.app rolls back a service update that doesn't answer here, so a
+  // failed job check leaves its field out rather than failing the reply.
+  let protectedJobRunning: boolean | undefined;
+  try {
+    protectedJobRunning = isProtectedJobRunning();
+  } catch (error) {
+    console.error("Could not check for a protected job:", error);
+  }
   return c.json({
     status: "healthy",
     uptime: Math.floor((Date.now() - startTime) / 1000),
@@ -576,6 +585,7 @@ app.get("/api/health", async (c) => {
       ? { enabled: true, sessions: getMcpSessionCount(), lastPublicCallAt: getLastPublicCallAt() }
       : { enabled: false },
     version: runningVersionInfo,
+    protectedJobRunning,
   });
 });
 

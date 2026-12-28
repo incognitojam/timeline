@@ -16,9 +16,10 @@ var servicePayloadReleaseURL: URL {
 }
 
 struct ServicePayloadError: LocalizedError {
-    // An unattended install shows only failures. It waits on the others: an
-    // up-to-date service until the manifest changes, a hold until it clears.
-    enum Kind { case failure, upToDate, waiting }
+    // An unattended install shows only failures and a wait for a job. It waits
+    // on the others too: an up-to-date service until the manifest changes, a
+    // hold until it clears.
+    enum Kind { case failure, upToDate, waiting, waitingForJob }
     let message: String
     let kind: Kind
     init(_ message: String, kind: Kind = .failure) {
@@ -38,6 +39,35 @@ func servicePayloadOutcomeLine(_ attempt: String, _ error: Error) -> String {
     }
     return error.kind == .upToDate ? "\(attempt): nothing to install. \(error.message)"
         : "\(attempt) is waiting: \(error.message)"
+}
+
+// An unattended install's wait for a job that a restart would waste, such as a
+// backup of timeline.db. It lasts while attempts, about a minute apart, keep
+// finding one running. Awake time only: a job makes no progress in sleep.
+struct ProtectedJobWait {
+    static let limit = Duration.seconds(60 * 60)
+    static let message = "The service is running a job that would have to start again from the beginning, such as a backup. The update installs when the job finishes, or after waiting \(limit.components.seconds / 60) minutes. To install it now, choose Install Service Update… in Settings."
+    private var started: SuspendingClock.Instant?
+    var waiting: Bool { started != nil }
+
+    // Throws while the install should wait. `health` is the body of a healthy
+    // /api/health reply. No reply, or one from a service too old to report
+    // jobs, holds nothing up: the update may be the repair. A missed reply
+    // does not restart the hour, though, as the job may still be running.
+    mutating func check(unattended: Bool, health: Data?, now: SuspendingClock.Instant = SuspendingClock.now) throws {
+        struct Reply: Decodable { let protectedJobRunning: Bool }
+        if unattended, health == nil { return }
+        let reply = health.flatMap { try? JSONDecoder().decode(Reply.self, from: $0) }
+        guard unattended, let reply, reply.protectedJobRunning else {
+            started = nil
+            return
+        }
+        let start = started ?? now
+        started = start
+        guard start.duration(to: now) >= Self.limit else {
+            throw ServicePayloadError(Self.message, kind: .waitingForJob)
+        }
+    }
 }
 
 // Ed25519 verification and SHA-256 (lowercase hex). The app uses CryptoKit

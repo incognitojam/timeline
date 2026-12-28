@@ -13,6 +13,7 @@ export const backupHistorySyncSource: SyncSource = {
   description: "Encrypt and back up Timeline history to R2 with restic",
   enabled: true,
   defaultInterval: "1d",
+  protectedFromUpdates: true,
   configSchema: NETWORK_GUARD_CONFIG_FIELDS,
 
   async canSync(settings) {
