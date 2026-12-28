@@ -256,6 +256,16 @@ export function initAppStateDb(db: Database) {
     ) WITHOUT ROWID
   `);
 
+  // Call recording waveforms (src/platforms/call-recordings/waveform-api.ts), by
+  // the SHA-256 of the audio. They can be rebuilt from the original recording.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS recording_waveforms (
+      content_hash TEXT PRIMARY KEY,
+      version INTEGER NOT NULL,
+      waveform TEXT NOT NULL
+    )
+  `);
+
   // Spotify resources cache - URI → name mappings for playlists, albums, artists
   // Populated from spotify-friends (has names inline) and API lookups
   db.exec(`

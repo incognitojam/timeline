@@ -1,5 +1,7 @@
+export const CALL_MARKER_KINDS = ["keypad", "ringing"] as const;
+
 export interface CallMarker {
-  kind: "keypad" | "ringing";
+  kind: (typeof CALL_MARKER_KINDS)[number];
   startMs: number;
   endMs: number;
 }
