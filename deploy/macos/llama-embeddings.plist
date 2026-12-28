@@ -19,7 +19,7 @@
     <string>--cache-ram</string><string>0</string>
     <string>--slot-prompt-similarity</string><string>0</string>
     <string>--fit</string><string>off</string>
-    <string>--sleep-idle-seconds</string><string>300</string>
+    <string>--sleep-idle-seconds</string><string>60</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
