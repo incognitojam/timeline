@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { TRANSPORT_MODES } from "../db/manual-events";
 import { SEED_SOURCES } from "../seed/sources";
 import { DECLARED_SOURCES } from "../shared/sources";
-import { undeclaredEventPairs, undeclaredSeedPairs, unusedDeclarations } from "./event-types";
+import { nonMessageConversationPairs, undeclaredEventPairs, undeclaredSeedPairs, unusedDeclarations } from "./event-types";
 
 const SOURCES = [
   { id: "alpha", label: "Alpha", eventTypes: ["alpha:post", "alpha:reaction:*"], legacyEventTypes: ["alpha:old"] },
@@ -19,10 +19,20 @@ function addEvents(...pairs: [string, string][]) {
 
 beforeEach(() => {
   db = new Database(":memory:");
-  db.run("CREATE TABLE events (source TEXT, type TEXT)");
+  db.run("CREATE TABLE events (source TEXT, type TEXT, conversation_id TEXT)");
 });
 
 afterEach(() => db.close());
+
+test("nonMessageConversationPairs reports only other types that carry a conversation id", () => {
+  db.run(`INSERT INTO events (source, type, conversation_id) VALUES
+    ('alpha', 'message:dm', 'c1'), ('alpha', 'sms:sent', 'c1'), ('alpha', 'call:missed', 'c1'), ('alpha', 'alpha:message:user', 'c1'),
+    ('alpha', 'post', NULL), ('alpha', 'post', 'c1'), ('beta', 'post', 'c2'), ('beta', 'post', 'c3')`);
+  expect(nonMessageConversationPairs(db)).toEqual([
+    { source: "alpha", type: "post", count: 1 },
+    { source: "beta", type: "post", count: 2 },
+  ]);
+});
 
 describe("undeclaredEventPairs", () => {
   test("accepts current, wildcard and legacy types", () => {

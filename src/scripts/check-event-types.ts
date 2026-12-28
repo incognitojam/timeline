@@ -5,13 +5,13 @@
  * output is safe to read for a personal database. Never writes to the databases.
  *
  * Usage: bun run check-event-types [db-path]   (default: ./timeline.db)
- * Exits 1 if anything is undeclared or unregistered.
+ * Exits 1 if anything is undeclared or unregistered, or is not a message but has a conversation id.
  */
 
 import { Database } from "../db/sqlite";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { undeclaredEventPairs, unusedDeclarations } from "../platforms/event-types";
+import { nonMessageConversationPairs, undeclaredEventPairs, unusedDeclarations } from "../platforms/event-types";
 import { isRegisteredSource } from "../shared/sources";
 
 const dbPath = process.argv[2] ?? "./timeline.db";
@@ -54,6 +54,10 @@ const undeclared = undeclaredEventPairs(db);
 console.log(`Undeclared event types: ${undeclared.length}`);
 for (const { source, type, count } of undeclared) console.log(`  ${source} ${type} (${count})`);
 
+const nonMessages = nonMessageConversationPairs(db);
+console.log(`Other event types with a conversation id, which conversation exports leave out: ${nonMessages.length}`);
+for (const { source, type, count } of nonMessages) console.log(`  ${source} ${type} (${count})`);
+
 let unregisteredCount = 0;
 for (const [column, ids] of seenIds) {
   const unregistered = ids.filter((id) => !isRegisteredSource(id)).sort();
@@ -66,4 +70,4 @@ console.log(`Declared types with no rows (information only): ${unused.length}`);
 for (const { source, type, legacy } of unused) console.log(`  ${source} ${type}${legacy ? " (legacy)" : ""}`);
 
 db.close();
-process.exit(undeclared.length > 0 || unregisteredCount > 0 ? 1 : 0);
+process.exit(undeclared.length > 0 || nonMessages.length > 0 || unregisteredCount > 0 ? 1 : 0);

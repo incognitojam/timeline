@@ -183,46 +183,6 @@
       ]
     },
     {
-      "database": "timeline",
-      "sql": "SELECT * FROM events WHERE conversation_id = ? ORDER BY timestamp DESC , id DESC LIMIT ?",
-      "reason": "export_conversation by conversation id alone, which no index leads with; newest first with id breaking timestamp ties, so a cursor can page back through ties. Bounded by LIMIT.",
-      "findings": [
-        "events:index-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT * FROM events WHERE conversation_id = ? AND ( timestamp < ? OR ( timestamp = ? AND id < ? ) OR timestamp IS NULL ) ORDER BY timestamp DESC , id DESC LIMIT ?",
-      "reason": "export_conversation's earlier page by cursor, by conversation id alone, which no index leads with, including undated events, which sort oldest; the same scan as its first page, bounded by LIMIT.",
-      "findings": [
-        "events:index-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT COUNT ( * ) AS count FROM events WHERE conversation_id = ? AND ( ( timestamp IS NULL AND id > ? ) OR timestamp IS NOT NULL )",
-      "reason": "export_conversation's count of the later events after an undated cursor, by conversation id alone: the same scan as its count by conversation id alone (see underReview), which no index leads with, plus the cursor's bound.",
-      "findings": [
-        "events:table-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT * FROM events WHERE conversation_id = ? AND ( ( timestamp IS NULL AND id > ? ) OR timestamp IS NOT NULL ) ORDER BY timestamp ASC , id ASC LIMIT ?",
-      "reason": "export_conversation's later page after an undated cursor, by conversation id alone, which no index leads with; the same scan as its earlier pages, bounded by LIMIT.",
-      "findings": [
-        "events:index-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT * FROM events WHERE conversation_id = ? AND ( timestamp > ? OR ( timestamp = ? AND id > ? ) ) ORDER BY timestamp ASC , id ASC LIMIT ?",
-      "reason": "export_conversation's later page after a cursor, by conversation id alone, which no index leads with; the same scan as its earlier pages, bounded by LIMIT.",
-      "findings": [
-        "events:index-scan"
-      ]
-    },
-    {
       "database": "app-state",
       "sql": "SELECT * FROM \"day_summaries\"",
       "reason": "The app-state backup reads every row of its in-memory copy once per backup to prove no OAuth token was copied into another table (src/backup/without-oauth-tokens.ts).",
@@ -422,6 +382,14 @@
       "findings": [
         "conversation_summaries:index-scan"
       ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT source , type , COUNT ( * ) AS count FROM events WHERE conversation_id IS NOT NULL AND NOT ( type LIKE '%message%' OR type LIKE 'sms:%' OR type LIKE 'mms:%' OR type LIKE 'rcs:%' OR type LIKE 'call:%' ) GROUP BY + source , + type ORDER BY source , type",
+      "reason": "Checks every event once, for bun run seed and check-event-types only; reads idx_events_contact, never the rows.",
+      "findings": [
+        "events:index-scan"
+      ]
     }
   ],
   "underReview": [
@@ -484,14 +452,6 @@
     {
       "database": "timeline",
       "sql": "SELECT e . source as source , e . type as type , COUNT ( * ) as count FROM events e WHERE 1 = 1 GROUP BY e . source , e . type ORDER BY e . source , count DESC",
-      "reason": "found by the first run; under review",
-      "findings": [
-        "events:index-scan"
-      ]
-    },
-    {
-      "database": "timeline",
-      "sql": "SELECT COUNT ( * ) AS count FROM events WHERE conversation_id = ?",
       "reason": "found by the first run; under review",
       "findings": [
         "events:index-scan"
