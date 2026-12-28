@@ -755,7 +755,7 @@ app.get("/api/events/:id/drive-route", async c => {
 app.get("/api/events/:id/context", async (c) => {
   const id = c.req.param("id");
   const query = c.req.query();
-  const events = await getEventContext(readDb, {
+  const { events } = await getEventContext(readDb, {
     eventId: parseInt(id),
     hoursWindow: query.hours ? parseInt(query.hours) : 2,
     limit: query.limit ? parseInt(query.limit) : 50,

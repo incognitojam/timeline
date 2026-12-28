@@ -283,21 +283,21 @@ describe("hidden contacts: left out unprompted, included when named", () => {
       expect(read).toBe(180);
     });
 
-    test("query_events pages past none of the hidden contact's events; get_context in their conversation pages through them", async () => {
-      const walk = async (name: string, args: Record<string, unknown>, leavesHiddenOut = true) => {
+    test("query_events pages past none of the hidden contact's events", async () => {
+      const walk = async (name: string, args: Record<string, unknown>) => {
         const seen: number[] = [];
         let first = "";
         let cursor: string | undefined;
         for (let page = 0; page < 20; page++) {
           const reply = await text(name, { ...args, full_content: true, limit: 500, cursor });
           expect(reply.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
-          if (leavesHiddenOut) expect(reply).not.toMatch(theirOwn);
+          expect(reply).not.toMatch(theirOwn);
           seen.push(...[...reply.matchAll(/^\d\d:\d\d #(\d+)/gm)].map((m) => Number(m[1])));
           first ||= reply;
           if (page === 0) expect(reply.trimEnd()).toMatch(/Next page: the same arguments with cursor: "[^"]+"\.$/);
           cursor = reply.match(/cursor: "([^"]+)"/)?.[1];
           if (!cursor) return { seen, first };
-          if (leavesHiddenOut) expect(hidden.has(cursorId(reply))).toBe(false);
+          expect(hidden.has(cursorId(reply))).toBe(false);
         }
         throw new Error("did not reach the last page");
       };
@@ -306,8 +306,49 @@ describe("hidden contacts: left out unprompted, included when named", () => {
       const { seen, first } = await walk("query_events", { contact: "Vic Visible" });
       expect(seen.some((id) => hidden.has(id))).toBe(false);
       expect(first).toContain(`Showing ${first.match(/Showing (\d+)/)?.[1]} of ${seen.length} events`);
-      // get_context in the conversation opens it, so it pages through everyone's.
-      expect((await walk("get_context", { event_id: visible[30], hours_window: 24, same_conversation: true }, false)).seen).toEqual(all);
+    });
+
+    test("get_context pages both ways past none of the hidden contact's events, and through them all in an opened conversation", async () => {
+      const walk = async (args: Record<string, unknown>, unseen: Set<number>) => {
+        const read = async (cursor?: string) => {
+          const reply = await text("get_context", { full_content: true, ...args, cursor });
+          expect(reply.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+          const next = (way: string) => reply.match(new RegExp(`${way}: the same arguments with cursor: "([^"]+)"`))?.[1];
+          const page = {
+            ids: [...reply.matchAll(/^\d\d:\d\d #(\d+)/gm)].map((m) => Number(m[1])),
+            earlier: next("earlier events"),
+            later: next("later ones"),
+          };
+          const named = [page.earlier, page.later].map((c) => Number(c?.match(/_(\d+)$/)?.[1]));
+          for (const id of [...page.ids, ...named]) expect(unseen.has(id)).toBe(false);
+          return page;
+        };
+        const first = await read();
+        const seen = [...first.ids];
+        for (let cursor = first.earlier; cursor;) {
+          const page = await read(cursor);
+          seen.unshift(...page.ids);
+          cursor = page.earlier;
+        }
+        for (let cursor = first.later; cursor;) {
+          const page = await read(cursor);
+          seen.push(...page.ids);
+          cursor = page.later;
+        }
+        return { first: first.ids, seen };
+      };
+      for (const limit of [1, 7, 500]) {
+        const around = await walk({ event_id: visible[30], limit }, hidden);
+        expect(around.first).toContain(visible[30]);
+        expect(around.seen).toEqual(visible);
+        const opened = await walk({ event_id: visible[30], limit, same_conversation: true }, new Set());
+        expect(opened.first).toContain(visible[30]);
+        expect(opened.seen).toEqual(all);
+        // An event of theirs asked for by id shows them, itself included.
+        const theirs = await walk({ event_id: all[91], limit }, new Set());
+        expect(theirs.first).toContain(all[91]);
+        expect(theirs.seen).toEqual(all);
+      }
     });
   });
 });
