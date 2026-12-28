@@ -7,6 +7,7 @@ import {
 } from "./timestamps";
 import { getResolvedIdentity } from "../../lib/identities";
 import { DiscordEmoji } from "./DiscordEmoji";
+import { DiscordSpoilers } from "./DiscordSpoilers";
 
 interface Props {
   content: string;
@@ -23,7 +24,7 @@ const ROLE_MENTION_CLASS =
   "rounded-sm px-0.5 bg-purple-500/15 text-purple-700 dark:text-purple-300 font-medium";
 const TIMESTAMP_CLASS = "rounded-sm px-0.5 bg-muted";
 
-export function DiscordContent(props: Props): JSX.Element {
+function InlineText(props: Props): JSX.Element {
   const segments = () =>
     parseDiscordMentions(props.content, props.rawData, { user: discordUserResolver });
 
@@ -58,5 +59,13 @@ export function DiscordContent(props: Props): JSX.Element {
         }
       }}
     </For>
+  );
+}
+
+export function DiscordContent(props: Props): JSX.Element {
+  return (
+    <DiscordSpoilers content={props.content} revealable>
+      {(text) => <InlineText content={text} rawData={props.rawData} />}
+    </DiscordSpoilers>
   );
 }

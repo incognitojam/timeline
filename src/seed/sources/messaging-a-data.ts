@@ -570,6 +570,11 @@ export const GAME_NIGHT_SCRIPTS: readonly Script[] = [
     [3, "...it was an accident"],
     [2, "the chickens did not deserve this"],
   ],
+  [
+    [2, "finished the campaign last night. ||the captain was the traitor all along|| and ||you can save the dog||"],
+    [0, "^||I knew it.\nnobody that cheerful is innocent||"],
+    [3, "some of us are still on chapter two, thank you for hiding that"],
+  ],
 ];
 
 export const FRIEND_DM_SCRIPTS: readonly Script[] = [

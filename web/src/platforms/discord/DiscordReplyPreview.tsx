@@ -5,6 +5,7 @@ import { parseDiscordMentions } from "./mentions";
 import { formatDiscordTimestamp } from "./timestamps";
 import { discordUserResolver } from "./DiscordContent";
 import { DiscordEmoji } from "./DiscordEmoji";
+import { DiscordSpoilers } from "./DiscordSpoilers";
 
 interface Props {
   reply: ReplyTarget;
@@ -77,7 +78,11 @@ export function DiscordReplyPreview(props: Props) {
       <Show when={previewText()}>
         {(text) => (
           <span class="truncate">
-            <Show when={!props.plainText} fallback={text()}><PreviewText content={text()} /></Show>
+            <Show when={!props.plainText} fallback={text()}>
+              <DiscordSpoilers content={text()}>
+                {(run) => <PreviewText content={run} />}
+              </DiscordSpoilers>
+            </Show>
           </span>
         )}
       </Show>

@@ -29,6 +29,16 @@ describe("DiscordReplyPreview", () => {
     expect(screen.getByRole("link")).toHaveTextContent("Hello <@123>");
   });
 
+  it("hides spoilers without putting a control inside the link", () => {
+    render(() => (
+      <DiscordReplyPreview reply={{ ...resolvedReply, content: "it was ||the butler||" }} />
+    ));
+
+    expect(screen.getByText("the butler")).toHaveClass("invisible");
+    expect(screen.getByRole("link")).not.toHaveTextContent("||");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("renders custom emoji tokens as inline images inside the truncated line", () => {
     render(() => (
       <DiscordReplyPreview
