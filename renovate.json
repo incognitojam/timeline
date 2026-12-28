@@ -5,11 +5,40 @@
     "github>incognitojam/renovate-config:automerge",
     "github>incognitojam/renovate-config:scoped"
   ],
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "description": "Give each major version its own branch. By default they share one, and Renovate keeps only the minor update even when just the major has the fix",
+    "branchTopic": "{{{datasource}}}-{{{depNameSanitized}}}-{{{newMajor}}}.x-vulnerability"
+  },
+  "prHourlyLimit": 0,
   "ignorePaths": [
     "**/node_modules/**",
     "repos/**"
   ],
   "packageRules": [
+    {
+      "description": "Open updates on Mondays. A security fix ignores the schedule only if Renovate has an alert for it, and GitHub's Dependabot alerts are off here, so this lists the datasources OSV covers. GitHub Actions, Docker images and mise tools still update at any time. The window is a whole day because hosted Renovate runs only a few times a day. prHourlyLimit is off so those runs can open a whole week's updates; prConcurrentLimit still caps them at 10 open PRs",
+      "matchDatasources": ["go", "gradle-version", "maven", "npm", "pypi"],
+      "schedule": ["* * * * 1"]
+    },
+    {
+      "description": "Collect linters, type definitions and test tools into one PR. The automerge preset holds 0.x updates for review, and one held update stops its whole group from automerging, so @effect/tsgo and @solidjs/testing-library stay out. So does typescript, because installs fail until @effect/tsgo supports its version. Majors keep their own PRs",
+      "matchPackageNames": [
+        "@biomejs/biome",
+        "@testing-library/jest-dom",
+        "@types/node",
+        "jsdom",
+        "oxlint",
+        "vitest"
+      ],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Developer tools"
+    },
+    {
+      "description": "Look JUnit up in Google's mirror of Maven Central. Maven Central often rate-limits hosted Renovate, and that failure skips every grouped update in the run. This doesn't change where Gradle downloads it from. Remove this once Mend's own proxy is live, planned for 19 January 2027 (renovatebot/renovate discussion 48599)",
+      "matchPackageNames": ["junit:junit"],
+      "registryUrls": ["https://maven-central.storage-download.googleapis.com/maven2"]
+    },
     {
       "description": "Icon sets publish data-only releases every few days; collect them into one monthly PR",
       "matchPackageNames": [
