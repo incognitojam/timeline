@@ -156,7 +156,7 @@ export function evaluateNetworkGuard(
   const { ssid } = status;
   if (config.blockedSsids.length > 0) {
     if (ssid === undefined && config.onUnknown === "skip") {
-      return { skip: true, reason: "Wi-Fi SSID could not be determined" };
+      return { skip: true, reason: "Could not read the Wi-Fi name to check for blocked networks" };
     }
 
     if (ssid !== undefined && ssid !== null) {
@@ -179,7 +179,7 @@ export function evaluateNetworkGuard(
       return { skip: true, reason: meteredReason(status) };
     }
     if (metered === undefined && config.onUnknown === "skip") {
-      return { skip: true, reason: "Metered network status could not be determined" };
+      return { skip: true, reason: "Could not tell whether the network is metered" };
     }
   }
 

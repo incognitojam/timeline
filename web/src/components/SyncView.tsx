@@ -21,7 +21,7 @@ import { useInboxSources, useServiceStatus, useSyncHistory, useSyncSources, useT
 import { SYNC_HISTORY_LIMIT } from "../lib/query-params";
 import { getSourceColorValue } from "../lib/source-styles";
 import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-status";
-import { historyStatusLabel } from "../lib/sync-history";
+import { historyStatusLabel, QUIET_TONE } from "../lib/sync-history";
 import { summarizeSyncJob } from "../lib/sync-jobs";
 import { IconAdd, IconChevronLeft, IconChevronRight, IconCloudUpload, IconSearch, IconWarning } from "../ui/icons";
 import LiveStatusLine from "./LiveStatusLine";
@@ -138,9 +138,6 @@ function SyncStatePip(props: { state: SyncActionState }) {
     </Show>
   );
 }
-
-/** Quiet-source warning text; light yellow is unreadable on the light theme's pale panels. */
-const QUIET_TONE = "text-yellow-800 dark:text-yellow-400";
 
 /** A sync row's newest event, flagged when the source has gone quiet. */
 function NewestEventLine(props: { entry: SourceFreshness | undefined }) {
@@ -469,7 +466,9 @@ export default function SyncView() {
             <Show when={authBadge()}>{badge => <span class={`${syncStatusBadgeClass} ${badge().tone}`}>{badge().label}</span>}</Show>
             <Show when={entry().lastRun}>{run => (
               <Show when={!run().isRunning && (run().skipped || !run().success || run().error)}>
-                <p class={run().skipped ? QUIET_TONE : "text-destructive"}>{run().skipped ? "Deferred" : "Failed"} {run().error}</p>
+                <p class={run().skipped ? QUIET_TONE : "text-destructive"}>{run().skipped ? "Deferred" : "Failed"}
+                  <Show when={run().skipReason ?? run().error}>{reason => <>: {reason()}</>}</Show>
+                </p>
               </Show>
             )}</Show>
             <LiveStatusLine status={entry().live} />

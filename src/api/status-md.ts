@@ -11,7 +11,7 @@ import { getAppStateDb } from "../db/app-state";
 import { openReadonlyTimelineDb } from "../db/readonly";
 import { listJobs } from "../jobs/store";
 import { getRecentSyncLogs } from "../sync/log";
-import { FOUND_NOTHING_NEW_SQL, foundNothingNew } from "../shared/sync-outcome";
+import { FOUND_NOTHING_NEW_SQL, foundNothingNew, skipReason } from "../shared/sync-outcome";
 import { describeLiveStatus } from "../shared/live-status";
 import {
   describeQuiet,
@@ -134,19 +134,6 @@ function sanitizeForTable(text: string): string {
     sanitized = sanitized.slice(0, 200) + "…";
   }
   return sanitized;
-}
-
-/** Why a run was skipped: a guard's or source's skipReason, else canSync's message. */
-function skipReason(entry: { error: string | null; metadata: string | null }): string | null {
-  if (entry.metadata) {
-    try {
-      const meta = JSON.parse(entry.metadata) as { skipReason?: unknown };
-      if (typeof meta.skipReason === "string") return meta.skipReason;
-    } catch {
-      // Unparseable metadata falls back to the stored error.
-    }
-  }
-  return entry.error;
 }
 
 /** Per-target events and mirror sizes recorded by a remote-agents pull. */

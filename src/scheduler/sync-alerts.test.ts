@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { initAppStateDb } from "../db/app-state";
+import { loadConfig, type ServiceConfig } from "../config";
+import { initAppStateDb, setSyncState } from "../db/app-state";
 import { Database } from "../db/sqlite";
+import { BACKUP_SOURCES } from "../shared/backup-status";
+import { SYNC_SOURCES } from "../sync/sources";
 import { completeSyncLog, recordSkippedSync, startSyncLog, SYNC_INTERRUPTED } from "../sync/log";
 import { runSyncSource } from "../sync/run";
 import type { SyncResult, SyncSource } from "../sync/types";
@@ -11,6 +14,7 @@ const source = "discord-dms";
 const base = { source, success: true, eventsAdded: 0, eventsUpdated: 0, durationMs: 1 };
 const failure = { success: false, error: "private details", metadata: { account: "private" } };
 let db: Database;
+let config: ServiceConfig;
 
 function schedule(name: string) {
   db.run("INSERT INTO sync_sources (source) VALUES (?)", [name]);
@@ -31,12 +35,14 @@ function fail(name = source, times = 3) {
 }
 
 async function check() {
-  const stop = startSyncAlerts(db, hook);
+  const stop = startSyncAlerts(db, async () => config, hook);
   await new Promise<void>((resolve) => setImmediate(resolve));
   await stop?.();
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  config = await loadConfig();
+  config.backup = { r2: { enabled: true, bucket: "example", account_id: "example" } };
   db = new Database(":memory:");
   initAppStateDb(db);
   schedule(source);
@@ -105,9 +111,9 @@ test("an unavailable webhook retries without leaking details or acknowledging un
     .mockResolvedValueOnce(new Response("private response", { status: 503 }))
     .mockResolvedValueOnce(new Response());
   fail();
-  expect(startSyncAlerts(db, undefined)).toBeUndefined();
-  expect(startSyncAlerts(db, hook.replace("https:", "http:"))).toBeUndefined();
-  expect(startSyncAlerts(db, "bad url")).toBeUndefined();
+  expect(startSyncAlerts(db, async () => config, undefined)).toBeUndefined();
+  expect(startSyncAlerts(db, async () => config, hook.replace("https:", "http:"))).toBeUndefined();
+  expect(startSyncAlerts(db, async () => config, "bad url")).toBeUndefined();
   expect(post).not.toHaveBeenCalled();
   for (let i = 0; i < 4; i++) await check();
   expect(post).toHaveBeenCalledTimes(3);
@@ -143,16 +149,19 @@ test("checks every minute, skips overlapping sends and cancels in-flight deliver
   using post = spyOn(globalThis, "fetch").mockImplementation(((_input, init) => new Promise<Response>((_, reject) => {
     init?.signal?.addEventListener("abort", () => reject(new Error("cancelled")));
   })) as typeof fetch);
-  const stop = startSyncAlerts(db, hook);
+  const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  const stop = startSyncAlerts(db, async () => config, hook);
+  await settle();
   fail();
-  await Promise.resolve();
-  await Promise.resolve();
   jest.advanceTimersByTime(59_999);
+  await settle();
   expect(post).not.toHaveBeenCalled();
   jest.advanceTimersByTime(1);
+  await settle();
   expect(post).toHaveBeenCalledTimes(1);
   expect(timeout).toHaveBeenCalledWith(10_000);
   jest.advanceTimersByTime(60_000);
+  await settle();
   expect(post).toHaveBeenCalledTimes(1);
   await stop?.();
   expect(post.mock.calls[0][1]?.signal?.aborted).toBe(true);
@@ -186,4 +195,117 @@ test("thrown errors close the log, while aborted exceptions and partial results 
     { events_added: 1, metadata: '{"cancelled":true}' },
     { events_added: 0, metadata: '{"cancelled":true}' },
   ]);
+});
+
+const backup = "backup-history";
+const wifi = { guard: "network", skipReason: 'Wi-Fi network "Example Phone" matches blocked pattern "Phone"' };
+
+/** Log a backup run that finished `daysAgo`, from a job that started `startedDaysAgo`. */
+function backupRun(daysAgo: number, result: Partial<SyncResult>, startedDaysAgo = daysAgo) {
+  const jobId = job(backup);
+  if (result.skipped) recordSkippedSync(db, jobId, { ...base, source: backup, ...result }, true);
+  else log({ source: backup, ...result }, jobId);
+  db.run("UPDATE jobs SET started_at = datetime('now', ?) WHERE id = ?", [`-${startedDaysAgo} days`, jobId]);
+  db.run("UPDATE sync_log SET started_at = datetime('now', ?1), finished_at = datetime('now', ?1) WHERE job_id = ?2", [`-${daysAgo} days`, jobId]);
+}
+const skipped = { skipped: true, metadata: wifi };
+
+function scheduleBackup() {
+  schedule(backup);
+  db.run("UPDATE sync_sources SET updated_at = datetime('now', '-90 days')");
+}
+
+test("an overdue backup alerts once, even if every run was skipped, and clears on success", async () => {
+  using post = spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  const changes = () => post.mock.calls.flatMap(call => JSON.parse(String(call[1]?.body)).changes);
+  scheduleBackup();
+  backupRun(3.1, {});
+  backupRun(2, skipped);
+  await check();
+  expect(post).not.toHaveBeenCalled();
+
+  backupRun(0.9, skipped);
+  await check();
+  backupRun(0, skipped);
+  fail(backup);
+  await check();
+  expect(changes()).toEqual([{ source: backup, state: "overdue", failures: 0 }]);
+  expect(JSON.stringify(post.mock.calls)).not.toContain("Example Phone");
+
+  // A backup that finished while the service was stopping is complete.
+  log({ source: backup, metadata: { cancelled: true } });
+  await check();
+  await check();
+  expect(changes().slice(1)).toEqual([{ source: backup, state: "recovered", failures: 0 }]);
+});
+
+test("a backup gets a chance to run after sleep, downtime or a settings change", async () => {
+  using post = spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  scheduleBackup();
+  backupRun(8, {});
+  await check();
+  // The run in progress when the host went to sleep fails on waking, then a restart interrupts the next.
+  backupRun(7, skipped);
+  backupRun(0, { success: false, error: "Upload failed" }, 6.5);
+  backupRun(0, { success: false, error: SYNC_INTERRUPTED });
+  await check();
+  expect(post).not.toHaveBeenCalled();
+
+  db.run("DELETE FROM sync_log WHERE id > 1");
+  backupRun(0, skipped);
+  await check();
+  expect(post).not.toHaveBeenCalled();
+
+  db.run("DELETE FROM sync_log WHERE id > 1");
+  backupRun(5, skipped);
+  backupRun(4, skipped);
+  db.run("UPDATE sync_sources SET enabled = 0 WHERE source = ?", [backup]);
+  await check();
+  db.run("UPDATE sync_sources SET enabled = 1, updated_at = datetime('now', '-1 minute') WHERE source = ?", [backup]);
+  await check();
+  expect(post).not.toHaveBeenCalled();
+  backupRun(0, skipped);
+  await check();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+test("runs turned away before a backup was set up never make it overdue", async () => {
+  using post = spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  scheduleBackup();
+  const missing = SYNC_SOURCES.filter(s => BACKUP_SOURCES.some(name => name === s.name)).map(s => s.canSync({}));
+  const reasons = await Promise.all(missing);
+  expect(reasons).toHaveLength(BACKUP_SOURCES.length);
+  for (const reason of reasons) {
+    if (!reason) throw new Error("Expected each backup to need setting up");
+    for (const daysAgo of [6, 5, 1, 0]) backupRun(daysAgo, { skipped: true, error: reason });
+  }
+  config.backup = {};
+  await check();
+  config.backup = { r2: { enabled: true, bucket: "example", account_id: "example" } };
+  await check();
+  backupRun(9, {});
+  await check();
+  expect(post).not.toHaveBeenCalled();
+
+  backupRun(0.5, { skipped: true, error: "Cannot create backup directory: /example" });
+  backupRun(0, { skipped: true, error: "Cannot create backup directory: /example" });
+  await check();
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+test("a failure alert saved by an earlier version doesn't hide an overdue backup, and both clear together", async () => {
+  using post = spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  const changes = () => post.mock.calls.flatMap(call => JSON.parse(String(call[1]?.body)).changes);
+  scheduleBackup();
+  backupRun(9, {});
+  for (const daysAgo of [8, 7, 6]) backupRun(daysAgo, { success: false, error: "Free space is required" });
+  setSyncState(db, "scheduler:sync-alerts", { [backup]: 4 });
+  backupRun(1, { skipped: true, metadata: { guard: "network", skipReason: "Wi-Fi SSID could not be determined" } });
+  await check();
+  await check();
+  expect(changes()).toEqual([{ source: backup, state: "overdue", failures: 0 }]);
+  log({ source: backup });
+  await check();
+  await check();
+  expect(changes().slice(1)).toEqual([{ source: backup, state: "recovered", failures: 0 }]);
 });

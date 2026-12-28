@@ -96,7 +96,7 @@ describe("evaluateNetworkGuard", () => {
     );
     expect(decision).toEqual({
       skip: true,
-      reason: "Metered network status could not be determined",
+      reason: "Could not tell whether the network is metered",
     });
   });
 

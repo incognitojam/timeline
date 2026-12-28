@@ -27,7 +27,7 @@ import { createReactionBackfill } from "../platforms/discord/backfill-worker";
 import { BackfillError } from "../platforms/discord/reaction-backfill";
 import type { BackfillCommand } from "../platforms/discord/shared/backfill";
 import { parentPort, type MessagePort } from "worker_threads";
-import type { ServiceConfig } from "../config";
+import { loadConfig, type ServiceConfig } from "../config";
 import { Scheduler } from "./index";
 import { InboxWatcher } from "../inbox/watcher";
 import { JobRunner, type JobHandler } from "../jobs/runner";
@@ -187,7 +187,9 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
       runner.start();
       console.log("[Worker] Job runner started");
       if (scheduler) {
-        stopSyncAlerts = startSyncAlerts(getAppStateDb(), process.env.TIMELINE_SYNC_ALERT_WEBHOOK);
+        // Backup jobs load R2 settings per run. The scheduler keeps its startup interval.
+        const alertConfig = async () => ({ ...await loadConfig(), scheduler: config.scheduler });
+        stopSyncAlerts = startSyncAlerts(getAppStateDb(), alertConfig, process.env.TIMELINE_SYNC_ALERT_WEBHOOK);
         stopDiscordSubscriptions = minuteCheck(deliverDiscordPosts, "[Worker] Could not check Discord subscriptions");
         // Its pushes are sync work, and its catch-up passes are sync jobs.
         googleMessagesLive = new GoogleMessagesLive({

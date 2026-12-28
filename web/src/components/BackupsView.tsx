@@ -1,4 +1,4 @@
-import { type BackupJobStatus, HISTORY_RETENTION } from "@shared/backup-status";
+import { type BackupJobStatus, type BackupRunNote, HISTORY_RETENTION } from "@shared/backup-status";
 import { A } from "@solidjs/router";
 import { createQuery } from "@tanstack/solid-query";
 import { Index, Show } from "solid-js";
@@ -32,6 +32,23 @@ function backupSize(bytes: number | null) {
   return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : formatFileSize(bytes);
 }
 
+function BackupTime(props: { at: string }) {
+  return <time datetime={props.at}>{new Date(props.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>;
+}
+
+function RunLine(props: { label: string; run: BackupRunNote | null }) {
+  return (
+    <Show when={props.run}>
+      {run => (
+        <p class="mt-1 text-xs break-words tabular-nums">
+          {props.label} <BackupTime at={run().at} />
+          <Show when={run().reason}>{reason => <>: {reason()}</>}</Show>
+        </p>
+      )}
+    </Show>
+  );
+}
+
 function BackupRow(props: { job: BackupJobStatus }) {
   const job = () => props.job;
   const setup = () => ["unconfigured", "disabled", "invalid"].includes(job().state);
@@ -45,7 +62,7 @@ function BackupRow(props: { job: BackupJobStatus }) {
             "text-destructive": job().state === "failed" || job().state === "overdue",
             "text-green-700 dark:text-green-400": job().state === "recent",
             "text-primary": job().interval === null || job().state === "pending",
-          }}>{states[job().state]}</span>
+          }}>{job().state === "failed" && job().skip ? "Failing" : states[job().state]}</span>
         </div>
         <p class="mt-1 text-xs text-muted-foreground">{jobs[job().source].detail}</p>
         <Show when={job().state === "r2-off"}>
@@ -54,15 +71,18 @@ function BackupRow(props: { job: BackupJobStatus }) {
         <Show when={job().state === "scheduler-off"}>
           <p class="mt-1 text-xs">The host scheduler is off. This job is enabled.</p>
         </Show>
-        <Show when={job().lastSuccess}>
+        <Show when={job().lastSuccess} fallback={
+          <Show when={job().state === "overdue"}><p class="mt-3 text-xs">No successful backup logged</p></Show>
+        }>
           {last => (
             <p class="mt-3 text-xs tabular-nums">
-              Last backup{" "}
-              <time datetime={last().at}>{new Date(last().at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
+              Last backup <BackupTime at={last().at} />
               <Show when={backupSize(last().sizeBytes)}>{size => <span class="whitespace-nowrap"> · {size()}</span>}</Show>
             </p>
           )}
         </Show>
+        <RunLine label={job().skip ? "Last failed" : "Last run failed"} run={job().failure} />
+        <RunLine label="Last run skipped" run={job().skip} />
         <Show when={job().interval}>
           {interval => (
             <p class="mt-1 text-xs text-muted-foreground">

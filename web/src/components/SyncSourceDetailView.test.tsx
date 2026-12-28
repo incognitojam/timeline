@@ -862,12 +862,26 @@ describe("SyncSourceDetailView configuration form", () => {
 
     const { getByText } = renderWith(backupSource());
     const blocked = getByText(`Blocked: ${reason.slice(0, 60)}`);
-    const deferred = getByText("Deferred");
+    const deferred = getByText("Deferred: offline");
 
     expect(blocked).toHaveClass("text-red-400");
     expect(blocked).toHaveAttribute("title", reason);
-    expect(deferred).toHaveClass("text-yellow-400");
-    expect(deferred).toHaveAttribute("title", "offline");
+    expect(deferred).toHaveClass("text-yellow-800");
+  });
+
+  it("says in the header why the last run was deferred", () => {
+    testState.tab = undefined;
+    const lastRun = {
+      time: "2026-07-10T12:05:00Z", success: true, skipped: true, skipReason: "Network is metered (expensive)",
+      isRunning: false, eventsAdded: 0, eventsUpdated: 0, error: null, durationMs: 0,
+    };
+    testState.statusQuery = loadedQuery({
+      scheduler: { enabled: true, sources: [{ source: "backup", enabled: true, intervalMs: 1_800_000, lastRun, nextRunAt: null, live: null }] },
+      queue: [],
+    });
+
+    const { getByText } = renderWith(backupSource());
+    expect(getByText("Last run deferred: Network is metered (expensive)")).toBeInTheDocument();
   });
 
   it("includes blocked runs in the success-rate breakdown", () => {

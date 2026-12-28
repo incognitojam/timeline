@@ -618,6 +618,7 @@ const apiResponses = {
             time: "2025-01-15T11:45:00.000Z",
             success: true,
             skipped: false,
+            skipReason: null,
             isRunning: false,
             eventsAdded: 12,
             eventsUpdated: 3,
