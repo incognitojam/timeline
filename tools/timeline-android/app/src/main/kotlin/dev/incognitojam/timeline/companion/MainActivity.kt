@@ -460,7 +460,7 @@ class MainActivity : Activity() {
         val received = if (sentAt == 0L) "Timeline hasn't received a backup from this phone yet." else "Timeline last received one ${time(sentAt)}."
         val pausedUntil = Uploader.hold(prefs).pausedUntil
         val automatic = when {
-            Uploader.whatsAppProblem(prefs) != null || !Uploader.whatsAppScheduled(this) ->
+            Uploader.whatsAppProblem(prefs) != null || !Uploader.scheduled(this, WHATSAPP_JOB_ID) ->
                 "Automatic checks are off until the WhatsApp folder, address and token are set."
             pausedUntil > System.currentTimeMillis() -> "Automatic checks paused until ${time(pausedUntil)} (rate limited)."
             else -> "Checks about every 15 minutes when battery allows. Over $METERED_BACKUP_MIB MiB waits for an unmetered network unless you tap Upload WhatsApp backup."
@@ -475,6 +475,7 @@ class MainActivity : Activity() {
             hold.rejected -> "Background uploads stopped: the service refused the upload (see the last pass). Fix it and tap Upload now."
             hold.pausedUntil > System.currentTimeMillis() ->
                 "Background uploads paused until " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(hold.pausedUntil)) + " (rate limited)."
+            Uploader.scheduled(this, CALL_LOG_JOB_ID) -> "Background uploads a few minutes after a phone call and about every 15 minutes."
             else -> "Background uploads about every 15 minutes."
         }
     }
@@ -496,7 +497,7 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.READ_CALL_LOG), ASK_CALL_LOG)
             return
         }
-        Uploader.schedule(this)
+        Uploader.scheduleUploads(this)
         val app = applicationContext
         Thread { Uploader.run(app, "Manual") }.start()
         // Uploader.run marks itself running at once; show that rather than racing it.

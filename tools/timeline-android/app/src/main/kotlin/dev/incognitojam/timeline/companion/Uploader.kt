@@ -14,6 +14,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import java.io.IOException
@@ -28,12 +29,15 @@ import java.util.Date
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val SECOND_LOOK_MILLIS = 3000L
-private const val JOB_ID = 1
+const val JOB_ID = 1
 private const val PERIOD_MILLIS = 15 * 60 * 1000L
 private const val BACKOFF_MILLIS = 5 * 60 * 1000L
 const val PIXEL_JOB_ID = 3
 const val WHATSAPP_JOB_ID = 2
 const val WHATSAPP_NOTICE_JOB_ID = 4
+
+/** Marks a [CALL_PASS_JOB_ID] job as its call's last; see [afterPass]. */
+const val EXTRA_TRY = "extra_try"
 
 /** Runs passes from the saved settings, for the screen and the background job alike, one at a time. */
 object Uploader {
@@ -198,64 +202,92 @@ object Uploader {
 
     fun hold(prefs: SharedPreferences) = Hold(prefs.getBoolean("rejected", false), prefs.getLong("paused_until", 0))
 
-    fun scheduled(context: Context) = context.getSystemService(JobScheduler::class.java).getPendingJob(JOB_ID) != null
-
-    fun whatsAppScheduled(context: Context) =
-        context.getSystemService(JobScheduler::class.java).getPendingJob(WHATSAPP_JOB_ID) != null
+    fun scheduled(context: Context, id: Int = JOB_ID) =
+        context.getSystemService(JobScheduler::class.java).getPendingJob(id) != null
 
     /** Schedules whichever background work is set up; a force stop cancels it, and opening the app brings it back. */
     fun scheduleAll(context: Context) {
         val prefs = prefs(context)
-        if (problem(prefs) == null && prefs.contains("report")) schedule(context)
+        if (problem(prefs) == null && prefs.contains("report")) scheduleUploads(context)
         if (whatsAppProblem(prefs) == null) schedule(context, WHATSAPP_JOB_ID)
         val scheduler = context.getSystemService(JobScheduler::class.java)
         if (prefs.getBoolean("pixel_auto", false) && pixelReady(prefs)) schedule(context, PIXEL_JOB_ID)
         else scheduler.cancel(PIXEL_JOB_ID)
     }
 
-    /** Keep an existing job, including one already uploading. Only periodic checks survive reboots. */
-    fun schedule(context: Context, id: Int = JOB_ID) {
-        val scheduler = context.getSystemService(JobScheduler::class.java)
-        // Replace the persisted hourly WhatsApp job on upgrade, without resetting retry delays on every open.
-        val pending = scheduler.getPendingJob(id)
-        if (pending != null && (id != WHATSAPP_JOB_ID || pending.intervalMillis == PERIOD_MILLIS)) return
-        val job = JobInfo.Builder(id, ComponentName(context, UploadJob::class.java))
-            .apply {
-                if (id == WHATSAPP_NOTICE_JOB_ID) setMinimumLatency(20_000L)
-                else setPeriodic(PERIOD_MILLIS).setPersisted(true)
-            }
-            .setRequiredNetworkType(if (id == PIXEL_JOB_ID) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
-            .setRequiresBatteryNotLow(id != JOB_ID)
-            .setBackoffCriteria(BACKOFF_MILLIS, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-            .build()
-        if (scheduler.schedule(job) == JobScheduler.RESULT_FAILURE) {
-            android.util.Log.w("Timeline", "Android declined to schedule upload job $id")
-        }
+    private fun callLogAllowed(context: Context) =
+        context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+
+    fun watchesCallLog(context: Context) = problem(prefs(context)) == null && callLogAllowed(context)
+
+    /** Schedules the periodic pass and, if the app may read the call log, the watch that brings a pass forward. */
+    fun scheduleUploads(context: Context) {
+        schedule(context)
+        if (watchesCallLog(context)) schedule(context, CALL_LOG_JOB_ID)
+        else context.getSystemService(JobScheduler::class.java).cancel(CALL_LOG_JOB_ID)
     }
 
     /**
-     * Runs one pass on the calling thread. Returns true when it is worth trying again soon:
-     * another pass was running, or the host could not be reached.
+     * Keep an existing job, including one already uploading, unless told to [replace] it. Only
+     * periodic checks survive reboots. Returns false if Android declined.
      */
-    fun run(context: Context, label: String, background: Boolean = false, cancelled: () -> Boolean = { false }): Boolean {
-        if (!busy.compareAndSet(false, true)) return true
-        activeJob = if (background) JOB_ID else 0
+    fun schedule(context: Context, id: Int = JOB_ID, replace: Boolean = false, extraTry: Boolean = false): Boolean {
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        // Replace the persisted hourly WhatsApp job on upgrade, without resetting retry delays on every open.
+        val pending = scheduler.getPendingJob(id)
+        if (!replace && pending != null && (id != WHATSAPP_JOB_ID || pending.intervalMillis == PERIOD_MILLIS)) return true
+        val job = JobInfo.Builder(id, ComponentName(context, UploadJob::class.java))
+            .apply {
+                when (id) {
+                    WHATSAPP_NOTICE_JOB_ID -> setMinimumLatency(20_000L)
+                    CALL_PASS_JOB_ID -> if (extraTry) setMinimumLatency(CALL_PASS_DELAY_MILLIS)
+                        .setExtras(PersistableBundle().apply { putBoolean(EXTRA_TRY, true) })
+                    CALL_LOG_JOB_ID -> addTriggerContentUri(
+                        JobInfo.TriggerContentUri(Calls.CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+                        .setTriggerContentUpdateDelay(CALL_LOG_QUIET_MILLIS)
+                        .setTriggerContentMaxDelay(CALL_LOG_MAX_WAIT_MILLIS)
+                    else -> setPeriodic(PERIOD_MILLIS).setPersisted(true)
+                }
+            }
+            .setRequiredNetworkType(when (id) {
+                PIXEL_JOB_ID -> JobInfo.NETWORK_TYPE_UNMETERED
+                CALL_LOG_JOB_ID -> JobInfo.NETWORK_TYPE_NONE
+                else -> JobInfo.NETWORK_TYPE_ANY
+            })
+            .setRequiresBatteryNotLow(id != JOB_ID && id != CALL_LOG_JOB_ID && id != CALL_PASS_JOB_ID)
+            .setBackoffCriteria(BACKOFF_MILLIS, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+            .build()
+        val accepted = scheduler.schedule(job) != JobScheduler.RESULT_FAILURE
+        if (!accepted) android.util.Log.w("Timeline", "Android declined to schedule upload job $id")
+        return accepted
+    }
+
+    /**
+     * Runs one pass on the calling thread, for background job [jobId] or, with 0, for the screen.
+     * A pass held back by a refusal or rate limit is done; the hold decides when passes resume.
+     */
+    fun run(context: Context, label: String, jobId: Int = 0, cancelled: () -> Boolean = { false }): PassEnd {
+        if (!busy.compareAndSet(false, true)) return PassEnd.RETRY
+        activeJob = jobId
+        val background = jobId != 0
         val prefs = prefs(context)
         var stop: Stop? = null
+        var end = PassEnd.DONE
         var uploaded = false
         try {
             // Checked after taking the pass, so a manual pass that just set a hold counts.
-            if (background && !hold(prefs).allowsBackground(System.currentTimeMillis())) return false
+            if (background && !hold(prefs).allowsBackground(System.currentTimeMillis())) return PassEnd.DONE
             val settings = prefs.all
             val text = try {
                 val result = pass(context, prefs, settings, cancelled)
                 stop = result.stop
+                end = passEnd(result)
                 uploaded = result.results.any { it.outcome == Outcome.UPLOADED }
                 val held = hold(prefs).after(result.stop, System.currentTimeMillis())
                 prefs.edit().putBoolean("rejected", held.rejected).putLong("paused_until", held.pausedUntil).commit()
                 describe(result)
             } catch (e: Exception) {
-                stop = Stop.Failed
+                end = PassEnd.RETRY
                 "Upload failed: $e"
             }
             val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
@@ -269,7 +301,7 @@ object Uploader {
             busy.set(false)
             Handler(Looper.getMainLooper()).post { onFinished?.invoke(uploaded) }
         }
-        return stop == Stop.Failed
+        return end
     }
 
     private fun pass(context: Context, prefs: SharedPreferences, settings: Map<String, *>, cancelled: () -> Boolean): PassReport {
@@ -283,7 +315,7 @@ object Uploader {
         val idKey = "calls_id $server"
         val dateKey = "calls_date $server"
         val callResults = mutableListOf<FileResult>()
-        if (context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
+        if (callLogAllowed(context)) {
             val cursor = CallCursor(prefs.getLong(idKey, 0), prefs.getLong(dateKey, 0))
             // A call log that can't be read is reported; recordings still go.
             val calls = try {
