@@ -3532,6 +3532,7 @@ test("follows one Discord server conversation in T3", async ({ page, context }) 
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("Study Group")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Copy setup prompt" })).toBeVisible();
+  await expect(dialog).toContainText("server, channel and thread names, usernames, linked contact names (including which is you), times and text");
   await dialog.getByRole("button", { name: "Copy setup prompt" }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("{{body.messages}}");
   await dialog.getByLabel(/Paste the webhook/).fill("synthetic-webhook");
@@ -3649,6 +3650,7 @@ test("reviews Discord delivery from a chat link before sharing, including on a p
   await expect(dialog).toContainText("Exam planning");
   await expect(dialog).toContainText("a123b456");
   await expect(dialog).toContainText("ID study-group");
+  await expect(dialog).toContainText("server, channel and thread names, usernames, linked contact names (including which is you), times and text");
   await expect(dialog.getByRole("textbox")).toHaveCount(0);
   expect(decisions).toEqual([]);
   await dialog.getByRole("button", { name: "Decline" }).click();
@@ -3701,6 +3703,7 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   await projects.selectOption(project.id);
   await chats.selectOption(chat.id);
   await expect(chats.locator("option:checked")).toHaveText("Exam planning · exam");
+  await expect(dialog).toContainText("server, channel and thread names, usernames, linked contact names (including which is you), times and text");
   await expect(start).toBeEnabled();
   await projects.selectOption("other");
   await expect(start).toBeDisabled();

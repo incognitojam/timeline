@@ -115,12 +115,12 @@ export async function subscriptionSource(db: QueryExecutor, conversationId: stri
     return { unavailable: "Choose a synced Discord server channel or thread." };
   }
   const excluded = scope.scope.guild.exclude_channels;
+  const parent = state.threadParents?.[conversationId];
   if (scope.scope.thread && excluded?.length) {
-    const parent = state.threadParents?.[conversationId];
     if (!parent) return { unavailable: "Waiting for Discord sync to confirm this thread’s parent channel." };
     if (excluded.includes(parent)) return { unavailable: "This thread’s parent channel is excluded." };
   }
-  return { account: state.userId, through };
+  return { account: state.userId, through, thread: scope.scope.thread, parent };
 }
 
 async function resolve(args: {
