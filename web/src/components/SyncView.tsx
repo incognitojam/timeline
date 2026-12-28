@@ -465,10 +465,12 @@ export default function SyncView() {
           <div class="pl-8 sm:pl-9 text-xs break-words">
             <Show when={authBadge()}>{badge => <span class={`${syncStatusBadgeClass} ${badge().tone}`}>{badge().label}</span>}</Show>
             <Show when={entry().lastRun}>{run => (
-              <Show when={!run().isRunning && (run().skipped || !run().success || run().error)}>
-                <p class={run().skipped ? QUIET_TONE : "text-destructive"}>{run().skipped ? "Deferred" : "Failed"}
-                  <Show when={run().skipReason ?? run().error}>{reason => <>: {reason()}</>}</Show>
-                </p>
+              <Show when={!run().interrupted} fallback={<p class={QUIET_TONE}>Interrupted</p>}>
+                <Show when={!run().isRunning && (run().skipped || !run().success || run().error)}>
+                  <p class={run().skipped ? QUIET_TONE : "text-destructive"}>{run().skipped ? "Deferred" : "Failed"}
+                    <Show when={run().skipReason ?? run().error}>{reason => <>: {reason()}</>}</Show>
+                  </p>
+                </Show>
               </Show>
             )}</Show>
             <LiveStatusLine status={entry().live} />

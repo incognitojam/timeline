@@ -157,3 +157,38 @@ test("skips after a failure don't hide it, until a backup succeeds", async () =>
   run(0, 1, 1);
   expect(history()).toMatchObject({ state: "recent", overdueSince: null, failure: null, skip });
 });
+
+test("interrupted runs don't replace the latest failure or skip, but a backup that finished counts", async () => {
+  using db = new Database(":memory:");
+  initAppStateDb(db);
+  const config = await loadConfig();
+  config.backup = { r2: { enabled: true, bucket: "example", account_id: "example" } };
+  upsertSyncSourcePatch("backup-history", { enabled: true, interval: "1d" }, db);
+  const run = (hoursAgo: number, success: number, skipped: number, error: string | null, metadata: string | null = null) => db.prepare(`
+    INSERT INTO sync_log (source, started_at, finished_at, success, skipped, error, metadata)
+    VALUES ('backup-history', datetime('now', ?1), datetime('now', ?1), ?2, ?3, ?4, ?5)
+  `).run(`-${hoursAgo} hours`, success, skipped, error, metadata);
+  const interrupt = () => {
+    run(0, 0, 0, "The operation was aborted.", '{"cancelled":true}');
+    run(0, 0, 0, "Interrupted by service restart");
+    run(0, 1, 1, null, '{"cancelled":true,"skipReason":"Network is metered (expensive)"}');
+  };
+  const history = () => getBackupStatus(db, config, true).jobs.find(job => job.source === "backup-history");
+
+  run(30, 1, 0, null);
+  interrupt();
+  expect(history()).toMatchObject({ state: "recent", failure: null, skip: null });
+  db.run("DELETE FROM sync_log WHERE id > 1");
+  run(20, 0, 0, "Free space is required");
+  interrupt();
+  expect(history()).toMatchObject({ state: "failed", failure: { reason: "Free space is required" }, skip: null });
+  db.run("DELETE FROM sync_log WHERE id > 2");
+  run(10, 1, 1, null, '{"skipReason":"Network is metered (expensive)"}');
+  interrupt();
+  expect(history()).toMatchObject({
+    state: "failed", failure: { reason: "Free space is required" }, skip: { reason: "Network is metered (expensive)" },
+  });
+
+  run(0, 1, 0, null, '{"cancelled":true,"sizeBytes":500}');
+  expect(history()).toMatchObject({ state: "recent", lastSuccess: { sizeBytes: 500 }, failure: null, skip: null });
+});

@@ -160,6 +160,12 @@ describe("/status.md sources", () => {
         " (12d ago) | **Quiet**: quiet 12d, usually at most 1d without new events; last sync succeeded 5m ago |",
     );
     expect(text).toMatch(/\| swarm \| [\d-]+ \(1d ago\) \| OK, usually at most 3d without new events \|/);
+
+    getAppStateDb().run(
+      `INSERT INTO sync_log (source, started_at, finished_at, success, skipped, metadata)
+       VALUES ('wakatime', datetime('now', '-1 minute'), datetime('now', '-1 minute'), 1, 1, '{"cancelled":true}')`,
+    );
+    expect(await (await app.request("/status.md")).text()).toContain("last sync was interrupted 1m ago");
   });
 });
 

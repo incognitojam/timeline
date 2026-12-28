@@ -1,10 +1,11 @@
 import { A, useParams, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
-import { foundNothingNew } from "@shared/sync-outcome";
+import { foundNothingNew, wasInterrupted } from "@shared/sync-outcome";
 import type { EChartsOption } from "echarts";
 import { EChartsAutoSize } from "../ui/echarts";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, type ParentProps, Show } from "solid-js";
 import {
+  type LastSyncRun,
   type SchedulerSourceStatus,
   type SyncSourceInfo,
   waitForJob,
@@ -23,6 +24,7 @@ import {
   getRemainingQueueDepthSeries,
   historyStatusLabel,
   parseSyncHistoryMetadata,
+  QUIET_TONE,
 } from "../lib/sync-history";
 import { getSourceColorStyle } from "../lib/source-styles";
 import { summarizeSyncJob } from "../lib/sync-jobs";
@@ -86,7 +88,8 @@ function queueDepthTooltip(params: unknown): string {
   return `${time}<br/><strong>${depth.toLocaleString()} remaining</strong>`;
 }
 
-function runStatusLabel(run: { success: boolean; skipped?: boolean }): { label: string; className: string } {
+function runStatusLabel(run: LastSyncRun): { label: string; className: string } {
+  if (run.interrupted) return { label: "Interrupted", className: QUIET_TONE };
   if (run.skipped) return { label: "Deferred", className: "text-yellow-400" };
   if (run.success) return { label: "Healthy", className: "text-green-400" };
   return { label: "Failing", className: "text-red-400" };
@@ -249,11 +252,11 @@ export default function SyncSourceDetailView() {
     // A collapsed skip row counts once per scheduled skip it stands for.
     const runs = (rows: typeof finished) => rows.reduce((sum, e) => sum + (e.repeat_count ?? 1), 0);
     const total = runs(finished);
-    const deferred = runs(finished.filter((e) => e.skipped === 1 && !foundNothingNew(e.skipped, e.metadata)));
+    const deferred = runs(finished.filter((e) => e.skipped === 1 && !wasInterrupted(e) && !foundNothingNew(e.skipped, e.metadata)));
     const blocked = runs(finished.filter((e) => e.skipped === 1 && e.error !== null));
     const completed = finished.filter((e) => e.skipped !== 1);
     // A run that found nothing new ran and succeeded.
-    const ran = finished.filter((e) => e.skipped !== 1 || foundNothingNew(e.skipped, e.metadata));
+    const ran = finished.filter((e) => !wasInterrupted(e) && (e.skipped !== 1 || foundNothingNew(e.skipped, e.metadata)));
     const succeeded = runs(ran.filter((e) => e.success === 1));
     const failed = runs(ran.filter((e) => e.success === 0));
     const successRate = succeeded + failed > 0 ? (succeeded / (succeeded + failed)) * 100 : null;
@@ -703,7 +706,7 @@ export default function SyncSourceDetailView() {
                                       </Show>
                                     </td>
                                     <td class="px-3 py-2">
-                                      <Show when={entry.error}>
+                                      <Show when={!wasInterrupted(entry) && entry.error}>
                                         <div
                                           class="text-red-400 text-xs max-w-md truncate"
                                           title={entry.error ?? undefined}

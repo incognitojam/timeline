@@ -873,7 +873,7 @@ describe("SyncSourceDetailView configuration form", () => {
     testState.tab = undefined;
     const lastRun = {
       time: "2026-07-10T12:05:00Z", success: true, skipped: true, skipReason: "Network is metered (expensive)",
-      isRunning: false, eventsAdded: 0, eventsUpdated: 0, error: null, durationMs: 0,
+      interrupted: false, isRunning: false, eventsAdded: 0, eventsUpdated: 0, error: null, durationMs: 0,
     };
     testState.statusQuery = loadedQuery({
       scheduler: { enabled: true, sources: [{ source: "backup", enabled: true, intervalMs: 1_800_000, lastRun, nextRunAt: null, live: null }] },
@@ -882,6 +882,34 @@ describe("SyncSourceDetailView configuration form", () => {
 
     const { getByText } = renderWith(backupSource());
     expect(getByText("Last run deferred: Network is metered (expensive)")).toBeInTheDocument();
+  });
+
+  it("shows an interrupted run quietly and leaves it out of the success rate", () => {
+    testState.tab = undefined;
+    const lastRun = {
+      time: "2026-07-10T14:05:00Z", success: false, skipped: false, skipReason: null,
+      interrupted: true, isRunning: false, eventsAdded: 0, eventsUpdated: 0, error: "The operation was aborted.", durationMs: 0,
+    };
+    testState.statusQuery = loadedQuery({
+      scheduler: { enabled: true, sources: [{ source: "backup", enabled: true, intervalMs: 1_800_000, lastRun, nextRunAt: null, live: null }] },
+      queue: [],
+    });
+    testState.historyQuery = loadedQuery({
+      entries: [
+        historyEntry(3, "2026-07-10 14:05:00", 0, { success: 0, error: "The operation was aborted.", metadata: '{"cancelled":true}' }),
+        historyEntry(2, "2026-07-10 13:05:00", 0, { success: 0, error: "Disk full" }),
+        historyEntry(1, "2026-07-10 12:05:00", 0),
+      ],
+      count: 3,
+    });
+
+    const { getAllByText, getByText, getAllByRole, queryByText } = renderWith(backupSource());
+    // The badge and the run history row.
+    expect(getAllByText("Interrupted")).toHaveLength(2);
+    expect(queryByText(/aborted/)).toBeNull();
+    expect(getByText("1 ok / 1 fail")).toBeInTheDocument();
+    fireEvent.click(getAllByRole("button", { name: "show metadata" })[0]);
+    expect(getByText(/"cancelled": true/)).toBeInTheDocument();
   });
 
   it("includes blocked runs in the success-rate breakdown", () => {

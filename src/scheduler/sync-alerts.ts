@@ -3,9 +3,8 @@ import type { Database } from "bun:sqlite";
 import { getBackupStatus, SET_UP_SQL } from "../api/backup-status";
 import type { ServiceConfig } from "../config";
 import { getSyncState, setSyncState } from "../db/app-state";
-import { BACKUP_SOURCES, type BackupJobStatus } from "../shared/backup-status";
-import { FOUND_NOTHING_NEW_SQL } from "../shared/sync-outcome";
-import { SYNC_INTERRUPTED } from "../sync/log";
+import type { BackupJobStatus } from "../shared/backup-status";
+import { FOUND_NOTHING_NEW_SQL, INTERRUPTED_SQL } from "../shared/sync-outcome";
 import { SYNC_SOURCES } from "../sync/sources";
 
 const ALERT_STATE = "scheduler:sync-alerts";
@@ -13,14 +12,7 @@ const FAILURE_THRESHOLD = 3;
 
 type Change = { source: string; state: "failing" | "overdue" | "recovered"; failures: number };
 
-/**
- * Finished runs, except those a restart or cancellation cut short. A backup that
- * succeeded while the service was stopping is still complete. Binds SYNC_INTERRUPTED.
- */
-const CONCLUSIVE_SQL = `finished_at IS NOT NULL AND success IN (0, 1) AND error IS NOT ?
-  AND (CASE WHEN json_valid(metadata) THEN
-    json_extract(metadata, '$.cancelled') IS NOT 1 AND json_extract(metadata, '$.stoppedReason') IS NOT 'aborted'
-    ELSE 1 END OR (success = 1 AND skipped = 0 AND source IN (${BACKUP_SOURCES.map(source => `'${source}'`).join(", ")})))`;
+const CONCLUSIVE_SQL = `finished_at IS NOT NULL AND success IN (0, 1) AND NOT ${INTERRUPTED_SQL}`;
 
 const overdueKey = (source: string) => `${source}:overdue`;
 
@@ -31,7 +23,7 @@ const overdueKey = (source: string) => `${source}:overdue`;
  */
 function findOverdueRun(db: Database, config: ServiceConfig) {
   const backups = new Map<string, BackupJobStatus>(getBackupStatus(db, config, true).jobs.map(job => [job.source, job]));
-  const runs = db.query<{ id: number }, [string, string, string, string, string | null]>(`
+  const runs = db.query<{ id: number }, [string, string, string, string | null]>(`
     SELECT id FROM (
       SELECT max(id) AS id, sum(COALESCE(repeat_count, 1)) AS runs,
         max((SELECT datetime(started_at) FROM jobs WHERE id = sync_log.job_id)) AS started
@@ -41,7 +33,7 @@ function findOverdueRun(db: Database, config: ServiceConfig) {
   return (source: string, settingsUpdatedAt: string | null) => {
     const backup = backups.get(source);
     if (!backup?.overdueSince) return null;
-    return runs.get(source, SYNC_INTERRUPTED, backup.lastSuccess?.at ?? "0000-01-01", backup.overdueSince, settingsUpdatedAt);
+    return runs.get(source, backup.lastSuccess?.at ?? "0000-01-01", backup.overdueSince, settingsUpdatedAt);
   };
 }
 
@@ -56,7 +48,7 @@ async function checkSyncAlerts(db: Database, loadConfig: () => Promise<ServiceCo
   `).all();
   // The source index walks newest first. Stop at the last actual success,
   // however many folded skips or deferrals there have been since.
-  const outcomes = db.query<{ id: number; success: number }, [string, string]>(`
+  const outcomes = db.query<{ id: number; success: number }, [string]>(`
     SELECT id, success FROM sync_log
     WHERE source = ? AND ${CONCLUSIVE_SQL}
       AND (skipped = 0 OR (success = 1 AND ${FOUND_NOTHING_NEW_SQL}))
@@ -69,7 +61,7 @@ async function checkSyncAlerts(db: Database, loadConfig: () => Promise<ServiceCo
     const alerted = Math.max(open[source] ?? 0, open[overdueKey(source)] ?? 0);
     let failures = 0;
     let newest = 0;
-    for (const row of outcomes.iterate(source, SYNC_INTERRUPTED)) {
+    for (const row of outcomes.iterate(source)) {
       if (row.id <= alerted) break;
       if (row.success) {
         if (alerted) {

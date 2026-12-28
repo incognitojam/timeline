@@ -1,7 +1,7 @@
 import { formatInterval, type ServiceConfig } from "../config";
 import type { Database } from "../db/sqlite";
 import { BACKUP_SOURCES, type BackupJobStatus, type BackupStatus } from "../shared/backup-status";
-import { skipReason } from "../shared/sync-outcome";
+import { INTERRUPTED_SQL, skipReason } from "../shared/sync-outcome";
 import { loadSyncSourcesConfig, resolveSyncIntervalMs } from "../sync/config";
 import { SYNC_SOURCES } from "../sync/sources";
 
@@ -30,7 +30,7 @@ function readBackupStatus(db: Database, config: ServiceConfig, schedulerEnabled:
   // Skips also have success = 1, but only a completed run can make a backup or replace a failure.
   const latestRun = (where: string) => db.query<LatestRun, [string]>(`
     SELECT strftime('%Y-%m-%dT%H:%M:%fZ', finished_at) AS at, success, skipped, error, metadata FROM sync_log
-    WHERE source = ? AND datetime(finished_at) IS NOT NULL AND ${where}
+    WHERE source = ? AND datetime(finished_at) IS NOT NULL AND NOT ${INTERRUPTED_SQL} AND ${where}
     ORDER BY started_at DESC, id DESC LIMIT 1
   `);
   const latest = latestRun("TRUE");

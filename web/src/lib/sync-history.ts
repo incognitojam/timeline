@@ -1,8 +1,8 @@
-import { foundNothingNew, skipReason } from "@shared/sync-outcome";
+import { foundNothingNew, skipReason, wasInterrupted } from "@shared/sync-outcome";
 import { formatTime } from "./format";
 import type { SyncHistoryEntry } from "./api";
 
-/** Quiet-source and deferral text; light yellow is unreadable on the light theme's pale panels. */
+/** Quiet-source, deferral and interruption text; light yellow is unreadable on the light theme's pale panels. */
 export const QUIET_TONE = "text-yellow-800 dark:text-yellow-400";
 
 export function parseSyncHistoryMetadata(value: string | null): unknown {
@@ -39,6 +39,7 @@ function repeatedSkipSpan(entry: SyncHistoryEntry): string {
 }
 
 export function historyStatusLabel(entry: SyncHistoryEntry): { label: string; className: string; title?: string } {
+  if (wasInterrupted(entry)) return { label: "Interrupted", className: QUIET_TONE };
   if (entry.skipped === 1) {
     const span = repeatedSkipSpan(entry);
     if (entry.error !== null) {

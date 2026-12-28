@@ -99,6 +99,17 @@ describe("sync history metadata", () => {
     });
   });
 
+  it("labels an interrupted run without its raw error", () => {
+    const entry = historyEntry('{"cancelled":true}');
+    entry.success = 0;
+    entry.error = "The operation was aborted.";
+    expect(historyStatusLabel(entry)).toEqual({ label: "Interrupted", className: QUIET_TONE });
+
+    entry.metadata = null;
+    entry.error = "Interrupted by service restart";
+    expect(historyStatusLabel(entry)).toEqual({ label: "Interrupted", className: QUIET_TONE });
+  });
+
   it("labels a deferred run without a reason", () => {
     const entry = historyEntry(null);
     entry.skipped = 1;

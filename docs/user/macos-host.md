@@ -114,6 +114,7 @@ BACKUP_ENCRYPTION_KEY=...
 Open **Settings → Backups** to check the database jobs. Each row links to its
 Sync history or setup, and says why the latest run failed or was skipped. A
 failure stays on the page until a backup succeeds, even if later runs are skipped.
+A run interrupted by a restart isn’t a failure.
 **Overdue** means more than two scheduled intervals have passed since the last
 success, or since the first run if none has succeeded. A skipped run isn’t a
 success. The last success follows the job even if you change its destination.
