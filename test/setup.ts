@@ -46,10 +46,9 @@ const finishQueryRecording = recordQueryPlans();
 afterAll(() => {
   try {
     const recordingPath = join(recordingsDirectory ?? runRoot, `${basename(runRoot)}.json`);
-    const recording = { ...finishQueryRecording(), fullSuite: fullQueryPlanSuite };
-    writeFileSync(recordingPath, JSON.stringify(recording));
+    writeFileSync(recordingPath, JSON.stringify(finishQueryRecording()));
     if (recordingsDirectory !== undefined) return;
-    const result = Bun.spawnSync([process.execPath, "--no-env-file", queryChecker, recordingPath], { env: process.env, stdout: "inherit", stderr: "inherit" });
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", queryChecker, ...(fullQueryPlanSuite ? ["--full-suite"] : []), recordingPath], { env: process.env, stdout: "inherit", stderr: "inherit" });
     if (result.exitCode !== 0) throw new Error(`Recorded query-plan check failed (exit ${result.exitCode})`);
   } finally {
     rmSync(runRoot, { recursive: true, force: true });

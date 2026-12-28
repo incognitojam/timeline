@@ -10,8 +10,9 @@ import type { QueryRecording } from "./recorder";
 import { validateTablePolicy } from "./policy";
 import allowlist from "./allowlist.json";
 
-const inputs = process.argv.slice(2);
-if (!inputs.length) throw new Error("Usage: check.ts recording.json [recording.json ...]");
+const fullSuite = process.argv[2] === "--full-suite";
+const inputs = process.argv.slice(fullSuite ? 3 : 2);
+if (!inputs.length) throw new Error("Usage: check.ts [--full-suite] recording.json [recording.json ...]");
 const recordings = inputs.map(input => JSON.parse(readFileSync(input, "utf8")) as QueryRecording);
 configureBunSqliteForSqliteVec();
 const databases = { timeline: new Database(":memory:"), "app-state": new Database(":memory:") };
@@ -38,7 +39,7 @@ for (const record of recordings.flatMap(recording => recording.records)) {
     }
   }
 }
-const failures = auditPlans(plans, { accepted: allowlist.accepted.map(parseAllowance), underReview: allowlist.underReview.map(parseAllowance) }, recordings.every(recording => recording.fullSuite === true));
+const failures = auditPlans(plans, { accepted: allowlist.accepted.map(parseAllowance), underReview: allowlist.underReview.map(parseAllowance) }, fullSuite);
 failures.push(...recordings.flatMap(recording => recording.collectionErrors).map(error => `Recorder could not collect SQL: ${error}`));
 for (const db of Object.values(databases)) db.close();
 if (failures.length) {
