@@ -6,7 +6,7 @@ import { createSignal, For, Show } from "solid-js";
 import { type AttachmentsStats, fetchIndexingStatus } from "../lib/api";
 import { fmt } from "../lib/attachment-description-history";
 import { formatShortDuration } from "../lib/format";
-import { queryKeys, useAttachmentsStats } from "../lib/queries";
+import { queryKeys, useAttachmentsStats, useRetryAttachmentDescriptions } from "../lib/queries";
 import { ROUTES } from "../lib/routes";
 import { IconChat, IconChevronLeft, IconChevronRight, IconDescription, IconImage, IconSearch } from "../ui/icons";
 import AttachmentDescriptionHistoryCard from "./AttachmentDescriptionHistoryCard";
@@ -53,7 +53,7 @@ function Coverage(props: { done: number; label: string; pending: number | null; 
         <span class="font-medium text-foreground">{fmt(props.done)} {props.label}</span>
         <Show when={props.pending !== null}><span>{fmt(props.pending ?? 0)} {props.pendingLabel}</span></Show>
         <Show when={props.missing}>{n => <span class="text-amber-700 dark:text-amber-400">{fmt(n())} missing {n() === 1 ? "file" : "files"}</span>}</Show>
-        <Show when={props.failed}>{n => <span>{fmt(n())} other {n() === 1 ? "failure" : "failures"}</span>}</Show>
+        <Show when={props.failed}>{n => <span>{fmt(n())} {props.missing ? "other " : ""}{n() === 1 ? "failure" : "failures"}</span>}</Show>
       </div>
     </div>
   );
@@ -136,6 +136,31 @@ function Embeddings(props: { data: IndexingStatus }) {
   );
 }
 
+function DescriptionFailures(props: { missing: number; failed: number }) {
+  const retry = useRetryAttachmentDescriptions();
+  const reason = () => {
+    if (!props.failed) return "Timeline couldn’t find these files in media storage.";
+    if (!props.missing) return "The model couldn’t read or describe these images.";
+    return "Some files are missing, and the model couldn’t describe the other images.";
+  };
+  return (
+    <Show when={props.missing + props.failed > 0} fallback={
+      <Show when={retry.isSuccess}>
+        <p role="status" class="mt-2 text-xs text-muted-foreground">The skipped images are back in the queue.</p>
+      </Show>
+    }>
+      <div class="mt-2 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs">
+        <p class="text-muted-foreground">{reason()} Timeline will try them again later.</p>
+        <button type="button" class="text-primary hover:underline disabled:no-underline disabled:opacity-60"
+          disabled={retry.isPending} onClick={() => retry.mutate()}>
+          {retry.isPending ? "Retrying…" : "Retry"}
+        </button>
+      </div>
+      <Show when={retry.isError}><p role="alert" class="mt-1 text-xs text-destructive">Couldn’t retry these images.</p></Show>
+    </Show>
+  );
+}
+
 function Descriptions(props: { stats: AttachmentsStats | undefined; status: IndexingStatus | undefined }) {
   const [history, setHistory] = createSignal(false);
   return (
@@ -147,9 +172,11 @@ function Descriptions(props: { stats: AttachmentsStats | undefined; status: Inde
           <Show when={props.status}>{s => <JobLink job={s().descriptions} source="attachment-descriptions" />}</Show>
         </div>
         <p class="mt-1 text-muted-foreground">Adds a written description when you export a chat.</p>
-        <Show when={props.stats}>{stats => (
-          <Coverage done={stats().describedHashes} label="described" pending={stats().needingDescription} pendingLabel="without a description" />
-        )}</Show>
+        <Show when={props.stats}>{stats => <>
+          <Coverage done={stats().describedHashes} label="described" pending={stats().needingDescription} pendingLabel="waiting"
+            missing={stats().descriptionFailures.missing} failed={stats().descriptionFailures.failed} />
+          <DescriptionFailures {...stats().descriptionFailures} />
+        </>}</Show>
         <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
           <button type="button" class="inline-flex items-center gap-1 text-primary hover:underline"
             aria-expanded={history()} onClick={() => setHistory(!history())}>
@@ -162,7 +189,8 @@ function Descriptions(props: { stats: AttachmentsStats | undefined; status: Inde
             <Show when={props.stats}>{stats => <>
               <Show when={props.status}>{status => (
                 <Show when={stats().needingDescription > 0 && status().msPerDescription}
-                  fallback={<p>{stats().needingDescription ? "No batch speed recorded." : "All eligible images described."}</p>}>
+                  fallback={<p>{stats().needingDescription ? "No batch speed recorded."
+                    : stats().describedHashes < stats().descriptionEligibleHashes ? "No images waiting." : "All eligible images described."}</p>}>
                   {rate => <p>About <strong class="text-foreground">{formatShortDuration(rate() * stats().needingDescription)}</strong> of processing left at the last successful batch’s speed, excluding pauses.</p>}
                 </Show>
               )}</Show>

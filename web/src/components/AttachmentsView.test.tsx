@@ -29,6 +29,7 @@ const STATS: AttachmentsStats = {
   descriptionEligibleHashes: 500,
   describedHashes: 400,
   needingDescription: 100,
+  descriptionFailures: { missing: 0, failed: 0 },
   byModel: [{ model: "test/model-a", count: 400 }],
   bySource: [
     { source: "discord", count: 800 },

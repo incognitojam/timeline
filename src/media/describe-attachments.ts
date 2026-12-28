@@ -2,6 +2,11 @@ import type { Database } from "bun:sqlite";
 import { APICallError } from "@ai-sdk/provider";
 import { generateText, type LanguageModel, RetryError } from "ai";
 import sharp from "sharp";
+import {
+  delayAttachmentDescription,
+  type FailedDescriptionAttempt,
+  storeAttachmentDescription,
+} from "../db/attachment-descriptions";
 import type { QueryExecutor } from "../db/pool";
 import { type LocalWorkGate, runLocalWork } from "../jobs/local-work";
 import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
@@ -56,10 +61,8 @@ export const ATTACHMENT_DESCRIPTION_FAILURE_SAMPLE_LIMIT = 10;
 // notably recall's WebP captures — is re-encoded before sending.
 const MODEL_INPUT_MEDIA_TYPES = new Set(["image/png", "image/jpeg"]);
 
-type AttachmentDescriptionSelection = Omit<
-  Pick<DescribeAttachmentsOptions, "model" | "limit" | "source" | "newest" | "excludeDescribedBy">,
-  "model"
-> & { model?: string };
+type AttachmentDescriptionSelection =
+  Pick<DescribeAttachmentsOptions, "model" | "limit" | "source" | "newest" | "excludeDescribedBy">;
 
 function attachmentColumn(tableAlias: string, column: string): string {
   return tableAlias ? `${tableAlias}.${column}` : column;
@@ -101,7 +104,15 @@ function attachmentDescriptionFilters(
   const filters = options.source
     ? attachmentDescriptionEligibilityFilters("a")
     : scheduledAttachmentDescriptionEligibilityFilters();
-  const params: Array<string | number> = [];
+  // Another model may describe what this one could not.
+  filters.push(`NOT EXISTS (
+    SELECT 1
+    FROM attachment_description_attempts tried
+    WHERE tried.content_hash = a.content_hash
+      AND tried.model = ?
+      AND tried.next_attempt_at > ?
+  )`);
+  const params: Array<string | number> = [options.model, new Date().toISOString()];
   if (options.excludeDescribedBy === "any") {
     filters.push(`NOT EXISTS (
       SELECT 1
@@ -109,7 +120,6 @@ function attachmentDescriptionFilters(
       WHERE ad.content_hash = a.content_hash
     )`);
   } else {
-    if (!options.model) throw new Error("model is required when excluding descriptions by model");
     filters.push(`NOT EXISTS (
       SELECT 1
       FROM attachment_descriptions ad
@@ -125,56 +135,54 @@ function attachmentDescriptionFilters(
   return { filters, params };
 }
 
-function needingDescriptionsQuery(): { sql: string; params: Array<string | number> } {
-  const { filters, params } = attachmentDescriptionFilters({ excludeDescribedBy: "any" });
-  return {
-    sql: `
-    SELECT COUNT(DISTINCT content_hash) AS count
-    FROM attachments a
-    WHERE ${filters.join(" AND ")}
-  `,
-    params,
-  };
+/** Distinct images in the default scheduled-description corpus: `eligible` is the sum of the others. */
+export interface AttachmentDescriptionCounts {
+  eligible: number;
+  described: number;
+  waiting: number;
+  /** Delayed because the file is missing. */
+  missing: number;
+  /** Delayed because the last attempt failed. */
+  failed: number;
 }
 
-function descriptionEligibleHashesQuery(): string {
-  return `
-    SELECT COUNT(DISTINCT content_hash) AS count
-    FROM attachments a
-    WHERE ${scheduledAttachmentDescriptionEligibilityFilters().join(" AND ")}
+/**
+ * The one source of description counts. `model` is the preferred one, whose
+ * delays apply to the next run; without one, any model's delays count.
+ */
+export function countAttachmentDescriptions(db: Database, model: string | undefined): AttachmentDescriptionCounts;
+export function countAttachmentDescriptions(db: QueryExecutor, model: string | undefined): Promise<AttachmentDescriptionCounts>;
+export function countAttachmentDescriptions(
+  db: Database | QueryExecutor,
+  model: string | undefined,
+): AttachmentDescriptionCounts | Promise<AttachmentDescriptionCounts> {
+  const sql = `
+    SELECT COUNT(*) AS eligible,
+      COUNT(*) FILTER (WHERE described) AS described,
+      COUNT(*) FILTER (WHERE NOT described AND delayed IS NULL) AS waiting,
+      COUNT(*) FILTER (WHERE NOT described AND delayed = 'missing') AS missing,
+      COUNT(*) FILTER (WHERE NOT described AND delayed = 'failed') AS failed
+    FROM (
+      SELECT
+        EXISTS (SELECT 1 FROM attachment_descriptions ad WHERE ad.content_hash = images.content_hash) AS described,
+        (SELECT MAX(tried.outcome) FROM attachment_description_attempts tried
+          WHERE tried.content_hash = images.content_hash AND tried.next_attempt_at > ?
+            ${model === undefined ? "" : "AND tried.model = ?"}) AS delayed
+      FROM (
+        SELECT DISTINCT a.content_hash
+        FROM attachments a
+        WHERE ${scheduledAttachmentDescriptionEligibilityFilters().join(" AND ")}
+      ) images
+    )
   `;
-}
-
-/** Count distinct stored images in the default scheduled-description corpus. */
-export function countDescriptionEligibleHashes(db: Database): number;
-export function countDescriptionEligibleHashes(db: QueryExecutor): Promise<number>;
-export function countDescriptionEligibleHashes(db: Database | QueryExecutor): number | Promise<number> {
-  const sql = descriptionEligibleHashesQuery();
-  if ("get" in db) {
-    return db.get<{ count: number }>(sql).then((row) => {
-      if (!row) throw new Error("Attachment description eligibility count query returned no result");
-      return row.count;
-    });
-  }
-  const row = db.prepare(sql).get() as { count: number } | null;
-  if (!row) throw new Error("Attachment description eligibility count query returned no result");
-  return row.count;
-}
-
-/** Count distinct stored images that have no description from any model. */
-export function countNeedingDescriptions(db: Database): number;
-export function countNeedingDescriptions(db: QueryExecutor): Promise<number>;
-export function countNeedingDescriptions(db: Database | QueryExecutor): number | Promise<number> {
-  const { sql, params } = needingDescriptionsQuery();
-  if ("get" in db) {
-    return db.get<{ count: number }>(sql, ...params).then((row) => {
-      if (!row) throw new Error("Attachment description count query returned no result");
-      return row.count;
-    });
-  }
-  const row = db.prepare(sql).get(...params) as { count: number } | null;
-  if (!row) throw new Error("Attachment description count query returned no result");
-  return row.count;
+  const params = [new Date().toISOString(), ...(model === undefined ? [] : [model])];
+  const required = (row: AttachmentDescriptionCounts | null | undefined) => {
+    if (!row) throw new Error("Attachment description count query returned no result");
+    return row;
+  };
+  return "get" in db
+    ? db.get<AttachmentDescriptionCounts>(sql, ...params).then(required)
+    : required(db.prepare(sql).get(...params) as AttachmentDescriptionCounts | null);
 }
 
 export function selectAttachmentsToDescribe(
@@ -292,6 +300,8 @@ function isConnectionError(error: unknown): boolean {
     if (typeof candidate.code === "string" && CONNECTION_ERROR_CODES.has(candidate.code)) {
       return true;
     }
+    // A response means the connection worked, whatever its message says.
+    if (APICallError.isInstance(current) && current.statusCode !== undefined) return false;
     if (typeof candidate.message === "string" && /\b(?:fetch failed|failed to fetch|cannot connect to (?:the )?api)\b/iu.test(candidate.message)) {
       return true;
     }
@@ -306,7 +316,9 @@ function isModelUnavailableError(error: unknown): boolean {
     const details = [current.message, current.responseBody]
       .filter((value): value is string => typeof value === "string")
       .join("\n");
-    return /\bno\s+models?\s+(?:are\s+)?(?:currently\s+)?loaded\b/iu.test(details);
+    // A 404 is about the model, since images are sent inline.
+    if (current.statusCode === 429 || current.statusCode === 404) return true;
+    return /\bno\s+models?\s+(?:are\s+)?(?:currently\s+)?loaded\b|\bmodel[\s_]+(?:is[\s_]+)?not[\s_]+loaded\b/iu.test(details);
   });
 }
 
@@ -404,6 +416,11 @@ interface PendingDescription {
   durationMs: number;
 }
 
+/**
+ * Describe images one at a time. One that fails is left alone for a while, so it
+ * cannot hold up the others. When the model becomes unavailable, that only goes
+ * for the run's first image, so an outage delays at most one image per run.
+ */
 export async function describeAttachments(options: {
   db: Database;
   mediaStore: Awaited<ReturnType<typeof getMediaStore>>;
@@ -415,18 +432,15 @@ export async function describeAttachments(options: {
   maxImageDimension?: number;
   signal?: AbortSignal;
   deadline?: number;
+  /** The run's whole time budget, some of which is spent before this starts. */
+  timeBudgetMs?: number;
   localWork?: LocalWorkGate;
 }): Promise<DescribeStats> {
-  const { candidates, insert } = await runLocalWork(options.localWork, options.signal, () => ({
-    candidates: options.candidates ?? selectAttachmentsToDescribe(options.db, {
+  const candidates = await runLocalWork(options.localWork, options.signal, () =>
+    options.candidates ?? selectAttachmentsToDescribe(options.db, {
       model: options.modelRef,
       ...options.selection,
-    }),
-    insert: options.db.prepare(`
-      INSERT OR REPLACE INTO attachment_descriptions (content_hash, model, description, duration_ms)
-      VALUES (?, ?, ?, ?)
-    `),
-  }));
+    }));
 
   const stats: DescribeStats = {
     described: 0,
@@ -468,17 +482,24 @@ export async function describeAttachments(options: {
   };
 
   const pending: PendingDescription[] = [];
-  const insertAll = options.db.transaction((batch: PendingDescription[]) => {
-    for (const item of batch) {
-      insert.run(item.candidate.content_hash, options.modelRef, item.description, item.durationMs);
+  const failedAttempts: FailedDescriptionAttempt[] = [];
+  const writeAll = options.db.transaction((batch: PendingDescription[], failures: FailedDescriptionAttempt[]) => {
+    for (const { candidate, description, durationMs } of batch) {
+      storeAttachmentDescription(options.db, {
+        contentHash: candidate.content_hash, model: options.modelRef, description, durationMs,
+      });
     }
+    for (const failure of failures) delayAttachmentDescription(options.db, options.modelRef, failure);
   });
   const writePending = () => {
     const batch = pending.splice(0);
-    if (batch.length === 0) return;
+    const failures = failedAttempts.splice(0);
+    if (batch.length + failures.length === 0) return;
     try {
-      insertAll(batch);
+      // Take the write lock first: a transaction that starts by reading gives up when the database is busy.
+      writeAll.immediate(batch, failures);
     } catch (error) {
+      if (failures.length > 0) console.error(`could not save ${failures.length} failed attempts: ${normalizeError(error).message}`);
       for (const item of batch) {
         attemptFailed[item.attempt] = true;
         recordFailure(item.candidate, item.label, item.durationMs, error);
@@ -490,12 +511,12 @@ export async function describeAttachments(options: {
   };
   let writing: Promise<void> | undefined;
   /**
-   * Write every queued description the next time local work is free. The wait
-   * takes no signal: a result completed within budget must survive a wait for
-   * an importer's local-work permit, and so must one queued before cancellation.
+   * Write everything queued the next time local work is free. The wait takes no
+   * signal: a result completed within budget must survive a wait for an
+   * importer's local-work permit, and so must one queued before cancellation.
    */
   const flush = (): Promise<void> => {
-    if (!writing && pending.length > 0) {
+    if (!writing && pending.length + failedAttempts.length > 0) {
       writing = runLocalWork(options.localWork, undefined, writePending).finally(() => {
         writing = undefined;
       });
@@ -503,11 +524,15 @@ export async function describeAttachments(options: {
     return writing ?? Promise.resolve();
   };
 
+  const readImage = async ({ storage_path: path, content_hash: hash }: AttachmentDescriptionCandidate) =>
+    path ? options.mediaStore.readUncached(path, hash) : null;
+  const usedHalfTheBudget = (since: number) =>
+    options.timeBudgetMs !== undefined && Date.now() - since >= options.timeBudgetMs / 2;
+
   try {
     for (let index = 0; index < candidates.length; index++) {
       // Inference continues while writes wait, until the queue is full.
       if (pending.length >= MAX_PENDING_ATTACHMENT_DESCRIPTIONS) await flush();
-      // A failed write can trip the breaker between attempts.
       if (tooManyConsecutiveFailures()) {
         stats.remaining = candidates.length - index;
         stats.stoppedReason = "consecutive-failures";
@@ -519,23 +544,17 @@ export async function describeAttachments(options: {
       const label = `${candidate.content_hash.slice(0, 12)} ${candidate.source} ${displayName(candidate)}`;
       const abortSignals = descriptionAbortSignals(options.signal, options.deadline);
       try {
-        if (!candidate.storage_path) {
-          stats.skipped++;
-          console.warn(`skip ${label}: missing storage_path`);
-          continue;
-        }
-
         // Read without owning local work. A media file is complete before its
         // row is stored, and an eviction that unlinks this one mid-read costs
-        // one failed attempt, retried next run. Reading uncached writes nothing
+        // one failed attempt, retried a day later. Reading uncached writes nothing
         // to the media store: a restore could re-link a file between eviction's
         // two unlink passes and leave it where eviction no longer finds it.
-        const image = await options.mediaStore.readUncached(candidate.storage_path, candidate.content_hash);
+        const image = await readImage(candidate);
         options.signal?.throwIfAborted();
-        if (stopDescriptionRun(options, stats, candidates.length - index)) break;
         if (!image) {
           stats.skipped++;
           console.warn(`skip ${label}: media file is missing`);
+          failedAttempts.push({ contentHash: candidate.content_hash, outcome: "missing", reason: "media file is missing" });
           continue;
         }
 
@@ -548,11 +567,7 @@ export async function describeAttachments(options: {
           abortSignal: abortSignals.abortSignal,
         });
         options.signal?.throwIfAborted();
-        if (!description) {
-          stats.skipped++;
-          console.warn(`skip ${label}: model returned an empty description`);
-          continue;
-        }
+        if (!description) throw new Error("model returned an empty description");
 
         pending.push({ attempt: attemptFailed.push(false) - 1, candidate, label, description, durationMs: Date.now() - started });
         void flush();
@@ -564,27 +579,31 @@ export async function describeAttachments(options: {
         if (deadlineCausedAbort(abortSignals)) {
           stats.remaining = candidates.length - index;
           stats.stoppedReason = "time-budget";
+          // One that takes this much of a run would hold up every run that reaches it.
+          if (usedHalfTheBudget(started)) {
+            failedAttempts.push({ contentHash: candidate.content_hash, outcome: "failed", reason: "ran out of time" });
+          }
           break;
         }
 
         attemptFailed.push(true);
         recordFailure(candidate, label, Date.now() - started, error);
-        if (isModelUnavailableError(error)) {
+        const unavailable = isModelUnavailableError(error);
+        // An image that breaks the connection itself would stop every run it starts.
+        if (!unavailable || index === 0) {
+          failedAttempts.push({ contentHash: candidate.content_hash, outcome: "failed", reason: normalizeError(error).message });
+        }
+        if (unavailable) {
           stats.remaining = candidates.length - index - 1;
           stats.stoppedReason = "model-unavailable";
-          break;
-        }
-        if (tooManyConsecutiveFailures()) {
-          stats.remaining = candidates.length - index - 1;
-          stats.stoppedReason = "consecutive-failures";
           break;
         }
       }
     }
   } finally {
-    await flush();
+    do await flush(); while (pending.length + failedAttempts.length > 0);
   }
-  // The last write can fail after the loop has ended.
+  // The last attempt or write can fail after the loop's own check.
   if (!stats.stoppedReason && tooManyConsecutiveFailures()) stats.stoppedReason = "consecutive-failures";
   return stats;
 }

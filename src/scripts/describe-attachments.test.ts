@@ -10,7 +10,7 @@ import { initDb } from "../db/schema";
 import {
   ATTACHMENT_DESCRIPTION_FAILURE_SAMPLE_LIMIT,
   attachmentDescriptionEligibilityFilters,
-  countNeedingDescriptions,
+  countAttachmentDescriptions,
   describeAttachments,
   prepareAttachmentImageForDescription,
 } from "../media/describe-attachments";
@@ -425,7 +425,7 @@ describe("selectAttachmentsToDescribe", () => {
         (row) => row.content_hash,
       ),
     ).toEqual(["hash-t3code"]);
-    expect(countNeedingDescriptions(db)).toBe(1);
+    expect(countAttachmentDescriptions(db, "model-x").waiting).toBe(1);
 
     const manuallyEligible = db.prepare(`
       SELECT content_hash

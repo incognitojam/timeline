@@ -10,7 +10,7 @@ import * as llm from "../../llm";
 import * as storage from "../../media/storage";
 import { LocalWorkGate } from "../../jobs/local-work";
 import { initDb } from "../../db/schema";
-import { countNeedingDescriptions } from "../../media/describe-attachments";
+import { countAttachmentDescriptions } from "../../media/describe-attachments";
 import {
   type AttachmentDescriptionsSettings,
   attachmentDescriptionAllUnavailableFailure,
@@ -90,9 +90,9 @@ describe("attachmentDescriptionsSyncSource", () => {
     image.run(lone, "google-messages", "part:0", "lone-thumb");
     image.run(paired, "google-messages", "full-media", "full");
 
-    expect(selectAttachmentsForDescriptionRun(db, settings).map(row => row.content_hash))
+    expect(selectAttachmentsForDescriptionRun(db, settings, "local/model").map(row => row.content_hash))
       .toEqual(["full", "lone-thumb", "shared"]);
-    expect(countNeedingDescriptions(db)).toBe(3);
+    expect(countAttachmentDescriptions(db, "local/model").waiting).toBe(3);
   });
 
   for (const scenario of ["normal", "initial-wait", "cancel-after-progress"] as const) {
@@ -349,10 +349,10 @@ describe("attachmentDescriptionsSyncSource", () => {
   it("caps an unlimited selection while retaining the full queue depth in metadata", () => {
     seedCandidates(DEFAULT_ATTACHMENT_DESCRIPTION_SELECTION_LIMIT + 1);
 
-    expect(selectAttachmentsForDescriptionRun(db, settings)).toHaveLength(
+    expect(selectAttachmentsForDescriptionRun(db, settings, "local/model")).toHaveLength(
       DEFAULT_ATTACHMENT_DESCRIPTION_SELECTION_LIMIT,
     );
-    expect(countNeedingDescriptions(db)).toBe(
+    expect(countAttachmentDescriptions(db, "local/model").waiting).toBe(
       DEFAULT_ATTACHMENT_DESCRIPTION_SELECTION_LIMIT + 1,
     );
 
@@ -520,7 +520,7 @@ describe("attachmentDescriptionsSyncSource", () => {
       `INSERT INTO attachment_descriptions (content_hash, model, description) VALUES (?, ?, ?)`,
     ).run("hash-1", "other/model", "Already covered.");
 
-    expect(selectAttachmentsForDescriptionRun(db, settings).map((candidate) => candidate.content_hash)).toEqual([
+    expect(selectAttachmentsForDescriptionRun(db, settings, "local/model").map((candidate) => candidate.content_hash)).toEqual([
       "hash-0",
     ]);
   });

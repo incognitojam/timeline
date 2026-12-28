@@ -21,11 +21,13 @@ import {
   setSpotifyResource,
   setSyncState,
 } from "../db/app-state";
+import { delayAttachmentDescription } from "../db/attachment-descriptions";
 import { upsertIdentity } from "../db/identities";
 import {
   recordPlaylistCreatedAt,
   recordPlaylistObservation,
 } from "../platforms/spotify/playlist-follows";
+import { MockLanguageModelV3 } from "ai/test";
 import sharp from "sharp";
 import { storeArtwork } from "../platforms/jellyfin/artwork";
 import { getDb } from "../db/schema";
@@ -42,13 +44,14 @@ import type {
 } from "../platforms/spotify/shared/music";
 import {
   LocalMediaStore,
+  type MediaStore,
   type RemoteBlobStore,
   setMediaStoreOverride,
   WriteThroughMediaStore,
 } from "../media/storage";
 import { getMusicRankings, getTopListFilter } from "../platforms/spotify/music";
 import { cancelJob, enqueueJob } from "../jobs/store";
-import { getDefaultModel } from "../llm";
+import * as llm from "../llm";
 import { parseInterval } from "../config";
 import { upsertSyncSourcePatch } from "../sync/config";
 import { SYNC_SOURCES } from "../sync/sources";
@@ -390,7 +393,7 @@ describe("API Smoke Tests", () => {
       expect(res.status).toBe(200);
       const json = await res.json();
       // The test preload configures an offline provider, so its default model is listed.
-      const model = json.models.find((entry: { id: string }) => entry.id === getDefaultModel());
+      const model = json.models.find((entry: { id: string }) => entry.id === llm.getDefaultModel());
       expect(model).toMatchObject({ name: expect.any(String), price: expect.any(String), contextLength: expect.any(Number) });
     });
 
@@ -2261,6 +2264,93 @@ describe("API Smoke Tests", () => {
         });
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({ error: "maxImageDimension must be an integer between 1 and 2048" });
+      }
+    });
+
+    test("delayed images are counted apart from waiting ones until they are retried or described", async () => {
+      const stats = async () => await (await app.request("/api/attachments/stats")).json() as AttachmentsStats;
+      const before = await stats();
+      const db = getDb();
+      const { lastInsertRowid: eventId } = db.prepare(`
+        INSERT INTO events (source, source_id, source_account, type, timestamp, raw_data)
+        VALUES ('api-undescribable', 'images', 'alice', 'message:dm', '2030-05-06T00:00:00Z', '{}')
+      `).run();
+      const [missingId, failedId] = ["missing", "failed"].map((hash) => db.prepare(`
+        INSERT INTO attachments (event_id, source, source_id, content_hash, mime_type, storage_path, status)
+        VALUES (?, 'api-undescribable', ?, ?, 'image/png', ?, 'stored')
+      `).run(eventId, hash, `undescribable-${hash}`, `undescribable/${hash}.png`).lastInsertRowid);
+      const delay = () => {
+        delayAttachmentDescription(db, "vision-model", { contentHash: "undescribable-missing", outcome: "missing", reason: "no stored file" });
+        for (const model of ["vision-model", "older-model"]) {
+          delayAttachmentDescription(db, model, { contentHash: "undescribable-failed", outcome: "failed", reason: "rejected" });
+        }
+      };
+      const expectCounts = async (counts: Pick<AttachmentsStats, "describedHashes" | "needingDescription" | "descriptionFailures">) => {
+        expect(await stats()).toMatchObject({ descriptionEligibleHashes: before.descriptionEligibleHashes + 2, ...counts });
+      };
+      const spies = [
+        spyOn(llm, "getVisionAvailability").mockResolvedValue("available"),
+        spyOn(llm, "resolveLanguageModel").mockReturnValue(new MockLanguageModelV3({
+          doGenerate: async () => ({
+            content: [{ type: "text", text: "A white square." }],
+            finishReason: { unified: "stop", raw: "stop" },
+            usage: {
+              inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 1, text: 1, reasoning: 0 },
+            },
+            warnings: [],
+          }),
+        })),
+      ];
+      try {
+        delay();
+        await expectCounts({
+          describedHashes: before.describedHashes,
+          needingDescription: before.needingDescription,
+          descriptionFailures: { missing: 1, failed: 1 },
+        });
+        // A model that has not tried them yet will, so they count as waiting.
+        upsertSyncSourcePatch("attachment-descriptions", { settings: { models: ["better-model", "vision-model"] } }, getAppStateDb());
+        await expectCounts({
+          describedHashes: before.describedHashes,
+          needingDescription: before.needingDescription + 2,
+          descriptionFailures: { missing: 0, failed: 0 },
+        });
+        getAppStateDb().prepare("DELETE FROM sync_sources WHERE source = 'attachment-descriptions'").run();
+
+        const retry = await app.request("/api/attachments/description-failures/retry", { method: "POST" });
+        expect(retry.status).toBe(200);
+        expect(await retry.json()).toEqual({ ok: true });
+        await expectCounts({
+          describedHashes: before.describedHashes,
+          needingDescription: before.needingDescription + 2,
+          descriptionFailures: { missing: 0, failed: 0 },
+        });
+
+        delay();
+        const image = await sharp({ create: { width: 1, height: 1, channels: 3, background: "white" } }).png().toBuffer();
+        setMediaStoreOverride({
+          readFile: async () => ({ absolutePath: "", content: new Uint8Array(image).buffer, fileSize: image.length }),
+        } as unknown as MediaStore);
+        const described = await app.request(`/api/attachments/${failedId}/describe`, {
+          method: "POST",
+          body: JSON.stringify({ model: "vision-model" }),
+        });
+        expect(described.status).toBe(201);
+        await expectCounts({
+          describedHashes: before.describedHashes + 1,
+          needingDescription: before.needingDescription,
+          descriptionFailures: { missing: 1, failed: 0 },
+        });
+        expect(db.prepare("SELECT content_hash FROM attachment_description_attempts").all())
+          .toEqual([{ content_hash: "undescribable-missing" }]);
+      } finally {
+        setMediaStoreOverride(null);
+        for (const spy of spies) spy.mockRestore();
+        db.prepare("DELETE FROM attachments WHERE id IN (?, ?)").run(missingId, failedId);
+        db.prepare("DELETE FROM attachment_descriptions WHERE content_hash = 'undescribable-failed'").run();
+        db.prepare("DELETE FROM attachment_description_attempts").run();
+        db.close();
       }
     });
 

@@ -4,6 +4,7 @@ const FTS_TABLES = ["events_fts", "events_fts_stemmed"];
 
 export const LARGE_TABLES = new Set([
   "events", "event_versions", "event_people", "event_text_changes", "attachments", "attachment_descriptions",
+  "attachment_description_attempts",
   ...FTS_TABLES.flatMap(table => [table, ...["data", "idx", "docsize"].map(suffix => `${table}_${suffix}`)]),
   "file_import_checkpoints", "conversation_summaries", "conversation_summary_titles",
   "superseded_conversations", "coding_agent_conversations", "event_day_sources",
