@@ -228,6 +228,7 @@ export const queryKeys = {
   discordSearchContext: (id: number) => ["searchEvents", "discordContext", id] as const,
   searchEvents: (params: SearchParams, includeNoisySources: boolean) =>
     ["searchEvents", params, includeNoisySources] as const,
+  semanticSearchRoot: () => ["semanticSearch"] as const,
   semanticSearch: (params: { q: string; includeNoisySources?: boolean }) =>
     ["semanticSearch", params] as const,
   conversationsRoot: () => ["conversations"] as const,
@@ -902,6 +903,10 @@ const participantPageRoots = [
 ] as const;
 
 const contactNameQueryRoots = [
+  queryKeys.dayEventsRoot(),
+  queryKeys.searchEventsRoot(),
+  queryKeys.semanticSearchRoot(),
+  queryKeys.conversationsRoot(),
   queryKeys.recordingTranscriptRoot(),
   queryKeys.contactConversationsRoot(),
   ...participantPageRoots,
@@ -910,7 +915,6 @@ const contactNameQueryRoots = [
 ] as const;
 
 const contactMembershipQueryRoots = [
-  queryKeys.dayEventsRoot(),
   queryKeys.mapEventsRoot(),
   queryKeys.recordings(),
   queryKeys.contactsRoot(),
@@ -918,7 +922,6 @@ const contactMembershipQueryRoots = [
   queryKeys.contactPhotosRoot(),
   queryKeys.contactEventsRoot(),
   queryKeys.contactSpotifySummaryRoot(),
-  queryKeys.conversationsRoot(),
   ...contactNameQueryRoots,
   queryKeys.contactSuggestionsRoot(),
   queryKeys.suggestedContactsForIdentityRoot(),
