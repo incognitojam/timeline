@@ -37,9 +37,11 @@ export default function ConversationPane(props: Props) {
   // A pane auto-opened from an event link starts with the stored title.
   const title = () => {
     const pane = props.pane;
-    return isWhatsAppGroup(pane.conversationSource, pane.conversationId) && pane.conversationTitle === pane.conversationId
-      ? focusedTitle() ?? sourceLabel(pane.conversationSource)
-      : pane.conversationTitle;
+    if (pane.conversationTitle !== pane.conversationId) return pane.conversationTitle;
+    // A group's ID means nothing to read, so show the source until its names arrive.
+    return focusedTitle() ?? (isWhatsAppGroup(pane.conversationSource, pane.conversationId)
+      ? sourceLabel(pane.conversationSource)
+      : pane.conversationTitle);
   };
 
   // Handle clicking on a person's name

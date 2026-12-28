@@ -757,7 +757,7 @@ export default function SearchView() {
                         </div>
 
                         <div class="flex-1 min-w-0" classList={{ "max-sm:order-last max-sm:basis-full": !!discordChat }}>
-                          <Show when={event.title}>
+                          <Show when={event.conversation_title || event.title}>
                             {(title) => (
                               <a
                                 class="block font-medium truncate hover:underline text-left"

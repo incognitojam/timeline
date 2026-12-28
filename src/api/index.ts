@@ -160,7 +160,7 @@ import {
   getEvents,
   getEventContext,
   getDayContext,
-  withDayConversationTitles,
+  withConversationTitles,
   getRecentEvents,
   listSources,
   getStats,
@@ -627,7 +627,7 @@ app.get("/api/search", async (c) => {
   const lastEvent = events[events.length - 1];
   const nextCursor = events.length === limit && lastEvent ? createCursor(lastEvent, { allowNullTimestamp: true }) : null;
 
-  return c.json({ events, count: events.length, nextCursor });
+  return c.json({ events: await withConversationTitles(readDb, events), count: events.length, nextCursor });
 });
 
 // Semantic (vector) search over the embeddings index. Unlike /api/search there
@@ -668,7 +668,7 @@ app.get("/api/search/semantic", async (c) => {
 
   const events = postProcessSemanticSearch(hits, candidates, excludedSources, limit);
 
-  return c.json({ events, count: events.length });
+  return c.json({ events: await withConversationTitles(readDb, events), count: events.length });
 });
 
 app.get("/api/events", async (c) => {
@@ -1443,7 +1443,7 @@ app.get("/api/day", async (c) => {
   }
 
   const links = await withServerTiming(c, "db-calls", "Call Links", () => findDayCallLinks(readDb, result.events));
-  const events = timelineView ? await withDayConversationTitles(readDb, result.events) : result.events;
+  const events = timelineView ? await withConversationTitles(readDb, result.events) : result.events;
   if (timelineView) {
     await addDayAiMetadata(readDb, events);
     const plays = events.filter(isJellyfin);
@@ -1752,7 +1752,7 @@ app.get("/api/recent", async (c) => {
   const lastEvent = events[events.length - 1];
   const nextCursor = events.length === limit && lastEvent ? createCursor(lastEvent, { allowNullTimestamp: true }) : null;
 
-  return c.json({ events, count: events.length, nextCursor });
+  return c.json({ events: await withConversationTitles(readDb, events), count: events.length, nextCursor });
 });
 
 app.get("/api/sources", async (c) => {
@@ -2265,7 +2265,7 @@ app.get("/api/identities/events", async (c) => {
     limit: query.limit ? parseInt(query.limit) : undefined,
     cursor: query.cursor,
   });
-  return c.json(result);
+  return c.json({ ...result, events: await withConversationTitles(readDb, result.events) });
 });
 
 app.post("/api/cache/refresh", async (c) => {
@@ -2472,7 +2472,7 @@ app.get("/api/contacts/:id/events", async (c) => {
   const lastEvent = events[events.length - 1];
   const nextCursor = events.length === limit && lastEvent ? createCursor(lastEvent, { allowNullTimestamp: true }) : null;
 
-  return c.json({ events, count: events.length, nextCursor });
+  return c.json({ events: await withConversationTitles(readDb, events), count: events.length, nextCursor });
 });
 
 app.get("/api/contacts/:id/spotify-summary", async (c) => {

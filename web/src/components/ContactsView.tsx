@@ -1280,8 +1280,8 @@ export default function ContactsView() {
                               <span class="font-mono">{formatTimestamp(event.timestamp)}</span>
                             </span>
                           </div>
-                          <Show when={event.title}>
-                            <div class="font-medium truncate">{event.title}</div>
+                          <Show when={event.conversation_title || event.title}>
+                            <div class="font-medium truncate">{event.conversation_title || event.title}</div>
                           </Show>
                           <Show when={event.content && event.content !== event.title}>
                             <div class="text-sm text-muted-foreground truncate">{event.content}</div>
@@ -1621,8 +1621,8 @@ export default function ContactsView() {
                             <span class="font-mono">{formatTimestamp(event.timestamp)}</span>
                           </span>
                         </div>
-                        <Show when={event.title}>
-                          <div class="font-medium truncate">{event.title}</div>
+                        <Show when={event.conversation_title || event.title}>
+                          <div class="font-medium truncate">{event.conversation_title || event.title}</div>
                         </Show>
                         <Show when={event.content && event.content !== event.title}>
                           <div class="text-sm text-muted-foreground truncate">{event.content}</div>

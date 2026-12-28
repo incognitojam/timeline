@@ -7,6 +7,7 @@ import { collectRenderedIdentifiers } from "../export/display-names";
 import { renderConversationTranscript } from "../export/render";
 import { loadReplyQuotesForEvents } from "../export/reply-quotes";
 import { countTokens } from "../export/tokens";
+import { PHONE_IDENTITY_PLATFORM, PHONE_IDENTITY_SOURCES } from "../lib/phone";
 import { AI_USAGE_SOURCES, estimateCostUsd, tokenUsageFromExtract, USAGE_EXTRACT_SQL } from "../lib/ai-usage";
 import { type ConversationRangeExportFormat, normalizeConversationRangeExportFormat } from "../shared/conversation-export";
 import { CHAT_ASSISTANT_SOURCES_SQL, CODING_AGENT_SOURCES_SQL } from "./coding-agent-conversations";
@@ -57,12 +58,15 @@ function addSourceAccountCondition(
   params.push(sourceAccount);
 }
 
+// A one-to-one chat titled with its own ID takes the name of the identity behind
+// it: a phone number, or a WhatsApp LID JID. A hidden contact keeps the ID.
 // The WhatsApp importer stores the group JID as the title when the backup has no subject.
 // Sample recent senders via idx_events_conversation_id. This keeps list pages
 // bounded and uses current contact names and visibility even for old imports.
 export function conversationTitleSql(alias: string): string {
-  return `CASE WHEN ${alias}.source = 'whatsapp' AND ${alias}.conversation_id GLOB '*@g.us'
-      AND (${alias}.title = ${alias}.conversation_id OR trim(${alias}.title) = '')
+  const id = `${alias}.conversation_id`;
+  return `CASE WHEN ${alias}.source = 'whatsapp' AND ${id} GLOB '*@g.us'
+      AND (${alias}.title = ${id} OR trim(${alias}.title) = '')
     THEN COALESCE((
       SELECT group_concat(name, ', ') FROM (
         SELECT trim(coalesce(c.display_name, i.display_name, i.username)) AS name
@@ -70,7 +74,7 @@ export function conversationTitleSql(alias: string): string {
           SELECT m.people->>'$[0]' AS sender, m.timestamp
           FROM events m
           WHERE m.source = 'whatsapp' AND m.source_account = ${alias}.source_account
-            AND m.conversation_id = ${alias}.conversation_id AND ${conversationTypeClause("m.")}
+            AND m.conversation_id = ${id} AND ${conversationTypeClause("m.")}
           ORDER BY m.timestamp DESC, m.id DESC LIMIT 200
         ) recent
         JOIN identities i ON i.platform = substr(sender, 1, instr(sender, ':') - 1)
@@ -81,37 +85,51 @@ export function conversationTitleSql(alias: string): string {
         GROUP BY name ORDER BY max(recent.timestamp) DESC, name LIMIT 3
       )
     ), 'WhatsApp group')
+    WHEN ${alias}.source IN (${Array.from(PHONE_IDENTITY_SOURCES, (source) => `'${source}'`).join(", ")}) AND ${alias}.title = ${id}
+    THEN COALESCE((
+      SELECT CASE WHEN c.hidden IS NOT 1 THEN coalesce(
+        nullif(trim(c.display_name), ''), nullif(trim(i.display_name), ''), nullif(trim(i.username), '')
+      ) END
+      FROM identities i LEFT JOIN contacts c ON c.id = i.contact_id
+      WHERE i.platform = CASE WHEN ${id} GLOB '*@lid' THEN 'whatsapp' ELSE '${PHONE_IDENTITY_PLATFORM}' END
+        AND i.platform_id = CASE WHEN ${id} GLOB '*@lid' THEN 'lid:' || replace(${id}, '@lid', '') ELSE ${id} END
+    ), ${alias}.title)
     ELSE ${alias}.title END`;
 }
 
-type DayEvent = TimelineEvent & { conversation_title?: string };
+type TitledEvent = TimelineEvent & { conversation_title?: string };
 
-/** Resolve a day's placeholder titles once per account and group, including senders outside that day. */
-export async function withDayConversationTitles(
+/** Resolve placeholder titles once per account and conversation, including group senders outside these events. */
+export async function withConversationTitles(
   db: QueryExecutor,
   events: TimelineEvent[],
-): Promise<DayEvent[]> {
-  const groups = new Map<string, number[]>();
+): Promise<TitledEvent[]> {
+  const conversations = new Map<string, number[]>();
   for (const [index, event] of events.entries()) {
-    if (event.source !== "whatsapp" || !event.conversation_id?.endsWith("@g.us")) continue;
-    if (event.title?.trim() && event.title !== event.conversation_id) continue;
-    const key = JSON.stringify([conversationSourceAccountKey(event.source_account), event.conversation_id]);
-    const group = groups.get(key);
-    if (group) group.push(index);
-    else groups.set(key, [index]);
+    const id = event.conversation_id;
+    if (!id || !PHONE_IDENTITY_SOURCES.has(event.source)) continue;
+    const blankGroup = event.source === "whatsapp" && id.endsWith("@g.us") && !event.title?.trim();
+    if (event.title !== id && !blankGroup) continue;
+    const key = JSON.stringify([event.source, conversationSourceAccountKey(event.source_account), id]);
+    const indexes = conversations.get(key);
+    if (indexes) indexes.push(index);
+    else conversations.set(key, [index]);
   }
-  if (!groups.size) return events;
+  if (!conversations.size) return events;
 
+  // A one-to-one chat since retitled by its source is left alone: its new title
+  // could be the name of a contact who is now hidden.
   const titles = await db.query<{ key: string; title: string }>(`
     SELECT wanted.value AS key, ${conversationTitleSql("cs")} AS title
     FROM json_each(?) wanted CROSS JOIN conversation_summaries cs
-    WHERE cs.source = 'whatsapp' AND cs.source_account_key = wanted.value ->> 0
-      AND cs.conversation_id = wanted.value ->> 1
-  `, JSON.stringify([...groups.keys()]));
-  const result: DayEvent[] = events.slice();
+    WHERE cs.source = wanted.value ->> 0 AND cs.source_account_key = wanted.value ->> 1
+      AND cs.conversation_id = wanted.value ->> 2
+      AND (cs.conversation_id GLOB '*@g.us' OR cs.title = cs.conversation_id)
+  `, JSON.stringify([...conversations.keys()]));
+  const result: TitledEvent[] = events.slice();
   for (const { key, title } of titles) {
-    const indexes = groups.get(key);
-    if (!indexes) throw new Error("Unexpected group in day title lookup");
+    const indexes = conversations.get(key);
+    if (!indexes) throw new Error("Unexpected conversation in title lookup");
     for (const index of indexes) result[index] = { ...events[index], conversation_title: title };
   }
   return result;
@@ -130,7 +148,7 @@ async function getConversationKey(
       cs.source_account AS sourceAccount,
       cs.source_account_key AS sourceAccountKey,
       cs.conversation_id AS conversationId,
-      ${title === "display" && source === "whatsapp" ? conversationTitleSql("cs") : "cs.title"} AS title,
+      ${title === "display" ? conversationTitleSql("cs") : "cs.title"} AS title,
       cs.message_count AS messageCount,
       cs.first_message AS firstMessage,
       cs.last_message AS lastMessage
@@ -362,8 +380,10 @@ export async function exportConversationRange(
       return anonymiser.anonymiseName(displayNames[identifier] ?? identifier, identifier);
     }
     : undefined;
-  const rangeTitle = last.title ?? first.title;
-  // The returned range keeps the real title; only the transcript text travels.
+  // An anonymised export keeps the stored title, which names its file, rather than a person.
+  const [titled] = anonymiser ? [] : await withConversationTitles(db, [last]);
+  const rangeTitle = titled?.conversation_title ?? last.title ?? first.title;
+  // The returned range is not anonymised; only the transcript text travels.
   const transcriptTitle = anonymiser
     ? anonymisedTranscriptTitle(events, rangeTitle, peopleIdentifiers, anonymiser.displayNames)
     : rangeTitle;
@@ -515,7 +535,7 @@ async function queryConversationList<T extends ConversationListItem>(
   // Superseded conversations duplicate a canonical one (or are noise);
   // their events stay reachable but are not listed.
   const conditions: string[] = [scopeCondition(scope), notSupersededClause("cs")];
-  const groupTitle = scope === "messages" ? conversationTitleSql("cs") : null;
+  const displayTitle = scope === "messages" ? conversationTitleSql("cs") : null;
   const params: (string | number)[] = [];
   if (search) {
     const historical = `EXISTS (
@@ -525,9 +545,9 @@ async function queryConversationList<T extends ConversationListItem>(
         AND cst.conversation_id = cs.conversation_id
         AND cst.title LIKE ?
     )`;
-    conditions.push(groupTitle ? `(${historical} OR ${groupTitle} LIKE ?)` : historical);
+    conditions.push(displayTitle ? `(${historical} OR ${displayTitle} LIKE ?)` : historical);
     params.push(`%${search}%`);
-    if (groupTitle) params.push(`%${search}%`);
+    if (displayTitle) params.push(`%${search}%`);
   }
   if (source) {
     conditions.push("cs.source = ?");
@@ -557,7 +577,7 @@ async function queryConversationList<T extends ConversationListItem>(
         cs.source,
         cs.source_account AS sourceAccount,
         cs.conversation_id AS conversationId,
-        ${groupTitle ? `${groupTitle} AS title` : "cs.title"},
+        ${displayTitle ? `${displayTitle} AS title` : "cs.title"},
         cs.message_count AS messageCount,
         cs.first_message AS firstMessage,
         cs.last_message AS lastMessage
@@ -1022,7 +1042,8 @@ export async function getConversationStats(db: QueryExecutor, options: Conversat
     }));
   }
 
-  if (source === "whatsapp" && conversationId.endsWith("@g.us")) {
+  // A chat's own ID is a placeholder rather than an earlier name.
+  if (PHONE_IDENTITY_SOURCES.has(source)) {
     titles = titles.filter(({ title }) => title !== conversationId && title.trim());
   }
 
