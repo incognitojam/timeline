@@ -139,7 +139,7 @@ in_web() {
 backend_in_memory=false
 choose_backend_mode() {
   local type="" options="" available=0 reason
-  if [ "$(uname -s)" != Linux ] || [ -n "${CI:-}" ]; then return 0; fi
+  if [ "$(uname -s)" != Linux ]; then return 0; fi
   read -r type options available < <(findmnt -bnro FSTYPE,OPTIONS,AVAIL /dev/shm 2>/dev/null) || true
   # Some tests run scripts that they write to their temporary directory.
   if [ "$type" != tmpfs ] || [[ ",$options," = *,noexec,* ]] || [ "$available" -lt "$((1 << 30))" ] || [ ! -w /dev/shm ]; then
@@ -218,13 +218,17 @@ run_backend_tests() {
   # The preload records application SQL. Its final hook checks the query plans, or
   # leaves them to be checked together when each worker has only some of them.
   local full_query_plan_suite=0
-  if [ -n "${CI:-}" ]; then full_query_plan_suite=1; fi
+  local check_flags=()
+  if [ -n "${CI:-}" ]; then
+    full_query_plan_suite=1
+    check_flags=(--full-suite)
+  fi
   TIMELINE_QUERY_PLAN_FULL_SUITE="$full_query_plan_suite" TIMELINE_QUERY_PLAN_RECORDINGS="$recordings" \
     run_bun_tests --max-concurrency 4 ${parallel_flags[@]+"${parallel_flags[@]}"} || status=$?
   if [ -n "$recordings" ]; then
     # Loading the schema reads the host's secrets and database path unless these are set.
     TIMELINE_ENV_FILE=/dev/null TIMELINE_DB_PATH="$memory_directory/timeline.db" \
-      bun --no-env-file src/testing/query-plans/check.ts "$recordings"/*.json || status=$?
+      bun --no-env-file src/testing/query-plans/check.ts ${check_flags[@]+"${check_flags[@]}"} "$recordings"/*.json || status=$?
   fi
   if [ "$status" -ne 0 ]; then return "$status"; fi
   # bunfig.toml pins discovery to src/, so scripts/ needs an explicit path.

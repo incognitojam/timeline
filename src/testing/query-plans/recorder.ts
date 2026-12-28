@@ -11,7 +11,6 @@ export interface RecordedStatement {
 export interface QueryRecording {
   records: RecordedStatement[];
   collectionErrors: string[];
-  fullSuite?: boolean;
 }
 
 /** Installed only by bun:test's preload; production imports no instrumentation. */

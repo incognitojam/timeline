@@ -48,7 +48,8 @@ if (command === "bun") {
     : args[1] === "install" ? "browser-install" : "browser-native";
 }
 const trace = process.env.RUNNER_TEST_TRACE;
-const run = ["backend", "scripts"].includes(step) ? { pid: process.pid, tmpdir: process.env.TMPDIR } : {};
+const run = ["backend", "scripts"].includes(step)
+  ? { pid: process.pid, tmpdir: process.env.TMPDIR, fullQueryPlans: process.env.TIMELINE_QUERY_PLAN_FULL_SUITE } : {};
 const record = (state) => appendFileSync(trace, JSON.stringify({ step, state, args, ...run }) + "\\n");
 const recordings = process.env.TIMELINE_QUERY_PLAN_RECORDINGS;
 if (step === "backend" && recordings) writeFileSync(join(recordings, "example.json"), "{}");
@@ -129,7 +130,7 @@ record("end");
     ]);
     const records = Bun.file(trace).size === 0 ? [] : readFileSync(trace, "utf8")
       .trim().split("\n").map((line) => JSON.parse(line) as {
-        step: string; state: string; args: string[]; pid?: number; tmpdir?: string;
+        step: string; state: string; args: string[]; pid?: number; tmpdir?: string; fullQueryPlans?: string;
       });
     return { exitCode, output: stdout + stderr, records };
   } finally {
@@ -188,13 +189,6 @@ describe("test suite runner", () => {
     }
   });
 
-  test("runs backend tests in one process in CI", async () => {
-    const result = await runSuite(["backend"], { ci: true, memory: { gib: 8 } });
-    expect(result.exitCode).toBe(0);
-    expect(result.records.find((record) => record.step === "backend")?.args.join(" ")).not.toContain("--parallel");
-    expect(result.output).not.toContain("on disk in one process");
-  });
-
   describe.skipIf(!sharedMemoryUsable())("with room in memory", () => {
     const checker = "src/testing/query-plans/check.ts";
 
@@ -214,6 +208,13 @@ describe("test suite runner", () => {
       expect(finished.find((record) => record.step === checker)?.args.at(-1)).toEndWith("/query-plans/example.json");
       expect(finished.find((record) => record.step === "scripts")?.tmpdir).toBe(memoryDirectory(result));
       expect(existsSync(memoryDirectory(result))).toBe(false);
+    });
+
+    test.each([true, false])("checks the full query-plan inventory only in CI (CI: %s)", async (ci) => {
+      const result = await runSuite(["backend"], { ci, memory: { gib: 8 } });
+      expect(result.exitCode).toBe(0);
+      expect(result.records.find((record) => record.step === "backend")?.args.join(" ")).toContain("--parallel=");
+      expect(result.records.find((record) => record.step === checker)?.args.includes("--full-suite")).toBe(ci);
     });
 
     test.each(["backend", checker, "scripts"])("fails and cleans up when %s fails", async (step) => {
@@ -240,6 +241,14 @@ describe("test suite runner", () => {
       expect(() => process.kill(pid, 0)).toThrow("ESRCH");
       expect(existsSync(memoryDirectory(result))).toBe(false);
     });
+  });
+
+  test("checks the full query-plan inventory in CI without room in memory", async () => {
+    const result = await runSuite(["backend"], { ci: true });
+    expect(result.exitCode).toBe(0);
+    const backend = result.records.find((record) => record.step === "backend");
+    expect(backend?.args.join(" ")).not.toContain("--parallel");
+    expect(backend?.fullQueryPlans).toBe("1");
   });
 
   test.skipIf(!sharedMemoryUsable())("stops on Ctrl+C while checking for parallel workers", async () => {
