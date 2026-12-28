@@ -167,6 +167,8 @@ describe("API Smoke Tests", () => {
         expect(res.status).toBe(200);
         return res.json();
       };
+      // Other test files share this database and leave jobs queued.
+      getAppStateDb().exec("DELETE FROM jobs");
       const { jobId } = enqueueJob({ kind: "sync", source });
       const queued = await health();
       expect(queued.protectedJobRunning).toBe(false);
