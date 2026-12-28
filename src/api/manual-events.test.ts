@@ -52,6 +52,47 @@ describe("Manual Events API Tests", () => {
       testContactId = contact.id;
     });
 
+    const stats = async () => (await app.request("/api/stats")).json();
+
+    test("refresh replaces stats already cached in memory", async () => {
+      await app.request("/api/cache/refresh", { method: "POST" });
+      const before = await stats();
+      try {
+        await withImportedEvent(async () => {
+          await app.request("/api/cache/refresh", { method: "POST" });
+          expect((await stats()).total_events).toBe(before.total_events + 1);
+        });
+      } finally {
+        await app.request("/api/cache/refresh", { method: "POST" });
+      }
+    });
+
+    test("stats reflect manual event changes even after a cache hit", async () => {
+      await app.request("/api/cache/refresh", { method: "POST" });
+      const before = await stats();
+      const res = await app.request("/api/events/manual", {
+        method: "POST",
+        body: JSON.stringify({ timestamp: "9998-01-01T10:00:00Z", title: "New note" }),
+        headers: { "Content-Type": "application/json" },
+      });
+      expect(res.status).toBe(201);
+      const { event } = await res.json();
+      try {
+        expect((await stats()).total_events).toBe(before.total_events + 1);
+        const timestamp = "9999-01-01T10:00:00Z";
+        const update = await app.request(`/api/events/${event.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ timestamp }),
+          headers: { "Content-Type": "application/json" },
+        });
+        expect(update.status).toBe(200);
+        expect((await stats()).date_range.latest).toBe(timestamp);
+      } finally {
+        await app.request(`/api/events/${event.id}`, { method: "DELETE" });
+      }
+      expect(await stats()).toEqual(before);
+    });
+
     test("POST /api/events/manual creates a note event", async () => {
       const res = await app.request("/api/events/manual", {
         method: "POST",
