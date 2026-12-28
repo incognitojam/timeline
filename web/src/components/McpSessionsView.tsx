@@ -62,9 +62,11 @@ export default function McpSessionsView() {
         <Show
           when={sessions().length > 0}
           fallback={
-            <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-              No MCP sessions recorded yet. Calls from HTTP and stdio MCP clients will appear here after an agent invokes a tool.
-            </div>
+            <Show when={!query.isError}>
+              <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
+                No MCP sessions recorded yet. Calls from HTTP and stdio MCP clients will appear here after an agent invokes a tool.
+              </div>
+            </Show>
           }
         >
           <div class="rounded-lg border border-border overflow-x-auto">

@@ -1,3 +1,5 @@
+import { parseApiJson } from "./api";
+
 /** A summary/journal model option, as returned by GET /api/summary/models. */
 export interface ModelOption {
   id: string;
@@ -7,10 +9,9 @@ export interface ModelOption {
   provider: string;
 }
 
-export function fetchModels(): Promise<ModelOption[]> {
-  return fetch("/api/summary/models")
-    .then((r) => r.json())
-    .then((j) => j.models as ModelOption[]);
+export async function fetchModels(): Promise<ModelOption[]> {
+  const res = await fetch("/api/summary/models");
+  return (await parseApiJson<{ models: ModelOption[] }>(res, "Failed to load AI models")).models;
 }
 
 /** Group models by provider, preserving server order, for <optgroup> rendering. */

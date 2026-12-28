@@ -247,7 +247,7 @@ function ImportForm(props: { item: Choice; back: () => void; onActive: (active: 
         <div class="flex items-center gap-3"><Badge source={props.item.source} /><h2 class={heading}>Import {props.item.title}</h2></div>
         <p class="mt-3 text-muted-foreground">{props.item.help}</p>
         <Show when={!inbox.isPending && !accounts.isPending} fallback={<p role="status">Loading…</p>}>
-          <Show when={!inbox.isError && !accounts.isError && ready()} fallback={
+          <Show when={!inbox.isLoadingError && !accounts.isLoadingError && ready()} fallback={
             <p class="mt-5">Uploads are unavailable. Check your sources in <A class={link} href="/sync">Sync</A>.</p>
           }>
             <form onSubmit={e => { e.preventDefault(); void submit(); }}>

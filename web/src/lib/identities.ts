@@ -16,7 +16,7 @@
 import { batch, createSignal } from "solid-js";
 import type { EventParticipant } from "@shared/types";
 import { buildContactsUrl } from "./routes";
-import { resolveContact } from "./api";
+import { parseApiJson, resolveContact } from "./api";
 import { queryClient } from "./query-client";
 
 const API_BASE = typeof window !== "undefined" ? "" : "http://localhost:3001";
@@ -116,12 +116,7 @@ async function resolveBatch(identifiers: string[]): Promise<ResolutionBatch> {
       credentials: "include",
     });
 
-    if (!res.ok) {
-      console.error("Failed to resolve identities:", res.status);
-      return { identifiers };
-    }
-
-    const data = await res.json() as { resolved: Record<string, ResolvedIdentity> };
+    const data = await parseApiJson<{ resolved: Record<string, ResolvedIdentity> }>(res, "Failed to resolve identities");
     // Membership changed during this request. Its waiters still need a fresh answer.
     if (generation !== cacheGeneration) return resolveBatch(identifiers);
 
@@ -448,7 +443,14 @@ export async function navigateToIdentity(
   // Resolve via API
   const parsed = parseIdentifier(identifier);
   const platform = source || parsed?.platform;
-  const contact = await resolveContact(identifier, platform);
+  let contact: Awaited<ReturnType<typeof resolveContact>>;
+  try {
+    contact = await resolveContact(identifier, platform);
+  } catch {
+    // Not the unlinked page: it would offer to create a contact that may already exist.
+    alert("Couldn’t open this person. Try again.");
+    return;
+  }
   if (contact) {
     navigate(buildContactsUrl({ id: contact.id }));
   } else {

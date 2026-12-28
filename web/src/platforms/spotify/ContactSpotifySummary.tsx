@@ -1,6 +1,7 @@
 import { Show, For } from "solid-js";
 import { useContactSpotifySummary } from "../../lib/queries";
 import { staleContentClass } from "../../lib/stale-content";
+import LoadError from "../../ui/LoadError";
 
 interface Props {
   contactId: number;
@@ -14,7 +15,14 @@ export default function ContactSpotifySummary(props: Props) {
   const query = useContactSpotifySummary(() => props.contactId);
 
   return (
-    <Show when={!query.isPending && !query.isError && query.data?.summary}>
+    <Show
+      when={!query.isPending && !query.isLoadingError && query.data?.summary}
+      fallback={
+        <Show when={query.isLoadingError}>
+          <LoadError what="Spotify activity" class="text-sm" onRetry={() => query.refetch()} />
+        </Show>
+      }
+    >
       {(summary) => (
         <div class={`rounded-lg bg-card p-4 ${staleContentClass(query.isPlaceholderData)}`} aria-busy={query.isPlaceholderData}>
           <div class="flex items-center justify-between mb-3">

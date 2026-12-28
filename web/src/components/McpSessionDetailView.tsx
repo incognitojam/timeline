@@ -66,9 +66,11 @@ export default function McpSessionDetailView() {
         <Show
           when={query.data}
           fallback={
-            <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
-              MCP session not found.
-            </div>
+            <Show when={!query.isError}>
+              <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
+                MCP session not found.
+              </div>
+            </Show>
           }
         >
           {(detail) => (

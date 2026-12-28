@@ -1,5 +1,6 @@
-import { createMemo } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { useDateActivityQuery } from "../../lib/dateActivityQueries";
+import LoadError from "../../ui/LoadError";
 import DateActivityList from "./DateActivityList";
 import MiniCalendar from "./MiniCalendar";
 
@@ -50,6 +51,9 @@ export default function DateSidebar(props: Props) {
 
       {/* Activity list - the complete index with virtualized DOM rows */}
       <div class="flex-1 overflow-hidden flex flex-col p-3 pb-0">
+        <Show when={dateActivityQuery.isLoadingError}>
+          <LoadError what="active days" class="pb-3 text-sm" onRetry={() => dateActivityQuery.refetch()} />
+        </Show>
         <div class="flex-1 min-h-0 relative">
           <DateActivityList
             dates={dateActivities()}

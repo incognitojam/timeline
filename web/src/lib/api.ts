@@ -35,6 +35,7 @@ import type { ReleaseStatus } from "@shared/releases";
 import type { SourceFreshness } from "@shared/source-freshness";
 import type { TimelineServiceStatus, VersionInfo } from "@shared/version";
 import type { ContactPhotoSummary, EventParticipant } from "@shared/types";
+import { UNEXPECTED_ERROR } from "@shared/api-error";
 import type {
   AttachmentDescriptionHistoryPoint,
   AttachmentDescriptionHistoryResponse,
@@ -83,9 +84,7 @@ export async function fetchAuthStatus(): Promise<AuthStatus> {
 }
 
 async function parseAuthStatus(res: Response): Promise<AuthStatus> {
-  if (!res.ok) throw new Error("Failed to check authentication status");
-
-  const data: unknown = await res.json();
+  const data = await parseApiJson<unknown>(res, "Failed to check authentication status");
   if (
     typeof data !== "object" ||
     data === null ||
@@ -114,10 +113,11 @@ export async function login(password: string): Promise<{ success?: boolean; erro
 }
 
 export async function logout(): Promise<void> {
-  await fetch(`${API_BASE}/api/auth/logout`, {
+  const res = await fetch(`${API_BASE}/api/auth/logout`, {
     method: "POST",
     credentials: "include",
   });
+  await parseApiJson(res, "Failed to sign out");
 }
 
 // ============================================================================
@@ -140,12 +140,40 @@ export function signalAuthRequired(): void {
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("auth:required"));
 }
 
-async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T> {
-  const data = await res.json() as T & { error?: unknown };
-  if (!res.ok || data.error !== undefined) {
-    throw new Error(typeof data.error === "string" ? data.error : fallbackError);
+/** A failed API response. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** Empty when the server did not send a JSON object. */
+    readonly body: Record<string, unknown> = {},
+    /** Whether `message` is the server's own reason, rather than ours for a failure it did not explain. */
+    readonly explained = false,
+  ) {
+    super(message);
   }
-  return data;
+}
+
+/**
+ * Reads a JSON response. Every failed response throws an ApiError with the
+ * server's reason, or `fallbackError` when it gave none.
+ */
+export async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T> {
+  const text = await res.text();
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // An error page or an empty body.
+    throw new ApiError(fallbackError, res.status);
+  }
+  if (res.ok) return data as T;
+  const body = typeof data === "object" && data !== null ? data as Record<string, unknown> : {};
+  // Uploads send a code in `error` and the readable reason in `message`.
+  const reason = [body.message, body.error].find((value) => typeof value === "string" && value !== UNEXPECTED_ERROR);
+  throw typeof reason === "string"
+    ? new ApiError(reason, res.status, body, true)
+    : new ApiError(fallbackError, res.status, body);
 }
 
 // ============================================================================
@@ -160,7 +188,7 @@ export interface StatsData {
 
 export async function fetchStats(): Promise<StatsData> {
   const res = await apiFetch(`${API_BASE}/api/stats`);
-  return res.json();
+  return parseApiJson(res, "Failed to fetch stats");
 }
 
 // ============================================================================
@@ -221,15 +249,7 @@ export async function fetchDayEvents(options: {
   if (options.eventId) params.set("eventId", String(options.eventId));
   if (options.timestamp) params.set("timestamp", options.timestamp);
   const res = await apiFetch(`${API_BASE}/api/day?${params}`, { signal: options.signal });
-  const data = await res.json() as unknown;
-  const error = data && typeof data === "object" && "error" in data
-    ? (data as { error?: unknown }).error
-    : undefined;
-  if (!res.ok || error !== undefined) {
-    const message = typeof error === "string" ? error : "Failed to fetch day events";
-    throw new Error(message);
-  }
-  return data as DayContextData;
+  return parseApiJson(res, "Failed to fetch day events");
 }
 
 // ============================================================================
@@ -552,11 +572,7 @@ export async function exportConversationRange(
     body: JSON.stringify(request),
     signal,
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || "Failed to export conversation range");
-  }
-  return data;
+  return parseApiJson(res, "Failed to export conversation range");
 }
 
 function getBrowserTimeZone(): string | undefined {
@@ -647,11 +663,11 @@ export async function fetchDiscordServers(signal: AbortSignal): Promise<{ server
   return parseApiJson(res, "Failed to fetch Discord servers");
 }
 
-export async function fetchDiscordServer(
-  guildId: string,
-): Promise<DiscordServerDetail | { error: string }> {
+/** Null when there is no such server. */
+export async function fetchDiscordServer(guildId: string): Promise<DiscordServerDetail | null> {
   const res = await apiFetch(`${API_BASE}/api/discord/servers/${encodeURIComponent(guildId)}`);
-  return res.json();
+  if (res.status === 404) return null;
+  return parseApiJson(res, "Failed to fetch Discord server");
 }
 
 export async function fetchDiscordServerLeaderboard(
@@ -685,6 +701,7 @@ export async function fetchContacts(options: {
   return data.contacts;
 }
 
+/** Null when there is no such contact. */
 export async function fetchContact(id: number, signal: AbortSignal): Promise<{
   contact: Contact;
   identities: ContactIdentity[];
@@ -694,9 +711,8 @@ export async function fetchContact(id: number, signal: AbortSignal): Promise<{
   memoryNoteCount: number;
 } | null> {
   const res = await apiFetch(`${API_BASE}/api/contacts/${id}`, { signal });
-  const data = await res.json();
-  if (data.error) return null;
-  return data;
+  if (res.status === 404) return null;
+  return parseApiJson(res, "Failed to fetch contact");
 }
 
 export async function fetchContactPhotos(id: number, signal: AbortSignal) {
@@ -710,7 +726,6 @@ export async function editRecordingContacts(id: number, edit: RecordingContactEd
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(edit),
   });
-  if (!res.headers.get("content-type")?.includes("application/json")) throw new Error("Could not update recording contacts");
   await parseApiJson(res, "Could not update recording contacts");
 }
 
@@ -720,8 +735,7 @@ export async function createContact(displayName: string, notes?: string): Promis
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ displayName, notes }),
   });
-  const data = await res.json();
-  return data.contact;
+  return (await parseApiJson<{ contact: Contact }>(res, "Failed to create contact")).contact;
 }
 
 export async function updateContact(
@@ -757,12 +771,15 @@ export interface ContactNotesChoice {
 export async function deleteContact(id: number, choice?: ContactNotesChoice): Promise<{ memoryNoteCount: number } | null> {
   const params = choice ? `?${new URLSearchParams({ notes: choice.notes, count: String(choice.count) })}` : "";
   const res = await apiFetch(`${API_BASE}/api/contacts/${id}${params}`, { method: "DELETE" });
-  if (res.status === 409) {
-    const data = await res.json() as { memoryNoteCount?: unknown };
-    if (typeof data.memoryNoteCount === "number") return { memoryNoteCount: data.memoryNoteCount };
+  try {
+    await parseApiJson(res, "Failed to delete contact");
+    return null;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409 && typeof error.body.memoryNoteCount === "number") {
+      return { memoryNoteCount: error.body.memoryNoteCount };
+    }
+    throw error;
   }
-  await parseApiJson(res, "Failed to delete contact");
-  return null;
 }
 
 export async function createContactMemory(contactId: number, content: string): Promise<ContactMemory> {
@@ -771,12 +788,12 @@ export async function createContactMemory(contactId: number, content: string): P
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ content }),
   });
-  const data = await res.json();
-  return data.memory;
+  return (await parseApiJson<{ memory: ContactMemory }>(res, "Failed to add memory")).memory;
 }
 
 export async function deleteContactMemory(contactId: number, memoryId: number): Promise<void> {
-  await apiFetch(`${API_BASE}/api/contacts/${contactId}/memories/${memoryId}`, { method: "DELETE" });
+  const res = await apiFetch(`${API_BASE}/api/contacts/${contactId}/memories/${memoryId}`, { method: "DELETE" });
+  await parseApiJson(res, "Failed to delete memory");
 }
 
 export async function linkIdentity(identifier: string, contactId: number): Promise<void> {
@@ -785,10 +802,7 @@ export async function linkIdentity(identifier: string, contactId: number): Promi
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ contactId }),
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to link identity");
-  }
+  await parseApiJson(res, "Failed to link identity");
 }
 
 export interface BatchLinkResult {
@@ -805,21 +819,14 @@ export async function batchLinkIdentities(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ links }),
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to batch link identities");
-  }
-  return res.json();
+  return parseApiJson(res, "Failed to batch link identities");
 }
 
 export async function unlinkIdentity(identifier: string): Promise<void> {
   const res = await apiFetch(`${API_BASE}/api/identities/${encodeURIComponent(identifier)}/unlink`, {
     method: "POST",
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to unlink identity");
-  }
+  await parseApiJson(res, "Failed to unlink identity");
 }
 
 export async function fetchUnlinkedIdentities(options: {
@@ -831,28 +838,24 @@ export async function fetchUnlinkedIdentities(options: {
   if (options?.platform) params.set("platform", options.platform);
   if (options?.limit) params.set("limit", String(options.limit));
   const res = await apiFetch(`${API_BASE}/api/identities/unlinked?${params}`, { signal: options?.signal });
-  const data = await res.json();
-  return data.identities;
+  return (await parseApiJson<{ identities: UnlinkedIdentity[] }>(res, "Failed to fetch unlinked people")).identities;
 }
 
 export async function fetchUnlinkedCount(): Promise<number> {
   const res = await apiFetch(`${API_BASE}/api/identities/unlinked/count`);
-  const data = await res.json();
-  return data.count;
+  return (await parseApiJson<{ count: number }>(res, "Failed to count unlinked people")).count;
 }
 
 export async function fetchContactsCount(): Promise<number> {
   const res = await apiFetch(`${API_BASE}/api/contacts/count`);
-  const data = await res.json();
-  return data.count;
+  return (await parseApiJson<{ count: number }>(res, "Failed to count contacts")).count;
 }
 
 export async function resolveContact(alias: string, source?: string): Promise<Contact | null> {
   const params = new URLSearchParams({ alias });
   if (source) params.set("source", source);
   const res = await apiFetch(`${API_BASE}/api/contacts/resolve?${params}`);
-  const data = await res.json();
-  return data.contact;
+  return (await parseApiJson<{ contact: Contact | null }>(res, "Failed to look up contact")).contact;
 }
 
 export async function fetchIdentityEvents(
@@ -864,7 +867,7 @@ export async function fetchIdentityEvents(
   if (options?.limit) params.set("limit", String(options.limit));
   if (options?.cursor) params.set("cursor", options.cursor);
   const res = await apiFetch(`${API_BASE}/api/identities/events?${params}`, { signal: options?.signal });
-  return res.json();
+  return parseApiJson(res, "Failed to fetch events for this person");
 }
 
 export async function fetchContactEvents(
@@ -887,7 +890,7 @@ export async function fetchContactEvents(
   if (options?.limit) params.set("limit", String(options.limit));
   if (options?.cursor) params.set("cursor", options.cursor);
   const res = await apiFetch(`${API_BASE}/api/contacts/${contactId}/events?${params}`, { signal: options?.signal });
-  return res.json();
+  return parseApiJson(res, "Failed to fetch contact events");
 }
 
 // Contact Spotify summary API
@@ -904,7 +907,7 @@ export async function fetchContactSpotifySummary(
   signal: AbortSignal,
 ): Promise<{ summary: ContactSpotifySummary | null }> {
   const res = await apiFetch(`${API_BASE}/api/contacts/${contactId}/spotify-summary`, { signal });
-  return res.json();
+  return parseApiJson(res, "Failed to fetch Spotify activity");
 }
 
 // Contact conversations API
@@ -923,7 +926,7 @@ export async function fetchContactConversations(
   signal: AbortSignal,
 ): Promise<{ conversations: ContactConversation[] }> {
   const res = await apiFetch(`${API_BASE}/api/contacts/${contactId}/conversations`, { signal });
-  return res.json();
+  return parseApiJson(res, "Failed to fetch conversations");
 }
 
 // Contact suggestions API
@@ -940,7 +943,7 @@ export async function fetchContactSuggestions(
   signal: AbortSignal,
 ): Promise<{ suggestions: ContactSuggestion[]; count: number }> {
   const res = await apiFetch(`${API_BASE}/api/contacts/${contactId}/suggestions`, { signal });
-  return res.json();
+  return parseApiJson(res, "Failed to fetch suggested identities");
 }
 
 export interface SuggestedContactForIdentity {
@@ -958,7 +961,7 @@ export async function fetchSuggestedContactsForIdentity(
     `${API_BASE}/api/identities/${encodeURIComponent(identifier)}/suggested-contacts`,
     { signal },
   );
-  return res.json();
+  return parseApiJson(res, "Failed to fetch suggested contacts");
 }
 
 export async function fetchLinkSuggestions(
@@ -971,7 +974,7 @@ export async function fetchLinkSuggestions(
     `${API_BASE}/api/identities/link-suggestions${params.toString() ? `?${params}` : ""}`,
     { signal },
   );
-  return res.json();
+  return parseApiJson(res, "Failed to fetch link suggestions");
 }
 
 // ============================================================================
@@ -996,12 +999,7 @@ export async function createManualEvent(input: ManualEventInput): Promise<Timeli
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to create event");
-  }
-  const data = await res.json();
-  return data.event;
+  return (await parseApiJson<{ event: TimelineEvent }>(res, "Failed to create event")).event;
 }
 
 export async function updateManualEvent(
@@ -1013,22 +1011,14 @@ export async function updateManualEvent(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to update event");
-  }
-  const data = await res.json();
-  return data.event;
+  return (await parseApiJson<{ event: TimelineEvent }>(res, "Failed to update event")).event;
 }
 
 export async function deleteManualEvent(id: number): Promise<void> {
   const res = await apiFetch(`${API_BASE}/api/events/${id}`, {
     method: "DELETE",
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to delete event");
-  }
+  await parseApiJson(res, "Failed to delete event");
 }
 
 /**
@@ -1037,12 +1027,7 @@ export async function deleteManualEvent(id: number): Promise<void> {
 export async function fetchEvent(id: number): Promise<TimelineEvent | null> {
   const res = await apiFetch(`${API_BASE}/api/events/${id}`);
   if (res.status === 404) return null;
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to fetch event");
-  }
-  const data = await res.json();
-  return data.event;
+  return (await parseApiJson<{ event: TimelineEvent }>(res, "Failed to fetch event")).event;
 }
 
 // ============================================================================
@@ -1084,7 +1069,7 @@ export async function fetchJournalState(
   const params = new URLSearchParams();
   if (model) params.set("model", model);
   const res = await apiFetch(`${API_BASE}/api/journal/${date}?${params}`, { signal });
-  return res.json();
+  return parseApiJson(res, "Failed to load journal");
 }
 
 export async function saveJournalAnswer(
@@ -1110,11 +1095,7 @@ export async function saveJournalAnswer(
       event_id: eventId,
     }),
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to save answer");
-  }
-  return res.json();
+  return parseApiJson(res, "Failed to save answer");
 }
 
 export async function saveJournalReflection(
@@ -1134,11 +1115,7 @@ export async function saveJournalReflection(
       model,
     }),
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to save reflection");
-  }
-  return res.json();
+  return parseApiJson(res, "Failed to save reflection");
 }
 
 // ============================================================================
@@ -1168,12 +1145,7 @@ export async function createTransportEvent(input: TransportEventInput): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to create transport event");
-  }
-  const data = await res.json();
-  return data.event;
+  return (await parseApiJson<{ event: TimelineEvent }>(res, "Failed to create transport event")).event;
 }
 
 export async function updateTransportEvent(
@@ -1185,47 +1157,43 @@ export async function updateTransportEvent(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to update transport event");
-  }
-  const data = await res.json();
-  return data.event;
+  return (await parseApiJson<{ event: TimelineEvent }>(res, "Failed to update transport event")).event;
 }
 
 // Skipped identities API
 export async function fetchSkippedIdentities(signal: AbortSignal): Promise<SkippedIdentity[]> {
   const res = await apiFetch(`${API_BASE}/api/identities/skipped`, { signal });
-  const data = await res.json();
-  return data.identities;
+  return (await parseApiJson<{ identities: SkippedIdentity[] }>(res, "Failed to fetch skipped people")).identities;
 }
 
 export async function fetchSkippedCount(): Promise<number> {
   const res = await apiFetch(`${API_BASE}/api/identities/skipped/count`);
-  const data = await res.json();
-  return data.count;
+  return (await parseApiJson<{ count: number }>(res, "Failed to count skipped people")).count;
 }
 
 export async function skipIdentityApi(identifier: string, platform: string): Promise<void> {
-  await apiFetch(`${API_BASE}/api/identities/skip`, {
+  const res = await apiFetch(`${API_BASE}/api/identities/skip`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ identifier, platform }),
   });
+  await parseApiJson(res, "Failed to skip this person");
 }
 
 export async function unskipIdentityApi(identifier: string, platform: string): Promise<void> {
-  await apiFetch(`${API_BASE}/api/identities/unskip`, {
+  const res = await apiFetch(`${API_BASE}/api/identities/unskip`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ identifier, platform }),
   });
+  await parseApiJson(res, "Failed to restore this person");
 }
 
 export async function refreshCache(): Promise<void> {
-  await apiFetch(`${API_BASE}/api/cache/refresh`, {
+  const res = await apiFetch(`${API_BASE}/api/cache/refresh`, {
     method: "POST",
   });
+  await parseApiJson(res, "Failed to refresh");
 }
 
 // Attachments API
@@ -1247,8 +1215,7 @@ export interface Attachment {
 
 export async function fetchEventAttachments(eventId: number): Promise<Attachment[]> {
   const res = await apiFetch(`${API_BASE}/api/events/${eventId}/attachments`);
-  const data = await res.json();
-  return data.attachments || [];
+  return (await parseApiJson<{ attachments: Attachment[] }>(res, "Failed to fetch attachments")).attachments;
 }
 
 export interface ConversationMediaAttachment extends Attachment {
@@ -1397,14 +1364,14 @@ export async function fetchWakaTimeProject(
   if (options?.startDate) params.set("startDate", options.startDate);
   if (options?.endDate) params.set("endDate", options.endDate);
   const res = await apiFetch(`${API_BASE}/api/wakatime/projects/${encodeURIComponent(name)}?${params}`, { signal: options?.signal });
-  if (res.status === 404) {
-    const data = await res.json() as { error?: unknown };
-    if (typeof data.error !== "string") {
-      throw new Error("Failed to fetch WakaTime project");
+  try {
+    return await parseApiJson<WakaTimeProjectStats>(res, "Failed to fetch WakaTime project");
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && typeof error.body.error === "string") {
+      return { error: error.body.error };
     }
-    return { error: data.error };
+    throw error;
   }
-  return parseApiJson(res, "Failed to fetch WakaTime project");
 }
 
 export async function fetchWakaTimeProjectSessions(
@@ -1501,7 +1468,7 @@ export async function fetchMapEventsForDay(
 ): Promise<{ events: MapEvent[]; count: number }> {
   const params = new URLSearchParams({ types: MAP_PIN_TYPES.join(",") });
   const res = await apiFetch(`${API_BASE}/api/map/day/${date}?${params}`, { signal });
-  return res.json();
+  return parseApiJson(res, "Failed to fetch map pins");
 }
 
 // Search params type for the search API
@@ -1564,10 +1531,9 @@ export async function fetchSearch(
       ...(parsed.sort && { sort: parsed.sort }),
       ...(cursor && { cursor }),
     })}`, { signal: options?.signal });
-    const data = await res.json();
-    if (data.error) throw new Error(data.error);
+    const data = await parseApiJson<Partial<SearchResult>>(res, "Search failed");
     return {
-      events: (data.events ?? []) as TimelineEvent[],
+      events: data.events ?? [],
       count: data.count ?? 0,
       nextCursor: data.nextCursor ?? null,
     };
@@ -1578,8 +1544,7 @@ export async function fetchSearch(
       name: parsed.location,
       limit: "100",
     })}`, { signal: options?.signal });
-    const data = await res.json();
-    if (data.error) throw new Error(data.error);
+    const data = await parseApiJson<Partial<SearchResult>>(res, "Search failed");
     return { events: data.events ?? [], count: data.count ?? 0, nextCursor: null };
   }
 
@@ -1595,10 +1560,9 @@ export async function fetchSearch(
     const res = await apiFetch(`${API_BASE}/api/recent?${new URLSearchParams(
       Object.fromEntries(Object.entries(queryParams).filter(([_, v]) => v !== undefined)) as Record<string, string>
     )}`, { signal: options?.signal });
-    const data = await res.json();
-    if (data.error) throw new Error(data.error);
+    const data = await parseApiJson<Partial<SearchResult>>(res, "Search failed");
     return {
-      events: (data.events ?? []) as TimelineEvent[],
+      events: data.events ?? [],
       count: data.count ?? 0,
       nextCursor: data.nextCursor ?? null,
     };
@@ -1607,10 +1571,9 @@ export async function fetchSearch(
   const res = await apiFetch(`${API_BASE}/api/search?${new URLSearchParams(
     Object.fromEntries(Object.entries(queryParams).filter(([_, v]) => v !== undefined)) as Record<string, string>
   )}`, { signal: options?.signal });
-  const data = await res.json();
-  if (data.error) throw new Error(data.error);
+  const data = await parseApiJson<Partial<SearchResult>>(res, "Search failed");
   return {
-    events: (data.events ?? []) as TimelineEvent[],
+    events: data.events ?? [],
     count: data.count ?? 0,
     nextCursor: data.nextCursor ?? null,
   };
@@ -1780,10 +1743,7 @@ export async function fetchSemanticSearch(params: {
   // An empty exclude_sources overrides the server's default noisy-source excludes.
   if (params.includeNoisySources) searchParams.set("exclude_sources", "");
   const res = await apiFetch(`${API_BASE}/api/search/semantic?${searchParams}`, { signal: params.signal });
-  const data = await res.json() as { events?: SemanticSearchEvent[]; count?: number; error?: unknown };
-  if (!res.ok || data.error !== undefined) {
-    throw new Error(typeof data.error === "string" ? data.error : "Semantic search failed");
-  }
+  const data = await parseApiJson<{ events?: SemanticSearchEvent[]; count?: number }>(res, "Semantic search failed");
   return { events: data.events ?? [], count: data.count ?? 0 };
 }
 
@@ -1940,7 +1900,7 @@ export interface DayHealthStats {
 
 export async function fetchDayHealth(date: string): Promise<DayHealthStats> {
   const res = await apiFetch(`${API_BASE}/api/day/${date}/health`);
-  return res.json();
+  return parseApiJson(res, "Failed to fetch vitals");
 }
 
 // ============================================================================
@@ -1954,7 +1914,7 @@ export async function fetchDayHealth(date: string): Promise<DayHealthStats> {
 export async function fetchTrackImages(uris: string[]): Promise<Record<string, string>> {
   if (uris.length === 0) return {};
   const res = await apiFetch(`${API_BASE}/api/spotify/track-images?uris=${encodeURIComponent(uris.join(","))}`);
-  return res.json();
+  return parseApiJson(res, "Failed to fetch album art");
 }
 
 // ============================================================================
@@ -2223,11 +2183,11 @@ export async function connectGoogle(source: "gmail" | "google-health", file: Fil
   }
   if (response.status === 400) throw new Error("Check the redirect URI in Google Cloud setup and select the matching web client JSON.");
   if (response.status === 401 || response.status === 403) throw new Error("Sign in to Timeline over HTTPS and try again.");
-  if (response.ok) {
-    const result = await response.json().catch(() => null);
-    if (typeof result?.url === "string" && URL.canParse(result.url) && new URL(result.url).origin === "https://accounts.google.com") return result.url;
-  }
-  throw new Error("Couldn’t start Google sign-in. Try again.");
+  const failed = "Couldn’t start Google sign-in. Try again.";
+  // Some of the server's reasons are codes, so every other failure gets the same sentence.
+  const result = await parseApiJson<{ url?: unknown }>(response, failed).catch(() => null);
+  if (typeof result?.url === "string" && URL.canParse(result.url) && new URL(result.url).origin === "https://accounts.google.com") return result.url;
+  throw new Error(failed);
 }
 
 export interface SyncSourcesResponse {
@@ -2341,7 +2301,7 @@ export interface TranscriptSpeaker {
 
 export async function fetchLevellingSuggestion(eventId: number, signal: AbortSignal): Promise<boolean> {
   const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/levelling`, { signal });
-  return res.ok && (await res.json()) === true;
+  return parseApiJson(res, "Failed to check the recording's levels");
 }
 
 /** Null when the recording has no waveform, or the seconds to wait while the host analyses another call. */
@@ -2448,9 +2408,7 @@ export async function requestTranscription(
 
 export async function fetchT3Integration(signal: AbortSignal): Promise<T3Integration> {
   const response = await apiFetch(`${API_BASE}${T3_API}`, { signal, cache: "no-store" });
-  // A successful response can include an error from T3 alongside the local state.
-  if (!response.ok) return parseApiJson(response, "Couldn’t load T3 Code settings.");
-  return response.json();
+  return parseApiJson(response, "Couldn’t load T3 Code settings.");
 }
 
 export type T3Action =
@@ -2559,17 +2517,13 @@ async function sendSyncSourceConfiguration(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),
   });
-  const data = await res.json() as unknown;
-  if (!res.ok) {
-    const message = data && typeof data === "object" && "error" in data
-      ? String((data as { error: unknown }).error)
-      : "Failed to update sync source configuration";
-    const field = data && typeof data === "object" && "field" in data && typeof data.field === "string"
-      ? data.field
-      : null;
-    throw new SyncSourceConfigurationError(message, field);
+  try {
+    return await parseApiJson<SyncSourceInfo>(res, "Failed to update sync source configuration");
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    const { field } = error.body;
+    throw new SyncSourceConfigurationError(error.message, typeof field === "string" ? field : null);
   }
-  return data as SyncSourceInfo;
 }
 
 export async function updateSyncSourceConfiguration(
@@ -2631,18 +2585,16 @@ export async function saveInboxSource(
       body: JSON.stringify({ ...(editing ? { expectedUpdatedAt } : { name }), ...fields, confirmFiles }),
     },
   );
-  const data = await res.json() as Record<string, unknown>;
-  if (!res.ok) {
-    const confirm = data.field === "confirmFiles" && typeof data.count === "number"
-      ? { count: data.count, archivePath: String(data.archivePath ?? ""), deletesFromRemote: data.deletesFromRemote === true }
+  try {
+    return await parseApiJson<InboxSourceInfo>(res, "Failed to save the inbox source");
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    const { field, count, archivePath, deletesFromRemote } = error.body;
+    const confirm = field === "confirmFiles" && typeof count === "number"
+      ? { count, archivePath: String(archivePath ?? ""), deletesFromRemote: deletesFromRemote === true }
       : null;
-    throw new InboxSourceSaveError(
-      typeof data.error === "string" ? data.error : "Failed to save the inbox source",
-      typeof data.field === "string" ? data.field : null,
-      confirm,
-    );
+    throw new InboxSourceSaveError(error.message, typeof field === "string" ? field : null, confirm);
   }
-  return data as unknown as InboxSourceInfo;
 }
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
@@ -2688,7 +2640,7 @@ export async function triggerSyncSource(source: string): Promise<TriggerSyncResp
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ source }),
   });
-  return res.json();
+  return parseApiJson(res, "Failed to trigger sync");
 }
 
 export interface UploadInboxResponse {
@@ -2705,7 +2657,7 @@ export async function checkClaudeDownload(signal: AbortSignal): Promise<string> 
     headers: { "X-Timeline-Download-Check": "1" },
     signal,
   });
-  const result = await response.json();
+  const result = await parseApiJson<{ message?: unknown }>(response, "Could not run the download check.");
   if (typeof result.message !== "string") throw new Error("Missing download check result");
   return result.message;
 }
@@ -2719,10 +2671,8 @@ export async function collectClaudeExport(
     method: "POST", headers: { "Content-Type": "application/json", "X-Timeline-Collect": "1" },
     body: JSON.stringify(request), signal, referrerPolicy: "no-referrer", redirect: "error", cache: "no-store",
   });
-  if (!response.ok || !response.body) {
-    const data = await response.json().catch(() => null);
-    return { success: false, message: data?.message || "Could not start automatic downloads. Select ZIPs manually." };
-  }
+  if (!response.ok) await parseApiJson(response, "Could not start automatic downloads. Select ZIPs manually.");
+  if (!response.body) throw new Error("Missing import result");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let pending = "";
   try {
@@ -2770,20 +2720,16 @@ export async function uploadInboxFile(
   });
   if (res.status === 413) {
     const guidance = file instanceof File ? "" : " Use the Claude folder import for larger batches.";
-    return { success: false, message: `The upload exceeds 128 MiB.${guidance}` };
+    throw new ApiError(`The upload exceeds 128 MiB.${guidance}`, res.status);
   }
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    return { success: false, message: data?.message || `Upload failed (HTTP ${res.status}).` };
-  }
-  return res.json();
+  return parseApiJson(res, `Upload failed (HTTP ${res.status}).`);
 }
 
+/** Null when there is no such job. */
 export async function fetchJob(id: number): Promise<Job | null> {
   const res = await apiFetch(`${API_BASE}/api/jobs/${id}`);
   if (res.status === 404) return null;
-  const json = (await res.json()) as { job: Job };
-  return json.job;
+  return (await parseApiJson<{ job: Job }>(res, "Failed to fetch job")).job;
 }
 
 export async function listJobs(options?: {
@@ -2803,7 +2749,7 @@ export async function listJobs(options?: {
   if (options?.limit) params.set("limit", String(options.limit));
   if (options?.offset) params.set("offset", String(options.offset));
   const res = await apiFetch(`${API_BASE}/api/jobs?${params}`);
-  return res.json();
+  return parseApiJson(res, "Failed to fetch jobs");
 }
 
 // ============================================================================
@@ -2936,7 +2882,7 @@ export async function fetchMcpSessions(options: {
   if (options?.limit) params.set("limit", String(options.limit));
   if (options?.offset) params.set("offset", String(options.offset));
   const res = await apiFetch(`${API_BASE}/api/mcp/sessions?${params}`, { signal: options?.signal });
-  return res.json();
+  return parseApiJson(res, "Failed to fetch MCP sessions");
 }
 
 export async function fetchMcpSession(
@@ -2947,16 +2893,16 @@ export async function fetchMcpSession(
   if (options?.limit) params.set("limit", String(options.limit));
   if (options?.offset) params.set("offset", String(options.offset));
   const res = await apiFetch(`${API_BASE}/api/mcp/sessions/${encodeURIComponent(id)}?${params}`, { signal: options?.signal });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || "Failed to fetch MCP session");
-  }
-  return data;
+  return parseApiJson(res, "Failed to fetch MCP session");
 }
+
+/** How many polls in a row may fail before a job counts as lost. */
+const MAX_FAILED_POLLS = 5;
 
 /**
  * Poll a job until it reaches a terminal state or the abort signal fires.
- * Resolves with the terminal job; rejects if the job is missing or aborted.
+ * Resolves with the terminal job; rejects if the job is missing or aborted,
+ * or once the service has not answered several polls in a row.
  */
 export async function waitForJob(
   id: number,
@@ -2964,18 +2910,29 @@ export async function waitForJob(
 ): Promise<Job> {
   const intervalMs = options?.intervalMs ?? 1000;
   const signal = options?.signal;
+  let failedPolls = 0;
 
   while (true) {
     if (signal?.aborted) {
       throw new DOMException("waitForJob aborted", "AbortError");
     }
-    const job = await fetchJob(id);
-    if (!job) {
+    let job: Job | null | undefined;
+    try {
+      job = (await fetchJob(id)) ?? null;
+      failedPolls = 0;
+    } catch (error) {
+      // The job runs on in the service, which may only be restarting.
+      const refused = error instanceof ApiError && error.status < 500;
+      if (refused || ++failedPolls >= MAX_FAILED_POLLS) throw error;
+    }
+    if (job === null) {
       throw new Error(`Job ${id} not found`);
     }
-    options?.onUpdate?.(job);
-    if (isJobTerminal(job)) {
-      return job;
+    if (job) {
+      options?.onUpdate?.(job);
+      if (isJobTerminal(job)) {
+        return job;
+      }
     }
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {

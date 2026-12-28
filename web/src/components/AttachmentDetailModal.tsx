@@ -11,6 +11,7 @@ import { buildEventUrl } from "../lib/routes";
 import { getThumbhashUrl } from "../lib/thumbhash";
 import Dialog from "../ui/Dialog";
 import { IconAutoAwesome, IconOpenInNew, IconProgress, IconRefresh } from "../ui/icons";
+import LoadError from "../ui/LoadError";
 
 interface Props {
   attachment: AttachmentListItem | null;
@@ -205,10 +206,13 @@ export default function AttachmentDetailModal(props: Props) {
 
   // Only fetch the model catalogue while the modal is open. A plain thunk (not a
   // memo) keeps the read lazy so it never pins the parent Suspense boundary.
-  const [models] = createResource(
+  const [modelsResource, { refetch: refetchModels }] = createResource(
     () => (props.attachment !== null ? "open" : false),
     fetchModels,
   );
+  const modelsFailed = () => modelsResource.error !== undefined;
+  // Reading a failed resource throws.
+  const models = () => modelsFailed() ? undefined : modelsResource();
   const modelGroups = () => groupModelsByProvider(models() ?? []);
   const [preferredModel, setPreferredModel] = createLocalStorageSignal<string | null>(
     "timeline:attachment-describe-model",
@@ -307,9 +311,12 @@ export default function AttachmentDetailModal(props: Props) {
                   <Show
                     when={models() && (models()?.length ?? 0) > 0}
                     fallback={
-                      <p class="text-xs text-muted-foreground">
-                        No vision models are configured.
-                      </p>
+                      <Show
+                        when={modelsFailed()}
+                        fallback={<p class="text-xs text-muted-foreground">No vision models are configured.</p>}
+                      >
+                        <LoadError what="AI models" class="text-xs" onRetry={refetchModels} />
+                      </Show>
                     }
                   >
                     <div class="flex flex-wrap items-center gap-2">

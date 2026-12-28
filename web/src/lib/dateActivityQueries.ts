@@ -2,6 +2,7 @@ import {
   createQuery,
   queryOptions as defineQueryOptions,
 } from "@tanstack/solid-query";
+import { parseApiJson } from "./api";
 
 export interface DateActivity {
   date: string;
@@ -23,8 +24,7 @@ async function fetchDateActivityIndex(
   signal: AbortSignal,
 ): Promise<DateActivityResponse> {
   const response = await fetch("/api/timeline/date-index", { signal });
-  if (!response.ok) throw new Error("Failed to fetch date activity index");
-  return response.json();
+  return parseApiJson(response, "Failed to fetch date activity index");
 }
 
 export function dateActivityQueryOptions() {

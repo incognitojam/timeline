@@ -138,7 +138,12 @@ export default function Layout(props: ParentProps) {
 
   // Logout handler
   const handleLogout = async () => {
-    await logout();
+    try {
+      await logout();
+    } catch {
+      alert("Couldn’t sign out. Try again.");
+      return;
+    }
     setAuthStatus({ authenticated: false, authEnabled: true });
   };
 
@@ -148,7 +153,10 @@ export default function Layout(props: ParentProps) {
     if (!status) return false;
     return !status.authEnabled || status.authenticated;
   };
-  const [stats] = createResource(isAuthenticated, (authed) => authed ? fetchStats() : null);
+  const [statsResource, { refetch: refetchStats }] = createResource(isAuthenticated, (authed) => authed ? fetchStats() : null);
+  const statsFailed = () => statsResource.error !== undefined;
+  // Reading a failed resource throws.
+  const stats = () => statsFailed() ? undefined : statsResource();
 
   const availableSources = createMemo(() => {
     const s = stats();
@@ -161,6 +169,7 @@ export default function Layout(props: ParentProps) {
   });
 
   const statsSummary = createMemo(() => {
+    if (statsFailed()) return "";
     const currentStats = stats();
     if (!currentStats) return "Loading…";
     const eventLabel = currentStats.total_events === 1 ? "event" : "events";
@@ -269,6 +278,8 @@ export default function Layout(props: ParentProps) {
 
           <Navigation
             statsSummary={statsSummary()}
+            statsFailed={statsFailed()}
+            onRetryStats={refetchStats}
             authEnabled={Boolean(authStatus()?.authEnabled)}
             onLogout={handleLogout}
           />

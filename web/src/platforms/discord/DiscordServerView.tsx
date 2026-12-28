@@ -10,6 +10,7 @@ import { getSourceColorValue } from "../../lib/source-styles";
 import { IconChevronLeft, IconForum } from "../../ui/icons";
 import DiscordServerLeaderboard from "./DiscordServerLeaderboard";
 import ServerAvatar from "./ServerAvatar";
+import LoadError from "../../ui/LoadError";
 
 const DISCORD = getSourceColorValue("discord");
 
@@ -52,19 +53,11 @@ export default function DiscordServerView() {
   // Returning null keeps createResource from fetching at all.
   const guildId = () => (params.source === "discord" ? params.id || null : null);
 
-  // Swallow transport errors so the resource never enters the terminal errored
-  // state (no ErrorBoundary above this route); a missing/failed server becomes
-  // a null detail, surfaced as the "not found" branch.
-  const [detailRes] = createResource(guildId, async (id) => {
-    try {
-      const result = await fetchDiscordServer(id);
-      return "error" in result ? null : result;
-    } catch {
-      return null;
-    }
-  });
+  const [detailRes, { refetch }] = createResource(guildId, fetchDiscordServer);
+  const failed = () => detailRes.error !== undefined;
 
-  const detail = (): DiscordServerDetail | null => (detailRes.loading ? null : detailRes.latest ?? null);
+  // Reading a failed resource throws.
+  const detail = (): DiscordServerDetail | null => (detailRes.loading || failed() ? null : detailRes.latest ?? null);
 
   const activityOption = (): EChartsOption | null => {
     const d = detail();
@@ -124,10 +117,12 @@ export default function DiscordServerView() {
         </Show>
       </div>
 
-      {/* Not found */}
+      {/* Not found, or failed to load */}
       <Show when={!detailRes.loading && !detail()}>
         <div class="flex-1 flex items-center justify-center text-muted-foreground">
-          Server not found
+          <Show when={failed()} fallback="Server not found">
+            <LoadError what="this server" onRetry={refetch} />
+          </Show>
         </div>
       </Show>
 

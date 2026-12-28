@@ -11,6 +11,7 @@ import Dialog from "../../ui/Dialog";
 import CompareTranscripts from "./CompareTranscripts";
 import CorrectTranscript, { type CorrectionDraft, offset, selectedText } from "./CorrectTranscript";
 import type { RecordingPosition } from "./RecordingPlayer";
+import LoadError from "../../ui/LoadError";
 
 /** Turns shown before "Show all". */
 const PREVIEW_TURNS = 6;
@@ -753,7 +754,14 @@ export default function RecordingTranscript(props: PlaybackProps & {
   }
 
   return (
-    <Show when={transcript()}>
+    <Show
+      when={transcript()}
+      fallback={
+        <Show when={query.isLoadingError}>
+          <LoadError what="the transcript" class="text-xs" onRetry={() => query.refetch()} />
+        </Show>
+      }
+    >
       {(current) => (
         <>
           <Switch>

@@ -6,6 +6,7 @@ import { fetchBackupStatus } from "../lib/api";
 import { formatFileSize } from "../lib/format";
 import { ROUTES } from "../lib/routes";
 import { IconChevronLeft, IconChevronRight, IconImage, IconSettingsBackupRestore } from "../ui/icons";
+import LoadError from "../ui/LoadError";
 
 const jobs = {
   backup: { name: "Timeline history · Folder", detail: "Events, contacts, transcripts and media references" },
@@ -125,10 +126,7 @@ export default function BackupsView() {
           <h1 class="font-display text-2xl font-medium">Backups</h1>
         </header>
         <Show when={query.isError}>
-          <p role="alert" class="text-destructive">
-            Couldn’t load backup status.{" "}
-            <button type="button" class="text-primary underline" onClick={() => void query.refetch()}>Try again</button>
-          </p>
+          <LoadError what="backup status" onRetry={() => query.refetch()} />
         </Show>
         <Show when={!query.isError && query.data}>
           {data => (
