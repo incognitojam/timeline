@@ -2,7 +2,7 @@ import { Database } from "../db/sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { wrapDatabase } from "../db/pool";
 import { initDb, type TimelineEvent } from "../db/schema";
-import { exportContact, filterLargeGroups } from "./export";
+import { exportContact, exportConversation, filterLargeGroups } from "./export";
 
 function makeEvent(id: number, sender: string, timestamp: string): TimelineEvent {
   return {
@@ -139,5 +139,76 @@ describe("exportContact", () => {
     if (result.kind !== "export") throw new Error("Expected a resolved contact export");
     expect(result.totalBeforeFilter).toBe(6);
     expect(result.events.map((event) => event.id)).toEqual([2, 3, 4, 5]);
+  });
+});
+
+describe("exportConversation", () => {
+  let db: Database;
+  const render = { compactAuthors: true, noSummaries: false, fullTimestamps: false };
+
+  /** Adds a message at this minute, or with no time, and returns its id. */
+  const message = (source: string, account: string | null, minute: number | null, { title = "Bob" as string | null, conversation = "+15550100" } = {}) =>
+    Number(db.prepare(`
+      INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, people, raw_data, conversation_id)
+      VALUES (?, ?, ?, 'message:dm', ?, ?, 'hi', '[]', '{}', ?)
+    `).run(source, crypto.randomUUID(), account, minute === null ? null : `2026-01-01T10:${String(minute).padStart(2, "0")}:00.000Z`, title, conversation).lastInsertRowid);
+  const exported = async (conversationId: string, options: Partial<Parameters<typeof exportConversation>[2]> = {}) => {
+    const { events, totalEventCount } = await exportConversation(wrapDatabase(db), { conversationId }, { ...render, includeTotal: true, ...options });
+    return { ids: events.map((event) => event.id), total: totalEventCount };
+  };
+
+  beforeEach(() => {
+    db = new Database(":memory:");
+    initDb(db);
+  });
+  afterEach(() => db.close());
+
+  test("a conversation id held by several sources and accounts exports as one, in time order", async () => {
+    const ids = [
+      message("whatsapp", "alice", 1),
+      message("phone", "alice", 2),
+      message("google-messages", "alice", 3),
+      message("phone", "alice-work", 3),
+      message("phone", "alice", 4),
+      message("whatsapp", "alice", 5),
+    ];
+    message("phone", "alice", 3, { conversation: "+15550199" });
+    expect(await exported("+15550100")).toEqual({ ids, total: 6 });
+    expect(await exported("+15550100", { limit: 3, mostRecent: true })).toEqual({ ids: ids.slice(3), total: 6 });
+    // One source still takes in each of its accounts, around an event as well.
+    const phone = [ids[1], ids[3], ids[4]];
+    expect(await exported("+15550100", { source: "phone" })).toEqual({ ids: phone, total: 3 });
+    expect(await exported("+15550100", { source: "phone", aroundEventId: ids[3], limit: 2 })).toEqual({ ids: phone.slice(1), total: 3 });
+  });
+
+  test("untitled, undated and accountless messages are exported, whatever the conversation summaries hold", async () => {
+    const undated = message("phone", "alice", null);
+    const untitled = message("phone", "untitled-only", 1, { title: null });
+    const accountless = message("phone", null, 2, { title: null });
+    const titled = message("phone", "alice", 3);
+    expect(db.query("SELECT source_account FROM conversation_summaries").all()).toEqual([{ source_account: "alice" }]);
+    const ids = [undated, untitled, accountless, titled];
+    expect(await exported("+15550100")).toEqual({ ids, total: 4 });
+    db.exec("DELETE FROM conversation_summaries");
+    expect(await exported("+15550100")).toEqual({ ids, total: 4 });
+    for (const [at, id] of ids.entries()) {
+      const near = await exported("+15550100", { aroundEventId: id, limit: 3 });
+      expect(near.ids).toEqual(at < 2 ? ids.slice(0, 3) : ids.slice(1));
+    }
+  });
+
+  test("an id no message has exports nothing, and an event that is not one of its messages is refused", async () => {
+    const other = message("phone", "alice", 1, { conversation: "+15550199" });
+    expect(await exported("+15550100")).toEqual({ ids: [], total: 0 });
+    expect(await exported("+15550199", { source: "discord" })).toEqual({ ids: [], total: 0 });
+    message("phone", "alice", 1);
+    await expect(exported("+15550100", { aroundEventId: other })).rejects.toThrow(`Event ${other} is not a message in conversation +15550100`);
+    // No importer files anything but messages under a conversation; if one did, it says so rather than leaving it out quietly.
+    const post = message("phone", "alice", 2);
+    const shouted = message("phone", "alice", 3);
+    db.query("UPDATE events SET type = 'MESSAGE:dm' WHERE id = ?").run(shouted);
+    expect((await exported("+15550100", { aroundEventId: shouted, limit: 1 })).ids).toEqual([shouted]);
+    db.query("UPDATE events SET type = 'post' WHERE id = ?").run(post);
+    await expect(exported("+15550100", { aroundEventId: post, limit: 3 })).rejects.toThrow(`Event ${post} is not a message in conversation +15550100`);
   });
 });

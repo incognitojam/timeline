@@ -31,7 +31,6 @@ import type { QueryExecutor } from "./db/pool";
 import {
   contactEventGroups,
   countContactEvents,
-  addCursorCondition,
   createCursor,
   getAliasesForContact,
   getContact,
@@ -58,7 +57,7 @@ import type { CursorPage, EventContext, EventGroup } from "./db/queries";
 import type { TimelineEvent } from "./db/schema";
 import { notConfiguredMessage } from "./embeddings/config";
 import { formatWindowHit, type SemanticSearch, searchEmbeddingsWithWindows } from "./embeddings/search";
-import { exportConversation, renderExportText } from "./export/export";
+import { exportConversation, hasConversationEvents, renderExportText } from "./export/export";
 import { countTokens } from "./export/tokens";
 import {
   getAttachmentDescription,
@@ -1280,12 +1279,8 @@ Examples:
 
       const centered = event_id !== undefined && start_date === undefined && end_date === undefined && page === undefined;
       const renderOptions = { compactAuthors: true, noSummaries: false, fullTimestamps: false };
-      const result = await exportConversation(db, {
-        conversationId,
-        startDate: start_date,
-        endDate: expandEndDateToEndOfDay(end_date),
-        page,
-      }, {
+      const bounds = { conversationId, startDate: start_date, endDate: expandEndDateToEndOfDay(end_date) };
+      const result = await exportConversation(db, { ...bounds, page }, {
         limit,
         source: conversationSource,
         mostRecent: true,
@@ -1302,26 +1297,18 @@ Examples:
       const center = forward ? 0 : centered ? anchor : events.length;
       const kept = (n: number) => nearestEvents({ events, center, earlier: false, later: false }, n).events;
       // Whether the export, within its bounds, has an event before or after this one.
-      const endBound = expandEndDateToEndOfDay(end_date);
-      const beyond = async (event: TimelineEvent, order: "ASC" | "DESC") => {
-        const conditions = ["conversation_id = ?"];
-        const args: (string | number)[] = [conversationId];
-        for (const [condition, value] of [["source = ?", conversationSource], ["timestamp >= ?", start_date], ["timestamp <= ?", endBound]] as const) {
-          if (!value) continue;
-          conditions.push(condition);
-          args.push(value);
-        }
-        addCursorCondition(conditions, args, createCursor(event, { allowNullTimestamp: true }), order, "timestamp", "id");
-        return Boolean(await db.get(`SELECT 1 FROM events WHERE ${conditions.join(" AND ")} LIMIT 1`, ...args));
-      };
+      const beyond = (event: TimelineEvent, direction: "before" | "after") => hasConversationEvents(db, result.accounts, {
+        ...bounds,
+        page: { cursor: createCursor(event, { allowNullTimestamp: true }), direction },
+      });
       // Where to read on from the n events shown. Paging back from the newest,
       // earlier events remain while some are unshown; a window centered or read
       // forward checks either side of what it shows.
       const nextPage = async (shown: TimelineEvent[], n: number) => {
         const [first, last] = [shown[0], shown[shown.length - 1]];
         const both = centered || forward;
-        const earlier = first && (both ? await beyond(first, "DESC") : total > n) ? first : undefined;
-        const later = last && both && await beyond(last, "ASC") ? last : undefined;
+        const earlier = first && (both ? await beyond(first, "before") : total > n) ? first : undefined;
+        const later = last && both && await beyond(last, "after") ? last : undefined;
         return readOn(earlier, later);
       };
       const which = (n: number) => centered

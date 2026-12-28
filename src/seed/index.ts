@@ -83,7 +83,7 @@ const { initDb } = await import("../db/schema");
 const { initAppStateDb } = await import("../db/app-state");
 const { Database } = await import("../db/sqlite");
 const { SEED_SOURCES } = await import("./sources");
-const { undeclaredEventPairs, undeclaredSeedPairs } = await import("../platforms/event-types");
+const { nonMessageConversationPairs, undeclaredEventPairs, undeclaredSeedPairs } = await import("../platforms/event-types");
 const { seedContacts } = await import("./contacts");
 const { seedAppState } = await import("./app-state");
 const { processAttachmentThumbhashes } = await import("../media/thumbhash");
@@ -149,6 +149,11 @@ try {
     if (undeclared.length > 0) {
       const pairs = undeclared.map(({ source, type }) => `${source}/${type}`).join(", ");
       throw new Error(`Importers wrote event types their platforms don't declare: ${pairs}`);
+    }
+    const nonMessages = nonMessageConversationPairs(db);
+    if (nonMessages.length > 0) {
+      const pairs = nonMessages.map(({ source, type }) => `${source}/${type}`).join(", ");
+      throw new Error(`Importers set conversation_id on events that are not messages: ${pairs}`);
     }
     // What the service's upkeep syncs would do next: image placeholders.
     await quietly(() => processAttachmentThumbhashes(db, { concurrency: 8 }));

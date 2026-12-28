@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { conversationTypeClause } from "../db/conversation-types";
 import type { SeedSource } from "../seed/context";
 import { DECLARED_SOURCES } from "../shared/sources";
 import type { PlatformSource } from "./types";
@@ -35,6 +36,21 @@ export function undeclaredEventPairs(
     const declared = byId.get(source);
     return !isDeclared(declared?.eventTypes, type) && !isDeclared(declared?.legacyEventTypes, type);
   });
+}
+
+/**
+ * Stored pairs with a conversation id whose type is not a message's. Reads of a
+ * conversation go through an index of messages only, so they would miss these.
+ */
+export function nonMessageConversationPairs(db: Database): EventPair[] {
+  return db
+    .query<EventPair, []>(
+      `SELECT source, type, COUNT(*) AS count FROM events
+       WHERE conversation_id IS NOT NULL AND NOT ${conversationTypeClause()}
+       -- + keeps this off idx_events_source_type, which would read every whole row.
+       GROUP BY +source, +type ORDER BY source, type`,
+    )
+    .all();
 }
 
 /** Declarations with no stored events. Expected for many, but this is how stale ones surface. */

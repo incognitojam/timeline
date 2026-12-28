@@ -21,7 +21,7 @@ function workDir(): string {
 function createDb(path: string): Database {
   const db = new Database(path);
   db.run("PRAGMA journal_mode = WAL");
-  db.run("CREATE TABLE events (source TEXT, type TEXT, content TEXT)");
+  db.run("CREATE TABLE events (source TEXT, type TEXT, content TEXT, conversation_id TEXT)");
   db.run("CREATE TABLE identities (platform TEXT)");
   return db;
 }
@@ -83,6 +83,19 @@ describe("check-event-types", () => {
 
     expect(run(path).code).toBe(0);
     expect(readFileSync(path).equals(before)).toBe(true);
+  });
+
+  test("reports events other than messages that carry a conversation id", () => {
+    const path = join(workDir(), "timeline.db");
+    const db = createDb(path);
+    addEvent(db, "reddit", "message");
+    addEvent(db, "reddit", "post");
+    db.run("UPDATE events SET conversation_id = 'alice~bob'");
+    db.close();
+    const { code, output } = run(path);
+    expect(code).toBe(1);
+    expect(output).toContain("which conversation exports leave out: 1\n  reddit post (1)");
+    expect(output).not.toContain("alice~bob");
   });
 
   test("reads committed WAL frames without checkpointing them into the database", () => {

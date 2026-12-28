@@ -632,6 +632,50 @@ describe("MCP transcript export tools", () => {
     }
   });
 
+  test("every query finds the conversation in its index, never by reading a whole source or sorting", async () => {
+    // Half the messages have no timestamp, which SQLite plans differently.
+    for (let minute = 0; minute < 24; minute++) {
+      db.prepare(`
+        INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, people, raw_data, conversation_id)
+        VALUES (?, ?, ?, 'message:dm', ?, 'Bob', ?, '[]', '{}', '+15550100')
+      `).run(minute % 2 ? "phone" : "whatsapp", `m${minute}`, minute % 3 ? "alice" : "alice-work", minute < 12 ? null : `2026-05-06T08:${String(minute).padStart(2, "0")}:00.000Z`, `Step ${minute}.`);
+    }
+    const queries = new Map<string, unknown[]>();
+    const real = wrapDatabase(db);
+    const recorded: QueryExecutor = {
+      query: (sql, ...params) => { queries.set(sql, params); return real.query(sql, ...params); },
+      get: (sql, ...params) => { queries.set(sql, params); return real.get(sql, ...params); },
+    };
+    const run = captureHandlers(db, {}, recorded).get("export_conversation")!;
+    const cursors = ["2026-05-06T08:17:00.000Z_18", "__null_10"];
+    for (const which of [{ event_id: 18 }, { event_id: 10 }, { conversation_id: "+15550100" }]) {
+      for (const args of [{}, ...cursors.flatMap((cursor) => [{ cursor }, { cursor: `after:${cursor}` }]), { start_date: "2026-05-06", end_date: "2026-05-06" }, { start_date: "2026-05-06", cursor: `after:${cursors[0]}` }]) {
+        const result = await run({ ...which, ...args, limit: 2 });
+        expect(result.isError).toBeUndefined();
+        expect(result.content[0].text).toContain("Events: 2\n");
+      }
+    }
+    expect((await run({ conversation_id: "nobody" })).content[0].text).toContain("No events found.");
+
+    const steps = [...queries].flatMap(([sql, params]) =>
+      (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as string[])) as { detail: string }[]).map(({ detail }) => ({ sql, detail })));
+    const reads = steps.filter(({ detail }) => /^(SCAN|SEARCH) events\b/.test(detail));
+    expect(reads.length).toBeGreaterThan(20);
+    for (const { sql, detail } of reads) {
+      if (/USING INTEGER PRIMARY KEY/.test(detail)) continue;
+      expect(detail).toMatch(/^SEARCH events (EXISTS )?USING (COVERING )?INDEX idx_events_conversation_id/);
+      // Only the lookup's steps from one source or account to the next seek without the conversation.
+      if (sql.startsWith("WITH RECURSIVE") && /idx_events_conversation_id( \(source>\?\)| \(source=\? AND source_account>\?\))?$/.test(detail)) continue;
+      expect(detail).toContain("(source=? AND source_account=? AND conversation_id=?");
+      if (sql.includes("timestamp >= ?")) expect(detail).toContain("conversation_id=? AND timestamp>?");
+    }
+    // One lower bound each: given two, SQLite may start from the earlier one.
+    for (const sql of queries.keys()) {
+      for (const one of sql.split(" UNION ALL ")) expect(one.split("timestamp >= ?").length).toBeLessThanOrEqual(2);
+    }
+    expect(steps.filter(({ sql, detail }) => / FROM events INDEXED BY /.test(sql) && detail.includes("TEMP B-TREE"))).toEqual([]);
+  });
+
   test("requires exactly one conversation selector", async () => {
     const handlers = captureHandlers(db);
     const result = await handlers.get("export_conversation")!({

@@ -217,7 +217,7 @@ Everything about a platform lives in its module. A platform owns one or more sou
 
 The source, icon, identity platform, renderer, sync and seed registries derive from these lists. Each source's `traits` decide which other lists it belongs to, such as conversation groups, session gaps, noisy sources and the embedding corpus. `CODING_AGENT_SOURCES` is written into trigger SQL in `src/db/schema.ts`, so reordering `PLATFORM_METAS` or changing that trait rebuilds those triggers on every database at next startup.
 
-`bun run seed` fails if an importer writes an event type its source doesn't declare. `bun run check-event-types [db-path]` checks a real database the same way. Declare types no importer writes any more as `legacyEventTypes`.
+`bun run seed` fails if an importer writes an event type its source doesn't declare, or sets `conversation_id` on an event that isn't a message, since conversation reads use an index of messages only. `bun run check-event-types [db-path]` checks a real database the same way. Declare types no importer writes any more as `legacyEventTypes`.
 
 **Parsers** read export files and insert into the unified schema:
 - Parsers preserve original data in `raw_data` JSON field

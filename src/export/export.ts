@@ -1,6 +1,7 @@
 import type { ContactWithStats } from "../db/contacts";
+import { type ConversationAccount, conversationAccounts } from "../db/conversation-accounts";
 import { conversationTypeClause } from "../db/conversation-types";
-import { addCursorCondition, type CursorPage } from "../db/events";
+import { addCursorCondition, createCursor, type CursorPage, parseCursor } from "../db/events";
 import type { QueryExecutor } from "../db/pool";
 import { getAliasesForContact, listContacts } from "../db/queries";
 import type { ContactAlias, TimelineEvent } from "../db/schema";
@@ -74,6 +75,8 @@ export interface RangeExportResult extends RenderedExportResult {
 
 export interface ConversationExportResult extends RenderedExportResult {
   conversationId: string;
+  /** The sources and accounts the conversation was read from. */
+  accounts: ConversationAccount[];
   totalEventCount?: number;
 }
 
@@ -416,20 +419,50 @@ export async function exportRange(
   return { startDate, endDate, events, text, tokenCount };
 }
 
-/** The WHERE clause and its parameters for one conversation's events within the given bounds. */
-function conversationWhere(
+/**
+ * A SELECT of one conversation's events within the given bounds. Each source
+ * and account is a SELECT of its own, which idx_events_conversation_id finds and
+ * returns oldest or newest first, so an ORDER BY and LIMIT added to the whole
+ * merge them without reading more. That index is of messages only, hence the
+ * type clause. INDEXED BY, as SQLite can otherwise choose to read every event of
+ * the source.
+ */
+function conversationSelect(
+  columns: string,
+  accounts: readonly ConversationAccount[],
   { conversationId, startDate, endDate, page }: ConversationExportParams,
-  source: string | undefined,
-): { whereClause: string; params: (string | number)[] } {
-  const params: (string | number)[] = [conversationId];
-  const whereConditions = ["conversation_id = ?"];
-  for (const [condition, value] of [["source = ?", source], ["timestamp >= ?", startDate], ["timestamp <= ?", endDate]] as const) {
-    if (!value) continue;
-    whereConditions.push(condition);
-    params.push(value);
+): { sql: string; params: (string | number | null)[] } {
+  const conditions = ["conversation_id = ?", conversationTypeClause()];
+  const bounds: (string | number)[] = [conversationId];
+  let from = startDate;
+  if (page) {
+    const cursor = parseCursor(page.cursor, { allowNullTimestamp: true });
+    if (!cursor) throw new Error(`Invalid cursor "${page.cursor}"`);
+    addCursorCondition(conditions, bounds, page.cursor, page.direction === "before" ? "DESC" : "ASC", "timestamp", "id");
+    // A later-events cursor implies this bound, but SQLite only starts reading from it when it stands alone.
+    if (page.direction === "after" && cursor.timestamp !== null && (!from || cursor.timestamp > from)) from = cursor.timestamp;
   }
-  if (page) addCursorCondition(whereConditions, params, page.cursor, page.direction === "before" ? "DESC" : "ASC", "timestamp", "id");
-  return { whereClause: whereConditions.join(" AND "), params };
+  for (const [condition, value] of [["timestamp >= ?", from], ["timestamp <= ?", endDate]] as const) {
+    if (!value) continue;
+    conditions.push(condition);
+    bounds.push(value);
+  }
+  const one = `SELECT ${columns} FROM events INDEXED BY idx_events_conversation_id WHERE source = ? AND source_account IS ? AND ${conditions.join(" AND ")}`;
+  return {
+    sql: accounts.map(() => one).join(" UNION ALL "),
+    params: accounts.flatMap(({ source, sourceAccount }) => [source, sourceAccount, ...bounds]),
+  };
+}
+
+/** Whether a conversation, read from these accounts, has an event within the bounds. */
+export async function hasConversationEvents(
+  db: QueryExecutor,
+  accounts: readonly ConversationAccount[],
+  bounds: ConversationExportParams,
+): Promise<boolean> {
+  if (accounts.length === 0) return false;
+  const { sql, params } = conversationSelect("1", accounts, bounds);
+  return Boolean(await db.get(`${sql} LIMIT 1`, ...params));
 }
 
 /** A limited export keeps the newest events, unless it reads forward from a cursor. */
@@ -442,56 +475,40 @@ export async function exportConversation(
   options: ConversationExportOptions,
 ): Promise<ConversationExportResult> {
   const { conversationId, startDate, endDate, page } = bounds;
-  const { whereClause, params } = conversationWhere(bounds, options.source);
+  const accounts = await conversationAccounts(db, conversationId, options.source);
 
-  const totalEventCount = options.includeTotal
-    ? (await db.get<{ count: number }>(
-      `SELECT COUNT(*) AS count FROM events WHERE ${whereClause}`,
-      ...params,
-    ))?.count ?? 0
-    : undefined;
+  const read = async (within: ConversationExportParams, order: "ASC" | "DESC", limit?: number) => {
+    if (accounts.length === 0) return [];
+    const { sql, params } = conversationSelect("*", accounts, within);
+    const ordered = `${sql} ORDER BY timestamp ${order}, id ${order}`;
+    return limit
+      ? db.query<TimelineEvent>(`${ordered} LIMIT ?`, ...params, limit)
+      : db.query<TimelineEvent>(ordered, ...params);
+  };
+  const count = async () => {
+    if (accounts.length === 0) return 0;
+    const { sql, params } = conversationSelect("1", accounts, bounds);
+    return (await db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM (${sql})`, ...params))?.count ?? 0;
+  };
+  const totalEventCount = options.includeTotal ? await count() : undefined;
+  const render = (events: TimelineEvent[]) =>
+    renderConversationResult(db, { conversationId, accounts, events, totalEventCount }, options);
 
   const shouldCenterOnEvent = options.aroundEventId !== undefined && !startDate && !endDate && !page;
   if (shouldCenterOnEvent) {
-    const anchor = await db.get<TimelineEvent>(
-      `SELECT * FROM events WHERE ${whereClause} AND id = ?`,
-      ...params,
-      options.aroundEventId,
-    );
-    if (!anchor) {
-      throw new Error(`Event ${options.aroundEventId} is not in conversation ${conversationId}`);
+    const anchor = await db.get<TimelineEvent>(`SELECT * FROM events WHERE id = ? AND ${conversationTypeClause()}`, options.aroundEventId);
+    const held = anchor?.conversation_id === conversationId
+      && accounts.some(({ source, sourceAccount }) => source === anchor.source && sourceAccount === anchor.source_account);
+    if (!anchor || !held) {
+      throw new Error(`Event ${options.aroundEventId} is not a message in conversation ${conversationId}`);
     }
 
     const sideLimit = Math.max((options.limit ?? 0) - 1, 0);
-    if (sideLimit === 0) {
-      return renderConversationResult(db, conversationId, [anchor], options, totalEventCount);
-    }
+    if (sideLimit === 0) return render([anchor]);
 
-    const beforeAnchorCondition = anchor.timestamp === null
-      ? "timestamp IS NULL AND id < ?"
-      : "(timestamp IS NULL OR timestamp < ? OR (timestamp = ? AND id < ?))";
-    const beforeAnchorParams = anchor.timestamp === null
-      ? [anchor.id]
-      : [anchor.timestamp, anchor.timestamp, anchor.id];
-    const afterAnchorCondition = anchor.timestamp === null
-      ? "(timestamp IS NOT NULL OR (timestamp IS NULL AND id > ?))"
-      : "(timestamp > ? OR (timestamp = ? AND id > ?))";
-    const afterAnchorParams = anchor.timestamp === null
-      ? [anchor.id]
-      : [anchor.timestamp, anchor.timestamp, anchor.id];
-
-    const before = await db.query<TimelineEvent>(`
-      SELECT * FROM events
-      WHERE ${whereClause} AND ${beforeAnchorCondition}
-      ORDER BY timestamp DESC, id DESC
-      LIMIT ?
-    `, ...params, ...beforeAnchorParams, sideLimit);
-    const after = await db.query<TimelineEvent>(`
-      SELECT * FROM events
-      WHERE ${whereClause} AND ${afterAnchorCondition}
-      ORDER BY timestamp ASC, id ASC
-      LIMIT ?
-    `, ...params, ...afterAnchorParams, sideLimit);
+    const cursor = createCursor(anchor, { allowNullTimestamp: true });
+    const before = await read({ conversationId, page: { cursor, direction: "before" } }, "DESC", sideLimit);
+    const after = await read({ conversationId, page: { cursor, direction: "after" } }, "ASC", sideLimit);
 
     const desiredBefore = Math.floor(sideLimit / 2);
     const desiredAfter = sideLimit - desiredBefore;
@@ -509,39 +526,26 @@ export async function exportConversation(
       anchor,
       ...after.slice(0, afterCount),
     ];
-    return renderConversationResult(db, conversationId, events, options, totalEventCount);
+    return render(events);
   }
 
   const newestFirst = keepsNewest(options, page);
-  let sql = `
-    SELECT * FROM events
-    WHERE ${whereClause}
-    ORDER BY timestamp ${newestFirst ? "DESC, id DESC" : "ASC, id ASC"}
-  `;
-  if (options.limit) {
-    sql += " LIMIT ?";
-    params.push(options.limit);
-  }
-
-  const events = await db.query<TimelineEvent>(sql, ...params);
+  const events = await read(bounds, newestFirst ? "DESC" : "ASC", options.limit);
   if (newestFirst) events.reverse();
 
-  return renderConversationResult(db, conversationId, events, options, totalEventCount);
+  return render(events);
 }
 
 async function renderConversationResult(
   db: QueryExecutor,
-  conversationId: string,
-  events: TimelineEvent[],
+  result: Pick<ConversationExportResult, "conversationId" | "accounts" | "events" | "totalEventCount">,
   options: ExportRenderOptions,
-  totalEventCount: number | undefined,
 ): Promise<ConversationExportResult> {
-  if (events.length === 0) {
-    return { conversationId, events, text: null, tokenCount: null, totalEventCount };
-  }
+  const { events } = result;
+  if (events.length === 0) return { ...result, text: null, tokenCount: null };
 
   const text = await renderExportText(db, events, options);
   const tokenCount = countTokens(text);
 
-  return { conversationId, events, text, tokenCount, totalEventCount };
+  return { ...result, text, tokenCount };
 }
