@@ -322,9 +322,10 @@ test("Gmail searches once on owner approval and releases only selected excerpts 
     expect((await review(id, "share", [crypto.randomUUID()])).status).toBe(409);
     expect(calls).toHaveLength(0);
     const pending = await first.call({ pickup });
-    const [search, duplicate] = await Promise.all([review(id, "search"), review(id, "search")]);
-    expect(duplicate.status).toBe(409);
-    expect(search.status).toBe(200);
+    const searches = await Promise.all([review(id, "search"), review(id, "search")]);
+    // Either request can claim the search first.
+    const [search] = searches.sort((a, b) => a.status - b.status);
+    expect(searches.map(r => r.status)).toEqual([200, 409]);
     expect(calls).toHaveLength(4);
     expect(calls[0].searchParams.get("q")).toBe("subject:brakes");
     expect(calls[1].searchParams.get("fields")).not.toMatch(/body|parts/);
