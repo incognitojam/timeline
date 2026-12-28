@@ -6,6 +6,7 @@ import { z } from "zod";
 import { Hono, type Context } from "hono";
 import { matchedRoutes } from "hono/route";
 import { ROUTES } from "../shared/page-routes";
+import { UNEXPECTED_ERROR } from "../shared/api-error";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { timing, setMetric, startTime as timingStart, endTime as timingEnd } from "hono/timing";
@@ -414,7 +415,7 @@ app.onError((error, c) => {
     });
   }
   console.error(error);
-  return c.text("Internal Server Error", 500);
+  return c.req.path.startsWith("/api/") ? c.json({ error: UNEXPECTED_ERROR }, 500) : c.text(UNEXPECTED_ERROR, 500);
 });
 
 const mcpHttp = new Hono();
