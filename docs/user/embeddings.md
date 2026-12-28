@@ -114,8 +114,8 @@ both log paths with absolute paths on your machine. launchd does not expand
 context fit your machine's available memory: the template disables automatic
 memory fitting with `--fit off`. With llama.cpp b11471 and EmbeddingGemma 2,
 automatic fitting took most of the 60-second request timeout on a measured
-idle wake; disabling it let the same model wake and return a vector in under
-a second.
+idle wake; with it disabled, waking and returning a vector took about 4 seconds
+with the projector loaded and about 2 without it.
 
 Validate and load the edited copy:
 
