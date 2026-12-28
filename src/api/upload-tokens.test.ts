@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { open } from "node:fs/promises";
@@ -56,6 +56,13 @@ archive_path=${JSON.stringify(join(dir, "archive"))}
   expect(/^tlu_[A-Za-z0-9_-]{43}$/.test(secret)).toBe(true);
   process.env.AUTH_PASSWORD = crypto.randomUUID();
 });
+
+// Streamed uploads need more free space than an in-memory temporary directory may have.
+const gib = 1024 ** 3;
+type Statfs = Awaited<ReturnType<typeof fsPromises.statfs>>;
+let freeSpace: Mock<typeof fsPromises.statfs>;
+beforeEach(() => { freeSpace = spyOn(fsPromises, "statfs").mockResolvedValue({ bavail: 1024 * gib, bsize: 1 } as Statfs); });
+afterEach(() => { freeSpace.mockRestore(); });
 
 async function loadConfigFromFixture() {
   const previous = process.env.TIMELINE_CONFIG;
@@ -323,14 +330,11 @@ test("a WhatsApp backup may be streamed up to its parser's larger limit", async 
 });
 
 test("a streamed upload is refused when it would leave under 10 GiB free", async () => {
-  const gib = 1024 * 1024 * 1024;
-  const space = spyOn(fsPromises, "statfs").mockResolvedValue({ bavail: 10 * gib + 100, bsize: 1 } as Awaited<ReturnType<typeof fsPromises.statfs>>);
-  try {
-    const refused = await put("calls/full.xml", "x".repeat(101));
-    expect(refused.status).toBe(507);
-    expect(await refused.json()).toEqual({ error: "insufficient_storage" });
-    expect((await put("calls/fits.xml", "<calls/>")).status).toBe(200);
-  } finally { space.mockRestore(); }
+  freeSpace.mockResolvedValue({ bavail: 10 * gib + 100, bsize: 1 } as Statfs);
+  const refused = await put("calls/full.xml", "x".repeat(101));
+  expect(refused.status).toBe(507);
+  expect(await refused.json()).toEqual({ error: "insufficient_storage" });
+  expect((await put("calls/fits.xml", "<calls/>")).status).toBe(200);
   expect(readdirSync(join(dir, "calls"))).not.toContain("full.xml");
 });
 

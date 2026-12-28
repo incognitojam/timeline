@@ -10,9 +10,9 @@ import type { QueryRecording } from "./recorder";
 import { validateTablePolicy } from "./policy";
 import allowlist from "./allowlist.json";
 
-const input = process.argv[2];
-if (!input || process.argv.length > 3) throw new Error("Usage: check.ts recording.json");
-const recording = JSON.parse(readFileSync(input, "utf8")) as QueryRecording;
+const inputs = process.argv.slice(2);
+if (!inputs.length) throw new Error("Usage: check.ts recording.json [recording.json ...]");
+const recordings = inputs.map(input => JSON.parse(readFileSync(input, "utf8")) as QueryRecording);
 configureBunSqliteForSqliteVec();
 const databases = { timeline: new Database(":memory:"), "app-state": new Database(":memory:") };
 initDb(databases.timeline);
@@ -23,7 +23,7 @@ const tables = new Set(Object.values(databases).flatMap(db =>
 validateTablePolicy(tables);
 const seen = new Set<string>();
 const plans = [];
-for (const record of recording.records) {
+for (const record of recordings.flatMap(recording => recording.records)) {
   for (const sql of statements(record.sql)) {
     const key = `${record.database}\0${sql}`;
     if (seen.has(key)) continue;
@@ -38,8 +38,8 @@ for (const record of recording.records) {
     }
   }
 }
-const failures = auditPlans(plans, { accepted: allowlist.accepted.map(parseAllowance), underReview: allowlist.underReview.map(parseAllowance) }, recording.fullSuite === true);
-failures.push(...recording.collectionErrors.map(error => `Recorder could not collect SQL: ${error}`));
+const failures = auditPlans(plans, { accepted: allowlist.accepted.map(parseAllowance), underReview: allowlist.underReview.map(parseAllowance) }, recordings.every(recording => recording.fullSuite === true));
+failures.push(...recordings.flatMap(recording => recording.collectionErrors).map(error => `Recorder could not collect SQL: ${error}`));
 for (const db of Object.values(databases)) db.close();
 if (failures.length) {
   console.error(`Query-plan check failed. Add an index or rewrite the query; if a scan is intended, add it to accepted in src/testing/query-plans/allowlist.json with a real reason. The historical underReview inventory is closed: do not add new entries. Investigate replay/recorder errors rather than masking them.\n\n${failures.join("\n\n")}`);

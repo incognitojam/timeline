@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, utimesSync } from "fs";
 import * as os from "os";
 import { join } from "path";
 import {
+  createRunDirectory,
   currentPidNamespace,
   removeStaleRunDirectories,
   runDirectoryPrefix,
@@ -36,6 +37,17 @@ function canUnshare(): boolean {
     return false;
   }
 }
+
+test("a new run directory replaces stale ones and lasts as long as its owner", async () => {
+  const parent = tempParent();
+  const stale = createRunDirectory(parent, await deadPid());
+  const live = createRunDirectory(parent, process.ppid);
+
+  createRunDirectory(parent);
+
+  expect(existsSync(stale)).toBe(false);
+  expect(existsSync(live)).toBe(true);
+});
 
 describe("removeStaleRunDirectories", () => {
   const expired = UNVERIFIABLE_MAX_AGE_MS + 60_000;

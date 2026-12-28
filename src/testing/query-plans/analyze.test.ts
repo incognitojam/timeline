@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { Database } from "../../db/sqlite";
 import { explain } from "./analyze";
+import allowlist from "./allowlist.json";
+import { MIN_FULL_SUITE_STATEMENTS } from "./audit";
+import type { QueryRecording, RecordedStatement } from "./recorder";
 import { statements } from "./sql";
 
 test("distinguishes full walks, selective lookups, aliases, CTEs and automatic indexes", () => {
@@ -68,20 +71,48 @@ test("CTE aliases and VALUES rows do not hide scans of underlying tables", () =>
   expect(db.prepare(statements("SELECT x'1234', 0xff, 1.2e-3, 2 << 1")[0]!).get()).toBeDefined();
 });
 
-test("the final checker rejects a newly exercised unindexed query and accepts a keyed lookup", async () => {
+/** Runs the checker on recordings written to files, as the test runs that produce them do. */
+async function check(...recordings: Partial<QueryRecording>[]) {
   const { mkdtempSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const directory = mkdtempSync(join(tmpdir(), "query-plan-gate-"));
-  const path = join(directory, "recording.json");
-  const run = (sql: string) => {
-    writeFileSync(path, JSON.stringify({ records: [{ database: "timeline", sql, origin: "synthetic gate regression" }], collectionErrors: [], fullSuite: false }));
-    return Bun.spawnSync([process.execPath, "--no-env-file", "src/testing/query-plans/check.ts", path], { env: process.env, stdout: "pipe", stderr: "pipe" });
-  };
-  const rejected = run("SELECT id FROM events WHERE title = 'synthetic gate regression'");
+  const paths = recordings.map((recording, index) => {
+    const path = join(directory, `${index}.json`);
+    writeFileSync(path, JSON.stringify({ records: [], collectionErrors: [], fullSuite: false, ...recording }));
+    return path;
+  });
+  const result = Bun.spawnSync([process.execPath, "--no-env-file", "src/testing/query-plans/check.ts", ...paths], { env: process.env, stdout: "pipe", stderr: "pipe" });
+  return { exitCode: result.exitCode, stderr: new TextDecoder().decode(result.stderr) };
+}
+const recorded = (sql: string, database: RecordedStatement["database"] = "timeline"): RecordedStatement => ({ database, sql, origin: "synthetic gate regression" });
+
+test("the final checker rejects a newly exercised unindexed query and accepts a keyed lookup", async () => {
+  const rejected = await check({ records: [recorded("SELECT id FROM events WHERE title = 'synthetic gate regression'")] });
   expect(rejected.exitCode).toBe(1);
-  expect(new TextDecoder().decode(rejected.stderr)).toContain("Add an index or rewrite the query");
-  expect(run("SELECT id FROM events WHERE id = ?").exitCode).toBe(0);
+  expect(rejected.stderr).toContain("Add an index or rewrite the query");
+  expect((await check({ records: [recorded("SELECT id FROM events WHERE id = ?")] })).exitCode).toBe(0);
+});
+
+test("the final checker reads every recording of a parallel run as one inventory", async () => {
+  const keyed = { records: [recorded("SELECT id FROM events WHERE id = ?")] };
+  const scan = await check(keyed, { records: [recorded("SELECT id FROM events WHERE title = 'second worker'")] });
+  expect(scan.exitCode).toBe(1);
+  expect(scan.stderr).toContain("second worker");
+  const broken = await check(keyed, { collectionErrors: ["second worker's schema read failed"] });
+  expect(broken.exitCode).toBe(1);
+  expect(broken.stderr).toContain("Recorder could not collect SQL: second worker's schema read failed");
+
+  // Some allowances can be stale on this machine's SQLite, so compare with one recording of everything.
+  const allowed = [...allowlist.accepted, ...allowlist.underReview].map(({ sql, database }) => recorded(sql, database as RecordedStatement["database"]));
+  const others = Array.from({ length: MIN_FULL_SUITE_STATEMENTS }, (_, id) => recorded(`SELECT id FROM events WHERE id = ${id}`));
+  const middle = Math.ceil(allowed.length / 2);
+  const first = { records: [...others, ...allowed.slice(0, middle)], fullSuite: true };
+  const second = { records: allowed.slice(middle), fullSuite: true };
+  const together = await check(first, second);
+  expect(together).toEqual(await check({ records: [...first.records, ...second.records], fullSuite: true }));
+  const stale = (result: { stderr: string }) => result.stderr.match(/Stale allowance/g)?.length ?? 0;
+  expect(stale(await check(first))).toBeGreaterThan(stale(together));
 });
 
 test("bare SEARCH for an unindexed aggregate is a table scan", () => {

@@ -100,6 +100,10 @@ runs the unit checks without browsers or a production build. `./test.sh backend`
 its duration and prints its log on failure. CI runs browser projects on separate
 Linux runners. See [native CI checks](#native-ci-checks) for Mac coverage.
 
+On Linux, `./test.sh` keeps the backend tests' temporary files in `/dev/shm` and
+runs them in up to eight processes. In CI, on macOS, or where that can't work, they
+run in one process on disk, where state that one file leaves behind can fail another.
+
 Trusted CI can reuse the static, backend, frontend, source boot and browser workflow
 checks from the merged PR. It checks GitHub's record of the PR's test merge against
 the Git tree that landed on `main`. Only a successful first attempt from this

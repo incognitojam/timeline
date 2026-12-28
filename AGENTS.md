@@ -348,7 +348,7 @@ Also apply the project-specific checks in `.agents/checks/` (parser/importer saf
 
 On an unshared machine, `./test.sh` must pass before committing, pushing or opening a PR. **When agents share a machine**, run focused checks for the change instead (see [Commands](#commands)) and leave broad regression coverage to CI. For runtime changes, exercise the changed behavior and adjacent flows and check for runtime errors. Required CI checks must still pass.
 
-One `./test.sh` runs five jobs in parallel. Across all worktrees on the machine, designate one agent at a time to run heavy checks and wait for any existing heavy run to finish before starting another. If output goes quiet, keep waiting on the same execution handle.
+One `./test.sh` runs five jobs in parallel, and on Linux its backend job uses up to eight processes. Across all worktrees on the machine, designate one agent at a time to run heavy checks and wait for any existing heavy run to finish before starting another. If output goes quiet, keep waiting on the same execution handle.
 
 The required `macOS app bundle` PR job runs automatically for native app, packaging, workflow and toolchain changes. Its exact path policy lives in [scripts/ci/native_check.py](scripts/ci/native_check.py). Add the `native-check` label to force it for any other PR when Darwin-specific behavior needs validation. See [native CI checks](docs/operations/development.md#native-ci-checks) for coverage on `main`.
 
@@ -359,8 +359,8 @@ The required `macOS app bundle` PR job runs automatically for native app, packag
 - **Seed file-backed databases with `seed()`** (`src/testing/seed.ts`) - row-by-row autocommits each wait for an fsync
 - **Wait on events, not wall-clock deadlines** - await the promise, exit, or state change; the test timeout bounds a hang
 - **Pass `--timeout 30000` to direct `bun test` runs** - `./test.sh` does; Bun (1.3 and 1.4) ignores a bunfig.toml timeout and applies a preload's `setDefaultTimeout` only to the first file, so a bare run uses the 5 s default and fails subprocess-heavy tests on a loaded machine
-- **A timeout under load is not a test failure** - when `./test.sh` times out while other agents are using the machine, rerun the failing file alone; if it passes, say so in your report and let the pull request's CI be the full run. Don't raise a timeout to get past it.
-- **Leave paths to the preload** - `test/setup.ts` points HOME, TMPDIR, config, databases, media, and inbox at one per-run directory it removes afterwards; restore any override instead of deleting it; runs need no `TMPDIR=` prefix
+- **A timeout under load is not a test failure** - when `./test.sh` times out while other agents are using the machine, rerun the failing file alone; if it passes, say so in your report and let the pull request's CI be the full run. Don't raise a timeout to get past it. The exception is a backend test that ran [in memory](docs/operations/development.md#testing), which a busy disk can't slow down: investigate it. A direct `bun test` run needs `TMPDIR=/dev/shm` for that.
+- **Leave paths to the preload** - `test/setup.ts` points HOME, TMPDIR, config, databases, media, and inbox at one per-run directory it removes afterwards; restore any override instead of deleting it
 
 **Backend tests** use Bun's native test runner (`bun test`). Test files live alongside source in `src/**/*.test.ts`.
 
