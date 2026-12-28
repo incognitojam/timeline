@@ -1,6 +1,6 @@
 import type { ContactWithStats } from "../db/contacts";
 import { conversationTypeClause } from "../db/conversation-types";
-import { addCursorCondition } from "../db/events";
+import { addCursorCondition, type CursorPage } from "../db/events";
 import type { QueryExecutor } from "../db/pool";
 import { getAliasesForContact, listContacts } from "../db/queries";
 import type { ContactAlias, TimelineEvent } from "../db/schema";
@@ -43,7 +43,7 @@ export interface ConversationExportParams {
    * Only events before or after a cursor, in timestamp then id order: before
    * keeps the newest of them, after the oldest.
    */
-  page?: { cursor: string; direction: "before" | "after" };
+  page?: CursorPage;
 }
 
 export interface ConversationExportOptions extends ExportRenderOptions {

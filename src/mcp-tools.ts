@@ -46,6 +46,7 @@ import {
   invalidateHiddenClauseCaches,
   listContacts,
   listSources,
+  nearestEvents,
   parseCursor,
   runReadOnlySql,
   searchByContact,
@@ -53,7 +54,7 @@ import {
   searchTimeline,
   searchTimelineGroups,
 } from "./db/queries";
-import type { EventGroup } from "./db/queries";
+import type { CursorPage, EventContext, EventGroup } from "./db/queries";
 import type { TimelineEvent } from "./db/schema";
 import { notConfiguredMessage } from "./embeddings/config";
 import { formatWindowHit, type SemanticSearch, searchEmbeddingsWithWindows } from "./embeddings/search";
@@ -105,19 +106,30 @@ const MONTH_NAMES = [
 
 const MCP_EXPORT_LIMIT = 500;
 
-/** Marks an export_conversation cursor that reads the events after it. */
+/** Marks a cursor of a tool that pages both ways as reading the events after it. */
 const LATER = "after:";
 
 /**
- * An export_conversation cursor as the page it asks for: earlier events, or
- * with "after:" later ones, from where a reply stopped. Null if it does not parse.
+ * A cursor from readOn as the page it asks for: earlier events, or with
+ * "after:" later ones, from where a reply stopped. Null if it does not parse.
  */
-function exportPage(cursor: string): { cursor: string; direction: "before" | "after" } | null {
-  const page = cursor.startsWith(LATER)
-    ? { cursor: cursor.slice(LATER.length), direction: "after" as const }
-    : { cursor, direction: "before" as const };
+function cursorPage(cursor: string, options: { undated: boolean }): CursorPage | null {
+  const page: CursorPage = cursor.startsWith(LATER)
+    ? { cursor: cursor.slice(LATER.length), direction: "after" }
+    : { cursor, direction: "before" };
   const bound = parseCursor(page.cursor, { allowNullTimestamp: true });
-  return bound && (bound.timestamp === null || !Number.isNaN(Date.parse(bound.timestamp))) ? page : null;
+  if (!bound) return null;
+  const valid = bound.timestamp === null ? options.undated : !Number.isNaN(Date.parse(bound.timestamp));
+  return valid ? page : null;
+}
+
+/** How to read on from the first and last events shown, where the tool has more that way; empty when neither. */
+function readOn(earlierThan: TimelineEvent | undefined, laterThan: TimelineEvent | undefined): string {
+  const cursor = (event: TimelineEvent) => createCursor(event, { allowNullTimestamp: true });
+  return [
+    earlierThan && `earlier events: the same arguments with cursor: "${cursor(earlierThan)}"`,
+    laterThan && `later ones: the same arguments with cursor: "${LATER}${cursor(laterThan)}"`,
+  ].filter(Boolean).join("; ");
 }
 
 /** The most events query_events and get_context return at once; 500 compact lines already fill most of a reply. */
@@ -231,7 +243,7 @@ async function eventReply(
   options: PageOptions,
   fullContent: boolean,
   prefix: string,
-  none = "No events found.",
+  none: string,
 ): Promise<CallToolResult> {
   const full = pageOf(fetched, limit, order, options);
   const pageOfSize = (n: number) => n === full.events.length
@@ -245,6 +257,33 @@ async function eventReply(
   };
   const text = await fitReply(full.events.length, render);
   return { content: [{ type: "text" as const, text }] };
+}
+
+/**
+ * Events around a moment as a reply: a line saying which they are and which way
+ * each further page goes, then the events. Past the budget it keeps those
+ * nearest the center, or the cursor, and repeats that line at the end.
+ */
+async function contextReply(
+  db: QueryExecutor,
+  context: EventContext,
+  around: string,
+  page: CursorPage | undefined,
+  fullContent: boolean,
+): Promise<string> {
+  const total = context.events.length;
+  return fitReply(total, async (n) => {
+    const { events, earlier, later } = nearestEvents(context, n);
+    const count = (kind = "") => `${n} ${kind}event${n === 1 ? "" : "s"}`;
+    const next = readOn(earlier ? events[0] : undefined, later ? events[n - 1] : undefined);
+    const which = page ? count(page.direction === "before" ? "earlier " : "later ") : `${count()} around ${around}`;
+    const header = next
+      ? `Showing ${which}, oldest first. Next page: ${next}.\n`
+      : page
+        ? `Showing ${which}, oldest first; the window holds none ${page.direction} ${n === 1 ? "it" : "them"}.\n`
+        : `${count()}, oldest first.\n`;
+    return `${header}${await formatEvents(db, events, fullContent)}${n < total ? `\n${header}` : ""}`;
+  });
 }
 
 const cursorParam = z.string().optional().describe('From a "Next page" line');
@@ -1191,7 +1230,7 @@ Examples:
     async (params, extra) => instrumentToolCall("export_conversation", params, extra, async () => {
       const { conversation_id, event_id, cursor } = params;
       const limit = params.limit ?? MCP_EXPORT_LIMIT;
-      const page = cursor === undefined ? undefined : exportPage(cursor);
+      const page = cursor === undefined ? undefined : cursorPage(cursor, { undated: true });
       if (page === null) return badCursor(cursor ?? "");
       const dateError = filterError(badDate(params.start_date, "start_date", "time"), badDate(params.end_date, "end_date", "time"));
       if (dateError) return dateError;
@@ -1260,13 +1299,8 @@ Examples:
       const forward = page?.direction === "after";
       // The n events kept when the reply cannot hold them all: those nearest
       // the anchor event, the oldest after a later-events cursor, or the newest.
-      const kept = (n: number) => {
-        if (forward) return events.slice(0, n);
-        if (!centered) return events.slice(events.length - n);
-        const start = Math.min(Math.max(anchor - Math.floor((n - 1) / 2), 0), events.length - n);
-        return events.slice(start, start + n);
-      };
-      const cursorOf = (event: TimelineEvent) => createCursor(event, { allowNullTimestamp: true });
+      const center = forward ? 0 : centered ? anchor : events.length;
+      const kept = (n: number) => nearestEvents({ events, center, earlier: false, later: false }, n).events;
       // Whether the export, within its bounds, has an event before or after this one.
       const endBound = expandEndDateToEndOfDay(end_date);
       const beyond = async (event: TimelineEvent, order: "ASC" | "DESC") => {
@@ -1277,7 +1311,7 @@ Examples:
           conditions.push(condition);
           args.push(value);
         }
-        addCursorCondition(conditions, args, cursorOf(event), order, "timestamp", "id");
+        addCursorCondition(conditions, args, createCursor(event, { allowNullTimestamp: true }), order, "timestamp", "id");
         return Boolean(await db.get(`SELECT 1 FROM events WHERE ${conditions.join(" AND ")} LIMIT 1`, ...args));
       };
       // Where to read on from the n events shown. Paging back from the newest,
@@ -1286,12 +1320,9 @@ Examples:
       const nextPage = async (shown: TimelineEvent[], n: number) => {
         const [first, last] = [shown[0], shown[shown.length - 1]];
         const both = centered || forward;
-        const earlier = first && (both ? await beyond(first, "DESC") : total > n) ? cursorOf(first) : undefined;
-        const later = last && both && await beyond(last, "ASC") ? `${LATER}${cursorOf(last)}` : undefined;
-        return [
-          earlier && `earlier events: the same arguments with cursor: "${earlier}"`,
-          later && `later ones: the same arguments with cursor: "${later}"`,
-        ].filter(Boolean).join("; ");
+        const earlier = first && (both ? await beyond(first, "DESC") : total > n) ? first : undefined;
+        const later = last && both && await beyond(last, "ASC") ? last : undefined;
+        return readOn(earlier, later);
       };
       const which = (n: number) => centered
         ? `${n} of ${total} events around event #${event_id}`
@@ -1323,8 +1354,8 @@ Examples:
     "get_context",
     `Get events surrounding a specific event or timestamp to understand context.`,
     {
-      event_id: z.number().optional().describe("Event ID to center the context around"),
-      timestamp: z.string().optional().describe("Timestamp to center around (ISO 8601)"),
+      event_id: z.number().optional().describe("Event to center on, always included"),
+      timestamp: z.string().optional().describe("Center on this ISO 8601 time instead"),
       hours_window: z.number().optional().default(2).describe("Hours before and after to include (default 2)"),
       source: z.string().optional().describe("Only include these sources (comma-separated, e.g. \"discord,spotify\")"),
       exclude_source: z.string().optional().describe("Drop these sources from the window (comma-separated) — e.g. \"claude-code,conductor,t3code,codex\" to hide AI agent-session noise"),
@@ -1335,16 +1366,16 @@ Examples:
     },
     reads("Events around a moment"),
     async (params, extra) => instrumentToolCall("get_context", params, extra, async () => {
-      const { event_id, timestamp, hours_window, source, exclude_source, cursor, full_content } = params;
-      const limit = params.limit ?? 50;
-      const cursorError = invalidCursor(cursor);
-      if (cursorError) return cursorError;
+      const { event_id, hours_window, source, exclude_source, cursor, full_content } = params;
+      const page = cursor === undefined ? undefined : cursorPage(cursor, { undated: false });
+      if (page === null) return badCursor(cursor ?? "");
       const inputError = filterError(
         unknownSource(source),
         unknownSource(exclude_source, "exclude_source"),
-        badDate(timestamp, "timestamp", "time"),
+        badDate(params.timestamp, "timestamp", "time"),
       );
       if (inputError) return inputError;
+      const timestamp = utcBound(params.timestamp);
       // One conversation was asked for, so everyone in it is shown. Context around an event filed under a
       // hidden contact was asked for by id, so that contact is shown; other hidden contacts stay out of the window.
       const shownContactIds = event_id !== undefined && timestamp === undefined ? await hiddenContactsOfEvent(db, event_id) : [];
@@ -1364,7 +1395,7 @@ Examples:
         }
         conversation = { source: anchor.source, sourceAccount: anchor.source_account, conversationId: anchor.conversation_id };
       }
-      const fetched = await getEventContext(db, {
+      const context = await getEventContext(db, {
         eventId: event_id,
         timestamp,
         hoursWindow: hours_window,
@@ -1373,11 +1404,15 @@ Examples:
         conversation,
         excludeHidden: !params.same_conversation,
         shownContactIds,
-        cursor,
-        limit: limit + 1,
+        page,
+        limit: params.limit ?? 50,
       });
-      const none = event_id === undefined ? undefined : `No events found around event #${event_id}. Event ids are the #<id> in query_events output.`;
-      return eventReply(db, fetched, limit, "oldest first", {}, full_content, "", none);
+      const text = context.events.length > 0
+        ? await contextReply(db, context, timestamp ?? `event #${event_id}`, page, full_content)
+        : page || timestamp !== undefined || event_id === undefined
+          ? "No events found."
+          : `No events found around event #${event_id}. Event ids are the #<id> in query_events output.`;
+      return { content: [{ type: "text" as const, text }] };
     })
   );
 

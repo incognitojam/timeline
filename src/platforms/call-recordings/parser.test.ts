@@ -231,7 +231,7 @@ describe("call recordings importer", () => {
       call("2026-11-09T06:51:00.000Z", 60_000, ["phone:owner"], "Alice");
       await importRecordingFile(db, recordingFile("phone_20261109-065020_Alice.amr", 151), options());
       expect(await visible()).toEqual([false, false, false, false]);
-      const context = await getEventContext(read, { eventId: row.id, excludeHidden: true });
+      const { events: context } = await getEventContext(read, { eventId: row.id, excludeHidden: true });
       expect(context.map(event => event.id)).toContain(row.id);
       expect(context.map(event => event.id)).not.toContain(id);
       expect(await hiddenContactsOfEvent(read, row.id)).toEqual([]);

@@ -1328,6 +1328,196 @@ describe("get_context — source filters", () => {
   });
 });
 
+describe("get_context — a window holding more events than limit", () => {
+  beforeEach(setup);
+  afterEach(teardown);
+
+  const at = (minute: number) => new Date(Date.UTC(2026, 6, 3, 12, minute)).toISOString();
+  const track = (timestamp: string) => insertEvent({ source: "spotify", type: "listen:track", timestamp, title: "Some Track" });
+  const tracks = (count: number) => Array.from({ length: count }, (_, minute) => track(at(minute)));
+  const shownIds = (reply: string) => [...reply.matchAll(/^\d\d:\d\d #(\d+)/gm)].map((match) => Number(match[1]));
+
+  const read = async (args: Record<string, unknown>) => {
+    const result = await captureHandlers(db).get("get_context")!({ hours_window: 24, ...args });
+    expect(result.isError).toBeUndefined();
+    const reply = result.content[0].text;
+    expect(reply.length).toBeLessThanOrEqual(REPLY_CHAR_BUDGET);
+    return reply;
+  };
+
+  /** The first reply's ids, then each page's following its earlier and its later cursors to the end. */
+  async function walk(args: Record<string, unknown>) {
+    const follow = async (pointer: "earlier events" | "later ones") => {
+      const pages: number[][] = [];
+      let reply = await read(args);
+      for (let page = 0; page < 60; page++) {
+        const cursor = reply.match(new RegExp(`${pointer}: the same arguments with cursor: "([^"]+)"`))?.[1];
+        if (!cursor) return pages;
+        reply = await read({ ...args, cursor });
+        pages.push(shownIds(reply));
+      }
+      throw new Error(`did not reach the end of the ${pointer}`);
+    };
+    const [first, earlier, later] = [shownIds(await read(args)), await follow("earlier events"), await follow("later ones")];
+    return { first, earlier, later, all: [...[...earlier].reverse().flat(), ...first, ...later.flat()] };
+  }
+
+  test("shows the events nearest the requested one, and pages both ways through the rest once each", async () => {
+    const ids = tracks(20);
+    const { first, earlier, later } = await walk({ event_id: ids[10], limit: 5 });
+    expect(first).toEqual(ids.slice(8, 13));
+    expect(earlier).toEqual([ids.slice(3, 8), ids.slice(0, 3)]);
+    expect(later).toEqual([ids.slice(13, 18), ids.slice(18)]);
+  });
+
+  test("says which way each page goes, and offers none past an end of the window", async () => {
+    const ids = tracks(20);
+    const first = await read({ event_id: ids[10], limit: 5 });
+    expect(first).toStartWith(`Showing 5 events around event #${ids[10]}, oldest first. Next page: earlier events: the same arguments with cursor: "${at(8)}_${ids[8]}"; later ones: the same arguments with cursor: "after:${at(12)}_${ids[12]}".\n`);
+    expect(await read({ event_id: ids[10], limit: 5, cursor: `${at(8)}_${ids[8]}` }))
+      .toStartWith(`Showing 5 earlier events, oldest first. Next page: earlier events: the same arguments with cursor: "${at(3)}_${ids[3]}".\n`);
+    expect(await read({ event_id: ids[10], limit: 5, cursor: `after:${at(12)}_${ids[12]}` }))
+      .toStartWith(`Showing 5 later events, oldest first. Next page: later ones: the same arguments with cursor: "after:${at(17)}_${ids[17]}".\n`);
+    expect(await read({ event_id: ids[10], limit: 5, cursor: `${at(3)}_${ids[3]}` })).toStartWith("Showing 3 earlier events, oldest first; the window holds none before them.\n");
+    // A window that fits says nothing of pages.
+    expect(await read({ event_id: ids[10], limit: 20 })).toStartWith("20 events, oldest first.\n");
+  });
+
+  test("fills the page from the other side near an edge of the window", async () => {
+    const ids = tracks(20);
+    for (const [center, first] of [[0, [0, 5]], [1, [0, 5]], [18, [15, 20]], [19, [15, 20]]] as const) {
+      const walked = await walk({ event_id: ids[center], limit: 5 });
+      expect(walked.first).toEqual(ids.slice(...first));
+      expect(walked.all).toEqual(ids);
+    }
+    // The edge of the window, not of the data: two hours either side, the end left out.
+    const hourly = Array.from({ length: 6 }, (_, hour) => track(new Date(Date.UTC(2026, 6, 10, hour)).toISOString()));
+    expect((await walk({ event_id: hourly[3], hours_window: 2, limit: 1 })).all).toEqual(hourly.slice(1, 5));
+  });
+
+  test("limit 1 is the requested event, and pages on one at a time", async () => {
+    const ids = tracks(6);
+    for (const center of [0, 3, 5]) {
+      const walked = await walk({ event_id: ids[center], limit: 1 });
+      expect(walked.first).toEqual([ids[center]]);
+      expect(walked.all).toEqual(ids);
+    }
+  });
+
+  test("events that share a timestamp come once each, whichever is the center", async () => {
+    const ids = [track(at(0)), ...Array.from({ length: 7 }, () => track(at(1))), track(at(2))];
+    for (const center of ids) {
+      for (const limit of [1, 2, 3, 4]) {
+        const walked = await walk({ event_id: center, limit });
+        expect(walked.first).toContain(center);
+        expect(walked.all).toEqual(ids);
+      }
+    }
+  });
+
+  test("the event keeps its place among others of its time, however its source writes UTC", async () => {
+    for (const [day, suffix] of [["04", "Z"], ["06", "+00:00"], ["08", ".000Z"]]) {
+      const ids = Array.from({ length: 7 }, () => track(`2026-07-${day}T00:00:00${suffix}`));
+      const walked = await walk({ event_id: ids[3], hours_window: 1, limit: 3 });
+      expect(walked.first).toEqual(ids.slice(2, 5));
+      expect(walked.all).toEqual(ids);
+    }
+  });
+
+  test("same_conversation centers on the event among its conversation's messages", async () => {
+    const message = (minute: number, title: string) => insertEvent({
+      source: "discord", type: "message:guild", timestamp: at(minute), title, content: `at ${minute}`,
+    });
+    const chat = Array.from({ length: 12 }, (_, i) => {
+      message(2 * i, "other channel");
+      return message(2 * i + 1, "game night");
+    });
+    const walked = await walk({ event_id: chat[6], limit: 3, same_conversation: true });
+    expect(walked.first).toEqual(chat.slice(5, 8));
+    expect(walked.all).toEqual(chat);
+  });
+
+  test("a time centers the page on the events either side of it", async () => {
+    const ids = tracks(20);
+    const halfPastTen = new Date(Date.UTC(2026, 6, 3, 12, 10, 30)).toISOString();
+    const between = await walk({ timestamp: halfPastTen, limit: 4 });
+    expect(between.first).toEqual(ids.slice(9, 13));
+    expect(between.all).toEqual(ids);
+    expect(await read({ timestamp: halfPastTen, limit: 4 })).toStartWith(`Showing 4 events around ${halfPastTen}, oldest first. Next page: earlier events: `);
+    // A time with no zone is UTC, as in the other tools, wherever the service runs.
+    expect(await read({ timestamp: "2026-07-03T12:10:30", limit: 4 })).toBe(await read({ timestamp: halfPastTen, limit: 4 }));
+    // The nearest event comes first of all, whichever side of the time it is on.
+    for (const [second, nearest] of [[10, 10], [50, 11]]) {
+      const timestamp = new Date(Date.UTC(2026, 6, 3, 12, 10, second)).toISOString();
+      expect((await walk({ timestamp, limit: 1 })).first).toEqual([ids[nearest]]);
+      for (const limit of [1, 2, 3]) expect((await walk({ timestamp, limit })).all).toEqual(ids);
+    }
+    // An event at that very time, a time past every event, and one before them all.
+    expect((await walk({ timestamp: at(10), limit: 1 })).first).toEqual([ids[10]]);
+    for (const [minute, limit] of [[90, 1], [90, 5], [-30, 1], [-30, 5]]) {
+      expect((await walk({ timestamp: at(minute), limit })).all).toEqual(ids);
+    }
+  });
+
+  test("an event stored with a UTC offset is at the center of its own window", async () => {
+    // Google Health keeps the local time: 20:10 the day before is 04:10 UTC.
+    const nearby = Array.from({ length: 6 }, (_, i) => track(new Date(Date.UTC(2026, 6, 3, 4, 2 * i + 5)).toISOString()));
+    const sleep = insertEvent({ source: "google-health", type: "sleep", timestamp: "2026-07-02T20:10:00.000-08:00", title: "Sleep" });
+    for (const hours_window of [1, 24]) {
+      for (const limit of [1, 3, 50]) {
+        const walked = await walk({ event_id: sleep, hours_window, limit });
+        expect(walked.first).toContain(sleep);
+        expect(walked.all).toEqual([...nearby.slice(0, 3), sleep, ...nearby.slice(3)]);
+      }
+    }
+  });
+
+  test("the requested event is shown even when a source filter or the window leaves it out", async () => {
+    const ids = tracks(3);
+    const asked = insertEvent({ source: "claude-code", type: "claude-code:message:user", timestamp: at(1), content: "plan the hike" });
+    for (const filter of [{ exclude_source: "claude-code" }, { source: "spotify" }]) {
+      expect(shownIds(await read({ event_id: asked, ...filter }))).toEqual([ids[0], ids[1], asked, ids[2]]);
+    }
+    expect(shownIds(await read({ event_id: asked, hours_window: 0 }))).toEqual([asked]);
+  });
+
+  test("a page cut to the reply's size keeps the requested event, and loses nothing", async () => {
+    // Each takes a tenth of a reply, so limit does not end a page.
+    const ids = Array.from({ length: 40 }, (_, minute) => insertEvent({
+      source: "google-keep", type: "note:text", timestamp: at(minute), title: `Note ${minute}`, content: "word ".repeat(800),
+    }));
+    for (const center of [0, 20, 39]) {
+      const walked = await walk({ event_id: ids[center], limit: 500, full_content: true });
+      expect(walked.first).toContain(ids[center]);
+      expect(walked.first.length).toBeLessThan(ids.length);
+      expect(walked.all).toEqual(ids);
+    }
+    const reply = await read({ event_id: ids[20], limit: 500, full_content: true });
+    expect(reply).toMatch(/\nShowing \d+ events around event #\d+, oldest first\. Next page: earlier events: [^\n]*; later ones: [^\n]*"\.\n$/);
+  });
+
+  test("a time given with an event is the center, and an event with no time is shown alone", async () => {
+    const ids = tracks(20);
+    expect(shownIds(await read({ event_id: ids[2], timestamp: at(10), limit: 3 }))).toEqual(ids.slice(9, 12));
+    expect(await read({ event_id: ids[2], timestamp: "2020-01-01T00:00:00Z" })).toBe("No events found.");
+    const undated = Number(db.prepare("INSERT INTO events (source, source_id, type, title, raw_data) VALUES ('reddit', 'vote', 'vote:up', 'A post', '{}')").run().lastInsertRowid);
+    expect(await read({ event_id: undated })).toContain(`## undated\n[reddit/vote:up]\n#${undated} A post`);
+    expect(await read({ event_id: undated, cursor: `${at(8)}_${ids[8]}` })).toBe("No events found.");
+  });
+
+  test("a cursor no reply gives is refused, and one from outside the window stays within it", async () => {
+    const ids = tracks(3);
+    for (const cursor of ["garbage", "garbage_1", "after:", "after:garbage_1", "__null_1", "after:__null_1"]) {
+      expect((await captureHandlers(db).get("get_context")!({ event_id: ids[1], cursor })).isError).toBe(true);
+    }
+    const [before, after] = ["2026-06-01T00:00:00.000Z_1", "2026-08-01T00:00:00.000Z_1"];
+    track("2026-06-15T00:00:00.000Z");
+    track("2026-07-15T00:00:00.000Z");
+    expect(shownIds(await read({ event_id: ids[1], cursor: `after:${before}` }))).toEqual([ids[0], ids[2]]);
+    expect(shownIds(await read({ event_id: ids[1], cursor: after }))).toEqual([ids[0], ids[2]]);
+  });
+});
+
 describe("MCP tool handlers — MCP session history", () => {
   let appDb: Database;
 

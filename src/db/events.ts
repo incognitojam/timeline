@@ -161,6 +161,12 @@ interface NullableTimestampCursor {
   id: number;
 }
 
+/** A request to read on: the events before a cursor, or after it. */
+export interface CursorPage {
+  cursor: string;
+  direction: "before" | "after";
+}
+
 /** Parse a timestamp/id cursor. */
 export function parseCursor(cursor: string): Cursor | null;
 /** Parse a timestamp/id cursor, including the null-timestamp sentinel. */
@@ -579,52 +585,56 @@ export async function getEvents(
   return transformEvents(await db.query<TimelineEvent>(sql, ...params));
 }
 
-/**
- * Get events surrounding a specific event or timestamp
- */
-export async function getEventContext(
+/** Part of a time window, oldest first. */
+export interface EventContext {
+  events: TimelineEvent[];
+  /** The index in `events` of the requested event, or of the one nearest the requested time. */
+  center: number;
+  /** Whether the window holds more events before, or after, these. */
+  earlier: boolean;
+  later: boolean;
+}
+
+/** The `n` events nearest the center: as many on each side, or more on one where the other runs out. */
+export function nearestEvents({ events, center, earlier, later }: EventContext, n: number): EventContext {
+  const start = Math.max(0, Math.min(center - Math.floor((n - 1) / 2), events.length - n));
+  return {
+    events: events.slice(start, start + n),
+    center: center - start,
+    earlier: earlier || start > 0,
+    later: later || start + n < events.length,
+  };
+}
+
+/** The index, in `earlier` then `later`, of the event nearest the time that divides them. */
+function nearestIndex(earlier: TimelineEvent[], later: TimelineEvent[], time: number): number {
+  const gap = (event: TimelineEvent | undefined) =>
+    event?.timestamp ? Math.abs(Date.parse(event.timestamp) - time) : Infinity;
+  return earlier.length > 0 && gap(earlier.at(-1)) <= gap(later[0]) ? earlier.length - 1 : earlier.length;
+}
+
+interface EventContextFilters {
+  sources?: string[];
+  excludeSources?: string[];
+  /** Only this conversation's events. */
+  conversation?: { source: string; sourceAccount: string; conversationId: string };
+  /** Leave out events filed under a hidden contact, other than these contacts. */
+  excludeHidden?: boolean;
+  shownContactIds?: readonly number[];
+}
+
+/** What narrows a window besides its times: ` AND ...` for each filter, and their parameters. */
+async function contextFilters(
   db: QueryExecutor,
-  options: {
-    eventId?: number;
-    timestamp?: string;
-    hoursWindow?: number;
-    limit?: number;
-    /** Continue after this event (a createCursor value from the previous page). */
-    cursor?: string;
-    sources?: string[];
-    excludeSources?: string[];
-    /** Only this conversation's events. */
-    conversation?: { source: string; sourceAccount: string; conversationId: string };
-    /** Leave out events filed under a hidden contact, other than these contacts. */
-    excludeHidden?: boolean;
-    shownContactIds?: readonly number[];
-  }
-): Promise<TimelineEvent[]> {
-  const { eventId, timestamp, hoursWindow = 2, limit = 50, cursor, sources, excludeSources, conversation } = options;
-
-  let centerTimestamp = timestamp;
-
-  if (eventId && !timestamp) {
-    const event = await db.get<{ timestamp: string }>(`SELECT timestamp FROM events WHERE id = ?`, eventId);
-    if (!event?.timestamp) return [];
-    centerTimestamp = event.timestamp;
-  }
-
-  if (!centerTimestamp) return [];
-
-  // Compute start/end timestamps in JS to avoid datetime() which prevents index use
-  const center = new Date(centerTimestamp);
-  const startTs = new Date(center.getTime() - hoursWindow * 60 * 60 * 1000).toISOString();
-  const endTs = new Date(center.getTime() + hoursWindow * 60 * 60 * 1000).toISOString();
-
-  const conditions = ["timestamp >= ?", "timestamp < ?"];
-  const params: (string | number)[] = [startTs, endTs];
-
-  if (sources && sources.length > 0) {
+  { sources = [], excludeSources = [], conversation, excludeHidden, shownContactIds = [] }: EventContextFilters,
+): Promise<{ sql: string; params: (string | number)[] }> {
+  const conditions: string[] = [];
+  const params: (string | number)[] = [];
+  if (sources.length > 0) {
     conditions.push(`source IN (${sources.map(() => "?").join(", ")})`);
     params.push(...sources);
   }
-  if (excludeSources && excludeSources.length > 0) {
+  if (excludeSources.length > 0) {
     conditions.push(`source NOT IN (${excludeSources.map(() => "?").join(", ")})`);
     params.push(...excludeSources);
   }
@@ -633,29 +643,88 @@ export async function getEventContext(
     conditions.push(`source = ? AND source_account = ? AND conversation_id = ? AND ${conversationTypeClause()}`);
     params.push(conversation.source, conversation.sourceAccount, conversation.conversationId);
   }
-  const parsedCursor = cursor ? parseCursor(cursor) : null;
-  if (parsedCursor) {
-    conditions.push("(timestamp > ? OR (timestamp = ? AND id > ?))");
-    params.push(parsedCursor.timestamp, parsedCursor.timestamp, parsedCursor.id);
+  if (excludeHidden && await hasHiddenContacts(db)) {
+    // Per event: a page checks few rows, where listing every hidden event costs the same however few it needs.
+    conditions.push(hiddenEventExclusionClause("events", shownContactIds.length > 0, "per-event"));
+    if (shownContactIds.length > 0) params.push(JSON.stringify(shownContactIds), JSON.stringify(shownContactIds));
+  }
+  return { sql: conditions.map((condition) => ` AND ${condition}`).join(""), params };
+}
+
+/**
+ * Get the events nearest a specific event or timestamp. The event itself is
+ * always among them, whatever the window, filters and hidden contacts leave out.
+ */
+export async function getEventContext(
+  db: QueryExecutor,
+  options: EventContextFilters & {
+    eventId?: number;
+    timestamp?: string;
+    hoursWindow?: number;
+    limit?: number;
+    /** Read on from a page's first or last event, instead of around the center. */
+    page?: CursorPage;
+  }
+): Promise<EventContext> {
+  const { eventId, timestamp, hoursWindow = 2, limit = 50, page } = options;
+
+  const row = eventId && !timestamp
+    ? await db.get<TimelineEvent>("SELECT * FROM events WHERE id = ?", eventId)
+    : null;
+  const centerTimestamp = timestamp ?? row?.timestamp;
+  if (!centerTimestamp) {
+    return { events: row && !page ? [transformEvent(row)] : [], center: 0, earlier: false, later: false };
   }
 
-  const shown = options.shownContactIds ?? [];
-  if (options.excludeHidden && await hasHiddenContacts(db)) {
-    // Asking for a recording by id does not opt in to a possible caller's other events.
-    const anchor = eventId && !timestamp;
-    conditions.push(`(${anchor ? "events.id = ? OR " : ""}${hiddenEventExclusionClause("events", shown.length > 0)})`);
-    if (anchor) params.push(eventId);
-    if (shown.length > 0) params.push(JSON.stringify(shown), JSON.stringify(shown));
-  }
-  const sql = `
-    SELECT * FROM events
-    WHERE ${conditions.join(" AND ")}
-    ORDER BY timestamp, id
-    LIMIT ?
-  `;
-  params.push(limit);
+  // Compute the window in JS to avoid datetime() which prevents index use
+  const center = new Date(centerTimestamp);
+  const startTs = new Date(center.getTime() - hoursWindow * 60 * 60 * 1000).toISOString();
+  const endTs = new Date(center.getTime() + hoursWindow * 60 * 60 * 1000).toISOString();
+  // Google Health events are stored in local time with its offset, which sorts
+  // as text away from their moment, so such an event is placed by its UTC time
+  // and not read again. Any other keeps its place among events of the same time.
+  const at = row && /(Z|[+-]00:?00)$/.test(centerTimestamp) ? centerTimestamp : center.toISOString();
+  const anchor = row && { ...transformEvent(row), timestamp: at };
+  const from = page ? parseCursor(page.cursor) : { timestamp: at, id: anchor?.id ?? 0 };
+  if (!from) throw new Error(`Invalid cursor "${page?.cursor}"`);
 
-  return transformEvents(await db.query<TimelineEvent>(sql, ...params));
+  const filters = await contextFilters(db, options);
+  if (anchor) {
+    filters.sql += " AND id != ?";
+    filters.params.push(anchor.id);
+  }
+
+  // Each side reads outwards from the center or cursor to the edge of the
+  // window. A cursor from outside the window starts at the nearer edge.
+  const before = async () => {
+    const start = from.timestamp < endTs ? from : { timestamp: endTs, id: 0 };
+    const rows = await db.query<TimelineEvent>(`
+      SELECT * FROM events
+      WHERE timestamp >= ? AND (timestamp, id) < (?, ?)${filters.sql}
+      ORDER BY timestamp DESC, id DESC
+      LIMIT ?
+    `, startTs, start.timestamp, start.id, ...filters.params, limit + 1);
+    return transformEvents(rows).reverse();
+  };
+  const after = async () => {
+    const start = from.timestamp >= startTs ? from : { timestamp: startTs, id: 0 };
+    return transformEvents(await db.query<TimelineEvent>(`
+      SELECT * FROM events
+      WHERE timestamp < ? AND (timestamp, id) > (?, ?)${filters.sql}
+      ORDER BY timestamp, id
+      LIMIT ?
+    `, endTs, start.timestamp, start.id, ...filters.params, limit + 1));
+  };
+  const [earlier, later] = await Promise.all([
+    page?.direction === "after" ? [] : before(),
+    page?.direction === "before" ? [] : after(),
+  ]);
+  return nearestEvents({
+    events: [...earlier, ...(anchor && !page ? [anchor] : []), ...later],
+    center: anchor || page ? earlier.length : nearestIndex(earlier, later, center.getTime()),
+    earlier: false,
+    later: false,
+  }, limit);
 }
 
 export interface DayContextResult {
