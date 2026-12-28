@@ -277,6 +277,29 @@ saying so.
 Each run logs its embedding rate, documents and bytes per second, to the
 service log (`bun run embeddings index` logs it too).
 
+## How a search reads the index
+
+Comparing a query with every full-size vector means reading all of them, which
+takes seconds once they no longer fit in the disk cache. Each `embeddings` sync
+therefore also keeps two compact copies of the event vectors in `embeddings.db`
+([`compact.ts`](../../src/embeddings/compact.ts)): one bit per dimension, which a
+search scans to pick a few thousand candidates, and one byte per dimension,
+which ranks them. The full-size vectors are kept and never changed.
+
+- The copies add about a third to the size of the vectors: roughly 1.2 GB for
+  1.3 million vectors of 768 dimensions.
+- The first runs after an upgrade copy the existing vectors within the source's
+  time budget, without calling the embedding model. While many vectors wait to be
+  copied, then or after a large `bun run embeddings index`, searches compare every
+  vector as before. Once only a few wait, just those are compared at full size.
+- Results are very close to a full comparison, not identical. On an index of 1.3
+  million EmbeddingGemma 2 vectors, 12 test queries kept 99% of the exact top 10
+  and 98% of the top 25 that the web app shows; the rest swapped with events at
+  almost the same distance.
+- `bun run embeddings search` always compares every vector, so use it to check a
+  result. Conversation windows have no copies and are compared at full size.
+- A model whose `dimensions` is not a multiple of 8 gets no copies.
+
 ## Conversation windows (pilot)
 
 A short reply such as "haha yes" says nothing about its topic, so a search for

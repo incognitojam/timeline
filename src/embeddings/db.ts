@@ -137,6 +137,28 @@ export function initEmbeddingsDb(db: Database): void {
       UNIQUE (document_id, model_profile_id)
     );
 
+    -- Compact copies of the event vectors that searches read first, and how far
+    -- through embedding_vectors.id each model's have been made; see compact.ts.
+    CREATE TABLE IF NOT EXISTS compact_vector_signs (
+      model_profile_id INTEGER NOT NULL REFERENCES embedding_model_profiles(id),
+      vector_id INTEGER NOT NULL REFERENCES embedding_vectors(id),
+      signs BLOB NOT NULL,
+      PRIMARY KEY (model_profile_id, vector_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS compact_vector_values (
+      vector_id INTEGER PRIMARY KEY REFERENCES embedding_vectors(id),
+      scaled BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS compact_vector_cursors (
+      model_profile_id INTEGER PRIMARY KEY REFERENCES embedding_model_profiles(id),
+      last_vector_id INTEGER NOT NULL
+    );
+    -- A trigger, so versions from before the copies existed remove them too.
+    CREATE TRIGGER IF NOT EXISTS delete_compact_vector AFTER DELETE ON embedding_vectors BEGIN
+      DELETE FROM compact_vector_signs WHERE model_profile_id = OLD.model_profile_id AND vector_id = OLD.id;
+      DELETE FROM compact_vector_values WHERE vector_id = OLD.id;
+    END;
+
     -- How far the background indexer has walked events.id for one content and
     -- model profile pair; events at or below last_event_id have been indexed.
     CREATE TABLE IF NOT EXISTS embedding_index_cursors (
@@ -568,7 +590,7 @@ export function searchVectors(db: Database, vector: number[], modelProfileId: nu
   return db.prepare(searchVectorsSql(modelProfileId)).all(serializeVector(vector), limit) as SearchHit[];
 }
 
-/** searchVectors through a read-only query executor, for a profile already loaded. */
+/** searchVectors, comparing every vector at full size, through a read-only query executor. */
 export function queryVectors(
   db: QueryExecutor,
   vector: number[],
