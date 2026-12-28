@@ -14,6 +14,7 @@ import {
   type SchedulerSourceStatus,
   type Job,
   type SyncHistoryEntry,
+  ApiError,
   waitForJob,
 } from "../lib/api";
 import { formatDuration, formatFileSize, formatIntervalMs, formatRelativeTime, formatShortDuration } from "../lib/format";
@@ -288,9 +289,9 @@ export default function SyncView() {
       if (!controller.signal.aborted) {
         await refresh();
       }
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return;
-      setSyncMessage(source, { message: "Failed to trigger sync", success: false });
+      setSyncMessage(source, { message: error instanceof ApiError ? error.message : "Failed to trigger sync", success: false });
     } finally {
       activeSyncPolls.delete(controller);
       setPendingSyncAction(source, null);
@@ -641,7 +642,7 @@ export default function SyncView() {
                 </div>
 
                 <Show
-                  when={!historyQuery.isError}
+                  when={!historyQuery.isLoadingError}
                   fallback={
                     <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
                       Failed to load sync history.

@@ -10,6 +10,7 @@ import { normalizeRouteParam } from "../lib/route-params";
 import { buildEventUrl, ROUTES } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import type { TimelineEvent } from "../lib/types";
+import LoadError from "../ui/LoadError";
 
 type Grade = 1 | 2;
 
@@ -259,6 +260,9 @@ export default function JudgeView() {
         <Show when={saved()}>
           {(result) => (
             <div class="space-y-3">
+              <Show when={summary.isLoadingError}>
+                <LoadError what="the score" class="text-sm" onRetry={() => summary.refetch()} />
+              </Show>
               <Show when={summary.data?.summary}>{(data) => <Score summary={data()} />}</Show>
               <p class="text-sm text-muted-foreground">
                 Saved as{" "}

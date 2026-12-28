@@ -18,6 +18,7 @@ import {
   getSleepScoreColor,
 } from "../../lib/health-utils";
 import { IconBedtime, IconBolt, IconLocalFireDepartment, IconSteps } from "../../ui/icons";
+import LoadError from "../../ui/LoadError";
 
 interface Props {
   date: string;
@@ -82,10 +83,13 @@ function Stat(props: {
 }
 
 export default function DayHealthPanel(props: Props) {
-  const [data] = createResource(
+  const [resource, { refetch }] = createResource(
     () => props.date,
     (date) => fetchDayHealth(date)
   );
+  const failed = () => resource.error !== undefined;
+  // Reading a failed resource throws.
+  const data = () => failed() ? undefined : resource();
 
   // Check if we have anything worth displaying
   const hasContent = createMemo(() => {
@@ -122,7 +126,7 @@ export default function DayHealthPanel(props: Props) {
   });
 
   return (
-    <Show when={!data.loading && hasContent()}>
+    <Show when={!resource.loading && (failed() || hasContent())}>
       <section class="mb-6">
         <div class="flex w-full items-center gap-2 py-1">
           <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
@@ -130,7 +134,10 @@ export default function DayHealthPanel(props: Props) {
           </span>
           <span class="h-px flex-1 bg-border" />
         </div>
-        <div class="flex flex-wrap items-center gap-x-6 gap-y-2 pt-3">
+        <Show when={failed()}>
+          <LoadError what="vitals" class="pt-3 text-sm" onRetry={refetch} />
+        </Show>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-2 pt-3 empty:hidden">
           <Show when={data()?.activity}>
             {(activity) => (
               <>

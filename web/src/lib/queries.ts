@@ -1174,7 +1174,8 @@ export function useContact(id: () => number | undefined, listed?: () => { includ
         const row = listKey && !queryClient.getQueryState(listKey)?.isInvalidated
           ? queryClient.getQueryData<ContactWithStats[]>(listKey)?.find((contact) => contact.id === contactId)
           : undefined;
-        if (!row) return previous;
+        // A missing contact is null, which must not stand in for this one.
+        if (!row) return previous ?? undefined;
         const { identityCount: _identities, eventCount: _events, avatarUrl, ...contact } = row;
         // The row has no note count; Delete, its only reader, is disabled on a placeholder.
         return { contact, avatarUrl, identities: [], memories: [], memoryNoteCount: 0 };
@@ -2041,6 +2042,9 @@ export function useLinkIdentity() {
       if (context?.previousSuggestions) {
         queryClient.setQueryData(queryKeys.linkSuggestions(), context.previousSuggestions);
       }
+      // onMutate cancelled these, and one still loading would otherwise never finish.
+      queryClient.invalidateQueries({ queryKey: queryKeys.unlinkedIdentitiesRoot() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.linkSuggestions() });
     },
     onSuccess: (_, { contactId }) => {
       refreshContactPhoto(contactId);
@@ -2099,8 +2103,31 @@ export function useBatchLinkIdentities() {
       if (context?.previousSuggestions) {
         queryClient.setQueryData(queryKeys.linkSuggestions(), context.previousSuggestions);
       }
+      // onMutate cancelled these, and one still loading would otherwise never finish.
+      queryClient.invalidateQueries({ queryKey: queryKeys.unlinkedIdentitiesRoot() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.linkSuggestions() });
     },
-    onSuccess: (_, links) => {
+    onSuccess: ({ errors }, links, context) => {
+      if (errors.length > 0) {
+        // Put back whoever could not be linked, in case the refetch below fails. Only them, into the
+        // lists as they are now: another batch may have changed the lists since this one started.
+        const refused = new Set(errors.map((error) => error.identifier));
+        for (const [key, before] of context.previousUnlinked) {
+          queryClient.setQueryData<UnlinkedIdentity[]>(key, (now) => now && [
+            ...now,
+            ...(before ?? []).filter((was) =>
+              refused.has(was.identifier) && !now.some((is) => is.identifier === was.identifier)),
+          ]);
+        }
+        const before = context.previousSuggestions?.suggestions ?? [];
+        queryClient.setQueryData<{ suggestions: LinkSuggestion[] }>(queryKeys.linkSuggestions(), (now) => now && {
+          suggestions: [
+            ...now.suggestions,
+            ...before.filter((was) => refused.has(was.identity.identifier) &&
+              !now.suggestions.some((is) => is.identity.identifier === was.identity.identifier)),
+          ],
+        });
+      }
       for (const id of new Set(links.map(link => link.contactId))) refreshContactPhoto(id);
       invalidateContactMembershipQueries(queryClient);
     },
@@ -2777,7 +2804,8 @@ export function useUploadInboxFile() {
   return createMutation(() => ({
     mutationFn: ({ file, source, expectedUpdatedAt }: { file: InboxUpload; source: string; expectedUpdatedAt?: string }) =>
       uploadInboxFile(file, source, expectedUpdatedAt),
-    onSuccess: () => {
+    // A refusal can mean the source changed, so read it again either way.
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });
       queryClient.invalidateQueries({ queryKey: queryKeys.syncHistoryRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.inboxSources() });

@@ -6,12 +6,14 @@ import { createLocalStorageSignal } from "../../lib/createLocalStorageSignal";
 import { formatTime } from "../../lib/format";
 import {
   fetchJournalState,
+  parseApiJson,
   type JournalQuestion,
 } from "../../lib/api";
 import { queryKeys, useDeleteManualEvent, useJournalState, useSaveJournalAnswer, useSaveJournalReflection } from "../../lib/queries";
 
 import { fetchModels, groupModelsByProvider, formatContextLength } from "../../lib/llmModels";
 import { IconChevronRight, IconClose } from "../../ui/icons";
+import LoadError from "../../ui/LoadError";
 
 /** Derive a short display name from a model ID */
 function modelDisplayName(id: string): string {
@@ -39,7 +41,10 @@ interface Props {
 }
 
 export default function JournalPane(props: Props) {
-  const [models] = createResource(fetchModels);
+  const [modelsResource, { refetch: refetchModels }] = createResource(fetchModels);
+  const modelsFailed = () => modelsResource.error !== undefined;
+  // Reading a failed resource throws.
+  const models = () => modelsFailed() ? undefined : modelsResource();
   const [questionsError, setQuestionsError] = createSignal<string | null>(null);
   const [streamingReflectionText, setStreamingReflectionText] = createSignal("");
   const [reflectionError, setReflectionError] = createSignal<string | null>(null);
@@ -87,10 +92,7 @@ export default function JournalPane(props: Props) {
         credentials: "include",
       });
 
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(`Server error: ${response.status}${errText ? ` - ${errText}` : ""}`);
-      }
+      if (!response.ok) await parseApiJson(response, "Failed to generate questions");
 
       if (!response.body) {
         throw new Error("No response body");
@@ -237,10 +239,7 @@ export default function JournalPane(props: Props) {
         credentials: "include",
       });
 
-      if (!response.ok) {
-        const errText = await response.text();
-        throw new Error(`Server error: ${response.status}${errText ? ` - ${errText}` : ""}`);
-      }
+      if (!response.ok) await parseApiJson(response, "Failed to generate reflection");
 
       if (!response.body) {
         throw new Error("No response body");
@@ -336,6 +335,10 @@ export default function JournalPane(props: Props) {
 
   const answeredCount = () => questions().filter((q) => q.answered).length;
   const hasQuestions = () => questions().length > 0;
+  // Known to be empty, rather than still loading or failed.
+  const isUnstarted = () =>
+    !questionsLoading() && !hasQuestions() && !questionsError() && !modelsFailed() &&
+    !journalStateQuery.isLoading && !journalStateQuery.isLoadingError;
   const reflectionText = () => {
     if (reflectionLoading()) return streamingReflectionText();
     return streamingReflectionText() || journalStateQuery.data?.reflection?.content || "";
@@ -358,10 +361,15 @@ export default function JournalPane(props: Props) {
 
         {/* Model selector + generate */}
         <Show
-          when={!models.loading && (models() ?? []).length > 0}
+          when={!modelsResource.loading && (models() ?? []).length > 0}
           fallback={
-            <Show when={!models.loading}>
-              <p class="text-xs text-muted-foreground mt-2">AI models unavailable</p>
+            <Show when={!modelsResource.loading}>
+              <Show
+                when={modelsFailed()}
+                fallback={<p class="text-xs text-muted-foreground mt-2">AI models unavailable</p>}
+              >
+                <LoadError what="AI models" class="mt-2 text-xs" onRetry={refetchModels} />
+              </Show>
             </Show>
           }
         >
@@ -609,8 +617,12 @@ export default function JournalPane(props: Props) {
           </div>
         </Show>
 
+        <Show when={journalStateQuery.isLoadingError && !questionsLoading()}>
+          <LoadError what="this day’s journal" class="text-xs" onRetry={() => journalStateQuery.refetch()} />
+        </Show>
+
         {/* Empty state */}
-        <Show when={!questionsLoading() && !hasQuestions() && !questionsError()}>
+        <Show when={isUnstarted()}>
           <div class="text-center py-8 space-y-2">
             <p class="text-sm text-muted-foreground">
               Start journaling about your day

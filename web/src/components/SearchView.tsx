@@ -47,6 +47,7 @@ import type { TimelineEvent } from "../lib/types";
 import { IconClose, IconInfo, IconProgress } from "../ui/icons";
 import SegmentedControl from "../ui/SegmentedControl";
 import DiscordSearchContext from "../platforms/discord/DiscordSearchContext";
+import LoadError from "../ui/LoadError";
 import Avatar from "./Avatar";
 
 const DEBOUNCE_MS = 300;
@@ -81,13 +82,13 @@ function SearchResults(props: {
 }) {
   const events = createMemo<SearchEvent[]>(() => {
     if (props.mode() === "semantic") {
-      if (props.debouncedQuery().trim().length === 0 || props.semanticQuery.isError) {
+      if (props.debouncedQuery().trim().length === 0 || props.semanticQuery.isLoadingError) {
         return [];
       }
       return props.semanticQuery.data?.events ?? [];
     }
     if (!props.keywordQueryIsValid()) return [];
-    if (props.searchQuery.isError) return [];
+    if (props.searchQuery.isLoadingError) return [];
     return props.searchQuery.data?.pages.flatMap((page) => page.events) ?? [];
   });
 
@@ -120,7 +121,7 @@ export default function SearchView() {
   let observer: IntersectionObserver | undefined;
 
   // Fetch stats for autocomplete suggestions
-  const [stats] = createResource(() => fetchStats());
+  const [stats, { refetch: refetchStats }] = createResource(() => fetchStats());
   const contactsQuery = useContacts(() => ({ includeHidden: true }));
 
   // Debounce the query for search. Semantic searches are submit-driven (Enter
@@ -222,7 +223,6 @@ export default function SearchView() {
     if (stats.state === "ready" || stats.state === "refreshing") {
       return stats.latest;
     }
-    if (stats.state === "errored") throw stats.error;
     return undefined;
   };
 
@@ -276,15 +276,18 @@ export default function SearchView() {
   // When the word at the cursor is `contact:<partial>`, return the partial
   // value (possibly "") so we can surface a dedicated loading/empty/error
   // state while contacts resolve. Returns null when not typing a contact.
+  const currentWord = () => query().slice(0, cursorPosition()).match(/(\S+)$/)?.[1] ?? "";
   const activeContactPartial = createMemo<string | null>(() => {
     if (!showAutocomplete()) return null;
-    const beforeCursor = query().slice(0, cursorPosition());
-    const currentWord = beforeCursor.match(/(\S+)$/)?.[1] ?? "";
-    const colonIndex = currentWord.indexOf(":");
+    const colonIndex = currentWord().indexOf(":");
     if (colonIndex === -1) return null;
-    if (currentWord.slice(0, colonIndex).toLowerCase() !== "contact") return null;
-    return currentWord.slice(colonIndex + 1);
+    if (currentWord().slice(0, colonIndex).toLowerCase() !== "contact") return null;
+    return currentWord().slice(colonIndex + 1);
   });
+
+  // Source and type suggestions come from the stats.
+  const statsSuggestFailed = () =>
+    showAutocomplete() && stats.error !== undefined && /^(source|type):/i.test(currentWord());
 
   const contactSuggestStatus = createMemo<"loading" | "error" | "empty" | "ready" | null>(() => {
     if (activeContactPartial() === null) return null;
@@ -299,6 +302,7 @@ export default function SearchView() {
   const showListbox = createMemo(() =>
     showAutocomplete() &&
     (suggestions().length > 0 ||
+      statsSuggestFailed() ||
       (contactSuggestStatus() !== null && contactSuggestStatus() !== "ready"))
   );
 
@@ -504,6 +508,12 @@ export default function SearchView() {
                           <IconInfo class="h-4 w-4 shrink-0" />
                           Couldn't load contacts — try again in a moment.
                         </div>
+                      </li>
+                    </Show>
+                    <Show when={statsSuggestFailed()}>
+                      {/* Keep the focus in the field, so the list stays open for the result. */}
+                      <li role="presentation" onMouseDown={(e) => e.preventDefault()}>
+                        <LoadError what="sources and types" class="px-3 py-2 text-sm" onRetry={refetchStats} />
                       </li>
                     </Show>
                     <Show when={contactSuggestStatus() === "empty"}>

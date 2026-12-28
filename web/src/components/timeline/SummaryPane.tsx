@@ -2,8 +2,10 @@ import { createSignal, createEffect, on, createResource, For, Show, onCleanup } 
 import { Markdown } from "../Markdown";
 import { createLocalStorageSignal } from "../../lib/createLocalStorageSignal";
 import { formatPreciseDuration } from "../../lib/format";
+import { parseApiJson } from "../../lib/api";
 import { fetchModels, groupModelsByProvider, formatContextLength } from "../../lib/llmModels";
 import { IconClose } from "../../ui/icons";
+import LoadError from "../../ui/LoadError";
 
 interface SummaryMetadata {
   inputTokens: number;
@@ -50,7 +52,10 @@ interface Props {
 }
 
 export default function SummaryPane(props: Props) {
-  const [models] = createResource(fetchModels);
+  const [modelsResource, { refetch: refetchModels }] = createResource(fetchModels);
+  const modelsFailed = () => modelsResource.error !== undefined;
+  // Reading a failed resource throws.
+  const models = () => modelsFailed() ? undefined : modelsResource();
   const [text, setText] = createSignal("");
   const [summaryMeta, setSummaryMeta] = createSignal<SummaryMeta | null>(null);
   const [summaryLoading, setSummaryLoading] = createSignal(false);
@@ -92,11 +97,7 @@ export default function SummaryPane(props: Props) {
         { signal: abortController.signal }
       );
 
-      if (!response.ok) {
-        const errText = await response.text();
-        setSummaryError(`Server error: ${response.status}${errText ? ` - ${errText}` : ""}`);
-        return;
-      }
+      if (!response.ok) await parseApiJson(response, "Failed to generate summary");
 
       if (!response.body) {
         setSummaryError("No response body");
@@ -197,10 +198,15 @@ export default function SummaryPane(props: Props) {
 
         {/* Model selector + regenerate */}
         <Show
-          when={!models.loading && (models() ?? []).length > 0}
+          when={!modelsResource.loading && (models() ?? []).length > 0}
           fallback={
-            <Show when={!models.loading}>
-              <p class="text-xs text-muted-foreground mt-2">AI summaries unavailable</p>
+            <Show when={!modelsResource.loading}>
+              <Show
+                when={modelsFailed()}
+                fallback={<p class="text-xs text-muted-foreground mt-2">AI summaries unavailable</p>}
+              >
+                <LoadError what="AI models" class="mt-2 text-xs" onRetry={refetchModels} />
+              </Show>
             </Show>
           }
         >
@@ -328,7 +334,7 @@ export default function SummaryPane(props: Props) {
           </Show>
         </Show>
 
-        <Show when={!summaryLoading() && !hasContent() && !summaryError()}>
+        <Show when={!summaryLoading() && !hasContent() && !summaryError() && !modelsFailed()}>
           <div class="text-sm text-muted-foreground">No summary available</div>
         </Show>
       </div>

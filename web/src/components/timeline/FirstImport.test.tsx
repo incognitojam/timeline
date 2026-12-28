@@ -77,3 +77,22 @@ test.each([
   expect(view.uploads.map(body => body.get("source"))).toEqual([name, name]);
   expect(view.uploads[1].get("expectedUpdatedAt")).toBe("v1");
 });
+
+test("keeps the form and the chosen file when the service drops out during the upload", async () => {
+  const view = setup();
+  fireEvent.click(await view.findByRole("button", { name: /Google Timeline/ }));
+  fireEvent.change(await view.findByLabelText("File to upload"), {
+    target: { files: [new File(["synthetic"], "export.json")] },
+  });
+  const respond = view.load.getMockImplementation() as typeof view.load;
+  let down = false;
+  view.load.mockImplementation(async (url, options) => {
+    if (String(url).includes("/api/inbox/upload")) down = true;
+    if (down) throw new TypeError("Failed to fetch");
+    return respond(url, options);
+  });
+  fireEvent.click(view.getByRole("button", { name: "Import file" }));
+  expect(await view.findByRole("alert")).toHaveTextContent("Failed to fetch");
+  expect(view.getByText("export.json")).toBeVisible();
+  expect(view.queryByText(/Uploads are unavailable/)).toBeNull();
+});

@@ -1,0 +1,6 @@
+or { `$response.json()`, `$response?.json()` } as $read where {
+  register_diagnostic(
+    span = $read,
+    message = "Read API responses with parseApiJson, which throws when the request failed"
+  )
+}
