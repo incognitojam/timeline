@@ -115,6 +115,7 @@ import { convertLegacyEmoji } from "../db/emoji";
 import { latestAttachmentDescriptionSelect } from "../export/attachment-descriptions";
 import { getConfiguredAttachmentDescriptionModels } from "../sync/sources/attachment-descriptions";
 import { getAttachmentDescriptionHistory } from "../sync/log";
+import { retryDelayedAttachmentDescriptions, storeAttachmentDescription } from "../db/attachment-descriptions";
 import { getAttachmentDetail, getAttachmentsStats, listAttachments } from "../db/attachments";
 import { listDateActivity, listDateActivityIndex } from "../db/date-activity";
 import {
@@ -820,7 +821,7 @@ app.get("/api/status/indexing", async (c) => {
 });
 
 app.get("/api/attachments/stats", async (c) =>
-  c.json(await withServerTiming(c, "attachments.stats", "Attachment Stats", () => getAttachmentsStats(readDb))),
+  c.json(await withServerTiming(c, "attachments.stats", "Attachment Stats", () => getAttachmentsStats(readDb, preferredAttachmentDescriptionModels()?.[0]))),
 );
 
 app.get("/api/attachments/description-history", async (c) =>
@@ -831,6 +832,12 @@ app.get("/api/attachments/description-history", async (c) =>
     () => ({ points: getAttachmentDescriptionHistory(getAppStateDb()) }),
   )),
 );
+
+// Later scheduled runs try the images again; this starts no run.
+app.post("/api/attachments/description-failures/retry", (c) => {
+  retryDelayedAttachmentDescriptions(db);
+  return c.json({ ok: true });
+});
 
 app.get("/api/attachments/:id", async (c) => {
   const id = parseIntStrict(c.req.param("id"));
@@ -931,10 +938,7 @@ app.post("/api/attachments/:id/describe", async (c) => {
   if (!description) return c.json({ error: "Model returned an empty description" }, 502);
 
   const durationMs = Date.now() - startedAt;
-  db.prepare(`
-    INSERT OR REPLACE INTO attachment_descriptions (content_hash, model, description, duration_ms)
-    VALUES (?, ?, ?, ?)
-  `).run(attachment.content_hash, model, description, durationMs);
+  storeAttachmentDescription(db, { contentHash: attachment.content_hash, model, description, durationMs });
   const row = db.prepare(`
     SELECT
       model,

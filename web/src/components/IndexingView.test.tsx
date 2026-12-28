@@ -1,6 +1,6 @@
 import type { IndexingStatus } from "@shared/indexing";
 import { MemoryRouter, Route } from "@solidjs/router";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { afterEach, expect, it, vi } from "vitest";
 import IndexingView from "./IndexingView";
@@ -20,16 +20,24 @@ const status: IndexingStatus = {
   checked: 3, changed: 1, remaining: 0, imagesRemaining: 1,
 };
 
-function mount(data: IndexingStatus, statsPending = false) {
+interface Failures { missing: number; failed: number }
+
+function mount(data: IndexingStatus, statsPending = false, failures: Failures = { missing: 0, failed: 0 }, retry?: () => Promise<Response>) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.endsWith("/api/status/indexing")) return Response.json(data);
     if (url.includes("description-history")) return Response.json({}, { status: 500 });
+    if (url.endsWith("/description-failures/retry") && retry) {
+      const response = await retry();
+      if (response.ok) failures = { missing: 0, failed: 0 };
+      return response;
+    }
     if (statsPending) return new Promise<Response>(() => {});
     return Response.json({
       total: 100, distinctHashes: 82, byStatus: { stored: 97, pending: 3 }, bySource: [],
-      describedHashes: 60, needingDescription: 20, descriptionEligibleHashes: 80,
+      describedHashes: 60, needingDescription: 20 - failures.missing - failures.failed, descriptionEligibleHashes: 80,
+      descriptionFailures: failures,
       byModel: [{ model: "example/vision", count: 60 }],
     });
   });
@@ -66,4 +74,37 @@ it("keeps counts and processing time visible even if the optional history fails"
   expect(view.getByText("1m")).toBeInTheDocument();
   expect(view.getByText("example/vision")).toBeInTheDocument();
   expect(view.getByRole("link", { name: /Off/ })).toHaveAttribute("href", "/sync/attachment-descriptions?tab=settings");
+});
+
+it("shows why images could not be described and puts them back in the queue", async () => {
+  const response = Promise.withResolvers<Response>();
+  const view = mount(status, false, { missing: 3, failed: 5 }, () => response.promise);
+  expect(await view.findByText("12 waiting")).toBeInTheDocument();
+  expect(view.getByText("3 missing files")).toBeInTheDocument();
+  expect(view.getByText("5 other failures")).toBeInTheDocument();
+  expect(view.getByText("Some files are missing, and the model couldn’t describe the other images. Timeline will try them again later.")).toBeInTheDocument();
+  // Only waiting images count towards the time left: 12 at 3 seconds each.
+  const history = view.getByRole("button", { name: "History and estimated time" });
+  fireEvent.click(history);
+  expect(view.getByText("36s")).toBeInTheDocument();
+  fireEvent.click(history);
+
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(view.getByRole("button", { name: "Retrying…" })).toBeDisabled());
+  response.resolve(Response.json({ ok: true }));
+  expect(await view.findByText("20 waiting")).toBeInTheDocument();
+  expect(await view.findByRole("status")).toHaveTextContent("The skipped images are back in the queue.");
+  expect(view.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+});
+
+it("keeps the failed images and the retry action when a retry fails", async () => {
+  const view = mount(status, false, { missing: 0, failed: 20 }, async () => Response.json({ error: "busy" }, { status: 500 }));
+  expect(await view.findByText("20 failures")).toBeInTheDocument();
+  const history = view.getByRole("button", { name: "History and estimated time" });
+  fireEvent.click(history);
+  expect(view.getByText("No images waiting.")).toBeInTheDocument();
+  fireEvent.click(history);
+  fireEvent.click(view.getByRole("button", { name: "Retry" }));
+  expect(await view.findByText("Couldn’t retry these images.")).toBeInTheDocument();
+  expect(view.getByRole("button", { name: "Retry" })).toBeEnabled();
 });

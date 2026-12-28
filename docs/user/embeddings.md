@@ -209,6 +209,15 @@ for chat exports have separate eligibility rules and their own history.
 The time estimate uses the last successful batch that described any images
 and excludes time between runs.
 
+When an image can't be described, because its file is missing or the model
+fails on it, Timeline tries it again a day later, then after 2, 4, 8 and 16
+days, then every 30. The page counts these images apart from the ones waiting.
+**Retry** on the same page puts them all back in the queue now; use it after
+restoring files. Another model tries them without waiting. A model that is
+unavailable delays at most one image per run. An outage that looks like image
+errors can delay up to five, and a missing media folder every image the run
+looks at.
+
 `bun run service` keeps the index current through the `embeddings` sync
 source: enable it on the Sync page once `[embeddings]` is configured. Each run
 embeds the corpus events added since the previous run, walking `events.id` from

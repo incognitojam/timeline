@@ -56,6 +56,7 @@ import {
   deleteEvalQueryApi,
   deleteManualEvent,
   describeAttachment,
+  retryAttachmentDescriptions,
   type DescribeAttachmentRequest,
   type EvalExpectationInput,
   exportConversationRange,
@@ -1395,6 +1396,15 @@ export function useDescribeAttachment(attachmentId: () => number | undefined) {
   }));
 }
 
+/** Put images that could not be described back in the queue. Stays pending until the counts show it. */
+export function useRetryAttachmentDescriptions() {
+  const queryClient = useQueryClient();
+  return createMutation(() => ({
+    mutationFn: retryAttachmentDescriptions,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.attachmentsStats() }),
+  }));
+}
+
 export function useMusicPlaylists() {
   return createQuery(() => queryOptions.musicPlaylists());
 }
@@ -2578,6 +2588,10 @@ export function useUpdateSyncSourceConfiguration() {
       queryClient.invalidateQueries({ queryKey: queryKeys.syncSources() });
       if (source === "embeddings" || source === "attachment-descriptions") {
         queryClient.invalidateQueries({ queryKey: queryKeys.indexingStatus() });
+      }
+      // Description counts follow the preferred model.
+      if (source === "attachment-descriptions") {
+        queryClient.invalidateQueries({ queryKey: queryKeys.attachmentsStats() });
       }
       if (source === "discord") {
         queryClient.invalidateQueries({ queryKey: queryKeys.dayEventsRoot() });

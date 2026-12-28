@@ -63,7 +63,10 @@ export interface AttachmentsStats {
   distinctHashes: number;
   descriptionEligibleHashes: number;
   describedHashes: number;
+  /** Images still waiting. Excludes those in `descriptionFailures`. */
   needingDescription: number;
+  /** Images the preferred model could not describe and will try again later. */
+  descriptionFailures: { missing: number; failed: number };
   byModel: { model: string; count: number }[];
   bySource: { source: string; count: number }[];
 }

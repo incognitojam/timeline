@@ -1,7 +1,6 @@
 import { latestAttachmentDescriptionSelect } from "../export/attachment-descriptions";
 import {
-  countDescriptionEligibleHashes,
-  countNeedingDescriptions,
+  countAttachmentDescriptions,
   describableAttachmentFilters,
 } from "../media/describe-attachments";
 import type {
@@ -213,8 +212,9 @@ export async function listAttachments(
   };
 }
 
-export async function getAttachmentsStats(db: QueryExecutor): Promise<AttachmentsStats> {
-  const [total, statusRows, distinctHashes, descriptionEligibleHashes, needingDescription, byModel, bySource] = await Promise.all([
+/** `descriptionModel` is the preferred model, whose delayed images are counted apart from waiting ones. */
+export async function getAttachmentsStats(db: QueryExecutor, descriptionModel: string | undefined): Promise<AttachmentsStats> {
+  const [total, statusRows, distinctHashes, descriptions, byModel, bySource] = await Promise.all([
     db.get<CountRow>("SELECT COUNT(*) AS count FROM attachments"),
     db.query<{ status: AttachmentStatus; count: number }>(`
       SELECT status, COUNT(*) AS count
@@ -222,8 +222,7 @@ export async function getAttachmentsStats(db: QueryExecutor): Promise<Attachment
       GROUP BY status
     `),
     db.get<CountRow>("SELECT COUNT(DISTINCT content_hash) AS count FROM attachments WHERE content_hash IS NOT NULL"),
-    countDescriptionEligibleHashes(db),
-    countNeedingDescriptions(db),
+    countAttachmentDescriptions(db, descriptionModel),
     db.query<{ model: string; count: number }>(`
       SELECT model, COUNT(*) AS count
       FROM attachment_descriptions
@@ -255,9 +254,10 @@ export async function getAttachmentsStats(db: QueryExecutor): Promise<Attachment
     total: total.count,
     byStatus,
     distinctHashes: distinctHashes.count,
-    descriptionEligibleHashes,
-    describedHashes: descriptionEligibleHashes - needingDescription,
-    needingDescription,
+    descriptionEligibleHashes: descriptions.eligible,
+    describedHashes: descriptions.described,
+    needingDescription: descriptions.waiting,
+    descriptionFailures: { missing: descriptions.missing, failed: descriptions.failed },
     byModel,
     bySource,
   };

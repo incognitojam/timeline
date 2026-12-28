@@ -2,6 +2,22 @@
   "accepted": [
     {
       "database": "timeline",
+      "sql": "DELETE FROM attachment_description_attempts WHERE next_attempt_at > ?",
+      "reason": "Retry in Settings clears every delayed image at once. The table holds only images that could not be described.",
+      "findings": [
+        "attachment_description_attempts:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT count ( * ) count FROM \"attachment_description_attempts\"",
+      "reason": "The SQLite compatibility diagnostic counts every table's rows when comparing database copies, including images that could not be described.",
+      "findings": [
+        "attachment_description_attempts:index-scan"
+      ]
+    },
+    {
+      "database": "timeline",
       "sql": "SELECT count ( * ) count FROM \"jellyfin_artwork\"",
       "reason": "The SQLite compatibility diagnostic counts every table's rows when comparing database copies, including all Jellyfin artwork records.",
       "findings": [

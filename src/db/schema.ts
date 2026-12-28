@@ -913,6 +913,19 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
     // Column already exists
   }
 
+  // Images a model could not describe, and when it may try each one again.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS attachment_description_attempts (
+      content_hash TEXT NOT NULL,
+      model TEXT NOT NULL,
+      attempts INTEGER NOT NULL,
+      outcome TEXT NOT NULL CHECK (outcome IN ('missing', 'failed')),
+      reason TEXT NOT NULL,
+      next_attempt_at TEXT NOT NULL,
+      PRIMARY KEY (content_hash, model)
+    )
+  `);
+
   // Discord custom emoji - globally shared resource keyed by Discord snowflake.
   // Distinct from `attachments` because emoji are reused across thousands of
   // messages/reactions and survive message deletion.

@@ -12,8 +12,7 @@ import {
 } from "../../llm";
 import {
   type DescribeStats,
-  countDescriptionEligibleHashes,
-  countNeedingDescriptions,
+  countAttachmentDescriptions,
   describeAttachments,
   selectAttachmentsToDescribe,
 } from "../../media/describe-attachments";
@@ -136,8 +135,10 @@ export function getConfiguredAttachmentDescriptionModels(db: Database): string[]
 export function selectAttachmentsForDescriptionRun(
   db: Database,
   settings: AttachmentDescriptionsSettings,
+  model: string,
 ) {
   return selectAttachmentsToDescribe(db, {
+    model,
     limit: settings.limit ?? DEFAULT_ATTACHMENT_DESCRIPTION_SELECTION_LIMIT,
     newest: true,
     excludeDescribedBy: "any",
@@ -227,9 +228,13 @@ export function attachmentDescriptionSyncResult(
   const failureSamples = stats.failureSamples ?? [];
   const omittedFailureSamples = Math.max(0, stats.failed - failureSamples.length);
   const queueCounts = db ? (() => {
-    const descriptionEligibleHashes = countDescriptionEligibleHashes(db);
-    const remainingQueueDepth = countNeedingDescriptions(db);
-    return { remainingQueueDepth, descriptionEligibleHashes, describedHashes: descriptionEligibleHashes - remainingQueueDepth };
+    const { eligible, described, waiting, missing, failed } = countAttachmentDescriptions(db, settings.models[0]);
+    return {
+      remainingQueueDepth: waiting,
+      descriptionEligibleHashes: eligible,
+      describedHashes: described,
+      descriptionFailures: { missing, failed },
+    };
   })() : {};
   const metadata = {
     described: stats.described,
@@ -367,7 +372,7 @@ export const attachmentDescriptionsSyncSource: SyncSource = {
       }
       await initProviders(config.llm);
       const { candidates, mediaStore } = await runLocalWork(options.localWork, options.signal, async () => ({
-        candidates: selectAttachmentsForDescriptionRun(db, settings),
+        candidates: selectAttachmentsForDescriptionRun(db, settings, selection.model),
         mediaStore: await getMediaStore(),
       }));
       const stats = await describeAttachments({
@@ -381,6 +386,7 @@ export const attachmentDescriptionsSyncSource: SyncSource = {
         signal: options.signal,
         localWork: options.localWork,
         deadline,
+        timeBudgetMs: settings.timeBudgetMs,
       });
       // Keep observed progress even if cancellation prevents fresh queue counts.
       progressResult = attachmentDescriptionSyncResult(undefined, settings, stats, startedAt, selection.model, selection.warnings);

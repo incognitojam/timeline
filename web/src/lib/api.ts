@@ -1342,6 +1342,11 @@ export async function describeAttachment(
   return parseApiJson(res, "Failed to generate description");
 }
 
+export async function retryAttachmentDescriptions(): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/attachments/description-failures/retry`, { method: "POST" });
+  await parseApiJson(res, "Failed to retry image descriptions");
+}
+
 // WakaTime / Coding Activity API
 export interface WakaTimeStats {
   totalDuration: number;

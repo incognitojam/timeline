@@ -451,7 +451,8 @@ const apiResponses = {
     distinctHashes: 1_196,
     descriptionEligibleHashes: 842,
     describedHashes: 731,
-    needingDescription: 111,
+    needingDescription: 104,
+    descriptionFailures: { missing: 3, failed: 4 },
     byModel: [
       { model: "example/vision-small", count: 604 },
       { model: "example/vision-large", count: 127 },
