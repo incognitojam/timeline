@@ -50,7 +50,7 @@ import {
   WriteThroughMediaStore,
 } from "../media/storage";
 import { getMusicRankings, getTopListFilter } from "../platforms/spotify/music";
-import { cancelJob, enqueueJob } from "../jobs/store";
+import { cancelJob, claimNextJob, completeJob, enqueueJob } from "../jobs/store";
 import * as llm from "../llm";
 import { parseInterval } from "../config";
 import { upsertSyncSourcePatch } from "../sync/config";
@@ -155,6 +155,45 @@ describe("API Smoke Tests", () => {
       expect(json.version).not.toBeNull();
       expect(json.version.commitFull).toMatch(/^[0-9a-f]{40}$/);
       expect(json.version.commit).toBe(json.version.commitFull.slice(0, 7));
+    });
+
+    test.each([
+      ["backup", true],
+      ["backup-history", true],
+      ["backup-app-state", false],
+    ])("GET /api/health while %s runs reports a protected job: %p", async (source, expected) => {
+      const health = async () => {
+        const res = await app.request("/api/health");
+        expect(res.status).toBe(200);
+        return res.json();
+      };
+      const { jobId } = enqueueJob({ kind: "sync", source });
+      const queued = await health();
+      expect(queued.protectedJobRunning).toBe(false);
+
+      const claimed = claimNextJob({ workerId: "test", leaseMs: 60_000, syncSource: source });
+      expect(claimed?.id).toBe(jobId);
+      // Only the answer changes: nothing names the job.
+      expect(await health()).toEqual({ ...queued, uptime: expect.any(Number), protectedJobRunning: expected });
+
+      completeJob(jobId, null);
+      expect((await health()).protectedJobRunning).toBe(false);
+    });
+
+    test("GET /api/health stays healthy when jobs can't be read", async () => {
+      const error = spyOn(console, "error").mockImplementation(() => {});
+      getAppStateDb().exec("ALTER TABLE jobs RENAME TO jobs_unavailable");
+      try {
+        const res = await app.request("/api/health");
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json).toMatchObject({ status: "healthy", database: "connected" });
+        expect(json).not.toHaveProperty("protectedJobRunning");
+        expect(error).toHaveBeenCalledTimes(1);
+      } finally {
+        getAppStateDb().exec("ALTER TABLE jobs_unavailable RENAME TO jobs");
+        error.mockRestore();
+      }
     });
 
     test("GET /api/stats returns event statistics", async () => {

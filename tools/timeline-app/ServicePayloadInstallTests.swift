@@ -219,6 +219,42 @@ struct ServicePayloadInstallTests {
         check(current == "Automatic service update: nothing to install. Service build 105 is not newer than the installed service payload, build 105.", current)
         let unsigned = outcome { _ = try release(published(Data("{}".utf8), signature: Data([1]))) }
         check(unsigned == "Automatic service update failed; the menu says why", unsigned)
+
+        // An unattended install waits for a job a restart would waste.
+        let running = Data(#"{"status": "healthy", "protectedJobRunning": true}"#.utf8)
+        let idle = Data(#"{"status": "healthy", "protectedJobRunning": false}"#.utf8)
+        let start = SuspendingClock.now
+        var wait = ProtectedJobWait()
+        func waits(_ message: String, minute: Int) {
+            refuses(message, containing: "after waiting 60 minutes", kind: .waitingForJob) {
+                try wait.check(unattended: true, health: running, now: start.advanced(by: .seconds(minute * 60)))
+            }
+            check(wait.waiting, "\(message): the menu says so")
+        }
+        func goesAhead(_ message: String, minute: Int, unattended: Bool = true, health: Data?, stillWaiting: Bool = false) throws {
+            try wait.check(unattended: unattended, health: health, now: start.advanced(by: .seconds(minute * 60)))
+            check(wait.waiting == stillWaiting, "\(message): the wait \(stillWaiting ? "lasts until the install ends" : "is over")")
+        }
+        try goesAhead("No job running", minute: 0, health: idle)
+        try goesAhead("A service that does not answer", minute: 0, health: nil)
+        waits("A job running", minute: 1)
+        waits("A job still running", minute: 37)
+        try goesAhead("The job finished", minute: 38, health: idle)
+        waits("A later job, timed from its own start", minute: 90)
+        waits("A job just inside the limit", minute: 149)
+        try goesAhead("The limit passed", minute: 150, health: running, stillWaiting: true)
+        try goesAhead("The limit passed, checked again before switching", minute: 151, health: running, stillWaiting: true)
+        try goesAhead("A manual install", minute: 152, unattended: false, health: running)
+        waits("A job after a manual install", minute: 153)
+        try goesAhead("A missed reply during a wait", minute: 154, health: nil, stillWaiting: true)
+        waits("The same job once the service answers", minute: 155)
+        try goesAhead("The limit passed, counted from before the missed reply", minute: 213, health: running, stillWaiting: true)
+        try goesAhead("An older service", minute: 214, health: Data(#"{"status": "healthy"}"#.utf8))
+        waits("A job after an update", minute: 215)
+        try goesAhead("A reply that is not JSON", minute: 216, health: Data("healthy".utf8))
+        let waiting = outcome { try wait.check(unattended: true, health: running) }
+        check(waiting.hasPrefix("Automatic service update is waiting: The service is running a job"), waiting)
+
         refuses("An archive not named for its version", containing: "archive incorrectly") {
             _ = try release(manifest { $0["archive"] = ["name": "../x.tar.gz", "size": 1, "sha256": String(repeating: "0", count: 64)] })
         }

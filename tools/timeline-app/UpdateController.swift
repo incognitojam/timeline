@@ -94,7 +94,7 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
 
     // The same schedule for service-payload.json: an install runs on the
     // manifest each changed response carries, and again after a back-off if
-    // it failed or had to wait.
+    // it failed or was refused, or at the next poll if it waits for a job.
     private func pollServicePayloads(_ updater: SPUUpdater, service: ServiceController, installer: ServicePayloadInstaller) async {
         guard let feed = updater.feedURL else { return }
         // A trial left unfinished at the last quit needs no network to finish.
@@ -103,7 +103,13 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
         func wanted() -> Bool { followsEdgeAutomatically(updater, feed: feed) }
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(poll.delay), clock: .suspending)
-            guard wanted(), !installer.installing, !Task.isCancelled else { continue }
+            guard wanted() else {
+                // A check for an app update is brief, so it does not restart
+                // the wait's hour. A staged one takes over from the wait.
+                if installation.staged || !updater.sessionInProgress { installer.endJobWait() }
+                continue
+            }
+            guard !installer.installing, !Task.isCancelled else { continue }
             var request = URLRequest(url: servicePayloadReleaseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             poll.validate(&request)
             do {
@@ -114,11 +120,11 @@ final class UpdateController: NSObject, ObservableObject, NSApplicationDelegate,
                 }
                 // A 404, before any payload is published, backs off quietly.
                 guard wanted(), !installer.installing, try poll.changed(http) else { continue }
-                if await installer.installUnattended(service: service, published: published,
-                                                     updateStaged: { self.installation.staged }, wanted: wanted) {
-                    poll.settled()
-                } else {
-                    poll.retry()
+                switch await installer.installUnattended(service: service, published: published,
+                                                         updateStaged: { self.installation.staged }, wanted: wanted) {
+                case .settled: poll.settled()
+                case .retryLater: poll.retry()
+                case .waitingForJob: poll.recheck()
                 }
             } catch {
                 poll.failed()

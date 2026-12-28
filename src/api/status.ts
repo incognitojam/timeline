@@ -96,6 +96,15 @@ async function publishInOrder(directory: string, publish: () => Promise<Publicat
 }
 
 const registeredSyncSources = new Set(SYNC_SOURCES.map((source) => source.name));
+const protectedSyncSources = new Set(
+  SYNC_SOURCES.filter((source) => source.protectedFromUpdates).map((source) => source.name),
+);
+
+/** Whether a sync that a restart would waste is running (see SyncSource.protectedFromUpdates). */
+export function isProtectedJobRunning(): boolean {
+  return listJobs({ status: "running", kind: "sync" })
+    .some(({ source }) => source !== null && protectedSyncSources.has(source));
+}
 
 // Service state - set by service.ts on startup
 let serviceStartTime: number = Date.now();

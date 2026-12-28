@@ -91,6 +91,12 @@ export interface SyncSource {
   /** Replaces the default while live updates are enabled and connected. */
   liveInterval?: string;
 
+  /**
+   * A restart wastes a run of this source: it can't resume, and starting over
+   * is expensive. Automatic service updates on the Mac wait for it.
+   */
+  protectedFromUpdates?: true;
+
   /** Editable per-source settings exposed by the API and web UI. */
   configSchema?: SyncSourceConfigField[];
 

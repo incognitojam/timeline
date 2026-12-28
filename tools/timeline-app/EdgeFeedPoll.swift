@@ -21,11 +21,16 @@ struct EdgeFeedPoll {
         delay = backoff
     }
 
-    // Acting on a changed resource failed: wait twice as long as after the
-    // last such failure, then treat it as changed again.
-    mutating func retry() {
+    // Treat the resource as changed again at the next poll.
+    mutating func recheck() {
         tag = nil
         modified = nil
+    }
+
+    // Acting on a changed resource failed: recheck after waiting twice as long
+    // as after the last such failure.
+    mutating func retry() {
+        recheck()
         retryBackoff = min(retryBackoff * 2, 3600)
         delay = max(delay, retryBackoff)
     }
