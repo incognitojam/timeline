@@ -1,10 +1,11 @@
 import type { CallWaveform } from "@shared/call-waveform";
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
-import { createSignal } from "solid-js";
+import { createSignal, For } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import RecordingPlayer from "./RecordingPlayer";
 
 const recording = { id: 3, duration_ms: 90_000 };
+const busy = () => Response.json({ error: "Another waveform is loading" }, { status: 503, headers: { "Retry-After": "2" } });
 const waveform: CallWaveform = {
   durationMs: 90_000,
   peaks: [0, 0, 0.1, 0.5, 0.2, 0.1],
@@ -56,7 +57,9 @@ it("opens without playback and keeps native, marker, transcript and waveform see
   expect(request).toHaveBeenCalledTimes(1);
 });
 
-it("defers offscreen recordings, serialises visible requests and drops stale work", async () => {
+/** Players for `ids`, scrolled into and out of view by `show`, on a host that answers with `respond`. */
+function list(ids: number[], respond: (id: number) => Response | Promise<Response>) {
+  vi.useFakeTimers();
   const observers: ((visible: boolean) => void)[] = [];
   vi.stubGlobal("IntersectionObserver", class {
     constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
@@ -65,37 +68,112 @@ it("defers offscreen recordings, serialises visible requests and drops stale wor
     observe() {}
     disconnect() {}
   });
-  const first = Promise.withResolvers<Response>();
-  const request = vi.fn().mockReturnValueOnce(first.promise).mockImplementation(async () => Response.json(waveform));
+  const request = vi.fn(async (url: string, _init: { signal: AbortSignal }) => respond(Number(url.split("/")[3])));
   vi.stubGlobal("fetch", request);
-  render(() => <>
-    <RecordingPlayer recording={recording} waveform playable />
-    <RecordingPlayer recording={{ ...recording, id: 4 }} waveform playable />
-    <RecordingPlayer recording={{ ...recording, id: 5 }} waveform playable />
-  </>);
-  await Promise.resolve();
+  render(() => <For each={ids}>{id => <RecordingPlayer recording={{ ...recording, id }} waveform playable />}</For>);
+  return {
+    request,
+    requested: () => request.mock.calls.map(([url]) => Number(url.split("/")[3])),
+    show: (id: number, visible = true) => observers[ids.indexOf(id)](visible),
+    sliders: () => screen.queryAllByRole("slider").length,
+    after: (ms: number) => vi.advanceTimersByTimeAsync(ms),
+  };
+}
+
+it("shows saved waveforms during another analysis, queues the rest and drops those scrolled past", async () => {
+  // The host is analysing 3, has saved 6, and has yet to analyse 4 and 5.
+  const analysis = Promise.withResolvers<Response>();
+  let analysing = true;
+  const { request, requested, show, sliders, after } = list([3, 4, 5, 6], id => {
+    if (id === 3) return analysis.promise;
+    return analysing && id !== 6 ? busy() : Response.json(waveform);
+  });
+  await after(0);
   expect(request).not.toHaveBeenCalled();
-  observers[0](true);
-  observers[1](true);
-  observers[2](true);
-  await waitFor(() => expect(request).toHaveBeenCalledOnce());
-  observers[0](false);
-  observers[1](false);
+  for (const id of [3, 4, 5, 6]) show(id);
+  await after(0);
+  expect(sliders()).toBe(1);
+  await after(1_999);
+  expect(requested()).toEqual([3, 4, 5, 6]);
+
+  // 4 leaves while waiting, so 5 takes its turn. 3 leaves too, but its analysis has started.
+  show(3, false);
+  show(4, false);
+  await after(1);
+  expect(requested()).toEqual([3, 4, 5, 6, 5]);
   expect(request.mock.calls[0][1].signal.aborted).toBe(false);
-  first.resolve(Response.json(waveform));
-  await waitFor(() => expect(screen.getAllByRole("slider")).toHaveLength(2));
-  expect(request.mock.calls.map(([url]) => url)).toEqual(["/api/call-recordings/3/waveform", "/api/call-recordings/5/waveform"]);
-  observers[0](false);
-  observers[0](true);
-  observers[1](true);
-  await waitFor(() => expect(screen.getAllByRole("slider")).toHaveLength(3));
-  expect(request).toHaveBeenCalledTimes(3);
+  analysing = false;
+  analysis.resolve(Response.json(waveform));
+  await after(2_000);
+  expect(sliders()).toBe(3);
+  expect(requested()).toEqual([3, 4, 5, 6, 5, 5]);
+  show(4);
+  await after(0);
+  expect(sliders()).toBe(4);
+  // A loaded waveform isn't requested again.
+  show(6, false);
+  show(6);
+  await after(0);
+  expect(requested()).toEqual([3, 4, 5, 6, 5, 5, 4]);
+});
+
+it("asks again on coming back into view instead of waiting in the queue", async () => {
+  const saved = new Set<number>();
+  const { requested, show, sliders, after } = list([4, 5], id => saved.has(id) ? Response.json(waveform) : busy());
+  show(4);
+  show(5);
+  await after(0);
+  show(5, false);
+  // Another tab has it analysed; 4 is still waiting at the front of the queue.
+  saved.add(5);
+  show(5);
+  await after(0);
+  expect(sliders()).toBe(1);
+  expect(requested()).toEqual([4, 5, 5]);
+  saved.add(4);
+  await after(2_000);
+  expect(sliders()).toBe(2);
+  expect(requested()).toEqual([4, 5, 5, 4]);
+});
+
+it("keeps loading a recording that left and came back during a request", async () => {
+  const replies = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+  let sent = 0;
+  const { requested, show, sliders, after } = list([4], () => replies[sent++]?.promise ?? Response.json(waveform));
+  show(4);
+  await after(0);
+  for (const reply of replies) {
+    show(4, false);
+    show(4);
+    reply.resolve(busy());
+    await after(2_000);
+  }
+  expect(requested()).toEqual([4, 4, 4]);
+  expect(sliders()).toBe(1);
+});
+
+it.each([1, 2])("stops asking once a recording leaves during request %i, until it comes back", async leaves => {
+  const last = Promise.withResolvers<Response>();
+  const { requested, show, sliders, after } = list([4], () => {
+    if (requested().length < leaves) return busy();
+    return requested().length === leaves ? last.promise : Response.json(waveform);
+  });
+  show(4);
+  await after(2_000);
+  show(4, false);
+  last.resolve(busy());
+  await after(10_000);
+  expect(requested()).toHaveLength(leaves);
+  show(4);
+  await after(0);
+  expect(requested()).toHaveLength(leaves + 1);
+  expect(sliders()).toBe(1);
 });
 
 it("waits out a busy analyser without interrupting playback", async () => {
   vi.useFakeTimers();
   const request = vi.fn()
-    .mockResolvedValueOnce(Response.json({ error: "Busy" }, { status: 503, headers: { "Retry-After": "2" } }))
+    .mockResolvedValueOnce(busy())
     .mockResolvedValueOnce(Response.json({ ...waveform, peaks: [0, 0], markers: [] }));
   vi.stubGlobal("fetch", request);
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
@@ -150,38 +228,53 @@ it("allows retry after a network failure", async () => {
 });
 
 it("frees the queue on timeout and lets the next recording load", async () => {
-  const timeout = new AbortController();
-  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timeout.signal);
-  const request = vi.fn().mockImplementationOnce((_url: string, { signal }: { signal: AbortSignal }) =>
-    new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))))
-    .mockResolvedValueOnce(Response.json(waveform));
-  vi.stubGlobal("fetch", request);
-  render(() => <>
-    <RecordingPlayer recording={recording} waveform playable />
-    <RecordingPlayer recording={{ ...recording, id: 4 }} waveform playable />
-  </>);
-  await waitFor(() => expect(request).toHaveBeenCalledOnce());
-  timeout.abort();
-  await screen.findByText("Retry");
-  await screen.findByRole("slider");
+  const stalled = new Promise<Response>(() => {});
+  const { requested, show, after } = list([3, 4], id => {
+    if (requested().filter(sent => sent === id).length === 1) return busy();
+    return id === 3 ? stalled : Response.json(waveform);
+  });
+  const timeouts: AbortController[] = [];
+  vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    timeouts.push(new AbortController());
+    return timeouts[timeouts.length - 1].signal;
+  });
+  vi.stubGlobal("fetch", ((send: typeof fetch) => (url: string, init: { signal: AbortSignal }) => Promise.race([
+    send(url, init),
+    new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason))),
+  ]))(fetch));
+  show(3);
+  show(4);
+  await after(2_000);
+  expect(requested()).toEqual([3, 4, 3]);
+  // Two first requests, then 3's turn in the queue.
+  timeouts[2].abort();
+  await after(0);
+  expect(screen.getByText("Retry")).toBeVisible();
+  expect(screen.getByRole("slider")).toBeVisible();
+  expect(requested()).toEqual([3, 4, 3, 4]);
 });
 
-it("briefly remembers a missing host decoder across cards", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date("2025-01-01"));
-  const request = vi.fn()
-    .mockResolvedValueOnce(Response.json({ error: "Waveforms need ffmpeg on the Timeline host" }, { status: 503 }))
-    .mockResolvedValueOnce(Response.json(waveform));
-  vi.stubGlobal("fetch", request);
-  const [id, setId] = createSignal(3);
-  render(() => <RecordingPlayer recording={{ ...recording, id: id() }} waveform playable />);
-  await vi.advanceTimersByTimeAsync(0);
-  setId(4);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(request).toHaveBeenCalledOnce();
-  expect(screen.queryByText(/Loading waveform|Retry|ffmpeg/)).toBeNull();
-  await vi.advanceTimersByTimeAsync(60_001);
-  setId(5);
-  await vi.advanceTimersByTimeAsync(0);
-  expect(screen.getByRole("slider")).toBeVisible();
+it("offers a retry and keeps the queue moving when a request can't be set up", async () => {
+  const { requested, show, sliders, after } = list([3, 4], () => requested().length <= 2 ? busy() : Response.json(waveform));
+  show(3);
+  show(4);
+  await after(0);
+  vi.spyOn(AbortSignal, "any").mockImplementationOnce(() => { throw new TypeError("not supported"); });
+  await after(2_000);
+  expect(sliders()).toBe(1);
+  fireEvent.click(screen.getByText("Retry"));
+  await after(0);
+  expect(sliders()).toBe(2);
+});
+
+it("still loads saved waveforms when the host has no decoder", async () => {
+  const { show, sliders, after } = list([3, 4], id => id === 3
+    ? Response.json({ error: "Waveforms need ffmpeg on the Timeline host" }, { status: 503 })
+    : Response.json(waveform));
+  show(3);
+  await after(0);
+  expect(screen.queryByText(/Retry|ffmpeg/)).toBeNull();
+  show(4);
+  await after(0);
+  expect(sliders()).toBe(1);
 });
