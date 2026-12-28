@@ -12,9 +12,9 @@ export interface BackupJobStatus {
   interval: string | null;
   keepCount: number | null;
   lastSuccess: { at: string; sizeBytes: number | null } | null;
-  /** An active job's latest completed run, when it failed. Later skips leave it in place. */
+  /** An active job's latest completed run, when it failed. Later skips and interrupted runs leave it in place. */
   failure: BackupRunNote | null;
-  /** An active job's latest run, when it was skipped. */
+  /** An active job's latest run, when it was skipped, passing over interrupted runs. */
   skip: BackupRunNote | null;
   /** When an active job passed its deadline for a successful backup. */
   overdueSince: string | null;

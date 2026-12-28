@@ -242,6 +242,7 @@ describe("SyncView source actions", () => {
         success: false,
         skipped: false,
         skipReason: null,
+        interrupted: false,
         isRunning: true,
         eventsAdded: 0,
         eventsUpdated: 0,
@@ -259,11 +260,22 @@ describe("SyncView source actions", () => {
   it("says why the last run was deferred", () => {
     const lastRun = {
       time: "2026-07-10T12:01:00Z", success: true, skipped: true, skipReason: "Network is metered (expensive)",
-      isRunning: false, eventsAdded: 0, eventsUpdated: 0, error: null, durationMs: 0,
+      interrupted: false, isRunning: false, eventsAdded: 0, eventsUpdated: 0, error: null, durationMs: 0,
     };
     const { getByText } = renderWith(source({ lastRun }));
 
     expect(getByText(/^Deferred/)).toHaveTextContent("Deferred: Network is metered (expensive)");
+  });
+
+  it("says an interrupted run was interrupted, not failed", () => {
+    const lastRun = {
+      time: "2026-07-10T12:01:00Z", success: false, skipped: false, skipReason: null,
+      interrupted: true, isRunning: false, eventsAdded: 0, eventsUpdated: 0, error: "The operation was aborted.", durationMs: 0,
+    };
+    const { getByText, queryByText } = renderWith(source({ lastRun }));
+
+    expect(getByText("Interrupted")).toHaveClass("text-yellow-800");
+    expect(queryByText(/Failed|aborted/)).toBeNull();
   });
 
   it("explains that a disabled source cannot be synced", () => {

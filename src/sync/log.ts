@@ -1,10 +1,8 @@
 import { Database } from "../db/sqlite";
 import { getAppStateDb } from "../db/app-state";
 import type { AttachmentDescriptionHistoryPoint } from "../shared/attachments";
-import { foundNothingNew } from "../shared/sync-outcome";
+import { foundNothingNew, SYNC_INTERRUPTED } from "../shared/sync-outcome";
 import type { SyncLogEntry, SyncResult } from "./types";
-
-export const SYNC_INTERRUPTED = "Interrupted by service restart";
 
 /**
  * Clean up orphaned sync log entries from previous runs.

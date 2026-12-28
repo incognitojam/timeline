@@ -1,4 +1,8 @@
+import { BACKUP_SOURCES } from "./backup-status";
 import { isRecord } from "./guards";
+
+/** The error left on a run that was still going when the service stopped. */
+export const SYNC_INTERRUPTED = "Interrupted by service restart";
 
 /** `metadata` is a SyncResult's object or a sync_log row's JSON. */
 function parseMetadata(metadata: unknown): unknown {
@@ -31,3 +35,20 @@ export function skipReason(run: { error?: string | null; metadata?: unknown }): 
 /** foundNothingNew for a sync_log row, as SQL that is never NULL. */
 export const FOUND_NOTHING_NEW_SQL =
   "(skipped = 1 AND COALESCE(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.requests') IN ('integer', 'real') THEN json_extract(metadata, '$.requests') END > 0, 0))";
+
+/**
+ * A run that a cancellation or restart cut short, so it neither succeeded nor
+ * failed. A backup that succeeded while the service was stopping is complete;
+ * other sources report partial progress as a success.
+ */
+export function wasInterrupted(run: { source: string; success: number | null; skipped: number; error: string | null; metadata: string | null }): boolean {
+  if (run.error === SYNC_INTERRUPTED) return true;
+  if (run.success === 1 && run.skipped === 0 && BACKUP_SOURCES.some(source => source === run.source)) return false;
+  const parsed = parseMetadata(run.metadata);
+  return isRecord(parsed) && (parsed.cancelled === true || parsed.cancelled === 1 || parsed.stoppedReason === "aborted");
+}
+
+/** wasInterrupted for a sync_log row, as SQL that is never NULL. */
+export const INTERRUPTED_SQL = `(error IS '${SYNC_INTERRUPTED}' OR (
+  CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.cancelled') IS 1 OR json_extract(metadata, '$.stoppedReason') IS 'aborted' ELSE 0 END
+  AND NOT (success IS 1 AND skipped IS 0 AND source IN (${BACKUP_SOURCES.map(source => `'${source}'`).join(", ")}))))`;

@@ -620,6 +620,7 @@ const apiResponses = {
             success: true,
             skipped: false,
             skipReason: null,
+            interrupted: false,
             isRunning: false,
             eventsAdded: 12,
             eventsUpdated: 3,

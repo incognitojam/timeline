@@ -169,7 +169,7 @@ function freshnessStatus(entry: SourceFreshness): string {
       return `OK, usually at most ${entry.usualGapDays}d without new events`;
     case "quiet": {
       const lastRun = entry.feed === "sync" ? getLastSyncForSource(entry.source) : null;
-      const outcome = lastRun?.skipped ? "was deferred" : lastRun?.success ? "succeeded" : "failed";
+      const outcome = lastRun?.interrupted ? "was interrupted" : lastRun?.skipped ? "was deferred" : lastRun?.success ? "succeeded" : "failed";
       const sync = lastRun && !lastRun.isRunning ? `; last sync ${outcome} ${formatRelative(lastRun.time)}` : "";
       return `**Quiet**: ${describeQuiet(entry)}${sync}`;
     }
