@@ -101,7 +101,7 @@ jobs:
               echo "Could not read the Service payload workflow's state; building the app."
             if [ "$(./scripts/print-build-number.sh "$app_commit")" -le "$offered" ] && [ "$payloads" = active ]; then
               echo "build=false" >> "$GITHUB_OUTPUT"
-              echo "No app path changed in $commit since build $offered, which the feed offers; its service payload ships it." | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "Nothing the app carries changed in $commit since build $offered, which the feed offers; its service payload ships it." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
           fi

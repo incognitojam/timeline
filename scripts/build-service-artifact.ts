@@ -14,6 +14,8 @@ import {
 } from "node:fs";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import { PRODUCT_VERSION } from "../src/product-version";
+// Shared with scripts/ci/native_check.py, which decides when a payload needs a newer app.
+import nativePackages from "./artifact/native-packages.json";
 
 const repoRoot = resolve(import.meta.dir, "..");
 const ARTIFACT_MARKER = ".timeline-service-artifact";
@@ -183,7 +185,7 @@ async function buildArtifact(outputPath: string, payload: PayloadOptions | null)
       root: join(repoRoot, "src"),
       outdir: runtimeDir,
       target: "bun",
-      external: ["sharp", "sqlite-vec"],
+      external: nativePackages.external,
       minify: false,
       sourcemap: "none",
       // Bun.build otherwise inlines the build machine's NODE_ENV, defaulting
@@ -198,17 +200,8 @@ async function buildArtifact(outputPath: string, payload: PayloadOptions | null)
     if (!payload) {
       const modulesRoot = join(runtimeDir, "node_modules");
       const platform = `${process.platform}-${process.arch}`;
-      for (const packageName of [
-        "sharp",
-        "detect-libc",
-        "semver",
-        "@img/colour",
-        `@img/sharp-${platform}`,
-        `@img/sharp-libvips-${platform}`,
-        "sqlite-vec",
-        `sqlite-vec-${platform}`,
-      ]) {
-        copyRuntimePackage(packageName, modulesRoot);
+      for (const packageName of nativePackages.copied) {
+        copyRuntimePackage(packageName.replace("{platform}", platform), modulesRoot);
       }
 
       const binDir = join(stage, "bin");

@@ -2,10 +2,13 @@
 """Decide what counts as native: the one definition CI, edge builds and the docs use.
 
 App paths are what the macOS app bundle carries and a service payload cannot
-replace; a change to one needs a new app. Darwin coverage is wider: those plus
-code that only runs or builds on a Mac. Uncertainty always counts as native.
+replace; a change to one needs a new app. A change to package.json or bun.lock
+needs one unless it only touches JavaScript packages.
+Darwin coverage is wider: all of those files, whatever changed in them, plus code
+that only runs or builds on a Mac. Uncertainty always counts as native.
 """
 
+import json
 import os
 from pathlib import Path
 import re
@@ -24,12 +27,19 @@ APP_DIRECTORIES = (
 APP_FILES = {
     "mise.toml",                # Go pin for the sidecar
     "bunfig.toml",              # Installation policy also affects native packages
-    "package.json",             # Bun pin and native runtime dependencies
-    "bun.lock",                 # Includes Darwin Sharp/libvips/sqlite-vec packages
     "bun.lockb",
     "scripts/build-service-artifact.ts", # Lays out the bundle and the payloads it runs
     ".github/workflows/macos-dmg.yml",   # Edits the app's Info.plist before signing
 }
+# Mostly JavaScript, which a payload replaces; app_dependencies() picks out the rest.
+DEPENDENCY_FILES = ("package.json", "bun.lock")
+# Shared with scripts/build-service-artifact.ts, which copies these into the app.
+NATIVE_PACKAGES = "scripts/artifact/native-packages.json"
+APP_PLATFORM = "darwin-arm64"
+PACKAGE_NAME = r"(?:@[^/]+/)?[^/]+"
+RUNTIME_FIELDS = ("dependencies", "optionalDependencies", "peerDependencies")
+DEPENDENCY_FIELDS = (*RUNTIME_FIELDS, "devDependencies")
+LOCK_METADATA = {*RUNTIME_FIELDS, "optionalPeers", "bin", "os", "cpu", "libc"}
 # Darwin coverage beyond the app paths: these ship in a payload or not at all.
 DARWIN_DIRECTORIES = (
     "tools/timeline-recall/",    # Capture tools and the local signing identity
@@ -66,7 +76,8 @@ def app_path(path: str) -> bool:
 
 
 def native_path(path: str) -> bool:
-    return app_path(path) or path in DARWIN_FILES or path.startswith(DARWIN_DIRECTORIES)
+    return (app_path(path) or path in DEPENDENCY_FILES or path in DARWIN_FILES or
+            path.startswith(DARWIN_DIRECTORIES))
 
 
 def git(root: Path, *args: str) -> bytes:
@@ -85,16 +96,127 @@ def changed_paths(root: Path, *revisions: str) -> list[str]:
     return [path for path in changed.decode("utf-8").split("\0") if path]
 
 
+def read_json(root: Path, commit: str, path: str) -> dict:
+    """A JSON object as of `commit`, allowing the trailing commas bun.lock has."""
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError(f"repeated key in {path}")
+        return dict(pairs)
+
+    text = git(root, "show", f"{commit}:{path}").decode("utf-8")
+    text = re.sub(r'("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])', lambda match: match[1] or "", text)
+    value = json.loads(text, object_pairs_hook=unique)
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} is not an object")
+    return value
+
+
+def package_name(key: str) -> str:
+    """The package at a bun.lock key, which is a node_modules path: semver for sharp/semver."""
+    return re.findall(PACKAGE_NAME, key)[-1]
+
+
+def locked_key(packages: dict, key: str, need: str) -> str:
+    """Where bun.lock puts the `need` of the package at `key`, or an empty string."""
+    parents = re.findall(PACKAGE_NAME, key)
+    paths = ("/".join([*parents[:depth], need]) for depth in range(len(parents), -1, -1))
+    return next((path for path in paths if path in packages), "")
+
+
+def locked_packages(packages: dict, names: list[str]) -> dict:
+    """The bun.lock entries for `names` and everything they need, on any platform."""
+    found = {}
+    queue = list(names)
+    while queue:
+        key = queue.pop()
+        if key in found:
+            continue
+        entry = packages[key]
+        # A registry package: name@version, registry, metadata, integrity.
+        if ([type(part) for part in entry] != [str, str, dict, str] or not entry[2].keys() <= LOCK_METADATA or
+                not re.fullmatch(rf"{re.escape(package_name(key))}@\d\S*", entry[0]) or
+                not re.fullmatch(r"sha\d+-\S+", entry[3])):
+            raise ValueError(f"unfamiliar bun.lock entry for {key}")
+        found[key] = entry
+        metadata = entry[2]
+        for need in {need for field in RUNTIME_FIELDS for need in metadata.get(field, {}).keys()}:
+            path = locked_key(packages, key, need)
+            if path:
+                queue.append(path)
+            elif need not in metadata.get("optionalPeers", []):
+                raise ValueError(f"bun.lock has no {need}, which {key} needs")
+    return found
+
+
+def app_dependencies(root: Path, commit: str) -> dict:
+    """What package.json and bun.lock put in the app that a payload cannot replace.
+    Raises when it cannot tell."""
+    manifest, lock = (read_json(root, commit, path) for path in DEPENDENCY_FILES)
+    if json.dumps(lock["lockfileVersion"]) != "1":
+        raise ValueError("unfamiliar bun.lock version")
+    packages, workspace = lock["packages"], lock["workspaces"][""]
+    if any(manifest.get(field) != workspace.get(field) for field in DEPENDENCY_FIELDS):
+        raise ValueError("bun.lock does not match package.json")
+    copied = read_json(root, commit, NATIVE_PACKAGES)["copied"]
+    # Trusted packages run install scripts, which can change what the build copies.
+    trusted = {*manifest.get("trustedDependencies", []), *lock.get("trustedDependencies", [])}
+    native = locked_packages(packages, [
+        *(name.replace("{platform}", APP_PLATFORM) for name in copied),
+        *(key for key in packages if package_name(key) in trusted)])
+    # A package for one platform holds native code, so the service may need one that
+    # the build does not copy yet.
+    service = locked_packages(packages, [name for field in RUNTIME_FIELDS for name in workspace.get(field, {})])
+    native.update({key: entry for key, entry in service.items() if entry[2].keys() & {"os", "cpu"}})
+
+    def settings(source: dict) -> dict:
+        # Everything except the ranges of JavaScript packages.
+        kept = {key: value for key, value in source.items() if key not in DEPENDENCY_FIELDS}
+        kept["native ranges"] = {f"{field}/{name}": spec for field in DEPENDENCY_FIELDS
+                                 for name, spec in source.get(field, {}).items() if name in native}
+        return kept
+
+    return {
+        "package.json": settings(manifest),
+        "bun.lock": {key: value for key, value in lock.items() if key not in ("workspaces", "packages")},
+        "bun.lock workspaces": {name: settings(workspace) for name, workspace in lock["workspaces"].items()},
+        "native or trusted packages": native,
+    }
+
+
+def app_change(root: Path, parent: str, commit: str) -> str:
+    """Why a payload built from `commit` needs a newer app than one built from its
+    first parent, or an empty string if it does not."""
+    paths = changed_paths(root, *([parent] if parent else ["--root"]), commit)
+    changed = [path for path in paths if app_path(path)]
+    if changed:
+        return f"{changed[0]} changed"
+    if not any(path in DEPENDENCY_FILES for path in paths):
+        return ""
+    try:
+        if not parent:
+            raise ValueError("no parent to compare with")
+        before, after = app_dependencies(root, parent), app_dependencies(root, commit)
+    # A git timeout is not an answer, so it still fails the run.
+    except (subprocess.CalledProcessError, ValueError, LookupError, TypeError, AttributeError) as error:
+        return f"could not compare dependencies ({type(error).__name__}: {error})"
+    # As JSON, because Python calls 1 and true equal.
+    different = [part for part in after
+                 if json.dumps(before[part], sort_keys=True) != json.dumps(after[part], sort_keys=True)]
+    return f"{', '.join(different)} changed" if different else ""
+
+
 def app_commit(commit: str, root: Path) -> str:
-    """The newest commit up to `commit`, along its first parents, that changed an
-    app path. A service payload built from `commit` needs an app built from it or later."""
+    """The newest commit up to `commit`, along its first parents, that needs a new
+    app. A service payload built from `commit` needs an app built from it or later."""
     if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
         raise ValueError("expected a full commit SHA")
     for line in git(root, "rev-list", "--first-parent", "--parents", commit).decode("ascii").splitlines():
         sha, *parents = line.split()
-        if any(app_path(path) for path in changed_paths(root, *([parents[0]] if parents else ["--root"]), sha)):
+        reason = app_change(root, parents[0] if parents else "", sha)
+        if reason:
+            print(f"native_check: {sha} needs a new app: {reason}", file=sys.stderr)
             return sha
-    raise ValueError(f"no commit up to {commit} changed an app path")
+    raise ValueError(f"no commit up to {commit} needs an app")
 
 
 def detect(base: str, head: str, root: Path) -> tuple[bool, str]:

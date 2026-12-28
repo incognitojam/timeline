@@ -1,0 +1,13 @@
+{
+  "external": ["sharp", "sqlite-vec"],
+  "copied": [
+    "sharp",
+    "detect-libc",
+    "semver",
+    "@img/colour",
+    "@img/sharp-{platform}",
+    "@img/sharp-libvips-{platform}",
+    "sqlite-vec",
+    "sqlite-vec-{platform}"
+  ]
+}
