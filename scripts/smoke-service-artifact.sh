@@ -243,6 +243,23 @@ HOME="$MONZO_HOME" TIMELINE_ENV_FILE="$TMP/missing.env" \
 test -f "$MONZO_DATA/app-state.db"
 test ! -e "$MONZO_HOME/.local/share/timeline/app-state.db"
 
+# native_check.py watches this list to decide when a payload needs a newer app,
+# so it must name exactly what the artifact carries.
+echo "Checking the carried native packages..."
+# shellcheck disable=SC2016 # the TypeScript is for bun, not the shell
+"$ARTIFACT/bin/bun" --no-env-file -e '
+  const { readdirSync } = await import("node:fs");
+  const [list, modules] = process.argv.slice(1);
+  const { copied } = await Bun.file(list).json();
+  const listed = copied.map((name) => name.replace("{platform}", `${process.platform}-${process.arch}`));
+  const carried = readdirSync(modules).flatMap((name) =>
+    name.startsWith("@") ? readdirSync(`${modules}/${name}`).map((child) => `${name}/${child}`) : [name],
+  );
+  if (carried.sort().join() !== listed.sort().join()) {
+    throw new Error(`the artifact carries ${carried}, but native-packages.json lists ${listed}`);
+  }
+' "$ROOT/scripts/artifact/native-packages.json" "$ARTIFACT/Resources/runtime/node_modules"
+
 echo "Probing packaged Sharp runtime..."
 (
   cd "$ARTIFACT/Resources/runtime"
