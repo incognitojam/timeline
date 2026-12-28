@@ -5,6 +5,7 @@ import {
   getSyncHistoryFailureCount,
   getSyncHistoryWarning,
   historyStatusLabel,
+  QUIET_TONE,
   parseSyncHistoryMetadata,
 } from "./sync-history";
 
@@ -62,11 +63,11 @@ describe("sync history metadata", () => {
     });
   });
 
-  it("keeps a skipped run without an error deferred, with its reason as the title", () => {
+  it("says why a skipped run without an error was deferred", () => {
     const entry = historyEntry('{"guard":"network","skipReason":"offline"}');
     entry.skipped = 1;
 
-    expect(historyStatusLabel(entry)).toEqual({ label: "Deferred", className: "text-yellow-400", title: "offline" });
+    expect(historyStatusLabel(entry)).toEqual({ label: "Deferred: offline", className: QUIET_TONE });
   });
 
   it("labels a row of repeated deferrals with its count and span", () => {
@@ -78,9 +79,8 @@ describe("sync history metadata", () => {
 
     const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     expect(historyStatusLabel(entry)).toEqual({
-      label: `Deferred 43 times, ${clock("2026-07-10T16:02:00Z")} to ${clock("2026-07-10T16:58:00Z")}`,
-      className: "text-yellow-400",
-      title: "model not listed",
+      label: `Deferred 43 times, ${clock("2026-07-10T16:02:00Z")} to ${clock("2026-07-10T16:58:00Z")}: model not listed`,
+      className: QUIET_TONE,
     });
   });
 
@@ -99,11 +99,11 @@ describe("sync history metadata", () => {
     });
   });
 
-  it("leaves the title off a deferred run without a reason", () => {
+  it("labels a deferred run without a reason", () => {
     const entry = historyEntry(null);
     entry.skipped = 1;
 
-    expect(historyStatusLabel(entry)).toEqual({ label: "Deferred", className: "text-yellow-400" });
+    expect(historyStatusLabel(entry)).toEqual({ label: "Deferred", className: QUIET_TONE });
   });
 
   it("extracts remaining queue depth in chronological completion order", () => {

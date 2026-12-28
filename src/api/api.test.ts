@@ -3618,8 +3618,8 @@ describe("API Smoke Tests", () => {
       `).run(staleSource);
       appDb.prepare(`
         INSERT INTO sync_log
-          (source, started_at, finished_at, success, skipped, events_added, events_updated, error, duration_ms)
-        VALUES (?, datetime('now'), datetime('now'), 1, 1, 0, 0, NULL, 5)
+          (source, started_at, finished_at, success, skipped, events_added, events_updated, error, duration_ms, metadata)
+        VALUES (?, datetime('now'), datetime('now'), 1, 1, 0, 0, NULL, 5, '{"skipReason":"Network is metered"}')
       `).run(source);
 
       setServiceComponents({ schedulerEnabled: true });
@@ -3632,6 +3632,7 @@ describe("API Smoke Tests", () => {
         expect(sourceStatus?.lastRun).toMatchObject({
           success: true,
           skipped: true,
+          skipReason: "Network is metered",
         });
         expect(statusJson.scheduler.sources.some((s: { source: string }) => s.source === staleSource)).toBe(false);
 
@@ -3648,7 +3649,7 @@ describe("API Smoke Tests", () => {
         expect(markdownRes.status).toBe(200);
         const markdown = await markdownRes.text();
         expect(markdown).toContain(`| ${source} | 1 | - | 1 | - | - |`);
-        expect(markdown).toContain(`| ${source} | deferred |`);
+        expect(markdown).toContain(`| ${source} | deferred: Network is metered |`);
         expect(markdown).not.toContain(`| ${source} | OK 0 events`);
       } finally {
         appDb.prepare("DELETE FROM sync_sources WHERE source = ?").run(source);

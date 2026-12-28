@@ -426,6 +426,9 @@ export default function SyncSourceDetailView() {
                 <div class="text-sm text-muted-foreground mt-1">{desc()}</div>
               )}
             </Show>
+            <Show when={isSourceEnabled() && !statusQuery.isError && sourceStatus()?.lastRun?.skipReason}>
+              {reason => <p class="mt-1 text-sm break-words">Last run deferred: {reason()}</p>}
+            </Show>
             <Show when={sourceName() === "t3code"}>
               <A href={ROUTES.T3_INTEGRATION} class="mt-1 inline-block text-sm text-primary hover:underline">
                 Add Timeline projects to T3 Code
@@ -620,7 +623,7 @@ export default function SyncSourceDetailView() {
                         </div>
                       }
                     >
-                      <div class="rounded-lg border border-border overflow-hidden">
+                      <div class="rounded-lg border border-border overflow-x-auto">
                       <table class="w-full text-sm">
                         <thead>
                           <tr class="border-b border-border bg-muted/50">
@@ -678,7 +681,7 @@ export default function SyncSourceDetailView() {
                                     <td class="px-3 py-2 text-muted-foreground">
                                       <span class="font-mono">{entry.duration_ms ? formatRunDuration(entry.duration_ms) : "—"}</span>
                                     </td>
-                                    <td class="px-3 py-2">
+                                    <td class="min-w-48 px-3 py-2">
                                       <Show
                                         when={entry.finished_at !== null}
                                         fallback={

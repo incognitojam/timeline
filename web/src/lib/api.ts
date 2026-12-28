@@ -1960,6 +1960,7 @@ export interface LastSyncRun {
   time: string;
   success: boolean;
   skipped: boolean;
+  skipReason: string | null;
   isRunning: boolean;
   eventsAdded: number;
   eventsUpdated: number;

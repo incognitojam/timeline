@@ -1,28 +1,43 @@
 import { formatInterval, type ServiceConfig } from "../config";
 import type { Database } from "../db/sqlite";
 import { BACKUP_SOURCES, type BackupJobStatus, type BackupStatus } from "../shared/backup-status";
+import { skipReason } from "../shared/sync-outcome";
 import { loadSyncSourcesConfig, resolveSyncIntervalMs } from "../sync/config";
 import { SYNC_SOURCES } from "../sync/sources";
+
+/** A backup is overdue once this many intervals pass without a success. */
+const OVERDUE_INTERVALS = 2;
+
+/** Leaves out runs logged before a backup was set up, which canSync turned away for a missing destination or R2. */
+export const SET_UP_SQL = "(error IS NULL OR (error NOT LIKE '%[backup.r2]%' AND error NOT LIKE '%destination not configured%'))";
 
 export function getBackupStatus(db: Database, config: ServiceConfig, schedulerEnabled: boolean): BackupStatus {
   return db.transaction(() => readBackupStatus(db, config, schedulerEnabled)).deferred();
 }
 
-function historyState(latest: { success: number } | null, lastSuccess: BackupJobStatus["lastSuccess"], intervalMs: number, now: number) {
-  if (latest?.success === 0) return "failed";
-  if (!lastSuccess) return "pending";
-  return now - Date.parse(lastSuccess.at) > 2 * intervalMs ? "overdue" : "recent";
+type LatestRun = { at: string; success: number; skipped: number; error: string | null; metadata: string | null };
+
+function historyState({ overdueSince, failure, lastSuccess }: Pick<BackupJobStatus, "overdueSince" | "failure" | "lastSuccess">) {
+  if (overdueSince) return "overdue";
+  if (failure) return "failed";
+  return lastSuccess ? "recent" : "pending";
 }
 
 function readBackupStatus(db: Database, config: ServiceConfig, schedulerEnabled: boolean): BackupStatus {
   const settings = loadSyncSourcesConfig(db, new Set(BACKUP_SOURCES));
   const now = Date.now();
 
-  // Skips also have success = 1. Only completed attempts can replace a failure or a backup.
-  const latest = db.query<{ success: number }, [string]>(`
-    SELECT success FROM sync_log
-    WHERE source = ? AND skipped = 0 AND finished_at IS NOT NULL
+  // Skips also have success = 1, but only a completed run can make a backup or replace a failure.
+  const latestRun = (where: string) => db.query<LatestRun, [string]>(`
+    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', finished_at) AS at, success, skipped, error, metadata FROM sync_log
+    WHERE source = ? AND datetime(finished_at) IS NOT NULL AND ${where}
     ORDER BY started_at DESC, id DESC LIMIT 1
+  `);
+  const latest = latestRun("TRUE");
+  const completed = latestRun("skipped = 0");
+  const first = db.query<{ at: string }, [string]>(`
+    SELECT strftime('%Y-%m-%dT%H:%M:%fZ', started_at) AS at FROM sync_log
+    WHERE source = ? AND finished_at IS NOT NULL AND ${SET_UP_SQL} ORDER BY started_at LIMIT 1
   `);
   const successful = db.query<NonNullable<BackupJobStatus["lastSuccess"]>, [string]>(`
     SELECT strftime('%Y-%m-%dT%H:%M:%fZ', finished_at) AS at,
@@ -37,10 +52,26 @@ function readBackupStatus(db: Database, config: ServiceConfig, schedulerEnabled:
     ORDER BY started_at DESC, id DESC LIMIT 1
   `);
 
+  const notes = (source: string) => {
+    const run = latest.get(source);
+    const done = completed.get(source);
+    return {
+      failure: done && !done.success ? { at: done.at, reason: done.error } : null,
+      skip: run?.skipped ? { at: run.at, reason: skipReason(run) } : null,
+    };
+  };
+  // A job that has never succeeded counts from its first run.
+  const overdueAt = (source: string, lastSuccess: BackupJobStatus["lastSuccess"], intervalMs: number) => {
+    const since = lastSuccess ?? first.get(source);
+    if (!since) return null;
+    const deadline = Date.parse(since.at) + OVERDUE_INTERVALS * intervalMs;
+    return now > deadline ? new Date(deadline).toISOString() : null;
+  };
+
   const jobs = BACKUP_SOURCES.map((source): BackupJobStatus => {
     const lastSuccess = successful.get(source);
     const job = settings[source];
-    const inactive = { source, interval: null, keepCount: null, lastSuccess };
+    const inactive = { source, interval: null, keepCount: null, lastSuccess, failure: null, skip: null, overdueSince: null };
     const offsite = ["backup-offsite", "backup-history"].includes(source);
     if (offsite && !config.backup.r2?.enabled) return { ...inactive, state: "r2-off" };
     if (!job || (!offsite && (typeof job.destination !== "string" || !job.destination.trim()))) {
@@ -62,8 +93,8 @@ function readBackupStatus(db: Database, config: ServiceConfig, schedulerEnabled:
       return { ...inactive, state: "invalid" };
     }
 
-    const state = historyState(latest.get(source), lastSuccess, intervalMs, now);
-    return { source, state, interval: formatInterval(intervalMs), keepCount, lastSuccess };
+    const history = { lastSuccess, ...notes(source), overdueSince: overdueAt(source, lastSuccess, intervalMs) };
+    return { source, state: historyState(history), interval: formatInterval(intervalMs), keepCount, ...history };
   });
   return { jobs, mediaR2Enabled: Boolean(config.media.r2?.enabled) };
 }

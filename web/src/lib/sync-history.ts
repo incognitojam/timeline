@@ -1,6 +1,9 @@
-import { foundNothingNew } from "@shared/sync-outcome";
+import { foundNothingNew, skipReason } from "@shared/sync-outcome";
 import { formatTime } from "./format";
 import type { SyncHistoryEntry } from "./api";
+
+/** Quiet-source and deferral text; light yellow is unreadable on the light theme's pale panels. */
+export const QUIET_TONE = "text-yellow-800 dark:text-yellow-400";
 
 export function parseSyncHistoryMetadata(value: string | null): unknown {
   if (!value) return null;
@@ -45,16 +48,11 @@ export function historyStatusLabel(entry: SyncHistoryEntry): { label: string; cl
         title: entry.error,
       };
     }
-    const metadata = parseSyncHistoryMetadata(entry.metadata);
-    const reason = metadata && typeof metadata === "object" && !Array.isArray(metadata)
-      ? (metadata as Record<string, unknown>).skipReason
-      : undefined;
-    const nothingNew = foundNothingNew(true, metadata);
-    return {
-      label: nothingNew ? `No changes${span && `, checked${span}`}` : `Deferred${span}`,
-      className: nothingNew ? "text-muted-foreground" : "text-yellow-400",
-      ...(typeof reason === "string" ? { title: reason } : {}),
-    };
+    const reason = skipReason(entry);
+    if (foundNothingNew(true, entry.metadata)) {
+      return { label: `No changes${span && `, checked${span}`}`, className: "text-muted-foreground", title: reason ?? undefined };
+    }
+    return { label: `Deferred${span}${reason ? `: ${reason}` : ""}`, className: QUIET_TONE };
   }
   const warning = getSyncHistoryWarning(entry);
   if (warning) {

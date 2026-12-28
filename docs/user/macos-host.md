@@ -112,11 +112,13 @@ BACKUP_ENCRYPTION_KEY=...
 ```
 
 Open **Settings → Backups** to check the database jobs. Each row links to its
-Sync history or setup. **Overdue** means more than two scheduled intervals have
-passed since the last success. Skips don’t count. The last success follows the
-job even if you change its destination. Retention is the configured target.
-The page doesn’t inspect backup files, [test restores](#recover-database-copies)
-or count media in R2.
+Sync history or setup, and says why the latest run failed or was skipped. A
+failure stays on the page until a backup succeeds, even if later runs are skipped.
+**Overdue** means more than two scheduled intervals have passed since the last
+success, or since the first run if none has succeeded. A skipped run isn’t a
+success. The last success follows the job even if you change its destination.
+Retention is the configured target. The page doesn’t inspect backup files,
+[test restores](#recover-database-copies) or count media in R2.
 
 Credentials entered on a source's Sync page, such as Jellyfin's server token, are kept in `secrets.json` beside the env file, readable only by your user. Nothing reads them back: the page shows only whether one is set and when. They take effect on the next sync without a restart. They are not in either database, so the backup jobs don't copy them. A variable of the same name in the env file takes precedence, and the page shows it as read-only until you remove it there.
 
@@ -153,14 +155,23 @@ progress at startup, and one when that source succeeds again. A request that
 finds nothing new counts as a success. Deferred and cancelled runs do not break
 the streak. A source that stops running entirely needs a separate host check.
 
+An enabled database backup also alerts once when it is [overdue](#secrets), even
+if every run since the last success was skipped. The alert waits for at least two
+finished or skipped runs since then, the latest started after the deadline and
+your last settings change. A Mac that was asleep gets a chance to back up first.
+The alert clears when the backup succeeds. An overdue backup can follow a failure
+alert for the same source, but doesn't send one.
+
 The endpoint receives a JSON POST with the source name, state and failure count.
-Timeline leaves out error messages and account details.
+Timeline leaves out error messages, skip reasons and account details.
 
 ```json
 {"event":"timeline.sync_health","changes":[{"source":"spotify","state":"failing","failures":3}]}
 ```
 
-On recovery, `state` is `recovered` and `failures` is zero.
+For an overdue backup, `state` is `overdue` and `failures` counts its failures
+since the last success or alert, which can be zero. On recovery, `state` is `recovered` and
+`failures` is zero.
 
 ### Contact photos
 
@@ -227,7 +238,16 @@ restic init --repository-version 2
 
 In **Settings → Backups → Timeline history · R2**, enable the job. It defaults
 to daily. On a laptop, require an unmetered network and skip unknown connections.
-Manual runs bypass those checks. Leave the size of the database and its SQLite
+Manual runs bypass those checks.
+
+> **Warning:** macOS can hide the Wi-Fi name from Timeline. If it does, **Skip on
+> blocked Wi-Fi networks** with **When network status is unknown** set to `skip`
+> skips every scheduled run on Wi-Fi once any network is blocked in Settings. For
+> this job, turn off **Skip on blocked Wi-Fi networks**, keep **Require unmetered
+> network** on, and turn on Low Data Mode for each hotspot in the Mac's Wi-Fi
+> settings.
+
+Leave the size of the database and its SQLite
 write-ahead log plus 8 GiB free on its volume. If the database or its snapshot
 contains no events, the job fails before upload and leaves existing backups
 in place. Each run builds a private SQLite snapshot beside the original,

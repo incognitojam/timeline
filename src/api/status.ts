@@ -33,7 +33,7 @@ import { SYNC_SOURCES } from "../sync/sources";
 import { loadSyncSourcesConfig, resolveSyncIntervalMs } from "../sync/config";
 import { getRecentSyncLogs } from "../sync/log";
 import type { SyncLogEntry } from "../sync/types";
-import { foundNothingNew } from "../shared/sync-outcome";
+import { foundNothingNew, skipReason } from "../shared/sync-outcome";
 import type { LiveStatus } from "../shared/live-status";
 import { runningVersionInfo } from "../version";
 import { getSourceFreshness } from "./source-freshness";
@@ -137,6 +137,8 @@ export interface LastSyncRun {
   success: boolean;
   /** Deferred; a run that found nothing new is not (see foundNothingNew). */
   skipped: boolean;
+  /** Why a deferred run was skipped. */
+  skipReason: string | null;
   isRunning: boolean;
   eventsAdded: number;
   eventsUpdated: number;
@@ -242,7 +244,7 @@ export function getLastSyncForSource(source: string): LastSyncRun | null {
     .prepare(
       `SELECT * FROM sync_log
        WHERE source = ?
-       ORDER BY started_at DESC
+       ORDER BY started_at DESC, id DESC
        LIMIT 1`
     )
     .get(source) as SyncLogEntry | null;
@@ -251,10 +253,12 @@ export function getLastSyncForSource(source: string): LastSyncRun | null {
 
   // A collapsed deferral row's latest deferral is its finished_at.
   const time = entry.skipped === 1 && entry.finished_at !== null ? entry.finished_at : entry.started_at;
+  const skipped = entry.skipped === 1 && !foundNothingNew(entry.skipped, entry.metadata);
   return {
     time: time + "Z",
     success: entry.success === 1,
-    skipped: entry.skipped === 1 && !foundNothingNew(entry.skipped, entry.metadata),
+    skipped,
+    skipReason: skipped ? skipReason(entry) : null,
     isRunning: entry.finished_at === null,
     eventsAdded: entry.events_added,
     eventsUpdated: entry.events_updated,

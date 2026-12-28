@@ -241,6 +241,7 @@ describe("SyncView source actions", () => {
         time: "2026-07-10T12:01:00Z",
         success: false,
         skipped: false,
+        skipReason: null,
         isRunning: true,
         eventsAdded: 0,
         eventsUpdated: 0,
@@ -253,6 +254,16 @@ describe("SyncView source actions", () => {
     expect(getByRole("button", { name: "Running…" })).toBeDisabled();
     expect(queryByText("Running")).not.toBeInTheDocument();
     expect(queryByText("Sync running")).not.toBeInTheDocument();
+  });
+
+  it("says why the last run was deferred", () => {
+    const lastRun = {
+      time: "2026-07-10T12:01:00Z", success: true, skipped: true, skipReason: "Network is metered (expensive)",
+      isRunning: false, eventsAdded: 0, eventsUpdated: 0, error: null, durationMs: 0,
+    };
+    const { getByText } = renderWith(source({ lastRun }));
+
+    expect(getByText(/^Deferred/)).toHaveTextContent("Deferred: Network is metered (expensive)");
   });
 
   it("explains that a disabled source cannot be synced", () => {
