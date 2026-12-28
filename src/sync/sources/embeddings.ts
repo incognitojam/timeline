@@ -3,6 +3,7 @@ import { Effect, Result } from "effect";
 import { loadConfig } from "../../config";
 import { openReadonlyTimelineDb } from "../../db/readonly";
 import { errorMessage } from "../../embeddings/client";
+import { copyEventVectors } from "../../embeddings/compact";
 import { createEmbeddingClient, notConfiguredMessage, resolveEmbeddingProfile } from "../../embeddings/config";
 import { EVENT_LEAN_PROFILE } from "../../embeddings/content";
 import { ensureContentProfile, ensureModelProfile, getEmbeddingsDb, initEmbeddingsDb } from "../../embeddings/db";
@@ -220,6 +221,10 @@ export const embeddingsSyncSource: SyncSource = {
       // A fatal error (dead provider, bad config) stops the run at the last complete cursor step.
       if (Result.isFailure(outcome)) return failure(outcome.failure.message, startedAt, { ...counts });
       logEmbeddingRate("embeddings", counts.embedded, counts.embeddedBytes, startedAt);
+
+      // Before windows and photos: search is slow until the copies catch up.
+      const copies = await copyEventVectors(embeddingsDb, target.modelProfile, { deadline, signal: options.signal });
+      if (!copies.caughtUp) console.log(`[embeddings] copied ${copies.copied} vectors for faster search; the next run continues`);
 
       if (settings.windowSource) {
         // Windows take whatever budget the new events left, before photos.

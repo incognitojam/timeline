@@ -61,6 +61,14 @@ describe("embeddings sync source", () => {
   let failRequests: boolean;
   let rejectText: string | null;
   let nextEventId: number;
+  let dimensions: number;
+
+  function writeConfig() {
+    writeFileSync(
+      join(dir, "config.toml"),
+      `[embeddings]\nbase_url = "${server.url}v1"\nmodel = "fake"\ndimensions = ${dimensions}\n`
+    );
+  }
 
   function insertEvents(events: Array<{ source: string; type?: string; content: string }>): number[] {
     const db = new Database(timelineDbPath);
@@ -114,6 +122,7 @@ describe("embeddings sync source", () => {
     requestedInputs = [];
     failRequests = false;
     rejectText = null;
+    dimensions = 3;
     server = Bun.serve({
       port: 0,
       fetch: async request => {
@@ -121,14 +130,13 @@ describe("embeddings sync source", () => {
         const { input } = (await request.json()) as { input: string[] };
         if (rejectText && input.some(text => text.includes(rejectText as string))) return new Response("input rejected", { status: 400 });
         requestedInputs.push(input);
-        return Response.json({ data: input.map((_text, index) => ({ index, embedding: [1, index, 0] })) });
+        return Response.json({ data: input.map((_text, index) => ({ index, embedding: Array.from({ length: dimensions }, (_, at) => [1, index][at] ?? 0) })) });
       },
     });
-    const configPath = join(dir, "config.toml");
-    writeFileSync(configPath, `[embeddings]\nbase_url = "${server.url}v1"\nmodel = "fake"\ndimensions = 3\n`);
+    writeConfig();
     process.env.TIMELINE_DB_PATH = timelineDbPath;
     process.env.TIMELINE_EMBEDDINGS_DB_PATH = embeddingsDbPath;
-    process.env.TIMELINE_CONFIG = configPath;
+    process.env.TIMELINE_CONFIG = join(dir, "config.toml");
   });
 
   afterEach(() => {
@@ -164,6 +172,25 @@ describe("embeddings sync source", () => {
     const idleRun = await run();
     expect(idleRun.metadata).toMatchObject({ examined: 0, embedded: 0, caughtUp: true });
     expect(requestedInputs).toEqual([]);
+  });
+
+  vecIt("keeps the compact copies search reads up to date", async () => {
+    dimensions = 8;
+    writeConfig();
+    const copied = () => {
+      const db = getEmbeddingsDb(embeddingsDbPath, { readonly: true });
+      try {
+        return db.prepare("SELECT vector_id FROM compact_vector_values ORDER BY vector_id").all();
+      } finally {
+        db.close();
+      }
+    };
+    insertEvents([{ source: "discord", content: "first message" }, { source: "discord", content: "second message" }]);
+    expect((await run()).success).toBe(true);
+    expect(copied()).toEqual([{ vector_id: 1 }, { vector_id: 2 }]);
+    insertEvents([{ source: "discord", content: "third message" }]);
+    expect((await run()).success).toBe(true);
+    expect(copied()).toEqual([{ vector_id: 1 }, { vector_id: 2 }, { vector_id: 3 }]);
   });
 
   vecIt("re-embeds events whose text changed and stops matching text that was removed", async () => {

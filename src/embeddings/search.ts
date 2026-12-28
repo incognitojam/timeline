@@ -2,10 +2,10 @@ import { Effect } from "effect";
 import type { EmbeddingsConfig } from "../config";
 import type { QueryExecutor } from "../db/pool";
 import { NOISY_MACHINE_SOURCES } from "../shared/noisy-sources";
+import { searchEventVectors } from "./compact";
 import { createEmbeddingClient, resolveEmbeddingProfile } from "./config";
 import {
   type ContentProfile,
-  queryVectors,
   queryWindowVectors,
   readModelProfile,
   type SearchHit,
@@ -104,7 +104,7 @@ export async function readIndexedProfiles(search: SemanticSearch): Promise<Index
  */
 export async function searchEmbeddings(search: SemanticSearch, query: string, limit: number): Promise<SearchHit[]> {
   const { db, modelProfile, vector } = await embedSearchQuery(search, query);
-  return queryVectors(db, vector, modelProfile, limit);
+  return searchEventVectors(db, vector, modelProfile, limit);
 }
 
 /** A conversation window near the query: one stretch of one conversation. */
@@ -133,7 +133,7 @@ export async function searchEmbeddingsWithWindows(
   windowLimit: number,
 ): Promise<{ hits: SearchHit[]; windows: WindowHit[]; windowsError?: string }> {
   const { db, modelProfile, vector } = await embedSearchQuery(search, query);
-  const hits = await queryVectors(db, vector, modelProfile, limit);
+  const hits = await searchEventVectors(db, vector, modelProfile, limit);
   // The pilot's windows must not take the event results down with them.
   try {
     return { hits, windows: (await queryWindowVectors(db, vector, modelProfile, windowLimit)).map(toWindowHit) };
