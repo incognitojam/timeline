@@ -1,8 +1,11 @@
+import { z } from "zod";
+import { getAppStateDb } from "../../db/app-state";
 import { hiddenEventExclusionClause } from "../../db/events";
 import type { QueryExecutor } from "../../db/pool";
 import { computeHash, getAbsolutePath } from "../../media/storage";
+import { CALL_MARKER_KINDS, type CallWaveform } from "../../shared/call-waveform";
 import { audioTools } from "./transcribe/audio";
-import { analyseWaveform, SAMPLES_PER_MS } from "./waveform";
+import { analyseWaveform, PEAK_COUNT, SAMPLES_PER_MS, WAVEFORM_VERSION } from "./waveform";
 
 const MAX_DURATION_MS = 2 * 60 * 60_000;
 let analysing = false;
@@ -24,6 +27,35 @@ function unavailable() {
 
 function invalidAudio() {
   return Response.json({ error: "Could not decode the whole recording" }, { status: 415 });
+}
+
+const savedWaveform: z.ZodType<CallWaveform> = z.object({
+  durationMs: z.number().positive(),
+  peaks: z.array(z.number().min(0).max(1)).length(PEAK_COUNT),
+  markers: z.array(z.object({ kind: z.enum(CALL_MARKER_KINDS), startMs: z.number().min(0), endMs: z.number() })),
+}).refine(({ durationMs, markers }) => markers.every(m => m.startMs < m.endMs && m.endMs <= durationMs));
+
+function readSaved(contentHash: string): CallWaveform | null {
+  try {
+    const row = getAppStateDb()
+      .query<{ waveform: string }, [string, number]>("SELECT waveform FROM recording_waveforms WHERE content_hash = ? AND version = ?")
+      .get(contentHash, WAVEFORM_VERSION);
+    return row && savedWaveform.parse(JSON.parse(row.waveform));
+  } catch (error) {
+    console.error("[call-recordings] Could not read a saved waveform; analysing the recording again:", error);
+    return null;
+  }
+}
+
+function save(contentHash: string, waveform: CallWaveform): void {
+  try {
+    getAppStateDb().run(`
+      INSERT INTO recording_waveforms (content_hash, version, waveform) VALUES (?, ?, ?)
+      ON CONFLICT(content_hash) DO UPDATE SET version = excluded.version, waveform = excluded.waveform`,
+      [contentHash, WAVEFORM_VERSION, JSON.stringify(waveform)]);
+  } catch (error) {
+    console.error("[call-recordings] Could not save a waveform; the next view will analyse the recording again:", error);
+  }
 }
 
 // Pipe only the verified original. The importer counted the 20 ms frames,
@@ -55,6 +87,10 @@ export async function recordingWaveformResponse(db: QueryExecutor, id: number, r
   if (row.duration_ms > MAX_DURATION_MS) {
     return Response.json({ error: "Waveforms are available for calls up to two hours" }, { status: 413 });
   }
+  const saved = readSaved(row.content_hash);
+  // A different length means the event changed, so check it against the audio again.
+  if (saved?.durationMs === row.duration_ms) return Response.json(saved);
+
   const ffmpeg = audioTools()?.ffmpegPath;
   if (!ffmpeg) return Response.json({ error: "Waveforms need ffmpeg on the Timeline host" }, { status: 503 });
   if (analysing) {
@@ -80,6 +116,7 @@ export async function recordingWaveformResponse(db: QueryExecutor, id: number, r
     const waveform = await analyseWaveform(pcm, signal);
     if ((await original(db, id))?.content_hash !== row.content_hash) return unavailable();
     signal.throwIfAborted();
+    save(row.content_hash, waveform);
     return Response.json(waveform);
   } catch {
     if (request.aborted) return new Response(null, { status: 499 });

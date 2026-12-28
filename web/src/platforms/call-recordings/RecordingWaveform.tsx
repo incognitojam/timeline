@@ -1,5 +1,5 @@
 import type { CallMarker, CallWaveform } from "@shared/call-waveform";
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js";
 import { fetchCallWaveform } from "../../lib/api";
 import { formatPlaybackTime } from "../../lib/format";
 
@@ -20,8 +20,25 @@ function bars(peaks: number[]) {
   return path;
 }
 
-// The Timeline host decodes one call at a time, shared by all players.
+// The Timeline host analyses one call at a time. Each player asks once straight
+// away, so saved waveforms never wait, then queues here if the host is busy.
 let pending = Promise.resolve();
+// Bound the wait even on a stalled connection. Allow another tab's analysis
+// and then our own to finish (up to 25 seconds each).
+const MAX_WAIT_MS = 60_000;
+
+function sleep(ms: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    if (ms <= 0 || signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
+  });
+}
 
 export default function RecordingWaveform(props: {
   id: number;
@@ -33,7 +50,12 @@ export default function RecordingWaveform(props: {
   const [data, setData] = createSignal<CallWaveform | "failed" | "unavailable">();
   const controller = new AbortController();
   const { signal } = controller;
-  onCleanup(() => controller.abort());
+  // This player's place in the queue.
+  let place: object | undefined;
+  onCleanup(() => {
+    controller.abort();
+    place = undefined;
+  });
   let observer: IntersectionObserver | undefined;
   onMount(() => {
     if (!container || typeof IntersectionObserver === "undefined") return setVisible(true);
@@ -43,25 +65,45 @@ export default function RecordingWaveform(props: {
     observer.observe(container);
     onCleanup(() => observer?.disconnect());
   });
-  let queued = false;
-  createEffect(() => {
-    if (!visible() || data() !== undefined || queued) return;
-    queued = true;
+  let asking = false;
+  /** Returns when to ask again if the host is busy. Never rejects, which would stop the queue. */
+  const ask = async (deadline: number) => {
+    asking = true;
+    try {
+      const timeout = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+      const result = await fetchCallWaveform(props.id, AbortSignal.any([signal, timeout]));
+      if (signal.aborted) return;
+      if (typeof result === "number") return Date.now() + result * 1000;
+      observer?.disconnect();
+      setData(result ?? "unavailable");
+    } catch {
+      if (!signal.aborted) setData("failed");
+    } finally {
+      asking = false;
+    }
+  };
+  const load = async () => {
+    let retryAt = await ask(Date.now() + MAX_WAIT_MS);
+    if (retryAt === undefined || !visible()) return;
+    const mine = {};
+    place = mine;
     pending = pending.then(async () => {
-      try {
-        // Skip calls scrolled past in the queue, but finish a decode once started.
-        if (signal.aborted || !visible()) return;
-        const result = await fetchCallWaveform(props.id, signal);
-        if (!signal.aborted) {
-          observer?.disconnect();
-          setData(result ?? "unavailable");
-        }
-      } catch {
-        if (!signal.aborted) setData("failed");
-      } finally {
-        queued = false;
+      const deadline = Date.now() + MAX_WAIT_MS;
+      while (place === mine && retryAt !== undefined) {
+        await sleep(Math.min(retryAt, deadline) - Date.now(), signal);
+        if (place !== mine) return;
+        retryAt = await ask(deadline);
+        if (!visible()) break;
       }
+      if (place === mine) place = undefined;
     });
+  };
+  createEffect(() => {
+    if (!visible()) {
+      // Scrolled past: leave the queue, and ask again on coming back. A request
+      // already sent may be decoding, so let it finish.
+      if (!asking) place = undefined;
+    } else if (data() === undefined && !asking && !place) void untrack(load);
   });
 
   return (

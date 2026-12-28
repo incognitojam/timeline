@@ -2337,38 +2337,15 @@ export async function fetchLevellingSuggestion(eventId: number, signal: AbortSig
   return res.ok && (await res.json()) === true;
 }
 
-let missingDecoderUntil = 0;
-
-export async function fetchCallWaveform(eventId: number, cancel: AbortSignal): Promise<CallWaveform | null> {
-  if (Date.now() < missingDecoderUntil) return null;
-  // Bound the queue wait even on a stalled connection. Allow another tab's
-  // analysis and then our own to finish (up to 25 seconds each).
-  const signal = AbortSignal.any([cancel, AbortSignal.timeout(60_000)]);
-  for (;;) {
-    signal.throwIfAborted();
-    const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/waveform`, { signal });
-    if ([404, 413, 415].includes(res.status)) return null;
-    if (res.status !== 503) return parseApiJson<CallWaveform>(res, "Could not load waveform");
-    const { error } = await res.json();
-    if (!res.headers.has("Retry-After")) {
-      if (typeof error === "string" && error.includes("ffmpeg")) missingDecoderUntil = Date.now() + 60_000;
-      return null;
-    }
-    const seconds = Number(res.headers.get("Retry-After"));
-    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) throw new Error("Invalid retry interval");
-    signal.throwIfAborted();
-    await new Promise<void>(resolve => {
-      const timer = setTimeout(() => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      }, seconds * 1000);
-      const onAbort = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-  }
+/** Null when the recording has no waveform, or the seconds to wait while the host analyses another call. */
+export async function fetchCallWaveform(eventId: number, signal: AbortSignal): Promise<CallWaveform | number | null> {
+  const res = await apiFetch(`${API_BASE}/api/call-recordings/${eventId}/waveform`, { signal });
+  if ([404, 413, 415].includes(res.status)) return null;
+  if (res.status !== 503) return parseApiJson<CallWaveform>(res, "Could not load waveform");
+  if (!res.headers.has("Retry-After")) return null;
+  const seconds = Number(res.headers.get("Retry-After"));
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) throw new Error("Invalid retry interval");
+  return seconds;
 }
 
 export async function fetchRecordingTranscript(eventId: number, signal: AbortSignal): Promise<RecordingTranscript> {

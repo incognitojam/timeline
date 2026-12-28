@@ -1,5 +1,11 @@
 import type { CallMarker, CallWaveform } from "../../shared/call-waveform";
 
+/**
+ * Saved results are reused only at this version. Raise it when a change here or
+ * to decode() in waveform-api.ts would give the same recording a different result.
+ */
+export const WAVEFORM_VERSION = 1;
+export const PEAK_COUNT = 512;
 export const SAMPLES_PER_MS = 8;
 const FLOOR = 108; // ~−70 dBFS mean square at 16-bit scale.
 const HOP = 20;
@@ -65,7 +71,7 @@ function ringback(bursts: CallMarker[]) {
 /** 8 kHz mono signed PCM16. Analyse locally without identifying individual keys. */
 export async function analyseWaveform(pcm: Int16Array, signal?: AbortSignal): Promise<CallWaveform> {
   signal?.throwIfAborted();
-  const peaks = Array<number>(512).fill(0);
+  const peaks = Array<number>(PEAK_COUNT).fill(0);
   const keypad: CallMarker[] = [];
   const bursts: CallMarker[] = [];
   let previousKeypad = false;
