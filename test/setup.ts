@@ -7,12 +7,12 @@
 import { recordQueryPlans } from "../src/testing/query-plans/recorder";
 import { afterAll, mock } from "bun:test";
 import { Database } from "../src/db/sqlite";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { createRequire } from "module";
 import * as os from "os";
-import { join, resolve } from "path";
+import { basename, join, resolve } from "path";
 import { createTestFetchGuard } from "../src/testing/fetch-guard";
-import { removeStaleRunDirectories, runDirectoryPrefix } from "../src/testing/run-directories";
+import { createRunDirectory } from "../src/testing/run-directories";
 
 // Tests may replace globalThis.fetch with a route-specific mock, but restoring
 // it must never expose Bun's unrestricted implementation. Keep loopback access
@@ -31,21 +31,24 @@ for (const file of readdirSync(process.cwd()).filter((name) => DOTENV_FILE.test(
 
 // Everything a run writes lives under one directory, removed when the run
 // finishes. A later run removes directories left by runs killed before then.
-const hostTmpdir = os.tmpdir();
-removeStaleRunDirectories(hostTmpdir);
-const runRoot = mkdtempSync(join(hostTmpdir, runDirectoryPrefix()));
-// A preload-level afterAll runs once, after every test file.
+const runRoot = createRunDirectory(os.tmpdir());
 const queryPlanMode = process.env.TIMELINE_QUERY_PLAN_FULL_SUITE;
 if (queryPlanMode !== undefined && queryPlanMode !== "0" && queryPlanMode !== "1") throw new Error("TIMELINE_QUERY_PLAN_FULL_SUITE must be 0 or 1");
 const fullQueryPlanSuite = queryPlanMode === "1";
 delete process.env.TIMELINE_QUERY_PLAN_FULL_SUITE;
+const recordingsDirectory = process.env.TIMELINE_QUERY_PLAN_RECORDINGS || undefined;
+delete process.env.TIMELINE_QUERY_PLAN_RECORDINGS;
 const queryChecker = resolve(import.meta.dir, "../src/testing/query-plans/check.ts");
 const finishQueryRecording = recordQueryPlans();
+// A preload-level afterAll runs once, after every test file. Under --parallel the
+// preload and this hook run for each file instead, so test.sh collects the
+// recordings in one directory and checks them together.
 afterAll(() => {
   try {
-    const recordingPath = join(runRoot, "query-plans.json");
+    const recordingPath = join(recordingsDirectory ?? runRoot, `${basename(runRoot)}.json`);
     const recording = { ...finishQueryRecording(), fullSuite: fullQueryPlanSuite };
     writeFileSync(recordingPath, JSON.stringify(recording));
+    if (recordingsDirectory !== undefined) return;
     const result = Bun.spawnSync([process.execPath, "--no-env-file", queryChecker, recordingPath], { env: process.env, stdout: "inherit", stderr: "inherit" });
     if (result.exitCode !== 0) throw new Error(`Recorded query-plan check failed (exit ${result.exitCode})`);
   } finally {

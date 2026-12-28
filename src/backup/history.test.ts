@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,13 @@ import { Database } from "../db/sqlite";
 import { initDb } from "../db/schema";
 import { backupHistorySyncSource } from "../sync/sources/backup-history";
 import { backupHistory, repositoryEnvironment } from "./history";
+
+// A backup needs more free space than an in-memory temporary directory may have.
+let freeSpace: Mock<typeof fs.statfsSync>;
+beforeEach(() => {
+  freeSpace = spyOn(fs, "statfsSync").mockReturnValue({ bavail: 1024 ** 4, bsize: 1 } as ReturnType<typeof fs.statfsSync>);
+});
+afterEach(() => { freeSpace.mockRestore(); });
 
 test("a scratch run cannot rotate service backups, and R2 needs an explicit destination", async () => {
   const result = await backupHistorySyncSource.sync({
