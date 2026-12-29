@@ -353,6 +353,7 @@ On Android, connect to your tailnet and open the copied HTTPS URL in Chrome.
 Choose **⋮ → Add to Home screen → Install**. Timeline still needs a connection
 to your Mac. After a service update, swipe Timeline away in Recents and reopen
 it from its icon to load the new version.
+Use Chrome 156 or later for sharing. Chrome usually checks for new share targets daily. To get them sooner, uninstall Timeline and install it again.
 
 - **State directory:** `~/.local/share/timeline/tailscale/` — daemon state,
   socket (`tailscaled.sock`). **Login and serve config persist here**, so a

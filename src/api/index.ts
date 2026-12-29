@@ -71,6 +71,7 @@ import { t3Integration } from "./t3";
 import { createInboxSourceRoutes } from "./inbox-sources";
 import { createBankImportRoutes } from "./bank-import";
 import { MAX_REQUEST_BODY_BYTES } from "../inbox/process";
+import { BROWSER_UPLOAD_LIMIT } from "../shared/inbox-upload";
 import { isDateOnly } from "../platforms/bank/shared/event";
 import { importTomlInboxSourcesOnce } from "../inbox/sources-store";
 import { createSecretRoutes } from "./secrets";
@@ -441,7 +442,7 @@ mcpHttp.notFound(c => {
 app.use("*", createHostGuard(apiConfig.server));
 
 // The server takes bodies as large as the largest streamed token upload; every other request keeps Bun's default limit.
-const ordinaryBodyLimit = bodyLimit({ maxSize: 128 * 1024 * 1024, onError: c => c.json({ error: "request_too_large" }, 413) });
+const ordinaryBodyLimit = bodyLimit({ maxSize: BROWSER_UPLOAD_LIMIT, onError: c => c.json({ error: "request_too_large" }, 413) });
 
 // Public traffic terminates in the MCP-only router, including unmatched paths.
 app.use("*", async (c, next) => {
@@ -449,6 +450,10 @@ app.use("*", async (c, next) => {
   const limited = await ordinaryBodyLimit(c, async () => { c.res = await mcpHttp.fetch(c.req.raw); });
   return limited ?? c.res;
 });
+
+// If Chrome couldn't start the worker, discard the share without reading the body.
+app.get("/share/", c => c.redirect("/sync?tab=share", 303));
+app.post("/share/", originGuard, c => c.redirect("/sync?tab=share", 303));
 
 // Server-Timing header (visible in browser DevTools > Network > Timing)
 app.use("*", timing());
@@ -3129,6 +3134,7 @@ const publicPath = process.env.NODE_ENV === "test" || !webDistPath
   : webDistPath;
 for (const name of [
   "manifest.webmanifest",
+  "share/worker.js",
   "icon-192.png",
   "icon-512.png",
   "maskable.png",

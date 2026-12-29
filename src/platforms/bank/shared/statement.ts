@@ -1,3 +1,6 @@
+/** More than anyone's history needs. The shortest rows take about a second a megabyte to read, and the API waits meanwhile. */
+export const MAX_STATEMENT_BYTES = 10 * 1024 * 1024;
+
 /** What a column of a bank statement can hold. */
 export const COLUMN_ROLES = [
   "date", "time", "description", "party", "amount", "moneyOut", "moneyIn", "balance",

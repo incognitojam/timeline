@@ -14,6 +14,7 @@ import { Hono, type Context } from "hono";
 import { stream } from "hono/streaming";
 import { bodyLimit } from "hono/body-limit";
 import { collectExport, collectionRequest, partWaitMs } from "../platforms/claude/collect";
+import { matchesInboxPattern } from "../shared/inbox-upload";
 import { basename, join } from "path";
 import { loadConfig, resolveSourcePath } from "../config";
 import { getAppStateDb } from "../db/app-state";
@@ -711,16 +712,7 @@ export async function uploadTarget(c: Context, sourceName: string, filename: str
   const patterns = sourceConfig.patterns ?? ["*"];
   const matchesPattern = patterns.some((pattern) => {
     if (scope && !new Bun.Glob(pattern).match(filename)) return false;
-    const regex = new RegExp(
-      "^" +
-        pattern
-          .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-          .replace(/\*/g, ".*")
-          .replace(/\?/g, ".") +
-        "$",
-      "i"
-    );
-    return regex.test(filename);
+    return matchesInboxPattern(filename, pattern);
   });
   if (!matchesPattern) {
     return c.json(

@@ -3840,3 +3840,73 @@ for (const direct of [false, true]) for (const automatic of [true, false]) test(
   }
   expect(unexpected).toEqual([]);
 });
+
+test("shared files are claimed once by the matching import and wait for confirmation", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  const inbox = apiResponses["/api/inbox/sources"];
+  await page.route("**/api/inbox/sources", route => route.fulfill({ json: {
+    ...inbox,
+    sources: [
+      { name: "history", parser: "google-timeline", patterns: ["Timeline.json"], enabled: true },
+      { name: "disabled", parser: "bank", patterns: ["*"], enabled: false },
+      { name: "everyday", parser: "bank", account: "Everyday", patterns: ["*.csv"], enabled: true },
+      { name: "savings", parser: "bank", account: "Savings", patterns: ["*.csv"], enabled: true },
+    ],
+  } }));
+  await page.goto("/sync");
+  await page.waitForFunction(async () => !!(await navigator.serviceWorker.getRegistration("/share/"))?.active);
+  const share = async (names: string[]) => {
+    await page.evaluate(names => {
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = "/share/";
+      form.enctype = "multipart/form-data";
+      const input = document.createElement("input");
+      input.type = "file";
+      input.name = "files";
+      input.multiple = true;
+      const files = new DataTransfer();
+      for (const name of names) files.items.add(new File(["sample"], name));
+      input.files = files.files;
+      form.append(input);
+      document.body.append(form);
+      form.submit();
+    }, names);
+  };
+
+  await share(["Timeline.json"]);
+  await expect(page.getByText("Timeline.json", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL("/sync?tab=share");
+  await page.route("**/api/inbox/upload", route => route.fulfill({ json: { success: true, message: "File received" } }));
+  const refresh = page.waitForResponse("**/api/inbox/sources");
+  await page.getByRole("button", { name: "Upload", exact: true }).click();
+  await refresh;
+  await expect(page.getByText("File received")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Upload", exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText(/No shared files/)).toBeVisible();
+  await share(["one.CSV", "two.csv"]);
+  await expect(page.getByRole("button", { name: /New bank account/ })).toBeVisible();
+  await page.getByRole("button", { name: /Savings/ }).click();
+  await expect(page.getByText("2 files selected")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Preview statements" })).toBeVisible();
+  await share(["other.json"]);
+  await expect(page.getByRole("link", { name: "Add source" })).toBeVisible();
+  await share([]);
+  await expect(page.getByText(/No shared files/)).toBeVisible();
+  expect(unexpected).toEqual([]);
+});
+
+test("a foreign form cannot supply a Timeline share", async ({ page }) => {
+  await openApp(page, "/sync");
+  await page.waitForFunction(async () => !!(await navigator.serviceWorker.getRegistration("/share/"))?.active);
+  const action = new URL("/share/", page.url()).href;
+  await page.route("https://other.example.com/", route => route.fulfill({
+    contentType: "text/html",
+    body: `<form method="post" enctype="multipart/form-data" action="${action}"><input type="file" name="files"><button>Send</button></form>`,
+  }));
+  await page.goto("https://other.example.com/");
+  await page.locator("input").setInputFiles({ name: "history.json", mimeType: "application/json", buffer: Buffer.from("{}") });
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText(/Share refused/)).toBeVisible();
+});

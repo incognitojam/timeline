@@ -5,6 +5,14 @@
   "scope": "/",
   "display": "standalone",
   "background_color": "#33275e",
+  "share_target": {
+    "action": "/share/",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "files": [{ "name": "files", "accept": [".csv", "text/csv", "text/comma-separated-values", "application/csv", "application/vnd.ms-excel", ".json", "application/json"] }]
+    }
+  },
   "icons": [
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
