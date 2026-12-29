@@ -348,6 +348,9 @@ describe("rendering", () => {
       { source: "call-recordings", content: "10:00 Speaker 1: quokka-marker", title: "Call" },
       { source: "phone", content: "2m 0s", title: "Call" },
       { source: "recall", content: "screen", title: "Capture" },
+      { source: "spotify-friends", content: "track", title: "Legacy" },
+      { source: "steam-friends", content: "game", title: "Legacy" },
+      { source: "google-location-sharing", content: "location", title: "Legacy" },
     ] as unknown as TimelineEvent[];
     expect(eventsForDayContext(events).map((event) => [event.source, event.content])).toEqual([
       ["call-recordings", null],

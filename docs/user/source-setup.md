@@ -14,7 +14,6 @@
 | SMS/Calls | Texts, call logs (stored as source `phone`) | SMS Backup & Restore app |
 | Reddit | Posts, comments, messages | File export |
 | Spotify | Listening history | File export + API sync |
-| Spotify Friends | Friends' activity | API sync (unofficial) |
 | Jellyfin | Playback Reporting sessions and reconstructed video plays | API sync and activity-log JSON Lines export |
 | Trakt | Watch history | API sync |
 | YouTube | Watch history, likes, searches | Takeout |
@@ -511,42 +510,6 @@ Tracks the public follower count (the "saves"/likes number shown in the Spotify 
    The CSV needs a date column and a count column. A Google Sheets `/edit` URL is rewritten to a CSV export automatically. Seeded rows are marked `origin = 'seed'`; synced rows are `origin = 'api'`.
 
 Query the series with SQL/MCP, e.g. `SELECT observed_date, follower_count FROM spotify_playlist_observations WHERE playlist_id = '...' ORDER BY observed_date`.
-
-## Spotify Friends Setup
-
-Syncs friends' listening activity using Spotify's unofficial internal API (the listening-activity feed behind the web player's "Listening activity" panel), then looks up track, playlist and profile details through other internal routes.
-
-**Caveats:**
-- **Unofficial API** - May break without notice. Spotify's token response states that use of this endpoint isn't permitted under its Developer Terms and Developer Policy; enabling this source is your decision, on your own account.
-- **Cookie expires** - Need to re-extract `sp_dc` yearly
-- **TOTP rotates** - The web player's TOTP secret and version are not committed;
-  update the local config when Spotify changes them
-- **Point-in-time** - Only shows what friends are currently/recently playing
-- **No history** - Can't backfill past activity
-
-1. Log into https://open.spotify.com
-2. Open DevTools (F12) → Application → Cookies → open.spotify.com
-3. Copy the value of the `sp_dc` cookie
-4. Obtain the current encoded TOTP secret and numeric version used by the
-   Spotify web player's token request.
-5. Create `~/.config/timeline/spotify-friends.json`:
-   ```json
-   {
-     "sp_dc": "YOUR_SP_DC_COOKIE",
-     "totp_secret": "YOUR_CURRENT_TOTP_SECRET",
-     "totp_version": 1
-   }
-   ```
-6. Run `bun run src/platforms/spotify/parser-friends.ts status` to verify
-7. Run `bun run src/platforms/spotify/parser-friends.ts` to sync
-
-**Data stored:**
-- Event type: `listen:track:friend`
-- `source`: `spotify-friends`
-- `source_account`: Friend's Spotify username (from URI)
-- `people`: `spotify:<username>` (from URI)
-- `tags`: `album:<name>`, `artist:<name>`, plus `playlist:<name>`/`album:<name>`/`artist:<name>`/`context:<name>` from playback context
-- `raw_data`: The feed entry as returned (`listeningActivity`) with the looked-up `user` and `track` details. Listens stored before the feed change have the older buddylist shape, without `listeningActivity` or `track.durationMs`
 
 ## Google Places Setup
 

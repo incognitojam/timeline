@@ -99,7 +99,6 @@ const reads: Record<string, unknown[]> = {
   fetchMusicRankings: ["all", signal],
   fetchMusicExclusions: [signal],
   fetchRecentMusicPlays: [signal],
-  fetchLatestFriendListens: [signal],
   fetchPlaylistDetail: ["1", signal],
   fetchMemoryIndex: [signal],
   fetchMemoryNote: ["", "note", signal],

@@ -1270,90 +1270,6 @@ app.put("/api/music/exclusions/private-sessions", async (c) => {
   return c.json({ excludePrivateSessions: body.excluded });
 });
 
-interface LatestFriendListenRow {
-  eventId: number;
-  person: string;
-  spotifyId: string;
-  contactId: number | null;
-  contactName: string | null;
-  identityName: string | null;
-  identityAvatarUrl: string | null;
-  rawUserName: string | null;
-  timestamp: string;
-  trackName: string;
-  artistName: string | null;
-  albumName: string | null;
-  imageUrl: string | null;
-}
-
-app.get("/api/music/friends/latest", (c) => {
-  const limitParam = parseIntStrict(c.req.query("limit") ?? "50");
-  const limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam, 1), 100) : 50;
-  const rows = db.prepare(`
-    WITH ranked AS (
-      SELECT
-        e.id,
-        ep.person,
-        e.timestamp,
-        e.title,
-        e.tags,
-        e.raw_data,
-        ROW_NUMBER() OVER (PARTITION BY ep.person ORDER BY e.timestamp DESC, e.id DESC) AS rn
-      FROM event_people ep
-      JOIN events e ON e.id = ep.event_id
-      WHERE ep.source = 'spotify-friends'
-        AND e.source = 'spotify-friends'
-        AND e.type = 'listen:track:friend'
-        AND ep.person LIKE 'spotify:%'
-        AND e.timestamp IS NOT NULL
-    )
-    SELECT
-      ranked.id AS eventId,
-      ranked.person AS person,
-      substr(ranked.person, length('spotify:') + 1) AS spotifyId,
-      c.id AS contactId,
-      c.display_name AS contactName,
-      i.display_name AS identityName,
-      CASE WHEN i.contact_id IS NULL THEN i.avatar_url ELSE ${CONTACT_AVATAR_SQL} END AS identityAvatarUrl,
-      json_extract(ranked.raw_data, '$.user.name') AS rawUserName,
-      ranked.timestamp AS timestamp,
-      ranked.title AS trackName,
-      (
-        SELECT substr(tag.value, length('artist:') + 1)
-        FROM json_each(ranked.tags) tag
-        WHERE tag.value LIKE 'artist:%'
-        LIMIT 1
-      ) AS artistName,
-      json_extract(ranked.raw_data, '$.track.album.name') AS albumName,
-      json_extract(ranked.raw_data, '$.track.imageUrl') AS imageUrl
-    FROM ranked
-    LEFT JOIN identities i
-      ON i.platform = 'spotify'
-      AND i.platform_id = substr(ranked.person, length('spotify:') + 1)
-    LEFT JOIN contacts c ON c.id = i.contact_id
-    WHERE ranked.rn = 1
-      AND (c.hidden IS NULL OR c.hidden = 0)
-    ORDER BY ranked.timestamp DESC, ranked.id DESC
-    LIMIT ?
-  `).all(limit) as LatestFriendListenRow[];
-
-  return c.json({
-    friends: rows.map((row) => ({
-      eventId: row.eventId,
-      person: row.person,
-      spotifyId: row.spotifyId,
-      contactId: row.contactId,
-      name: row.contactName ?? row.identityName ?? row.rawUserName ?? row.spotifyId,
-      avatarUrl: row.identityAvatarUrl,
-      timestamp: row.timestamp,
-      trackName: row.trackName,
-      artistName: row.artistName,
-      albumName: row.albumName,
-      imageUrl: row.imageUrl,
-    })),
-  });
-});
-
 // Tracked playlists with their follower-count time series (the "saves"/likes
 // number). Each playlist includes a compact series for sparklines; the overview
 // derives deltas client-side. See the spotify-playlists sync source.
@@ -2491,7 +2407,7 @@ app.get("/api/contacts/:id/spotify-summary", async (c) => {
   if (!contact) {
     return c.json({ error: "Contact not found", summary: null }, 404);
   }
-  const summary = await getContactSpotifySummary(readDb, contactId);
+  const summary = contact.is_self ? await getContactSpotifySummary(readDb, contactId) : null;
   return c.json({ summary });
 });
 

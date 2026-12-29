@@ -58,7 +58,7 @@ import {
 import type { CursorPage, EventContext, EventGroup } from "./db/queries";
 import type { TimelineEvent } from "./db/schema";
 import { notConfiguredMessage } from "./embeddings/config";
-import { formatWindowHit, type SemanticSearch, searchEmbeddingsWithWindows } from "./embeddings/search";
+import { DEFAULT_SEARCH_EXCLUDED_SOURCES, formatWindowHit, type SemanticSearch, searchEmbeddingsWithWindows } from "./embeddings/search";
 import { exportConversation, hasConversationEvents, renderExportText } from "./export/export";
 import { countTokens } from "./export/tokens";
 import {
@@ -97,7 +97,6 @@ import { GMAIL_SEARCH_TOOL } from "./platforms/google/gmail/shared/search";
 import { DISCORD_FOLLOW_TOOL } from "./platforms/discord/shared/subscription";
 import { getDiscordComponentsText } from "./platforms/discord/shared/components";
 import { isConversationEventType } from "./shared/grouping";
-import { NOISY_MACHINE_SOURCES } from "./shared/noisy-sources";
 import { discordMentionsToPlainText, extractUserMentionIds } from "./platforms/discord/shared/mentions";
 
 const MONTH_NAMES = [
@@ -805,7 +804,7 @@ function locationSearchFilter(filters: {
 /**
  * The sources a query_events call leaves out: those it names, or for a keyword
  * search over every source, the noisy machine sources (AI-assistant sessions,
- * screen recall), with a line saying so. "" leaves nothing out.
+ * screen recall) and retired sources, with a line saying so. "" leaves nothing out.
  */
 function excludedSources(
   excludeSource: string | undefined,
@@ -814,8 +813,8 @@ function excludedSources(
   if (excludeSource !== undefined) return { excludeSources: splitSources(excludeSource), notice: "" };
   if (!keywordSearchOfAll) return { notice: "" };
   return {
-    excludeSources: [...NOISY_MACHINE_SOURCES],
-    notice: `Not searched: ${NOISY_MACHINE_SOURCES.join(", ")} (pass exclude_source: "" to include them).\n`,
+    excludeSources: [...DEFAULT_SEARCH_EXCLUDED_SOURCES],
+    notice: `Not searched: ${DEFAULT_SEARCH_EXCLUDED_SOURCES.join(", ")} (pass exclude_source: "" to include them).\n`,
   };
 }
 
@@ -1105,7 +1104,7 @@ Examples:
       longitude: z.number().optional().describe("Longitude for coordinate search"),
       radius_km: z.number().optional().describe("Search radius in km when latitude/longitude are given (default 1; ignored otherwise)"),
       limit: z.number().int().min(1).max(MAX_EVENT_LIMIT).optional().default(50).describe(`Max results (default 50, max ${MAX_EVENT_LIMIT})`),
-      exclude_source: z.string().optional().describe('Leave out these sources (comma-separated). A keyword search over all sources leaves out AI-assistant sessions and screen recall unless given; "" keeps them'),
+      exclude_source: z.string().optional().describe('Leave out these sources (comma-separated). A keyword search of all leaves out AI sessions, screen recall and retired sources unless given; "" keeps them'),
       cursor: cursorParam,
       full_content: z.boolean().optional().default(false).describe("Return full content instead of truncated previews"),
       group_by_conversation: groupParam,

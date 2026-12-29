@@ -93,7 +93,6 @@ function musicExclusionsApi(initial: { id: number; kind: string; label: string }
     }
     return Response.json({
       playlists: [],
-      friends: [],
       recent: [{
         eventId: 42, timestamp: "2026-03-01T00:00:00Z", trackName: "Example Track", artistName: "Example Artist",
         albumName: null, trackUri: "spotify:track:example", imageUrl: null, playlistUri: null, playlistName: null,
@@ -114,9 +113,6 @@ describe("music route query cache", () => {
       const url = new URL(String(input), "http://example.com");
       if (url.pathname === "/api/playlists") {
         return Promise.resolve(Response.json({ playlists: [] }));
-      }
-      if (url.pathname === "/api/music/friends/latest") {
-        return Promise.resolve(Response.json({ friends: [] }));
       }
       if (url.pathname === "/api/music/rankings") {
         return Promise.resolve(Response.json({
@@ -143,13 +139,11 @@ describe("music route query cache", () => {
 
     const firstVisit = renderOverview(client);
     expect(await firstVisit.findByText("No playlists tracked yet.")).toBeInTheDocument();
-    expect(await firstVisit.findByText("No friend listens yet.")).toBeInTheDocument();
     cleanup();
 
     const revisit = renderOverview(client);
     expect(await revisit.findByText("No playlists tracked yet.")).toBeInTheDocument();
-    expect(revisit.getByText("No friend listens yet.")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("shows listening time alongside play counts for tracks and artists", async () => {
@@ -157,9 +151,6 @@ describe("music route query cache", () => {
       const url = new URL(String(input), "http://example.com");
       if (url.pathname === "/api/playlists") {
         return Promise.resolve(Response.json({ playlists: [] }));
-      }
-      if (url.pathname === "/api/music/friends/latest") {
-        return Promise.resolve(Response.json({ friends: [] }));
       }
       if (url.pathname === "/api/music/rankings") {
         return Promise.resolve(Response.json({

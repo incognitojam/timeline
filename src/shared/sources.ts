@@ -31,6 +31,11 @@ export function sourceIdsWithTraits(matches: (traits: SourceTraits) => boolean):
   return DECLARED_SOURCES.filter((source) => source.traits && matches(source.traits)).map((source) => source.id);
 }
 
+/** Sources retained solely to interpret events from older databases. */
+export const LEGACY_ONLY_SOURCES = DECLARED_SOURCES
+  .filter((source) => source.legacyEventTypes?.length && !source.eventTypes?.length)
+  .map((source) => source.id);
+
 /** Sources hidden until the user chooses to show them. */
 export const DEFAULT_HIDDEN_SOURCES: readonly string[] = sourceIdsWithTraits((traits) => traits.defaultHidden === true);
 

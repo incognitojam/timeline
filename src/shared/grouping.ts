@@ -68,7 +68,6 @@ export const PERSONAL_SOURCES: readonly string[] = sourceIdsWithTraits(
 );
 
 // Sources that should be grouped by time proximity (sessions)
-// Note: spotify-friends is handled specially in groupEvents() with per-person grouping
 export const SESSION_SOURCES = new Set(
   sourceIdsWithTraits((traits) => traits.session !== undefined && traits.session.reactionsOnly !== true),
 );
@@ -118,19 +117,6 @@ function toISOString(ts: string | Date | null): string | null {
   if (typeof ts === "string") return ts;
   if (ts instanceof Date) return ts.toISOString();
   return null;
-}
-
-// Extract first person from people JSON field
-function extractFirstPerson(peopleJson: string | null): string {
-  if (!peopleJson) return "unknown";
-  try {
-    const people = JSON.parse(peopleJson);
-    if (!Array.isArray(people)) return "unknown";
-    const first = people[0];
-    return typeof first === "string" && first ? first : "unknown";
-  } catch {
-    return "unknown";
-  }
 }
 
 // Collect each event's sender (people[0]) so a group's participants mean "who
@@ -462,10 +448,6 @@ function groupByTimeProximity<T extends GroupableEvent>(
 
       label = serverName || "Minecraft session";
       summary = parts.join(", ");
-    } else if (source === "spotify-friends") {
-      const artists = extractArtistsFromEvents(groupEvents);
-      label = formatArtistLabel(artists);
-      summary = `${groupEvents.length} track${groupEvents.length !== 1 ? "s" : ""}`;
     } else if (source === "recall") {
       // Recall captures store the frontmost app in `title`. Show top apps in
       // the session label so the user can skim what they were working on.
@@ -583,40 +565,6 @@ export function groupEvents<T extends GroupableEvent>(
   for (const [, sourceEvents] of messageEvents) {
     const groups = groupMessagesByConversation(sourceEvents, conversationGap, options.dayTimeline === true);
     results.push(...groups);
-  }
-
-  // Handle spotify-friends with per-person grouping
-  const spotifyFriendsEvents = sessionEvents.get("spotify-friends");
-  if (spotifyFriendsEvents && spotifyFriendsEvents.length > 0) {
-    sessionEvents.delete("spotify-friends"); // Don't process in normal loop
-
-    // Separate by person (friend)
-    const byPerson = new Map<string, T[]>();
-    for (const event of spotifyFriendsEvents) {
-      const person = extractFirstPerson(event.people);
-      let arr = byPerson.get(person);
-      if (!arr) {
-        arr = [];
-        byPerson.set(person, arr);
-      }
-      arr.push(event);
-    }
-
-    // Group each person's events by time proximity
-    const gapMinutes = SESSION_GAP_MINUTES["spotify-friends"] || 5;
-    for (const [person, personEvents] of byPerson) {
-      const groups = groupByTimeProximity(personEvents, gapMinutes);
-      for (const group of groups) {
-        group.participants = [person];
-        // Include person in ID to avoid collisions when multiple friends have sessions at same time
-        group.id = `${group.id}:${person}`;
-        if (group.events.length === 1) {
-          results.push({ ...group, type: "single" });
-        } else {
-          results.push(group);
-        }
-      }
-    }
   }
 
   // Handle steam with per-type grouping (sessions stand alone, additions/achievements group)

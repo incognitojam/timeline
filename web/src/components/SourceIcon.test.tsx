@@ -21,7 +21,7 @@ describe("SourceIcon", () => {
 
   it("uses the source family icon for source variants", () => {
     const base = render(() => <SourceIcon source="spotify" />);
-    const variant = render(() => <SourceIcon source="spotify-friends" />);
+    const variant = render(() => <SourceIcon source="spotify-playlists" />);
     expect(variant.container.innerHTML).toBe(base.container.innerHTML);
   });
 

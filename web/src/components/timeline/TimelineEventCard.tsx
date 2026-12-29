@@ -53,13 +53,6 @@ function getSender(event: TimelineEvent): string | null {
 
 // Format content for display, suppressing redundant patterns
 function formatContent(event: TimelineEvent): string | null {
-  if (event.source === "spotify-friends" && event.content) {
-    const artistMatch = event.content.match(/by (.+?)(?:\s+from\s+|$)/);
-    const albumMatch = event.content.match(/from (.+)$/);
-    if (artistMatch && albumMatch) {
-      return `${albumMatch[1]} by ${artistMatch[1]}`;
-    }
-  }
   // Steam sessions: content is "Played <game>" which is redundant with the title
   if (event.source === "steam" && event.type === "steam:session") {
     return null;
@@ -190,28 +183,12 @@ export default function TimelineEventCard(props: Props) {
               </span>
               <Show when={!isJellyfin(props.event)}>
                 <span class="text-xs text-muted-foreground">
-                  {(props.event.source === "spotify" || props.event.source === "spotify-friends") ? "1 track" : props.event.type}
+                  {props.event.source === "spotify" ? "1 track" : props.event.type}
                   <Show when={traktDescriptor()}>
                     {(desc) => <>{" "}&bull; {desc()}</>}
                   </Show>
                   <Show when={props.event.duration_ms}>
                     {(dur) => <>{" "}&bull; {formatDuration(dur())}</>}
-                  </Show>
-                  <Show when={props.event.source === "spotify-friends" && senderIdentifier()}>
-                    {(ident) => (
-                      <>
-                        {" "}&bull;{" "}
-                        <button
-                          class="cursor-pointer hover:text-primary hover:underline"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            props.onPersonClick?.(ident(), props.event.source, e);
-                          }}
-                        >
-                          {sender()}
-                        </button>
-                      </>
-                    )}
                   </Show>
                 </span>
               </Show>
@@ -295,7 +272,7 @@ export default function TimelineEventCard(props: Props) {
               </p>
             </Show>
 
-            <Show when={!isManual() && props.event.source !== "spotify-friends" && !(props.event.source === "youtube" && sender() === props.event.title) && senderLabel() && senderIdentifier()}>
+            <Show when={!isManual() && !(props.event.source === "youtube" && sender() === props.event.title) && senderLabel() && senderIdentifier()}>
               {(ident) => (
                 <button
                   class="text-xs text-muted-foreground hover:text-primary hover:underline cursor-pointer"

@@ -1575,10 +1575,11 @@ export default function ContactsView() {
                 </div>
               </Show>
 
-              {/* Spotify Activity */}
-              <div class="mb-6">
-                <ContactSpotifySummary contactId={selected().contact.id} />
-              </div>
+              <Show when={selected().contact.is_self}>
+                <div class="mb-6">
+                  <ContactSpotifySummary contactId={selected().contact.id} />
+                </div>
+              </Show>
 
               {/* Conversations */}
               <div class="mb-6">

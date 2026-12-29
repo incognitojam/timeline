@@ -119,9 +119,6 @@ describe("route query cache", () => {
       if (url.pathname === "/api/playlists") {
         return Promise.resolve(Response.json({ playlists: [] }));
       }
-      if (url.pathname === "/api/music/friends/latest") {
-        return Promise.resolve(Response.json({ friends: [] }));
-      }
       if (url.pathname === "/api/music/rankings") {
         return Promise.resolve(Response.json({
           period: url.searchParams.get("period"),
@@ -176,8 +173,6 @@ describe("route query cache", () => {
     await client.fetchQuery(queryOptions.musicRankings("4w"));
     await client.fetchQuery(queryOptions.musicRecent());
     await client.fetchQuery(queryOptions.musicRecent());
-    await client.fetchQuery(queryOptions.musicFriendListens());
-    await client.fetchQuery(queryOptions.musicFriendListens());
     await client.fetchQuery(queryOptions.musicPlaylist("playlist-a"));
     await client.fetchQuery(queryOptions.musicPlaylist("playlist-a"));
     await client.fetchQuery(queryOptions.codingProject("project-a"));
@@ -185,13 +180,13 @@ describe("route query cache", () => {
     await client.fetchQuery(queryOptions.discordServers());
     await client.fetchQuery(queryOptions.discordServers());
 
-    expect(fetchMock).toHaveBeenCalledTimes(7);
+    expect(fetchMock).toHaveBeenCalledTimes(6);
 
     await client.fetchQuery(queryOptions.musicRankings("6m"));
     await client.fetchQuery(queryOptions.musicPlaylist("playlist-b"));
     await client.fetchQuery(queryOptions.codingProject("project-b"));
 
-    expect(fetchMock).toHaveBeenCalledTimes(10);
+    expect(fetchMock).toHaveBeenCalledTimes(9);
   });
 
   it("reuses every loaded coding-session page", async () => {
@@ -258,7 +253,6 @@ describe("route query cache", () => {
     const client = new QueryClient({ defaultOptions: queryClientDefaultOptions });
 
     await expect(client.fetchQuery(queryOptions.musicPlaylists())).rejects.toThrow("Service unavailable");
-    await expect(client.fetchQuery(queryOptions.musicFriendListens())).rejects.toThrow("Service unavailable");
     await expect(client.fetchQuery(queryOptions.musicPlaylist("playlist-a"))).rejects.toThrow("Service unavailable");
     await expect(client.fetchQuery(queryOptions.discordServers())).rejects.toThrow("Service unavailable");
     await expect(client.fetchInfiniteQuery(queryOptions.codingProjectSessions("project-a")))

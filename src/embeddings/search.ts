@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import type { EmbeddingsConfig } from "../config";
 import type { QueryExecutor } from "../db/pool";
+import { LEGACY_ONLY_SOURCES } from "../shared/sources";
 import { NOISY_MACHINE_SOURCES } from "../shared/noisy-sources";
 import { searchEventVectors } from "./compact";
 import { createEmbeddingClient, resolveEmbeddingProfile } from "./config";
@@ -14,12 +15,12 @@ import {
 import { parseConversationKey } from "./windows";
 
 /**
- * Sources excluded from semantic search results by default: AI-agent session
+ * Search excludes legacy-only sources by default. AI-agent session
  * transcripts and screen-recall OCR are verbose, topically dense, and mention
  * everything, so they crowd out the events a query is actually about. They stay
  * in the index — callers opt back in by passing their own exclusion list.
  */
-export const DEFAULT_SEARCH_EXCLUDED_SOURCES = NOISY_MACHINE_SOURCES;
+export const DEFAULT_SEARCH_EXCLUDED_SOURCES = [...NOISY_MACHINE_SOURCES, ...LEGACY_ONLY_SOURCES];
 
 /** What semantic search needs: the embedding model and read access to its index. */
 export interface SemanticSearch {

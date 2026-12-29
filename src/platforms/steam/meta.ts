@@ -13,6 +13,7 @@ export const steamMeta = {
     {
       id: "steam-friends",
       label: "Steam Friends",
+      traits: { defaultHidden: true },
       legacyEventTypes: ["steam:achievement:friend", "steam:session:friend"],
     },
   ],

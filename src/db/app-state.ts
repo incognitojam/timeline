@@ -267,7 +267,6 @@ export function initAppStateDb(db: Database) {
   `);
 
   // Spotify resources cache - URI → name mappings for playlists, albums, artists
-  // Populated from spotify-friends (has names inline) and API lookups
   db.exec(`
     CREATE TABLE IF NOT EXISTS spotify_resources (
       uri TEXT PRIMARY KEY,

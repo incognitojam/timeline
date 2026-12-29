@@ -158,8 +158,8 @@ const timelineSourceIconEvents = [
   ),
   searchEvent(
     2103,
-    "spotify-friends",
-    "listen:track:friend",
+    "spotify",
+    "listen:track",
     "2025-01-15T09:45:00.000Z",
     "Night Drive",
     "Night Drive by Example Artist",
@@ -976,36 +976,6 @@ const apiResponses = {
       },
     ],
   },
-  "/api/music/friends/latest": {
-    friends: [
-      {
-        eventId: 101,
-        person: "spotify:alice",
-        spotifyId: "alice",
-        contactId: 1,
-        name: "Alice",
-        avatarUrl: null,
-        timestamp: "2025-01-15T10:00:00.000Z",
-        trackName: "Morning Light",
-        artistName: "Example Artist",
-        albumName: "Daybreak",
-        imageUrl: null,
-      },
-      {
-        eventId: 102,
-        person: "spotify:bob",
-        spotifyId: "bob",
-        contactId: null,
-        name: "Bob",
-        avatarUrl: null,
-        timestamp: "2025-01-14T18:30:00.000Z",
-        trackName: "Open Road",
-        artistName: "Sample Band",
-        albumName: "Sample Album",
-        imageUrl: null,
-      },
-    ],
-  },
 };
 
 async function mockApi(page: Page): Promise<string[]> {
@@ -1282,8 +1252,7 @@ test("opens the latest day after the first import", async ({ page }) => {
   await expectAppReady(page, unexpectedRequests);
 });
 
-test("renders source icons on a populated timeline", async ({ page }) => {
-  const unexpectedRequests = await mockApi(page);
+async function mockTimelineDay(page: Page, events: TimelineEvent[]) {
   await page.route(
     (url) => url.pathname === "/api/day",
     async (route) => {
@@ -1291,21 +1260,26 @@ test("renders source icons on a populated timeline", async ({ page }) => {
         json: {
           date: TEST_DATE,
           centerTimestamp: `${TEST_DATE}T12:00:00.000Z`,
-          events: timelineSourceIconEvents,
+          events,
           attachments: {},
           summary: {
-            totalEvents: timelineSourceIconEvents.length,
-            bySource: timelineSourceIconEvents.map((event) => ({ source: event.source, count: 1 })),
-            byType: timelineSourceIconEvents.map((event) => ({ type: event.type, count: 1 })),
+            totalEvents: events.length,
+            bySource: events.map((event) => ({ source: event.source, count: 1 })),
+            byType: events.map((event) => ({ type: event.type, count: 1 })),
             timeRange: {
-              earliest: timelineSourceIconEvents[0].timestamp,
-              latest: timelineSourceIconEvents[timelineSourceIconEvents.length - 1].timestamp,
+              earliest: events[0].timestamp,
+              latest: events[events.length - 1].timestamp,
             },
           },
         },
       });
     },
   );
+}
+
+test("renders source icons on a populated timeline", async ({ page }) => {
+  const unexpectedRequests = await mockApi(page);
+  await mockTimelineDay(page, timelineSourceIconEvents);
   await page.clock.setFixedTime(new Date("2025-01-15T12:00:00.000Z"));
   await page.goto(`/?date=${TEST_DATE}`);
 
@@ -1317,6 +1291,33 @@ test("renders source icons on a populated timeline", async ({ page }) => {
   await expectAppReady(page, unexpectedRequests);
 
   await expect(page).toHaveScreenshot("timeline-source-icons.png");
+});
+
+test("hides legacy activity once while keeping saved day filters", async ({ page }) => {
+  const unexpectedRequests = await mockApi(page);
+  const events = [
+    ...timelineSourceIconEvents,
+    searchEvent(2201, "spotify-friends", "listen:track:friend", `${TEST_DATE}T10:30:00Z`, "Old track", ""),
+    searchEvent(2202, "steam-friends", "steam:session:friend", `${TEST_DATE}T10:45:00Z`, "Old game", ""),
+    searchEvent(2203, "google-location-sharing", "location:shared", `${TEST_DATE}T11:00:00Z`, "Old location", ""),
+  ];
+  await mockTimelineDay(page, events);
+  await page.addInitScript(() => {
+    if (localStorage.getItem("timeline:hiddenSources") !== null) return;
+    localStorage.setItem("timeline:hiddenSources", '["youtube"]');
+    localStorage.setItem("timeline:hiddenSources:defaultsApplied", "1");
+  });
+  await page.goto(`/?date=${TEST_DATE}`);
+  await expect(page.getByText("Night Drive", { exact: true })).toBeVisible();
+  await expect(page.locator(".timeline-section-content .source-icon svg")).toHaveCount(3);
+  await page.getByRole("button", { name: "Filter sources, 4 hidden" }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: /YouTube/ })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("menuitemcheckbox", { name: /Spotify Friends/ }).click();
+  await expect(page.getByText("Old track", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Old track", { exact: true })).toBeVisible();
+  await expect(page.locator(".timeline-section-content .source-icon svg")).toHaveCount(4);
+  await expectAppReady(page, unexpectedRequests);
 });
 
 test("renders the day vitals strip", async ({ page }) => {
@@ -1658,7 +1659,7 @@ test("renders attachments", async ({ page }) => {
   await expect(page).toHaveTitle("Attachments · Timeline");
   await expect(page.getByRole("heading", { name: "Attachments", level: 1 })).toBeVisible();
   await expect(page.getByRole("link", { name: "Indexing" })).toHaveAttribute("href", "/settings/indexing");
-  const sourceFilter = page.getByRole("button", { name: "Filter sources, 1 hidden" });
+  const sourceFilter = page.getByRole("button", { name: "Filter sources, 4 hidden" });
   await sourceFilter.click();
   await expect(page.getByRole("menuitemcheckbox", { name: /Discord/ })).toHaveAttribute(
     "aria-checked",
@@ -2786,10 +2787,7 @@ test("renders music", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Yesterday 1 plays", level: 4 })).toBeVisible();
   await expect(page.locator('a[href="/event/201"]').first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Tracked playlists", level: 2 })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Friends listening", level: 2 })).toBeVisible();
   await expect(page.getByRole("link", { name: /Focus Mix/ })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Alice", exact: true })).toBeVisible();
-  await expect(page.locator('a[href="/event/101"]')).toBeVisible();
   await expectAppReady(page, unexpectedRequests);
 
   await expect(page).toHaveScreenshot("music-overview.png");

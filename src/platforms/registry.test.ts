@@ -20,7 +20,7 @@ import {
   SOCIAL_SOURCES,
 } from "../shared/grouping";
 import { NOISY_MACHINE_SOURCES } from "../shared/noisy-sources";
-import { DEFAULT_HIDDEN_SOURCES } from "../shared/sources";
+import { DEFAULT_HIDDEN_SOURCES, LEGACY_ONLY_SOURCES } from "../shared/sources";
 import { PLATFORMS } from ".";
 import { PLATFORM_METAS } from "./metas";
 import { collectRenderers, collectSeedSources, collectSyncSources, type PlatformModule } from "./registry";
@@ -54,7 +54,6 @@ const EXPECTED_SYNC_ORDER = [
   "google-places",
   "opencode",
   "spotify",
-  "spotify-friends",
   "spotify-playlists",
   "conductor",
   "t3code",
@@ -101,7 +100,6 @@ const EXPECTED_SEED_ORDER = [
   "google-health",
   "opencode",
   "spotify",
-  "spotify-friends",
   "conductor",
   "t3code",
   "codex",
@@ -266,7 +264,7 @@ describe("source groups derived from traits", () => {
 
   test("keep session sources and their gaps", () => {
     expect(sorted(SESSION_SOURCES)).toEqual(
-      sorted(["spotify", "youtube", "trakt", "jellyfin", "chrome", "google-search", "spotify-friends", "google-playstore", "steam", "minecraft", "recall", "swarm"]),
+      sorted(["spotify", "youtube", "trakt", "jellyfin", "chrome", "google-search", "google-playstore", "steam", "minecraft", "recall", "swarm"]),
     );
     expect(SESSION_GAP_MINUTES).toEqual({
       spotify: 10,
@@ -275,7 +273,6 @@ describe("source groups derived from traits", () => {
       jellyfin: 30,
       chrome: 30,
       "google-search": 15,
-      "spotify-friends": 15,
       "google-playstore": 30,
       steam: 30,
       minecraft: 10,
@@ -287,7 +284,8 @@ describe("source groups derived from traits", () => {
 
   test("keep noisy, hidden, usage and phone identity sources", () => {
     expect(sorted(NOISY_MACHINE_SOURCES)).toEqual(sorted(["claude-code", "conductor", "amp", "t3code", "codex", "opencode", "recall"]));
-    expect(DEFAULT_HIDDEN_SOURCES).toEqual(["recall"]);
+    expect(LEGACY_ONLY_SOURCES).toEqual(["google-location-sharing", "spotify-friends", "steam-friends"]);
+    expect(DEFAULT_HIDDEN_SOURCES).toEqual([...LEGACY_ONLY_SOURCES, "recall"]);
     expect(sorted(AI_USAGE_SOURCES)).toEqual(sorted(["claude-code", "conductor", "amp", "opencode", "codex"]));
     expect(sorted(PHONE_IDENTITY_SOURCES)).toEqual(["google-messages", "phone", "whatsapp"]);
   });

@@ -7,6 +7,7 @@ import {
   streamText,
 } from "ai";
 import { type AccountNamer, accountNamer } from "../inbox/sources-store";
+import { LEGACY_ONLY_SOURCES } from "../shared/sources";
 import { getEvents } from "../db/queries";
 import type { QueryExecutor } from "../db/pool";
 import { renderEvents, groupEvents, renderEventGroup } from "../export/render";
@@ -25,10 +26,9 @@ import { getContextLength, getDefaultModel, resolveLanguageModel } from "../llm"
  * (day summaries, journal questions, and the cited-group rebuild).
  * - recall: screen captures dump frontmost-app names with no useful narrative
  *   context (and OCR text would explode the token count further).
- * - spotify-friends / steam-friends: other people's activity, not the user's day.
- *   steam-friends no longer syncs, but databases keep its existing events.
+ * - Legacy-only sources record other people's activity.
  */
-const SUMMARY_EXCLUDED_SOURCES = new Set(["recall", "spotify-friends", "steam-friends"]);
+const SUMMARY_EXCLUDED_SOURCES = new Set(["recall", ...LEGACY_ONLY_SOURCES]);
 
 /**
  * Sources whose events stay in those contexts without their content: a call

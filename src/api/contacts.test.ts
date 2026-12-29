@@ -16,6 +16,7 @@ import { getDb } from "../db/schema";
 import { seed } from "../testing/seed";
 import {
   createContact,
+  updateContact,
   upsertIdentity,
   linkIdentityToContact,
   deleteContact,
@@ -1011,6 +1012,18 @@ describe("Contact API Tests", () => {
   });
 
   describe("Contact Spotify Summary", () => {
+    async function requestOwnSummary(id: number) {
+      const db = getDb();
+      const previous = db.query<{ id: number }, []>("SELECT id FROM contacts WHERE is_self = 1").get();
+      updateContact(db, id, { isSelf: true });
+      try {
+        return await app.request(`/api/contacts/${id}/spotify-summary`);
+      } finally {
+        if (previous) updateContact(db, previous.id, { isSelf: true });
+        else updateContact(db, id, { isSelf: false });
+      }
+    }
+
     test("GET /api/contacts/:id/spotify-summary returns 404 for non-existent contact", async () => {
       const res = await app.request("/api/contacts/999999/spotify-summary");
       expect(res.status).toBe(404);
@@ -1037,32 +1050,31 @@ describe("Contact API Tests", () => {
     test("GET /api/contacts/:id/spotify-summary returns aggregated data", async () => {
       const db = getDb();
 
-      // Insert spotify-friends events
       const insertEvent = db.prepare(`
         INSERT INTO events (source, source_id, type, timestamp, title, content, people, tags, raw_data)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}')
       `);
 
       insertEvent.run(
-        "spotify-friends", "sf-test-1", "listen:track:friend",
+        "spotify", "sp-test-1", "listen:track",
         "2025-01-01T10:00:00Z", "Track Alpha", "Track Alpha by Artist One",
         JSON.stringify(["spotify:spotify_summary_test"]),
         JSON.stringify(["artist:Artist One", "album:Album X"])
       );
       insertEvent.run(
-        "spotify-friends", "sf-test-2", "listen:track:friend",
+        "spotify", "sp-test-2", "listen:track",
         "2025-01-02T10:00:00Z", "Track Beta", "Track Beta by Artist One",
         JSON.stringify(["spotify:spotify_summary_test"]),
         JSON.stringify(["artist:Artist One", "album:Album Y"])
       );
       insertEvent.run(
-        "spotify-friends", "sf-test-3", "listen:track:friend",
+        "spotify", "sp-test-3", "listen:track",
         "2025-01-03T10:00:00Z", "Track Alpha", "Track Alpha by Artist One",
         JSON.stringify(["spotify:spotify_summary_test"]),
         JSON.stringify(["artist:Artist One", "album:Album X"])
       );
       insertEvent.run(
-        "spotify-friends", "sf-test-4", "listen:track:friend",
+        "spotify", "sp-test-4", "listen:track",
         "2025-01-04T10:00:00Z", "Track Gamma", "Track Gamma by Artist Two",
         JSON.stringify(["spotify:spotify_summary_test"]),
         JSON.stringify(["artist:Artist Two", "album:Album Z"])
@@ -1071,7 +1083,7 @@ describe("Contact API Tests", () => {
       // Create contact and link spotify identity
       const createRes = await app.request("/api/contacts", {
         method: "POST",
-        body: JSON.stringify({ displayName: "Spotify Test Friend" }),
+        body: JSON.stringify({ displayName: "Spotify Test Listener" }),
         headers: { "Content-Type": "application/json" },
       });
       const { contact } = await createRes.json();
@@ -1080,7 +1092,7 @@ describe("Contact API Tests", () => {
         INSERT INTO identities (platform, platform_id, display_name)
         VALUES (?, ?, ?)
         ON CONFLICT(platform, platform_id) DO NOTHING
-      `).run("spotify", "spotify_summary_test", "Spotify Test Friend");
+      `).run("spotify", "spotify_summary_test", "Spotify Test Listener");
 
       await app.request(`/api/identities/${encodeURIComponent("spotify:spotify_summary_test")}/link`, {
         method: "POST",
@@ -1088,7 +1100,10 @@ describe("Contact API Tests", () => {
         headers: { "Content-Type": "application/json" },
       });
 
-      const res = await app.request(`/api/contacts/${contact.id}/spotify-summary`);
+      const other = await app.request(`/api/contacts/${contact.id}/spotify-summary`);
+      expect((await other.json()).summary).toBeNull();
+
+      const res = await requestOwnSummary(contact.id);
       expect(res.status).toBe(200);
       const json = await res.json();
 
@@ -1119,19 +1134,19 @@ describe("Contact API Tests", () => {
 
       // "Stay" by Artist A (2 listens) and "Stay" by Artist B (1 listen)
       insertEvent.run(
-        "spotify-friends", "sf-dup-1", "listen:track:friend",
+        "spotify", "sp-dup-1", "listen:track",
         "2025-02-01T10:00:00Z", "Stay", "Stay by Artist A",
         JSON.stringify(["spotify:spotify_dup_test"]),
         JSON.stringify(["artist:Artist A"])
       );
       insertEvent.run(
-        "spotify-friends", "sf-dup-2", "listen:track:friend",
+        "spotify", "sp-dup-2", "listen:track",
         "2025-02-02T10:00:00Z", "Stay", "Stay by Artist A",
         JSON.stringify(["spotify:spotify_dup_test"]),
         JSON.stringify(["artist:Artist A"])
       );
       insertEvent.run(
-        "spotify-friends", "sf-dup-3", "listen:track:friend",
+        "spotify", "sp-dup-3", "listen:track",
         "2025-02-03T10:00:00Z", "Stay", "Stay by Artist B",
         JSON.stringify(["spotify:spotify_dup_test"]),
         JSON.stringify(["artist:Artist B"])
@@ -1156,7 +1171,7 @@ describe("Contact API Tests", () => {
         headers: { "Content-Type": "application/json" },
       });
 
-      const res = await app.request(`/api/contacts/${contact.id}/spotify-summary`);
+      const res = await requestOwnSummary(contact.id);
       const json = await res.json();
 
       // Should have two separate "Stay" entries with different artists
@@ -1217,7 +1232,7 @@ describe("Contact API Tests", () => {
         headers: { "Content-Type": "application/json" },
       });
 
-      const res = await app.request(`/api/contacts/${contact.id}/spotify-summary`);
+      const res = await requestOwnSummary(contact.id);
       const json = await res.json();
 
       // Only the track listen should be counted

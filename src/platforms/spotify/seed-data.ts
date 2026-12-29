@@ -1,7 +1,6 @@
 /**
- * Shared catalogue for the "life" generators (Spotify, Spotify friends): real,
- * well-known albums with approximate album-version track lengths. Ids and
- * artwork are synthetic.
+ * Spotify seed catalogue of well-known albums with approximate track lengths.
+ * IDs and artwork are synthetic.
  */
 import { Rng } from "../../seed/rng";
 
@@ -113,17 +112,6 @@ const ALBUMS: readonly AlbumSpec[] = [
   ["Fred again..", "Actual Life 3 (January 1 - September 9 2022)", "2022-10-28", [
     ["Delilah (pull me out of this)", "4:33"], ["Danielle (smile on my face)", "3:54"],
   ]],
-  // Mostly the friends' taste rather than Alex's.
-  ["Charli xcx", "BRAT", "2024-06-07", [["360", "2:13"], ["Von dutch", "2:44"], ["Apple", "2:31"]]],
-  ["Dua Lipa", "Future Nostalgia", "2020-03-27", [["Don't Start Now", "3:03"], ["Levitating", "3:23"]]],
-  ["Tyler, The Creator", "IGOR", "2019-05-17", [["EARFQUAKE", "3:10"]]],
-  ["Tyler, The Creator", "CHROMAKOPIA", "2024-10-28", [["St. Chroma", "3:17"], ["Sticky", "4:13"]]],
-  ["Foo Fighters", "The Colour and the Shape", "1997-05-20", [["Everlong", "4:10"], ["My Hero", "4:20"]]],
-  ["Queens of the Stone Age", "Songs for the Deaf", "2002-08-27", [["No One Knows", "4:38"]]],
-  ["Jamie xx", "In Colour", "2015-05-29", [["Gosh", "4:53"], ["Loud Places", "4:43"]]],
-  ["Bicep", "Isles", "2021-01-22", [["Apricots", "5:30"], ["Atlas", "4:51"]]],
-  ["Olivia Rodrigo", "GUTS", "2023-09-08", [["vampire", "3:39"], ["bad idea right?", "3:04"]]],
-  ["Olivia Rodrigo", "SOUR", "2021-05-21", [["drivers license", "4:02"]]],
 ];
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -153,14 +141,6 @@ export const CATALOGUE: readonly CatalogueTrack[] = ALBUMS.flatMap(([artist, alb
     artistUri: `spotify:artist:${spotifyId(artist)}`,
   })),
 );
-
-export function tracksBy(artists: readonly string[]): CatalogueTrack[] {
-  const wanted = new Set(artists);
-  const found = CATALOGUE.filter((t) => wanted.has(t.artist));
-  const missing = artists.filter((a) => !found.some((t) => t.artist === a));
-  if (missing.length > 0) throw new Error(`Catalogue has no tracks for: ${missing.join(", ")}`);
-  return found;
-}
 
 /**
  * Album artwork as an inline SVG gradient, so the music UI renders covers
