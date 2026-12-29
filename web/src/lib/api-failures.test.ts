@@ -67,6 +67,7 @@ const reads: Record<string, unknown[]> = {
   fetchBiomarkers: [signal],
   fetchDayHealth: ["2026-01-01"],
   fetchTrackImages: [["spotify:track:1"]],
+  gmailSubscriptions: [],
   fetchGmailPreview: [undefined, signal],
   fetchServiceStatus: [signal],
   fetchReleaseStatus: [signal],

@@ -6,6 +6,8 @@ import { decodeEntities } from "../../../ingest/entities";
 import { gmailGrant } from "./auth";
 import { gmailCache, GMAIL_DAYS, type GmailPreview, type GmailThread } from "./shared/preview";
 
+export const cleanHeader = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, " ").trim();
+
 export function firstDay(now: number) {
   const date = new Date(now);
   date.setUTCDate(date.getUTCDate() - GMAIL_DAYS + 1);

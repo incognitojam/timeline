@@ -1,8 +1,9 @@
+import { GMAIL_SUBSCRIPTIONS } from "../platforms/google/gmail/shared/search";
 import { subscriptionPath, type FollowSource } from "../shared/t3-integration";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { QueryExecutor } from "../db/pool";
-import { activeSubscription, subscribe, subscriptionStatus, unsubscribe } from "../workspaces/subscriptions";
+import { activeSubscription, gmailSubscriptions, stopGmail, subscribe, subscriptionStatus, unsubscribe } from "../workspaces/subscriptions";
 import { destinations, readProjectIcon, targetSchema } from "../workspaces/t3-chats";
 import { cancelPairings, declinePairing, expired, pairing } from "./discord-pairing";
 import { t3OwnerGuard } from "./t3-connection";
@@ -26,6 +27,13 @@ async function followIcon(c: Context, source: FollowSource, conversationId: stri
 
 export function subscriptionRoutes(db: QueryExecutor, scheduled: boolean) {
   return new Hono()
+    .use(GMAIL_SUBSCRIPTIONS, t3OwnerGuard, bodyLimit({ maxSize: 4096 }))
+    .get(GMAIL_SUBSCRIPTIONS, async c => c.json(await gmailSubscriptions(db, scheduled)))
+    .delete(GMAIL_SUBSCRIPTIONS, async c => {
+      const body = await c.req.json<{ stop?: unknown }>().catch(() => null);
+      if (typeof body?.stop !== "string" || !stopGmail(body.stop)) return c.json({ error: "Subscription changed. Refresh to check." }, 409);
+      return c.json(await gmailSubscriptions(db, scheduled));
+    })
     .route("/", routes(db, scheduled, "discord"))
     .route("/", routes(db, scheduled, "google-messages"));
 }

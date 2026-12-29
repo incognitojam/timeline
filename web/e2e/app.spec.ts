@@ -3450,6 +3450,7 @@ test("Gmail groups daily mail, opens a thread and searches excerpts privately", 
     ...apiResponses["/api/day"], gmailAvailable: true, events: conversationEvents.slice(0, 4),
   } }));
   await page.route("**/api/gmail/preview*", route => route.fulfill({ json: { syncedAt: TEST_DATE, threads } }));
+  await page.route("**/api/gmail/subscriptions", route => route.fulfill({ json: [] }));
   let connected = true;
   await page.route("**/api/sync/sources/gmail/disconnect", route => {
     connected = false;

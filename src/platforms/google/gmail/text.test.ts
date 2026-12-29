@@ -88,3 +88,22 @@ test("strips invisible padding and stops parsing deeply nested HTML", () => {
   expect(gmailText(part("text/html", "Intro" + "<div>".repeat(100000) + "Hidden"))).toBeNull();
   expect(gmailText(part("text/html", "Intro" + "<div>".repeat(128) + "<br>Total"))).toBeNull();
 });
+
+test("follow updates strip Gmail quote containers and trailing replies but preserve interleaved text", () => {
+  const html = part("text/html", '<div>Saturday</div><div class="gmail_quote"><blockquote>Old email</blockquote></div><img src="https://example.com/pixel">');
+  expect(gmailText(html, true)?.text).toBe("Saturday");
+  expect(gmailText(html)?.text).toContain("Old email");
+  const interleaved = "On Monday, Lee wrote:\n> Where?\nAt the gate.\n> When?\nNoon.";
+  expect(gmailText(part("text/plain", interleaved), true)?.text).toBe(interleaved);
+  const file = { ...part("text/plain", "Do not share"), filename: "notes.txt" };
+  expect(gmailText({ mimeType: "multipart/mixed", parts: [html, file] }, true)).toEqual({ text: "Saturday", truncated: true });
+});
+
+test("a reply starting with On, HTML inline answers and forwards survive quote cleanup", () => {
+  expect(gmailText(part("text/plain", "On Friday please.\nOn Monday, Lee wrote:\n\n> When?"), true)?.text).toBe("On Friday please.");
+  const reply = (html: string) => gmailText(part("text/html", `See below.<div class="gmail_quote">${html}</div>`), true)?.text;
+  const inline = reply("<blockquote>Where?</blockquote>At the gate.<blockquote>When?</blockquote>Noon.");
+  expect(inline).toContain("At the gate.");
+  expect(inline).toContain("Noon.");
+  expect(reply("---------- Forwarded message ---------<blockquote>Meeting details</blockquote>")).toContain("Meeting details");
+});

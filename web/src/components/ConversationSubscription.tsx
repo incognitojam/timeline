@@ -12,7 +12,7 @@ const setup = `Create an enabled webhook task bound to this T3 chat for Discord 
 const shared = "server, channel and thread names, usernames, linked contact names (including which is you), times and text";
 const secondary = "text-sm rounded-md border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50";
 // Sized to sit in a row of the Info column; a full touch target on a phone.
-const rowAction = "shrink-0 rounded-md border border-border px-2.5 py-0.5 text-sm hover:bg-accent disabled:opacity-50 max-md:min-h-11 max-md:px-4";
+export const rowAction = "shrink-0 rounded-md border border-border px-2.5 py-0.5 text-sm hover:bg-accent disabled:opacity-50 max-md:min-h-11 max-md:px-4";
 
 export function DiscordFollowReview(props: {
   conversationId: string; title: string; follow: string; onClose: () => void;
@@ -185,7 +185,7 @@ function Row(props: { label: string; children: JSX.Element }) {
 }
 
 /** Kept to one line of the Info column: the time of day this year, the year before that. */
-function deliveryTime(time: string) {
+export function deliveryTime(time: string) {
   const date = new Date(time);
   return date.getFullYear() === new Date().getFullYear()
     ? date.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })

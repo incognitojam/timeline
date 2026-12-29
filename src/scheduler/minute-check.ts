@@ -1,5 +1,5 @@
-/** Run immediately and then once a minute, skipping ticks while the previous check is busy. */
-export function minuteCheck(check: (signal: AbortSignal) => Promise<void>, failure: string) {
+/** Run immediately and then at the configured interval, skipping ticks while the previous check is busy. */
+export function minuteCheck(check: (signal: AbortSignal) => Promise<void>, failure: string, interval = 60_000) {
   const stop = new AbortController();
   let pending: Promise<void> | undefined;
   const tick = () => {
@@ -10,7 +10,7 @@ export function minuteCheck(check: (signal: AbortSignal) => Promise<void>, failu
     }).finally(() => { pending = undefined; });
   };
   tick();
-  const timer = setInterval(tick, 60_000);
+  const timer = setInterval(tick, interval);
   return () => {
     clearInterval(timer);
     stop.abort();

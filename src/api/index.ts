@@ -290,7 +290,7 @@ const semanticSearch: SemanticSearch | undefined = apiConfig.embeddings && {
     return embeddingsDbPool;
   }),
 };
-const gmailReviews = createGmailReviews(db);
+const gmailReviews = createGmailReviews(db, apiConfig.scheduler.enabled);
 const { handleMcpRequest, isMcpHttpEnabled, getMcpSessionCount, getLastPublicCallAt } = createMcpHandler(readDb, {
   gmailSession: gmailReviews.session,
   schedulerEnabled: apiConfig.scheduler.enabled,

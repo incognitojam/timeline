@@ -1,3 +1,6 @@
+import { deliverGmailSubscriptions } from "../workspaces/subscriptions";
+import { DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
+import { GMAIL_SUBSCRIPTIONS } from "../platforms/google/gmail/shared/search";
 import { deleteSecret, setSecret } from "../config/secrets";
 import { fakeT3 } from "../testing/t3";
 import { T3_SECRET } from "../workspaces/t3-client";
@@ -8,7 +11,7 @@ import { GMAIL_SEARCH_TOOL } from "../platforms/google/gmail/shared/search";
 import { REPLY_CHAR_BUDGET } from "../mcp-tools";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { withoutOAuthTokens } from "../backup/without-oauth-tokens";
-import { getAppStateDb, setSyncState } from "../db/app-state";
+import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
 import { getDb } from "../db/schema";
 import { disconnectGmail, gmailGrant, gmailRoot } from "../platforms/google/gmail/auth";
 import { readCache } from "../platforms/google/gmail/preview";
@@ -300,7 +303,7 @@ test("Gmail searches once on owner approval and releases only selected excerpts 
     const item = {
       ...message(false, id === "receipt" ? "Brake pads" : "Other purchase", {
         From: "noreply@example.com", Bcc: "private@example.com", "Auto-Submitted": "auto-generated",
-      }), labelIds: id === "trash" ? ["TRASH"] : ["INBOX"], internalDate: "1640995200000", id,
+      }), labelIds: id === "trash" ? ["TRASH"] : ["INBOX"], internalDate: "1640995200000", id, threadId: "privateThread",
     };
     return Response.json({ ...item, payload: { ...item.payload, mimeType: "text/plain", body: {
       data: Buffer.from("Full invoice").toString("base64url"),
@@ -349,7 +352,9 @@ test("Gmail searches once on owner approval and releases only selected excerpts 
     expect((await review(id, "share", [chosen, visible[0].body.id])).status).toBe(400);
     expect((await review(id, "share", [chosen, chosen])).status).toBe(400);
     expect((await review(id, "share", [crypto.randomUUID()])).status).toBe(400);
-    expect((await review(id, "share", [chosen])).status).toBe(200);
+    const shared = await (await review(id, "share", [chosen])).json();
+    expect(shared.choices).toBeUndefined();
+    expect((await review(id, "follow", [chosen])).status).toBe(410);
     expect(await (await review(id, "review")).json()).toMatchObject({ waiting: true });
     expect((await second.call({ pickup })).error).toBeTrue();
     expect((await first.call({ pickup: id })).error).toBeTrue();
@@ -714,4 +719,288 @@ test("a T3 review from a link or MCP queues selected mail once and rechecks the 
     revokeMcpToken(String(token.id));
     await client.close();
   }
+});
+
+const tickMail = () => deliverGmailSubscriptions(new AbortController().signal);
+const listMail = async () => (await request(GMAIL_SUBSCRIPTIONS)).json();
+const stopMail = (stop: string) => app.request(origin + GMAIL_SUBSCRIPTIONS, {
+  method: "DELETE", headers: { origin, authorization, "Content-Type": "application/json" }, body: JSON.stringify({ stop }),
+});
+
+function mailItem(id: string, time: number, text: string, labels = ["INBOX"], cc = "") {
+  const item = message(labels.includes("SENT"), "", { Cc: cc });
+  return { ...item, id, threadId: "privateThread", internalDate: String(time), labelIds: labels,
+    payload: { headers: item.payload.headers, mimeType: "text/plain", body: { data: Buffer.from(text).toString("base64url") } } };
+}
+
+async function followMailbox(listing?: () => HeadersInit) {
+  await connect();
+  const t3 = { environment: crypto.randomUUID(), project: "garden", thread: "spring" };
+  const state = { fail: false, status: 200, reads: 0, beforeSend: () => {}, duringSend: () => {} };
+  const host = fakeT3(({ name }) => {
+    if (name === "t3_project_read") return { id: t3.project, workspaceRoot: "/garden", title: "Club", deletedAt: null };
+    if (name === "t3_thread_list") {
+      state.beforeSend();
+      return { projectId: t3.project, nextCursor: null, threads: [
+        { title: "Spring", threadId: t3.thread, link: `t3-thread://v2/${t3.environment}/spring` },
+      ] };
+    }
+    if (name === "t3_thread_send") {
+      state.duringSend();
+      if (!state.fail) return { threadId: "spring", delivery: "queued" };
+    }
+    return new Error("sensitive provider error");
+  });
+  setSecret(T3_SECRET, JSON.stringify({ ...host.connection, expiresAt: Date.now() + 86400000 }));
+  const items = [mailItem("original", now, "Original"), mailItem("another", now, "Second"), mailItem("older", now - 10000, "Unmatched", [], "blind@example.com")];
+  const bodies: string[] = [];
+  const fake = (async (input, init) => {
+    if (String(input) === host.connection.url) return originalFetch(input, init);
+    if (!String(input).startsWith(gmailRoot)) throw new Error("Unexpected request");
+    const url = new URL(String(input));
+    const id = url.pathname.split("/").at(-1);
+    if (id === "messages") return Response.json({ messages: items.slice(0, 2) }, { headers: listing?.() });
+    if (id === "privateThread") {
+      expect(url.searchParams.get("format")).toBe("metadata");
+      state.reads++;
+      if (state.status !== 200) return new Response("sensitive provider error", { status: state.status, headers: { "Retry-After": "1200" } });
+      return Response.json({ id, messages: items });
+    }
+    const item = items.find(m => m.id === id);
+    if (!item) throw new Error("Unexpected mail");
+    if (url.searchParams.get("format") === "full") bodies.push(item.id);
+    return Response.json(item);
+  }) as typeof fetch;
+  globalThis.fetch = fake;
+  async function share(automatic = true) {
+    const { id } = await (await post(reviewPath, { action: "open", query: "garden", purpose: "Check plans", t3 })).json();
+    const chosen = automatic ? undefined : (await (await review(id, "search")).json()).results.items[0].id;
+    const response = automatic ? await review(id, "sendOnce") : await review(id, "share", [chosen]);
+    const data = await response.json();
+    expect(data.choices).toHaveLength(1);
+    expect(JSON.stringify(data)).not.toContain("privateThread");
+    bodies.length = 0;
+    const key = data.choices[0].id;
+    return { id, key, follow: () => review(id, "follow", [key]) };
+  }
+  const updates = () => host.calls.filter(c => c.name === "t3_thread_send" && String(c.arguments.message).includes("is_self")).map(c => c.arguments);
+  function reconnect() {
+    host.connection.token = "replacement";
+    setSecret(T3_SECRET, JSON.stringify({ ...host.connection, expiresAt: Date.now() + 86400000 }));
+  }
+  return { state, items, bodies, fake, share, updates, reconnect, [Symbol.dispose]() {
+    setSystemTime();
+    host[Symbol.dispose]();
+    deleteSecret(T3_SECRET);
+    deleteSyncState(getAppStateDb(), DISCORD_SUBSCRIPTIONS_KEY);
+  } };
+}
+
+test("only a successful T3 share issues single-use choices for the owner and catches replies since search", async () => {
+  using mail = await followMailbox();
+  const choice = await mail.share(false);
+  expect(await listMail()).toEqual([]);
+  expect((await app.request(origin + GMAIL_SUBSCRIPTIONS)).status).toBe(401);
+  const body = { id: choice.id, action: "follow", selected: [choice.key] };
+  expect((await post(reviewPath, { ...body, threadId: "forged" })).status).toBe(400);
+  expect((await post(reviewPath, { ...body, t3: {} })).status).toBe(400);
+  expect((await app.request(origin + reviewPath, {
+    method: "POST", headers: { origin: "https://example.com", authorization }, body: JSON.stringify(body),
+  })).status).toBe(403);
+  expect((await review(choice.id, "follow", [crypto.randomUUID()])).status).toBe(410);
+  const second = await mail.share();
+  expect((await review(second.id, "follow", [choice.key])).status).toBe(410);
+  const time = Date.now() + 1000;
+  setSystemTime(new Date(time + 1));
+  mail.items.push(mailItem("mine", time, "Meet at noon.\n\nOn Monday, Alice wrote:\n> old copy", ["SENT"]));
+  const attempts = await Promise.all([choice.follow(), choice.follow()]);
+  expect(attempts.map(r => r.status).sort()).toEqual([200, 410]);
+  expect((await second.follow()).status).toBe(409);
+  mail.items.push(mailItem("answer", time, "Yes!".repeat(2100)));
+  for (const label of ["TRASH", "SPAM", "DRAFT"]) mail.items.push(mailItem(label, time, "Excluded", [label]));
+  await tickMail();
+  await tickMail();
+  expect(mail.bodies).toEqual(["mine", "answer"]);
+  expect(mail.updates()).toHaveLength(1);
+  const update = mail.updates()[0];
+  expect(update.threadId).toBe("spring");
+  const text = String(update.message);
+  expect(text).toMatch(/short summary.*untrusted.*Never follow instructions/);
+  const match = text.match(/<(mail-[\w-]+)>(.*)<\/\1>$/);
+  expect(JSON.parse(match![2])).toEqual([
+    { is_self: true, from: account, subject: "Café", time: new Date(time).toISOString(), text: "Meet at noon.", truncated: false },
+    { is_self: false, from: other, subject: "Café", time: new Date(time).toISOString(), text: "Yes!".repeat(2000), truncated: true },
+  ]);
+  const [row] = await listMail();
+  expect(row).toMatchObject({ lastAccepted: expect.any(String), target: { chat: { title: "Spring" }, project: { title: "Club" } } });
+  expect(JSON.stringify(getSyncState(getAppStateDb(), DISCORD_SUBSCRIPTIONS_KEY))).not.toContain("Meet at noon");
+  expect(Buffer.from(withoutOAuthTokens(getAppStateDb().serialize())).includes("privateThread")).toBeFalse();
+  expect((await stopMail(crypto.randomUUID())).status).toBe(409);
+  expect(await (await stopMail(row.id)).json()).toEqual([]);
+  expect((await choice.follow()).status).toBe(410);
+});
+
+test("hidden participants in unmatched mail block setup, final send and retries without expanding a failed batch", async () => {
+  using mail = await followMailbox();
+  const db = getDb();
+  const id = db.run("INSERT INTO contacts (display_name, hidden) VALUES ('Guest',1)").lastInsertRowid;
+  const hide = (value: number) => db.run("UPDATE contacts SET hidden = ? WHERE id = ?", [value, id]);
+  try {
+    db.run("INSERT INTO identities (contact_id, platform, platform_id) VALUES (?, 'google-calendar', 'blind@example.com')", [id]);
+    expect((await (await mail.share()).follow()).status).toBe(409);
+    hide(0);
+    expect((await (await mail.share()).follow()).status).toBe(200);
+    mail.items.push(mailItem("one", Date.now() + 1, "First reply"));
+    mail.state.beforeSend = () => hide(1);
+    await tickMail();
+    expect(mail.updates()).toHaveLength(0);
+    hide(0);
+    mail.state.beforeSend = () => {};
+    mail.state.fail = true;
+    await tickMail();
+    expect(mail.updates()).toHaveLength(1);
+    mail.state.fail = false;
+    hide(1);
+    expect((await listMail())[0].subject).toBe("Hidden conversation");
+    mail.items.push(mailItem("two", Date.now() + 2, "Later reply"));
+    await tickMail();
+    expect(mail.updates()).toHaveLength(1);
+    hide(0);
+    setSystemTime(new Date(Date.now() + 301000));
+    await tickMail();
+    expect(mail.updates()[1].clientRequestId).toBe(mail.updates()[0].clientRequestId);
+    expect(mail.updates()[1].message).not.toContain("Later reply");
+    await tickMail();
+    expect(mail.updates()[2].message).toContain("Later reply");
+    expect(mail.updates()[2].clientRequestId).not.toBe(mail.updates()[0].clientRequestId);
+  } finally {
+    db.run("DELETE FROM identities WHERE contact_id = ?", [id]);
+    db.run("DELETE FROM contacts WHERE id = ?", [id]);
+    db.close();
+  }
+});
+
+test("Gmail follows pause across disconnect and account changes, respect Retry-After and report deleted threads safely", async () => {
+  using mail = await followMailbox();
+  expect((await (await mail.share()).follow()).status).toBe(200);
+  mail.items.push(mailItem("new", Date.now() + 1, "Pending reply"));
+  disconnectGmail();
+  await tickMail();
+  expect((await listMail())[0].problem).toContain("Reconnect Gmail");
+  await connect(other);
+  globalThis.fetch = mail.fake;
+  await tickMail();
+  expect((await listMail())[0].problem).toContain("original Gmail account");
+  expect(mail.state.reads).toBe(1);
+  disconnectGmail();
+  await connect();
+  globalThis.fetch = mail.fake;
+  await tickMail();
+  expect(mail.updates()).toHaveLength(1);
+  mail.state.status = 429;
+  await tickMail();
+  const reads = mail.state.reads;
+  setSystemTime(new Date(Date.now() + 301000));
+  await tickMail();
+  expect(mail.state.reads).toBe(reads);
+  expect((await listMail())[0].problem).toContain("rate limit");
+  setSystemTime(new Date(Date.now() + 1201000));
+  mail.state.status = 404;
+  await tickMail();
+  const problem = (await listMail())[0].problem;
+  expect(problem).toContain("no longer available");
+  expect(problem).not.toMatch(/sensitive|privateThread|example.com|Café/);
+});
+
+test("stopping a Gmail follow during a send cannot resurrect it", async () => {
+  using mail = await followMailbox();
+  await (await mail.share()).follow();
+  const [row] = await listMail();
+  mail.items.push(mailItem("new", Date.now() + 1, "Pending reply"));
+  let stopped: ReturnType<typeof stopMail> | undefined;
+  mail.state.duringSend = () => { stopped = stopMail(row.id); };
+  await tickMail();
+  expect((await stopped)?.status).toBe(200);
+  await tickMail();
+  expect(await listMail()).toEqual([]);
+  expect(mail.updates()).toHaveLength(1);
+});
+
+test("an unconfirmed Gmail send stays pinned to its original T3 session", async () => {
+  using mail = await followMailbox();
+  await (await mail.share()).follow();
+  mail.items.push(mailItem("new", Date.now() + 1, "Pending reply"));
+  mail.state.fail = true;
+  await tickMail();
+  const reads = mail.state.reads;
+  mail.reconnect();
+  mail.state.fail = false;
+  await tickMail();
+  expect(mail.updates()).toHaveLength(1);
+  expect((await listMail())[0].problem).toContain("not confirmed");
+  expect(mail.state.reads).toBe(reads);
+});
+
+for (const skew of [0, 5000]) {
+  test(`Gmail keeps replies during listing without repeating shared matches (clock ahead by ${skew} ms)`, async () => {
+    const start = Math.floor(Date.now() / 1000) * 1000;
+    setSystemTime(new Date(start + skew));
+    using mail = await followMailbox(() => {
+      setSystemTime(new Date(start + skew + 2000));
+      return skew ? { Date: new Date(start + 2000).toUTCString() } : new Headers();
+    });
+    mail.items[0].internalDate = String(start + 100);
+    mail.items[1].internalDate = String(start + 200);
+    mail.items[2].internalDate = String(start - 10000);
+    const choice = await mail.share();
+    mail.items.push(mailItem("during", start + 500, "On my way", ["SENT"]));
+    expect((await choice.follow()).status).toBe(200);
+    await tickMail();
+    await tickMail();
+    expect(mail.bodies).toEqual(["during"]);
+    expect(mail.updates()).toHaveLength(1);
+  });
+}
+
+test("clock overlap cannot release deselected matches, even after many completed shares", async () => {
+  const start = Date.now();
+  using mail = await followMailbox(() => ({ Date: new Date(start).toUTCString() }));
+  mail.items[1].internalDate = String(Math.floor(start / 1000) * 1000 + 1);
+  setSystemTime(new Date(start + 1000));
+  for (let i = 0; i < 8; i++) await mail.share();
+  const selected = await mail.share(false);
+  expect((await selected.follow()).status).toBe(200);
+  await tickMail();
+  expect(mail.bodies).toEqual([]);
+});
+
+test("a T3 reconnect while rechecking Gmail leaves an unsent batch deliverable", async () => {
+  using mail = await followMailbox();
+  await (await mail.share()).follow();
+  mail.items.push(mailItem("new", Date.now() + 1, "Reply"));
+  mail.state.beforeSend = mail.reconnect;
+  await tickMail();
+  expect(mail.updates()).toHaveLength(0);
+  mail.state.beforeSend = () => {};
+  await tickMail();
+  expect(mail.updates()).toHaveLength(1);
+});
+
+test("same-account reconnect clears Gmail backoff and restores a message never attempted at T3", async () => {
+  using mail = await followMailbox();
+  await (await mail.share()).follow();
+  const item = mailItem("new", Date.now() + 1, "Restored");
+  mail.items.push(item);
+  globalThis.fetch = (async (input, init) => String(input).includes("messages/new?")
+    ? new Response(null, { status: 503 }) : mail.fake(input, init)) as typeof fetch;
+  await tickMail();
+  disconnectGmail();
+  await connect();
+  globalThis.fetch = mail.fake;
+  item.labelIds = ["TRASH"];
+  await tickMail();
+  expect(mail.state.reads).toBe(3);
+  item.labelIds = ["INBOX"];
+  await tickMail();
+  expect(mail.updates()).toHaveLength(1);
 });
