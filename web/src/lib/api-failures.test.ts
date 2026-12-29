@@ -104,9 +104,9 @@ const reads: Record<string, unknown[]> = {
   fetchMemoryNote: ["", "note", signal],
   fetchMemoryVersions: ["", "note", signal],
   discordFollowRequest: ["1", signal],
-  discordDestinations: ["1", signal],
-  discordFollowIcon: ["1", "2", signal],
-  discordSubscription: ["1"],
+  followDestinations: ["discord", "1", undefined, signal],
+  followIcon: ["discord", "1", "2", signal],
+  conversationSubscription: ["discord", "1"],
   login: ["password"],
 };
 
@@ -214,8 +214,8 @@ describe("failed API requests", () => {
     ["fetchSearch", [{}, undefined, { signal }], "GET", "/api/recent"],
     ["fetchSearch", [{ location: "Park" }, undefined, { signal }], "GET", "/api/location"],
     ["fetchSearch", [{ contact: "1" }, undefined, { signal }], "GET", "/api/contacts/1/events"],
-    ["discordSubscription", ["1", { webhook: "https://example.com" }], "POST", "conversationId=1"],
-    ["discordSubscription", ["1", { stop: "2" }], "DELETE", "conversationId=1"],
+    ["conversationSubscription", ["discord", "1", { webhook: "https://example.com" }], "POST", "conversationId=1"],
+    ["conversationSubscription", ["discord", "1", { stop: "2" }], "DELETE", "conversationId=1"],
     ["scribeVocabulary", [undefined, signal, { action: "delete", id: 1, revision: 1 }], "POST", "/api/transcription/vocabulary"],
     ["saveSecret", ["EXAMPLE", "value", null], "PUT", "/api/secrets/EXAMPLE"],
     ["saveInboxSource", [{ name: "example", fields: {}, expectedUpdatedAt: "v1" }], "PATCH", "/api/inbox/sources/example"],

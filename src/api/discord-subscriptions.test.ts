@@ -7,11 +7,12 @@ import * as secrets from "../config/secrets";
 import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
 import { wrapDatabase } from "../db/pool";
 import { getDb } from "../db/schema";
-import { DISCORD_SUBSCRIPTION, DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
-import { deliverDiscordPosts } from "../platforms/discord/subscriptions";
+import { DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
+import { DISCORD_SUBSCRIPTION } from "../shared/t3-integration";
+import { deliverSubscriptions } from "../workspaces/subscriptions";
 import { upsertSyncSourcePatch } from "../sync/config";
 import { authMiddleware } from "./auth";
-import { discordSubscriptionRoutes } from "./discord-subscriptions";
+import { subscriptionRoutes } from "./subscriptions";
 import { fakeT3 } from "../testing/t3";
 import { T3_SECRET } from "../workspaces/t3-client";
 import { app } from "./index";
@@ -29,14 +30,14 @@ const guild = "900000000000000001";
 const account = "test-sender";
 const state = getAppStateDb();
 const db = getDb();
-const api = new Hono().use("/api/*", authMiddleware).route("/", discordSubscriptionRoutes(wrapDatabase(db), true));
+const api = new Hono().use("/api/*", authMiddleware).route("/", subscriptionRoutes(wrapDatabase(db), true));
 const path = (id = thread) => origin + DISCORD_SUBSCRIPTION + "?conversationId=" + id;
 const check = () => api.request(path(), { headers });
 const start = (url = webhook, id = thread) => api.request(path(id), {
   headers, method: "POST", body: JSON.stringify({ webhook: url }),
 });
 const stop = (id: string) => api.request(path(), { headers, method: "DELETE", body: JSON.stringify({ stop: id }) });
-const tick = () => deliverDiscordPosts(new AbortController().signal);
+const tick = () => deliverSubscriptions(new AbortController().signal);
 const future = "2099-01-03T00:00:01.000Z";
 
 let messageId = 0;
@@ -424,7 +425,7 @@ test("a malformed T3 grant leaves webhook setup available and a quiet channel re
   secrets.deleteSecret("discord-follow-" + active.id);
   await tick();
   expect((await (await check()).json()).problem).toContain("webhook");
-  const paused = new Hono().use("/api/*", authMiddleware).route("/", discordSubscriptionRoutes(wrapDatabase(db), false));
+  const paused = new Hono().use("/api/*", authMiddleware).route("/", subscriptionRoutes(wrapDatabase(db), false));
   const result = await paused.request(path(), { headers, method: "DELETE", body: JSON.stringify({ stop: active.id }) });
   expect(await result.json()).toEqual({ active: false, unavailable: "The Timeline scheduler is off." });
 });
@@ -447,6 +448,10 @@ test("names in a direct delivery stay inside the untrusted data", async () => {
   link("linked", hostile("contact"));
   link("owner", "Alex Example", 1);
   expect((await api.request(path(channel), { headers, method: "POST", body: JSON.stringify({ target: { project, chat } }) })).status).toBe(200);
+  // Simulate a direct follow saved before rows carried a source.
+  const legacy = getSyncState<{ source?: string }[]>(state, DISCORD_SUBSCRIPTIONS_KEY)!;
+  for (const row of legacy) delete row.source;
+  setSyncState(state, DISCORD_SUBSCRIPTIONS_KEY, legacy);
   const names = { server: hostile("server"), channel: hostile("channel"), username: hostile("username") };
   post("hello", channel, future, "linked", undefined, names);
   post("my own post", channel, future, "owner", undefined, { ...names, username: "alex" });

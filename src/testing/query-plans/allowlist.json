@@ -2,6 +2,14 @@
   "accepted": [
     {
       "database": "timeline",
+      "sql": "SELECT count ( * ) count FROM \"google_messages_folders\"",
+      "reason": "The SQLite compatibility check counts every row of each table to compare database versions.",
+      "findings": [
+        "google_messages_folders:table-scan"
+      ]
+    },
+    {
+      "database": "timeline",
       "sql": "DELETE FROM attachment_description_attempts WHERE next_attempt_at > ?",
       "reason": "Retry in Settings clears every delayed image at once. The table holds only images that could not be described.",
       "findings": [

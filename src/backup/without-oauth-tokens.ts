@@ -3,7 +3,7 @@ import { gmailCache } from "../platforms/google/gmail/shared/preview";
 import { Database } from "../db/sqlite";
 import { OAUTH_TOKEN_KEYS } from "../lib/oauth-tokens";
 
-/** Omit credentials, private mail previews and active Discord deliveries from backups. */
+/** Omit credentials, private mail previews and active T3 deliveries from backups. */
 export const STRIPPED_SYNC_STATE_KEYS = [...OAUTH_TOKEN_KEYS, "fitbit", gmailCache, DISCORD_SUBSCRIPTIONS_KEY] as const;
 
 /** Whether a database has app-state's schema, which holds the token rows. */

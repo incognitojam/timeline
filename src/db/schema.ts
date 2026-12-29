@@ -926,6 +926,16 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
     )
   `);
 
+  // Folder changes can arrive without a new message. Keep the original event snapshots intact.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS google_messages_folders (
+      source_account TEXT NOT NULL,
+      native_id TEXT NOT NULL,
+      folder TEXT NOT NULL,
+      PRIMARY KEY (source_account, native_id)
+    ) WITHOUT ROWID
+  `);
+
   // Discord custom emoji - globally shared resource keyed by Discord snowflake.
   // Distinct from `attachments` because emoji are reused across thousands of
   // messages/reactions and survive message deletion.
