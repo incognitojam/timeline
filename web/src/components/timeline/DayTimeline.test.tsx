@@ -452,8 +452,7 @@ describe("DayTimeline", () => {
       tags: null, imported_at: "2026-07-07T23:00:00.000Z", import_batch: null, conversation_id: null, raw_data: "{}",
     });
 
-    function renderDay(highlight: () => number | undefined) {
-      const events = [note(1, "09:00"), note(2, "12:00")];
+    function renderDay(highlight: () => number | undefined, events = [note(1, "09:00"), note(2, "12:00")]) {
       vi.mocked(fetchDayEvents).mockResolvedValue({
         date: "2026-07-07",
         centerTimestamp: "2026-07-07T12:00:00.000Z",
@@ -483,6 +482,25 @@ describe("DayTimeline", () => {
     afterEach(() => {
       vi.useRealTimers();
       vi.restoreAllMocks();
+    });
+
+    it("keeps date-only transactions linkable ahead of timed events and counts each once", async () => {
+      vi.useFakeTimers();
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+      const { container, getByText } = renderDay(() => 2, [
+        note(1, "00:00"),
+        { ...note(2, "00:00"), source: "amex", type: "transaction", title: "-£2.50 at Cafe" },
+        { ...note(3, "00:00"), source: "bank", type: "transaction", raw_data: '{"transaction":{"time":null}}' },
+        { ...note(4, "00:00"), source: "bank", type: "transaction", raw_data: '{"transaction":{"time":"00:00:00"}}' },
+      ]);
+      await settle(container);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(getByText("4 events")).toBeInTheDocument();
+      expect(getByText("Time unknown").closest("section")).toHaveTextContent("Cafe");
+      expect(Array.from(container.querySelectorAll('[id^="event-"]'), el => el.id))
+        .toEqual(["event-2", "event-3", "event-1", "event-4"]);
+      expect(scroll.mock.contexts[0]).toBe(container.querySelector("#event-2"));
+      expect(container.querySelector("#event-2 .ring-ring")).toBeInTheDocument();
     });
 
     it("scrolls to the highlighted event once the day has rendered", async () => {

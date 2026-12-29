@@ -1,3 +1,4 @@
+import { transactionLabel } from "@shared/transaction";
 import { A, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Match, Show, Switch } from "solid-js";
@@ -1275,7 +1276,7 @@ export default function ContactsView() {
                             <span class="text-xs px-2 py-0.5 rounded source-badge" style={getSourceColorStyle(event.source)}>
                               {sourceLabel(event.source)}
                             </span>
-                            <span class="text-xs text-muted-foreground">{event.type}</span>
+                            <span class="text-xs text-muted-foreground">{transactionLabel(event.type)}</span>
                             <span class="text-xs text-muted-foreground ml-auto">
                               <span class="font-mono">{formatTimestamp(event.timestamp)}</span>
                             </span>
@@ -1616,7 +1617,7 @@ export default function ContactsView() {
                           <span class="text-xs px-2 py-0.5 rounded source-badge" style={getSourceColorStyle(event.source)}>
                             {sourceLabel(event.source)}
                           </span>
-                          <span class="text-xs text-muted-foreground">{event.type}</span>
+                          <span class="text-xs text-muted-foreground">{transactionLabel(event.type)}</span>
                           <span class="text-xs text-muted-foreground ml-auto">
                             <span class="font-mono">{formatTimestamp(event.timestamp)}</span>
                           </span>

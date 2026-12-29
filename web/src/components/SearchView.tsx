@@ -1,4 +1,4 @@
-import { isDateOnly } from "@platforms/bank/shared/event";
+import { isDateOnlyTransaction, transactionLabel } from "@shared/transaction";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import {
@@ -759,7 +759,7 @@ export default function SearchView() {
                           >
                             {sourceLabel(event.source)}
                           </span>
-                          <span class="text-xs text-muted-foreground" classList={{ "max-sm:hidden": !!discordChat && !!event.content?.trim() && event.content !== event.title }}>{event.type}</span>
+                          <span class="text-xs text-muted-foreground" classList={{ "max-sm:hidden": !!discordChat && !!event.content?.trim() && event.content !== event.title }}>{transactionLabel(event.type)}</span>
                         </div>
 
                         <div class="flex-1 min-w-0" classList={{ "max-sm:order-last max-sm:basis-full": !!discordChat }}>
@@ -807,7 +807,7 @@ export default function SearchView() {
 
                         <div class="flex flex-col items-end gap-1 shrink-0" classList={{ "max-sm:ml-auto max-sm:flex-row max-sm:flex-wrap max-sm:max-w-full": !!discordChat }}>
                           <div class="text-xs text-muted-foreground font-mono">
-                            {isDateOnly(event) ? formatDate(event.timestamp) : formatTimestamp(event.timestamp)}
+                            {isDateOnlyTransaction(event) ? formatDate(event.timestamp) : formatTimestamp(event.timestamp)}
                           </div>
                           <Show when={mode() === "semantic" ? event.distance : undefined}>
                             {(distance) => (

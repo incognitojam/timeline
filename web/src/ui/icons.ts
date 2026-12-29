@@ -25,6 +25,13 @@ export { default as IconBuild } from "~icons/material-symbols/build-outline-roun
 export { default as IconCalendarToday } from "~icons/material-symbols/calendar-today-outline-rounded";
 export { default as IconCancel } from "~icons/material-symbols/cancel-outline-rounded";
 export { default as IconChat } from "~icons/material-symbols/chat-bubble-outline-rounded";
+export { default as IconCreditCard } from "~icons/material-symbols/credit-card-outline-rounded";
+export { default as IconPayments } from "~icons/material-symbols/payments-outline-rounded";
+export { default as IconReceipt } from "~icons/material-symbols/receipt-outline-rounded";
+export { default as IconReceiptLong } from "~icons/material-symbols/receipt-long-outline-rounded";
+export { default as IconRestaurant } from "~icons/material-symbols/restaurant-rounded";
+export { default as IconShoppingBag } from "~icons/material-symbols/shopping-bag-outline-rounded";
+export { default as IconShoppingCart } from "~icons/material-symbols/shopping-cart-outline-rounded";
 export { default as IconSmartToy } from "~icons/material-symbols/smart-toy-outline-rounded";
 export { default as IconCheck } from "~icons/material-symbols/check-rounded";
 export { default as IconChevronLeft } from "~icons/material-symbols/chevron-left-rounded";
@@ -101,6 +108,7 @@ export { default as IconSlideshow } from "~icons/material-symbols/slideshow-outl
 export { default as IconSteps } from "~icons/material-symbols/steps";
 export { default as IconStorage } from "~icons/material-symbols/storage-rounded";
 export { default as IconSubway } from "~icons/material-symbols/subway-outline-rounded";
+export { default as IconSwapHoriz } from "~icons/material-symbols/swap-horiz-rounded";
 export { default as IconSync } from "~icons/material-symbols/sync-rounded";
 export { default as IconTableChart } from "~icons/material-symbols/table-chart-outline";
 export { default as IconTaskAlt } from "~icons/material-symbols/task-alt-rounded";
@@ -109,6 +117,7 @@ export { default as IconTrain } from "~icons/material-symbols/train-outline-roun
 export { default as IconTram } from "~icons/material-symbols/tram-outline-rounded";
 export { default as IconTravelExplore } from "~icons/material-symbols/travel-explore-rounded";
 export { default as IconTimeline } from "~icons/material-symbols/view-timeline-outline-rounded";
+export { default as IconUndo } from "~icons/material-symbols/undo-rounded";
 export { default as IconWarning } from "~icons/material-symbols/warning-outline-rounded";
 
 // Source brand marks. They remain monochrome so source colour continues to

@@ -1,3 +1,6 @@
+/** Amounts are whole ten-thousandths, so sums and comparisons are exact. */
+export const UNITS = 10_000;
+
 /**
  * Whether a bank event's statement gave its date and no time. Its timestamp is
  * then midnight only so that it sorts into its day, and isn't a time to show.

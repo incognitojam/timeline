@@ -1,4 +1,5 @@
-import { render } from "@solidjs/testing-library";
+import TransactionCard from "./TransactionCard";
+import { fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TimelineEvent } from "../../lib/types";
 import { clearCache, populateCache } from "../../lib/identities";
@@ -74,17 +75,79 @@ function stubClamping(overflows: boolean) {
   vi.stubGlobal("ResizeObserver", TestResizeObserver);
 }
 
-describe("bank transaction times", () => {
+describe("transaction cards", () => {
   const transaction = (time: string | null) => makeYouTubeEvent({
     source: "bank", source_account: null, type: "transaction", title: "-£3.20 - Coffee", content: "-£3.20 - Coffee", people: null, tags: null,
     timestamp: "2026-01-15T00:00:00Z", raw_data: JSON.stringify({ row: {}, transaction: { time } }),
   });
 
+  const monzo = makeYouTubeEvent({
+    source: "monzo", source_account: "uk_retail", type: "transaction", title: null, content: null,
+    raw_data: JSON.stringify({ amount: 0, currency: "GBP", description: "Card check" }),
+    people: JSON.stringify(["monzo:user_123"]),
+  });
+
+  afterEach(clearCache);
+
+  it("shows a zero amount without a sign or an unresolved identifier", () => {
+    const view = render(() => <TransactionCard event={monzo} onPersonClick={vi.fn()} />);
+    expect(view.getByText("£0.00")).toBeVisible();
+    expect(view.container.textContent).not.toContain("user_123");
+    expect(view.queryByRole("button")).toBeNull();
+  });
+
+  it("opens a linked person even when there are no other details", () => {
+    populateCache({ "monzo:user_123": { name: "Alice", username: null, contactId: 7, avatarUrl: null, isSelf: false } });
+    const click = vi.fn();
+    const view = render(() => <TransactionCard event={monzo} onPersonClick={click} />);
+    const opener = view.getByRole("button", { name: /Card check/ });
+    fireEvent.click(opener);
+    const person = view.getByRole("button", { name: "Alice" });
+    expect(opener).not.toContainElement(person);
+    fireEvent.click(person);
+    expect(click).toHaveBeenCalledWith("monzo:user_123", "monzo", expect.any(MouseEvent));
+  });
+
+  it("omits a link to the owner", () => {
+    populateCache({ "monzo:user_123": { name: "Owner", username: null, contactId: 1, avatarUrl: null, isSelf: true } });
+    const view = render(() => <TransactionCard event={monzo} onPersonClick={vi.fn()} />);
+    expect(view.queryByRole("button")).toBeNull();
+  });
+
+  it("offers details only when the statement has more to say", () => {
+    const event = { ...transaction(null), location_name: "Mill Street" };
+    const view = render(() => <TransactionCard event={event} />);
+    const button = view.getByRole("button", { name: /Coffee/ });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(view.getByText("Mill Street")).toBeVisible();
+    fireEvent.click(button);
+    expect(view.queryByText("Mill Street")).toBeNull();
+  });
+
+  it.each(["en-US", "en-GB"])("uses the viewer's %s clock for timed rows", locale => {
+    const date = new Date(2026, 0, 15, 17, 45);
+    const format = Date.prototype.toLocaleTimeString;
+    const clock = vi.spyOn(Date.prototype, "toLocaleTimeString").mockImplementation(function (this: Date, _, options) {
+      return format.call(this, locale, options);
+    });
+    try {
+      const event = { ...transaction("17:45:00"), timestamp: date };
+      const view = render(() => <TransactionCard event={event} />);
+      expect(view.container.textContent).toContain(locale === "en-GB" ? "17:45" : "05:45");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("shows no time for a date alone, and keeps a genuine midnight", () => {
-    const alone = render(() => <TimelineEventCard event={transaction(null)} />);
-    expect(alone.container.textContent).toContain("-£3.20 - Coffee");
+    const alone = render(() => <TransactionCard event={transaction(null)} />);
+    expect(alone.getByText("Coffee")).toBeInTheDocument();
+    expect(alone.getByText("−£3.20")).toBeInTheDocument();
+    expect(alone.queryByRole("button")).toBeNull();
     expect(alone.container.textContent).not.toMatch(/\d\d:\d\d/);
-    const timed = render(() => <TimelineEventCard event={transaction("00:00:00")} />);
+    const timed = render(() => <TransactionCard event={transaction("00:00:00")} />);
     expect(timed.container.textContent).toMatch(/\d\d:\d\d/);
   });
 });
