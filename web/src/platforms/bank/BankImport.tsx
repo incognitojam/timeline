@@ -217,7 +217,7 @@ function Reading(props: { preview: StatementPreview; account: string; firstImpor
       <Show when={props.preview.lookalikes > 0}>
         <Warning>
           <p class="font-medium">{count(props.preview.lookalikes, "transaction")} may be repeats</p>
-          <p>They have the same date and amount as others but a different description. Check the description column before importing.</p>
+          <p>They have the same date and amount as others but a different description or balance. Compare them before importing.</p>
         </Warning>
       </Show>
       <Show when={props.preview.balance.status === "wrong" ? props.preview.balance : null}>{balance => (

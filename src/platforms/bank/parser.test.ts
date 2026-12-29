@@ -6,7 +6,7 @@ import { initDb } from "../../db/schema";
 import { Database } from "../../db/sqlite";
 import { Rng } from "../../seed/rng";
 import { joinFiles, readFiles } from "./files";
-import { matchTransactions } from "./match";
+import { countLookalikes, matchTransactions } from "./match";
 import { importStatement, statementHash } from "./parser";
 import { readStatement, type StatementTransaction } from "./read";
 import { assignColumn, type StatementLayout, type StatementSettings } from "./shared/statement";
@@ -116,19 +116,26 @@ describe("duplicates", () => {
     expect(await reviewed(`${text}\n2026-01-15,Coffee,-3.20`)).toMatchObject({ added: 1 });
   });
 
-  test("nor are thousands on one day that differ only in their descriptions", () => {
+  test("nor are thousands on one day that differ only in their descriptions or times", () => {
     let reads = 0;
-    const rows = (name: string) => Array.from({ length: 2000 }, (_, index): StatementTransaction => ({
-      day: "2026-01-15", time: null, offset: null, amount: -32_000, currency: "GBP", balance: null, id: null, party: null, category: null, notes: null,
+    const rows = (name: string, time: string | null, balance: number | null) => Array.from({ length: 2000 }, (_, index): StatementTransaction => ({
+      day: "2026-01-15", offset: null, amount: -32_000, currency: "GBP", balance, id: null, party: null, category: null, notes: null,
+      get time() {
+        reads++;
+        return time;
+      },
       get description() {
         reads++;
         return `${name} ${index}`;
       },
     }));
-    const stored = rows("Shop").map((transaction, eventId) => ({ eventId, transaction }));
-    expect(matchTransactions(rows("Cafe"), stored).eventIds.every((id) => id === null)).toBe(true);
-    // Comparing every pair would read them millions of times.
-    expect(reads).toBeLessThan(200_000);
+    for (const [first, second, balance] of [[null, null, null], ["09:00:00", "10:00:00", 50_000]] as const) {
+      const stored = rows("Shop", first, balance).map((transaction, eventId) => ({ eventId, transaction }));
+      reads = 0;
+      expect(matchTransactions(rows("Cafe", second, balance), stored).eventIds.every((id) => id === null)).toBe(true);
+      // Comparing every pair would read them millions of times.
+      expect(reads).toBeLessThan(400_000);
+    }
   });
 
   test("accounts are separate", async () => {
@@ -192,6 +199,115 @@ describe("several files at once", () => {
   });
 });
 
+/** Rows such as "12:00 Cafe -5 95", with the balance last and "?" for one that isn't given. */
+const parsed = (rows: readonly string[]) => rows.map((row): StatementTransaction => {
+  const [, time, description = "", amount, balance] = /^(?:(\d\d:\d\d) )?(.+) (-?\d+) (\d+|\?)$/.exec(row) ?? [];
+  return { day: "2026-05-05", time: time ? `${time}:00` : null, offset: null, description, party: null, amount: Number(amount) * 10_000, currency: "GBP", balance: balance === "?" ? null : Number(balance) * 10_000, id: null, category: null, notes: null };
+});
+
+/** What importing `file` adds to an account that has `stored`, and how many of those the preview warns of. */
+function imported(stored: readonly StatementTransaction[], file: readonly StatementTransaction[]) {
+  const items = stored.map((transaction, eventId) => ({ eventId, transaction }));
+  const matches = matchTransactions(file, items);
+  return { added: file.filter((_, index) => matches.eventIds[index] === null), warned: countLookalikes(file, items, matches) };
+}
+
+describe("two files of one history", () => {
+  const reversed = <T,>(rows: readonly T[]) => [...rows].reverse();
+  const shops = Array.from({ length: 9 }, (_, index) => `Shop ${index} -1 ${93 - index}`);
+  test.each([
+    ["a purchase between two alike", ["Cafe -5 95"], ["09:00 Cafe -5 95", "10:00 Refund 5 100", "11:00 Bus -5 95", "12:00 Cafe -5 90"],
+      { added: ["Bus 95", "Cafe 90", "Refund 100"], back: [], warns: false }],
+    // The reworded one is added again, but never silently.
+    ["one reworded row among many that aren't", ["Train -6 94", ...shops, "Cafe -5 80"], [...shops, "CARD Cafe -5 80", "Cafe -5 75", "Refund 25 100", "Cinema -6 94"],
+      { added: ["CARD Cafe 80", "Cafe 75", "Cinema 94", "Refund 100"], back: ["Cafe 80", "Train 94"], warns: true }],
+  ])("lose nothing in any order: %s", (_, first, second, { added, back, warns }) => {
+    const names = (rows: readonly StatementTransaction[]) => rows.map(({ description, balance }) => `${description} ${(balance ?? 0) / 10_000}`).sort();
+    for (const [a, b] of [[first, second], [reversed(first), second], [first, reversed(second)], [reversed(first), reversed(second)]] as const) {
+      const [one, two] = [imported(parsed(a), parsed(b)), imported(parsed(b), parsed(a))];
+      expect([names(one.added), names(two.added)]).toEqual([added, back]);
+      expect([one.warned > 0, two.warned > 0]).toEqual([warns, warns]);
+    }
+  });
+
+  test.each([
+    ["words that both files have aren't reworded", ["Cafe -5 95", "Bus -5 90"], ["Bus -5 95", "Train -5 90"], ["Train 90"]],
+    ["a day with a balance missing isn't one in another order", ["Cafe -5 95", "Bus -3 ?"], ["Bus -3 ?", "Cafe -5 87"], ["Cafe 87"]],
+    ["nor are two days that each end where they began", ["Cafe -5 95", "Refund 5 100"], ["Cafe -5 85", "Refund 5 90"], ["Cafe 85", "Refund 90"]],
+  ])("add what they aren't sure of, with a warning: %s", (_, first, second, added) => {
+    const names = (rows: readonly StatementTransaction[]) => rows.map(({ description, balance }) => `${description} ${(balance ?? 0) / 10_000}`);
+    for (const [one, two] of [[first, second], [second, first]] as const) {
+      for (const [a, b] of [[one, two], [reversed(one), two], [one, reversed(two)], [reversed(one), reversed(two)]] as const) {
+        const result = imported(parsed(a), parsed(b));
+        // Imported the other way round, the first file's own rows are the ones in doubt.
+        if (one === first) expect(names(result.added)).toEqual(expect.arrayContaining(added));
+        expect(result.added).toHaveLength(added.length);
+        expect(result.warned).toBe(added.length);
+      }
+    }
+  });
+
+  test("warn when a row without a balance could be either of two stored ones, and leaves the other", () => {
+    for (const [stored, file, fresh] of [[["Pay 7 104", "Pay 7 ?"], ["Pay 7 ?", "CARD Pay 7 111"], "CARD Pay"], [["CARD Pay 7 107", "Pay 7 ?"], ["Pay 7 ?", "Pay 7 114"], "Pay"]] as const) {
+      const { added, warned } = imported(parsed(stored), parsed(file));
+      expect(added.map(({ description }) => description)).toEqual([fresh]);
+      expect(warned).toBe(1);
+    }
+  });
+
+  test("lose nothing and repeat nothing without a warning, with refunds and days listed in any order", () => {
+    type Row = StatementTransaction & { n: number };
+    const rng = new Rng("bank-two-files");
+    let imports = 0;
+    for (let round = 0; round < 3000; round++) {
+      const history: Row[] = [];
+      for (let day = 1, balance = 1_000_000; day <= 3; day++) {
+        for (let hour = 8, end = 8 + rng.int(0, 6); hour < end; hour++) {
+          // A refund, or a payment that brings back a balance the account just had. Some days end where they began.
+          const back = history.length > 0 && rng.chance(0.4) ? (rng.pick(history.slice(-4)).balance ?? 0) - balance : 0;
+          const amount = back || rng.pick([-50_000, -50_000, -30_000, 70_000]);
+          balance += amount;
+          history.push({ n: history.length, day: `2026-05-0${day}`, time: `${String(hour).padStart(2, "0")}:00:00`, offset: null, description: amount > 0 ? "Pay" : rng.pick(["Cafe", "Bus", "Shop"]), party: null, amount, currency: "GBP", balance, id: null, category: null, notes: null });
+        }
+      }
+      const timed = rng.chance(0.3);
+      const wording = rng.pick(["same", "one", "all"]);
+      const file = (second: boolean): Row[] => {
+        // Files with times can begin or end at any hour. Without, part of a day can hold a purchase nobody could tell from another.
+        const [from, to] = timed ? [rng.int(0, 16), rng.int(0, 16)] : [rng.int(1, 3), rng.int(1, 3)];
+        const [start, end] = [Math.min(from, to), Math.max(from, to)];
+        const part = history.filter((row) => (timed ? row.n >= start && row.n <= end : Number(row.day.slice(-1)) >= start && Number(row.day.slice(-1)) <= end));
+        const lone = rng.pick(part.length > 0 ? part : [undefined]);
+        const balances = rng.pick(["every row", "every row", "once a day", "some rows", "none"]);
+        // One reworded row whose balance the order changes too can't be known.
+        const reorder = !timed && wording !== "one" && rng.chance(0.3);
+        const rows = [1, 2, 3].flatMap((day) => {
+          const listed = part.filter((row) => row.day.endsWith(String(day)));
+          let balance = (listed[0]?.balance ?? 0) - (listed[0]?.amount ?? 0);
+          return (reorder ? rng.shuffle(listed) : listed).map((row, index): Row => {
+            balance += row.amount;
+            const reworded = second && (wording === "all" || (wording === "one" && row === lone));
+            return { ...row, time: timed ? row.time : null, description: reworded ? `CARD ${row.description}` : row.description, balance: balances === "every row" || (balances === "once a day" && index === listed.length - 1) || (balances === "some rows" && rng.chance(0.6)) ? balance : null };
+          });
+        });
+        return rng.chance(0.5) ? rows : reversed(rows);
+      };
+      const [one, two] = [file(false), file(true)];
+      for (const [stored, next] of [[one, two], [two, one]] as const) {
+        if (stored.length === 0 || next.length === 0) continue;
+        imports++;
+        const { added, warned } = imported(stored, next);
+        // Rows alike in what they were can stand for one another, so they are counted.
+        const alike = (rows: readonly StatementTransaction[], row: Row) => (rows as Row[]).filter(({ n }) => { const other = history[n]; const own = history[row.n]; return other?.day === own?.day && other?.amount === own?.amount && other?.description === own?.description; }).length;
+        const fresh = next.filter(({ n }) => !stored.some((row) => row.n === n));
+        for (const row of fresh) expect(alike(added, row)).toBeGreaterThanOrEqual(alike(fresh, row));
+        if (added.length > fresh.length) expect(warned).toBeGreaterThan(0);
+      }
+    }
+    expect(imports).toBeGreaterThan(4000);
+  });
+});
+
 describe("descriptions the bank hides", () => {
   const MIDATA = "Date,Type,Merchant/Description,Debit/Credit,Balance";
 
@@ -227,6 +343,69 @@ describe("descriptions the bank hides", () => {
     expect(await reviewed(day(",******,-3.00,97.00", "10:00,Refund,3.00,100.00", "11:00,******,-3.00,97.00"))).toMatchObject({ added: 3 });
     expect(await reviewed(day("11:00,Bus,-3.00,97.00", "10:00,Refund,3.00,100.00", "09:00,Bus,-3.00,97.00"))).toMatchObject({ added: 0 });
     expect(await reviewed(day("09:00,Bus,-3.00,97.00", "10:00,Refund,3.00,100.00", ",Bus,-3.00,97.00"))).toMatchObject({ added: 0 });
+  });
+
+  test("a purchase after a refund, with the balance another left, is a transaction of its own", async () => {
+    const balances = "Date,Description,Amount,Balance";
+    await reviewed(`${balances}\n2026-06-01,Shop,-5.00,95.00\n2026-06-01,Shop,5.00,100.00`);
+    const lunch = `${balances}\n2026-06-01,Lunch,-5.00,95.00`;
+    await expect(drop(lunch, readStatement(bytes(lunch), null).layout)).rejects.toThrow("1 row may already be imported");
+    expect(await reviewed(lunch)).toMatchObject({ added: 1 });
+    // Nor does one among rows that are worded the same as before.
+    await reviewed(`${balances}\n2026-06-02,A,-1.00,94.00\n2026-06-02,B,-2.00,92.00\n2026-06-02,C,-4.00,88.00\n2026-06-02,C,4.00,92.00`);
+    expect(await reviewed(`${balances}\n2026-06-02,A,-1.00,94.00\n2026-06-02,B,-2.00,92.00\n2026-06-02,D,-4.00,88.00`)).toMatchObject({ added: 1 });
+  });
+
+  test("the same day, amount and balance is the same transaction, however it is worded", async () => {
+    const balances = "Date,Description,Amount,Balance";
+    await reviewed(`${balances}\n2026-05-01,Cafe,-3.00,97.00\n2026-05-01,Bus,-3.00,94.00`);
+    expect(await reviewed(`${balances}\n2026-05-01,CARD 01 CAFE GB,-3.00,97.00\n2026-05-01,CARD 01 BUS GB,-3.00,94.00\n2026-05-01,CARD 01 SHOP GB,-3.00,91.00`)).toMatchObject({ added: 1 });
+    expect(titles()).toEqual(["2026-05-01 -£3.00 - Bus", "2026-05-01 -£3.00 - CARD 01 SHOP GB", "2026-05-01 -£3.00 - Cafe"]);
+    // One alone can't be told from a purchase after a refund, so it is added with a warning, however much else is new.
+    await reviewed(`${balances}\n2026-05-02,Cafe,-5.00,86.00`);
+    const one = `${balances}\n2026-05-02,CARD 01 CAFE GB,-5.00,86.00\n2026-05-02,CARD 01 BUS GB,-1.00,85.00\n2026-05-02,CARD 01 SHOP GB,-2.00,83.00\n2026-05-02,CARD 01 PUB GB,-4.00,79.00`;
+    await expect(drop(one, readStatement(bytes(one), null).layout)).rejects.toThrow("1 row may already be imported");
+    db.run("DELETE FROM events WHERE timestamp LIKE '2026-05-02%'");
+    // The same goes for a row that has lost its ID, or has the same time. At another time it is another transaction.
+    const file = (...rows: string[]) => `Date,Time,Description,Amount,Balance,Transaction ID\n${rows.map((row) => `2026-05-03,${row}`).join("\n")}`;
+    const refund = "10:00,Refund,5.00,100.00,AA00001235";
+    await reviewed(file("09:00,Cafe,-5.00,95.00,AA00001234"));
+    for (const again of ["09:00,Card Cafe,-5.00,95.00,", ",Card Cafe,-5.00,95.00,", "09:00,Card Cafe,-5.00,,"]) {
+      const text = file(again, refund, "12:00,Pub,-1.00,99.00,AA00001237", "13:00,Kiosk,-2.00,97.00,AA00001238", "14:00,Shop,-4.00,93.00,AA00001239");
+      await expect(drop(text, readStatement(bytes(text), null).layout)).rejects.toThrow("1 row may already be imported");
+    }
+    const another = file(refund, "11:00,Bus,-5.00,95.00,", "12:00,Pub,-1.00,94.00,AA00001237", "13:00,Kiosk,-2.00,92.00,AA00001238");
+    expect(await drop(another, readStatement(bytes(another), null).layout)).toMatchObject({ added: 4 });
+    db.run("DELETE FROM events WHERE timestamp LIKE '2026-05-03%'");
+    // Nor is one a repeat when both its time and balance are others.
+    await reviewed("Date,Time,Description,Amount,Balance\n2026-05-04,09:00,Bus,-3.00,97.00\n2026-05-04,12:00,Lunch,-8.00,89.00");
+    const evening = "Date,Time,Description,Amount,Balance\n2026-05-04,12:00,Lunch,-8.00,89.00\n2026-05-04,18:00,Bus,-3.00,86.00\n2026-05-04,19:00,Shop,-1.00,85.00\n2026-05-04,20:00,Pub,-4.00,81.00";
+    expect(await drop(evening, readStatement(bytes(evening), null).layout)).toMatchObject({ added: 3 });
+    db.run("DELETE FROM events WHERE timestamp LIKE '2026-05-04%'");
+    // Nor is one with the same words and another balance the stored one. Both are added, and nothing is lost.
+    await reviewed(`${balances}\n2026-05-05,Cafe,-5.00,95.00\n2026-05-05,Bus,-3.00,92.00`);
+    const both = `${balances}\n2026-05-05,CARD Cafe,-5.00,95.00\n2026-05-05,Bus,-3.00,92.00\n2026-05-05,Cafe,-5.00,87.00`;
+    await expect(drop(both, readStatement(bytes(both), null).layout)).rejects.toThrow("2 rows may already be imported");
+    expect(await reviewed(both)).toMatchObject({ added: 2 });
+    db.run("DELETE FROM events WHERE timestamp LIKE '2026-05-05%'");
+    // A row with the same words as a stored one is the surer match, even without a balance.
+    await reviewed(`${balances}\n2026-05-01,CARD 01 CAFE GB,-3.00,97.00\n2026-05-01,CARD 01 BUS GB,-3.00,94.00\n2026-05-01,Kiosk,-3.00,91.00\n2026-05-01,CARD 01 SHOP GB,-3.00,`);
+    expect(titles()).toContain("2026-05-01 -£3.00 - Kiosk");
+  });
+
+  test("don't take the place of a row that has the same words and no balance", async () => {
+    const balances = "Date,Description,Amount,Balance";
+    await reviewed(`${balances}\n2026-07-01,Cafe,-5.00,95.00`);
+    await reviewed(`${balances}\n2026-07-01,Cafe,-5.00,\n2026-07-01,Refund,5.00,100.00\n2026-07-01,******,-5.00,95.00`);
+    expect(titles()).toEqual(["2026-07-01 +£5.00 - Refund", "2026-07-01 -£5.00 - Cafe", "2026-07-01 -£5.00 - Description hidden by the bank"]);
+    // Nor when only one of the exports gives times.
+    await reviewed("Date,Time,Description,Amount,Balance\n2026-07-03,09:00,Cafe,-5.00,95.00");
+    await reviewed(`${balances}\n2026-07-03,Cafe,-5.00,\n2026-07-03,Refund,5.00,100.00\n2026-07-03,******,-5.00,95.00`);
+    expect(titles().filter((title) => title.startsWith("2026-07-03") && title.includes("Cafe"))).toHaveLength(1);
+    // With balances that differ, the hidden one is the stored one and the other is new.
+    await reviewed(`${balances}\n2026-07-02,Cafe,-5.00,90.00`);
+    expect(await reviewed(`${balances}\n2026-07-02,******,-5.00,90.00\n2026-07-02,Cafe,-5.00,85.00`)).toMatchObject({ added: 1 });
+    expect(events().filter(({ raw_data }) => raw_data.includes("85.00"))).toHaveLength(1);
   });
 
   test("show a readable title and keep the asterisks", async () => {
@@ -537,7 +716,8 @@ test("transactions a later export words differently are refused until someone ch
   const reworded = `${HEADER}\n2026-01-14,CARD 01 COFFEE,-3.20\n2026-01-15,CARD 01 SHOP,-9.99\n2026-01-17,Bus,-1.75`;
   await expect(drop(reworded, readStatement(bytes(reworded), null).layout)).rejects.toThrow("2 rows may already be imported");
   expect(events()).toHaveLength(3);
-  const coincidence = `${HEADER}\n2026-01-14,Tea,-3.20\n2026-01-18,Bus,-1.75\n2026-01-19,Bus,-1.75`;
+  await expect(drop(`${HEADER}\n2026-01-16,CARD 01 RENT,-500.00`, readStatement(bytes(reworded), null).layout)).rejects.toThrow("1 row may already be imported");
+  const coincidence = `${HEADER}\n2026-01-14,Coffee,-3.20\n2026-01-14,Tea,-3.20\n2026-01-18,Bus,-1.75\n2026-01-19,Bus,-1.75`;
   expect(await drop(coincidence, readStatement(bytes(coincidence), null).layout)).toMatchObject({ added: 3 });
 });
 
