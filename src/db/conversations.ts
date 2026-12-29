@@ -63,26 +63,30 @@ function addSourceAccountCondition(
 // The WhatsApp importer stores the group JID as the title when the backup has no subject.
 // Sample recent senders via idx_events_conversation_id. This keeps list pages
 // bounded and uses current contact names and visibility even for old imports.
+// The names are in alphabetical order, so the title doesn't change with who wrote last.
 export function conversationTitleSql(alias: string): string {
   const id = `${alias}.conversation_id`;
   return `CASE WHEN ${alias}.source = 'whatsapp' AND ${id} GLOB '*@g.us'
       AND (${alias}.title = ${id} OR trim(${alias}.title) = '')
     THEN COALESCE((
-      SELECT group_concat(name, ', ') FROM (
-        SELECT trim(coalesce(c.display_name, i.display_name, i.username)) AS name
+      SELECT group_concat(name, ', ') FILTER (WHERE place <= 3) || CASE count(*) - min(count(name), 3)
+        WHEN 0 THEN '' WHEN 1 THEN ' and 1 other' ELSE printf(' and %d others', count(*) - min(count(name), 3)) END
+      FROM (
+        SELECT nullif(trim(coalesce(c.display_name, i.display_name, i.username)), '') AS name,
+          row_number() OVER (ORDER BY nullif(trim(coalesce(c.display_name, i.display_name, i.username)), '') COLLATE NOCASE NULLS LAST) AS place
         FROM (
-          SELECT m.people->>'$[0]' AS sender, m.timestamp
+          SELECT m.people->>'$[0]' AS sender
           FROM events m
           WHERE m.source = 'whatsapp' AND m.source_account = ${alias}.source_account
             AND m.conversation_id = ${id} AND ${conversationTypeClause("m.")}
           ORDER BY m.timestamp DESC, m.id DESC LIMIT 200
         ) recent
-        JOIN identities i ON i.platform = substr(sender, 1, instr(sender, ':') - 1)
+        LEFT JOIN identities i ON i.platform = substr(sender, 1, instr(sender, ':') - 1)
           AND i.platform_id = substr(sender, instr(sender, ':') + 1)
         LEFT JOIN contacts c ON c.id = i.contact_id
         WHERE sender <> 'phone:' || ${alias}.source_account
-          AND c.hidden IS NOT 1 AND c.is_self IS NOT 1 AND name <> ''
-        GROUP BY name ORDER BY max(recent.timestamp) DESC, name LIMIT 3
+          AND c.hidden IS NOT 1 AND c.is_self IS NOT 1
+        GROUP BY coalesce(c.id, name, sender) ORDER BY place
       )
     ), 'WhatsApp group')
     WHEN ${alias}.source IN (${Array.from(PHONE_IDENTITY_SOURCES, (source) => `'${source}'`).join(", ")}) AND ${alias}.title = ${id}
