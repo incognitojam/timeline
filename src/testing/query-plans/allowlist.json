@@ -96,6 +96,42 @@
     },
     {
       "database": "timeline",
+      "sql": "SELECT name , config , updated_at FROM app . inbox_sources ORDER BY name",
+      "reason": "move-to-bank.ts attaches app-state.db, whose tables the fresh timeline schema lacks. Both are small. Goes away with the script.",
+      "error": "SQLiteError: no such table: app.inbox_sources"
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT id , started_at FROM app . sync_log WHERE source = 'amex'",
+      "reason": "move-to-bank.ts attaches app-state.db, whose tables the fresh timeline schema lacks. Both are small. Goes away with the script.",
+      "error": "SQLiteError: no such table: app.sync_log"
+    },
+    {
+      "database": "timeline",
+      "sql": "UPDATE app . inbox_sources SET config = ? , updated_at = ? WHERE name = ?",
+      "reason": "move-to-bank.ts attaches app-state.db, whose tables the fresh timeline schema lacks. Both are small. Goes away with the script.",
+      "error": "SQLiteError: no such table: app.inbox_sources"
+    },
+    {
+      "database": "timeline",
+      "sql": "UPDATE app . sync_log SET source = ? WHERE id = ?",
+      "reason": "move-to-bank.ts attaches app-state.db, whose tables the fresh timeline schema lacks. Both are small. Goes away with the script.",
+      "error": "SQLiteError: no such table: app.sync_log"
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT config , updated_at FROM app . inbox_sources WHERE name = ?",
+      "reason": "move-to-bank.ts attaches app-state.db, whose tables the fresh timeline schema lacks. Both are small. Goes away with the script.",
+      "error": "SQLiteError: no such table: app.inbox_sources"
+    },
+    {
+      "database": "timeline",
+      "sql": "SELECT source , started_at FROM app . sync_log WHERE id = ?",
+      "reason": "move-to-bank.ts attaches app-state.db, whose tables the fresh timeline schema lacks. Both are small. Goes away with the script.",
+      "error": "SQLiteError: no such table: app.sync_log"
+    },
+    {
+      "database": "timeline",
       "sql": "SELECT COALESCE ( SUM ( ( SELECT COUNT ( DISTINCT p . value ) FROM json_each ( e . people ) p WHERE p . key > 0 AND p . value IS NOT NULL AND p . value != '' AND p . value IS NOT e . people ->> 0 AND EXISTS ( SELECT 1 FROM event_people ep WHERE ep . event_id = e . id AND ep . person = p . value ) ) ) , 0 ) AS count FROM events e WHERE e . people IS NOT NULL AND NOT ( CASE WHEN e . conversation_id IS NULL OR json_array_length ( e . people ) <= 2 THEN 1 WHEN ( SELECT COUNT ( * ) FROM ( SELECT DISTINCT q . value FROM json_each ( e . people ) q WHERE q . value IS NOT NULL AND q . value != '' LIMIT 3 ) ) <= 2 THEN 1 WHEN NOT json_valid ( e . raw_data ) THEN 0 WHEN json_type ( e . raw_data , '$.conversation.participants' ) = 'array' THEN json_array_length ( e . raw_data , '$.conversation.participants' ) BETWEEN 1 AND 2 ELSE 0 END )",
       "reason": "verify-event-people is a maintenance diagnostic that checks every row by design: an operator runs it to compare event_people with events.people.",
       "findings": [

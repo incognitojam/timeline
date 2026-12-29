@@ -800,6 +800,138 @@ curl -s http://127.0.0.1:3001/api/health
 Keep `~/timeline-before-restore` until the restored service checks out, then
 remove it.
 
+## Moving Amex to the bank import
+
+Amex has an importer of its own from before Timeline could import any bank's
+statements. `move-to-bank.ts` moves its events to the bank import in place, so
+they keep their event IDs and later Amex files match them. It is a one-off, and
+goes away with the old importer.
+
+It reads every event again from its original row, and changes nothing unless
+each one comes out the same. Without `--apply` it only checks. It prints counts
+and event IDs, never what is in an event.
+
+**Build it** into one file, in a checkout at the commit **Settings → Version &
+build** shows, on any machine:
+
+```bash
+bun install --frozen-lockfile &&
+  bun build src/platforms/amex/scripts/move-to-bank.ts --target=bun --outfile=move-to-bank.js
+```
+
+Copy the file to your home folder on the Mac, where the app's own Bun runs it.
+It uses the same SQLite library as the service: if `~/.config/timeline/env`
+names one, that must be a full path without variables.
+
+Paste this into the terminal you will use, with `DATA` set to the folder of
+`timeline.db`. `at_rest` checks that nothing is using the databases:
+
+```bash
+DATA="$HOME/.local/share/timeline"
+HOLD="$HOME/.local/share/timeline/service.hold"
+BUN="$HOME/Applications/Timeline.app/Contents/Resources/timeline-service/bin/bun"
+amex() { "$BUN" --no-env-file --no-install ~/move-to-bank.js --data "$@"; }
+at_rest() {
+  test -e "$HOLD" || { echo "There is no hold."; return 1; }
+  for file in "${DATA:?}"/{timeline,app-state,embeddings}.db; do
+    test ! -e "$file" || test -z "$(lsof -t "$file")" || { echo "A program has ${file##*/} open."; return 1; }
+    test ! -s "$file-wal" && test ! -s "$file-journal" || { echo "${file##*/} has changes waiting beside it."; return 1; }
+  done
+}
+```
+
+Each block below has worked only if it ends by saying so. If one stops, the
+service stays stopped; `rm "$HOLD"` starts it again.
+
+**Stop the service** and keep it stopped:
+
+```bash
+touch "$HOLD" &&
+  launchctl bootout --wait gui/$(id -u)/dev.incognitojam.timeline-service &&
+  echo "Stopped."
+```
+
+**Check, and copy the databases** to a private folder. If the check refuses,
+nothing has changed: remove the hold, and Amex files import as before. If a copy
+fails, remove `~/timeline-copying` and paste the block again:
+
+```bash
+amex "${DATA:?}" && at_rest &&
+  test ! -e ~/timeline-before-amex &&
+  mkdir -m 700 ~/timeline-copying &&
+  cp -c "$DATA/timeline.db" "$DATA/app-state.db" ~/timeline-copying/ &&
+  { test ! -e "$DATA/embeddings.db" || cp -c "$DATA/embeddings.db" ~/timeline-copying/; } &&
+  mv ~/timeline-copying ~/timeline-before-amex &&
+  echo "Copied."
+```
+
+**Move them.** Both databases change together or not at all. If this is
+interrupted, paste it again:
+
+```bash
+test -d ~/timeline-before-amex &&
+  amex "${DATA:?}" --apply &&
+  rm "$HOLD" &&
+  echo "Moved."
+```
+
+**Undo it** with the service stopped as above. This works until the next file
+is imported or the account's settings are changed, other than its name, so look
+through the events and Sync first. To move them again later, remove
+`~/timeline-before-amex` and start from the copying:
+
+```bash
+amex "${DATA:?}" --undo &&
+  rm "$HOLD" &&
+  echo "Undone."
+```
+
+**Go back to the copies** only if the undo refuses, with the service stopped as
+above. Anything imported or synced since is then only in
+`~/timeline-amex-replaced`. The first line may refuse too, which is fine: it
+lets SQLite finish anything that was interrupted, where it happened.
+
+```bash
+amex "${DATA:?}"
+at_rest &&
+  test -s ~/timeline-before-amex/timeline.db &&
+  test -s ~/timeline-before-amex/app-state.db &&
+  mkdir -m 700 ~/timeline-amex-replaced &&
+  mv "$DATA/timeline.db" "$DATA/app-state.db" ~/timeline-amex-replaced/ &&
+  { test ! -e "$DATA/embeddings.db" || mv "$DATA/embeddings.db" ~/timeline-amex-replaced/; } &&
+  { test ! -e "$DATA/amex-before-bank.json" || mv "$DATA/amex-before-bank.json" ~/timeline-amex-replaced/; } &&
+  cp -c ~/timeline-before-amex/*.db "$DATA/" &&
+  amex "$DATA" && at_rest &&
+  rm "$HOLD" &&
+  echo "Gone back to the copies."
+```
+
+If it stops after making `~/timeline-amex-replaced`, the current databases are
+in that folder, so keep the hold. Put them back, then paste the block above
+again:
+
+```bash
+at_rest &&
+  find ~/timeline-amex-replaced -type f -exec mv {} "$DATA/" \; &&
+  rmdir ~/timeline-amex-replaced &&
+  echo "Put back."
+```
+
+If that folder is from an earlier time you went back, move it elsewhere first.
+Keep it until you have looked through Timeline and miss nothing from it.
+
+**Clean up** once you are happy with the move, as you can't undo it or go back
+afterwards. The copies hold everything in Timeline, and `amex-before-bank.json`
+the original transactions. None of it is in a backup, and only you can read it:
+
+```bash
+rm -r ~/timeline-before-amex "${DATA:?}/amex-before-bank.json" ~/move-to-bank.js &&
+  echo "Cleaned up."
+```
+
+The account is called "American Express" until you rename it in Sync. Backups
+copy the whole database each time, so the next one includes the move.
+
 ## Updating
 
 Every installed build checks for updates automatically and offers **Check for Updates…** in the menu's **Settings** submenu. Installation asks for confirmation unless you opt into automatic downloads. The same submenu shows and changes both choices at any time: **Check for Updates Automatically** and **Download and Install Updates Automatically**, which is greyed out while automatic checks are off. The second is the same setting as the checkbox in Sparkle's update window. **Install Update and Relaunch…** resumes a staged update. Any normal quit while an update is staged first holds and stops the service. Quitting from the menu while the ready-to-install window is open, or after choosing **Install on Quit** when offered, leaves the service stopped until Timeline is opened again; opening the app recovers its update hold. A manual maintenance hold refuses the update and stays in place. The menu says why. An update you asked to install also shows an alert. An automatic one shows none, so Timeline goes on managing the service and restores it once the hold is removed. The update then stays staged until you quit Timeline or choose **Install Update and Relaunch…**.
