@@ -93,7 +93,7 @@ export const amexSeed: SeedSource = {
     const rows: Row[] = [];
     let statementGbp = 0;
 
-    const reference = (prefix: string, year: string) => `'${prefix}${year.slice(2)}${rng.digits(19)}'`;
+    const reference = (prefix: string, year: string) => `'${prefix}${year.slice(2, 4)}${rng.digits(21 - prefix.length)}'`;
     const usdToGbp = (day: SeedDay) => 1.27 + 0.04 * Math.sin(day.index / 120);
 
     const charge = (day: SeedDay, key: MerchantKey, refund = false) => {

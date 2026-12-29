@@ -45,7 +45,14 @@ const HEADER_WORDS: Record<ColumnRole, readonly string[]> = {
   category: ["category", "transaction category", "spending category"],
   notes: ["notes", "note", "reference", "payment reference", "memo", "comment", "comments", "message"],
   status: ["status", "transaction status", "state"],
+  address: ["address", "merchant address", "street", "street address"],
+  town: ["town city", "town", "city", "merchant city", "location"],
+  postcode: ["postcode", "post code", "postal code", "zip", "zip code", "merchant postcode"],
 };
+
+export const PLACE_ROLES = ["address", "town", "postcode"] as const satisfies readonly ColumnRole[];
+/** What shows that a row is the headings. An address above the table can be the account holder's, under headings of its own. */
+const TELLING_ROLES = COLUMN_ROLES.filter((role) => !PLACE_ROLES.some((place) => place === role));
 
 export function headerWords(role: ColumnRole): readonly string[] {
   return HEADER_WORDS[role];
@@ -82,7 +89,7 @@ function looksLikeTransaction(cells: readonly string[]): boolean {
 function headerRoles(cells: readonly string[]): number {
   if (cells.some((cell) => isDate(cell) || looksLikeAmount(cell))) return 0;
   const names = new Set(cells.map(plainHeader));
-  return Object.values(HEADER_WORDS).filter((words) => words.some((word) => names.has(word))).length;
+  return TELLING_ROLES.filter((role) => HEADER_WORDS[role].some((word) => names.has(word))).length;
 }
 
 /** The header's index, or -1. The columns looked for or a row of known names win; otherwise text directly above the first transaction. */

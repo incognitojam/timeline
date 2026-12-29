@@ -5,7 +5,7 @@ import { countLookalikes, matchTransactions, type Stored } from "./match";
 import {
   COLUMN_ROLES, type ColumnRole, type RowStatus, type StatementLayout, type StatementPreview, type StatementQuestion,
 } from "./shared/statement";
-import { decodeStatement, findTable, headerWords, plainHeader, StatementError, type StatementRow, type StatementTable } from "./table";
+import { decodeStatement, findTable, headerWords, plainHeader, PLACE_ROLES, StatementError, type StatementRow, type StatementTable } from "./table";
 import {
   amountSign, currencyIn, dateOrders, decimalPlaces, detectDecimal, formatBalance, HIDDEN_DESCRIPTION, isCurrency, isHidden, likelyCurrency, looksLikeAmount,
   MIDNIGHT, NO_DESCRIPTION, parseStatementAmount, parseStatementDate, type StatementDate, writtenTime,
@@ -21,6 +21,8 @@ export interface StatementTransaction extends StatementDate {
   id: string | null;
   category: string | null;
   notes: string | null;
+  /** The merchant's address. */
+  place: string | null;
 }
 
 export type RowReading =
@@ -109,8 +111,14 @@ export function readRow(record: Record<string, string>, layout: StatementLayout)
   return { kind: status, transaction: read.kind === "done" ? read.transaction : null };
 }
 
-/** The bank's own ID. A short number only counts the rows, and starts again in every file. */
-const bankId = (text: string) => !text || /^\d{1,6}$/.test(text) ? null : text;
+/** Quotes round a value, which some exports add so that a spreadsheet keeps it as text. */
+export const unquoted = (text: string) => text.replace(/^['"`\u2018-\u201d]+|['"`\u2018-\u201d]+$/g, "").trim();
+
+/** The bank's own ID. A short number only counts the rows, and starts again in every file, unless it is written with quotes. */
+function readId(record: Record<string, string>, layout: StatementLayout): string | null {
+  const text = cell(record, layout, "id");
+  return /^\d{1,6}$/.test(text) ? null : unquoted(text) || null;
+}
 
 function readTransaction(record: Record<string, string>, layout: StatementLayout): Extract<RowReading, { kind: "done" | "rejected" }> {
   const dateText = cell(record, layout, "date");
@@ -138,9 +146,10 @@ function readTransaction(record: Record<string, string>, layout: StatementLayout
       amount,
       currency,
       balance: parseStatementAmount(cell(record, layout, "balance"), layout.decimal ?? ".")?.units ?? null,
-      id: bankId(cell(record, layout, "id")),
+      id: readId(record, layout),
       category: optional("category"),
       notes: optional("notes"),
+      place: PLACE_ROLES.map((role) => cell(record, layout, role)).filter(Boolean).join(", ") || null,
     },
   };
 }
@@ -193,16 +202,18 @@ function isUnique(table: StatementTable, column: string): boolean {
 
 /** Whether a "Reference" column holds the bank's own IDs rather than what was typed with a payment: codes of one length, each used once. */
 function holdsIds(table: StatementTable, column: string): boolean {
-  const items = values(table, column);
+  const items = values(table, column).map(unquoted);
   const length = items[0]?.length;
   return items.length >= 3 && isUnique(table, column) && items.every((value) => value.length === length && /^(?=.*\d)[\w-]{8,}$/.test(value));
 }
+
+const MORE_NOTES = ["extended details", "additional details", "additional information"];
 
 /** A column with more kinds of value than this isn't a status. */
 const MOST_STATUSES = 12;
 
 /** Columns worth keeping by name when a file has nothing in them. The columns are worked out once, and a later file may fill them. */
-const MAY_BE_EMPTY: readonly ColumnRole[] = ["time", "moneyOut", "moneyIn", "balance", "category", "notes", "status"];
+const MAY_BE_EMPTY: readonly ColumnRole[] = ["time", "moneyOut", "moneyIn", "balance", "category", "notes", "status", ...PLACE_ROLES];
 
 function suits(role: ColumnRole, table: StatementTable, column: string): boolean {
   const items = values(table, column);
@@ -294,6 +305,11 @@ function guessRoles(table: StatementTable): StatementLayout["roles"] {
     for (const role of ["balance", "currency", "id"] as const) assign(role, byName(role));
     if (roles.id === undefined) assign("id", free().find((name) => plainHeader(name) === "reference" && holdsIds(table, name)));
     for (const role of ["description", "party", "category", "notes", "status"] as const) assign(role, byName(role));
+    // Unless something else is named as the description, one of these can be all the file says about a transaction.
+    if (roles.description !== undefined || roles.party !== undefined) {
+      for (const role of PLACE_ROLES) assign(role, byName(role));
+      if (roles.notes === undefined) assign("notes", free().find((name) => MORE_NOTES.includes(plainHeader(name))));
+    }
   }
   if (roles.date === undefined) assign("date", free().find((name) => share(values(table, name), isDate) >= 0.8));
   if (roles.currency === undefined) {
@@ -362,11 +378,30 @@ function decideTimes(table: StatementTable, layout: StatementLayout): void {
   if (gaps || times.some((written) => written !== null && written !== MIDNIGHT)) layout.hasTimes = true;
 }
 
+/** How a card statement thanks for the payment that pays it, and no more: other words can say that one was returned, or who it was to. */
+export const CARD_PAYMENT = /^(?:payments?\W+received(?:\W+thank you)?|payments?\W+thank you(?:\W+(?:mobile|online|web))?|thank you for your payment)\W*$/i;
+
+/**
+ * Whether a file is a card's, when every payment it thanks for has a minus:
+ * null when there are none. Most of the rest is then spending without a minus,
+ * and no balance says that a minus is money out.
+ */
+function isCardByPayments(rows: readonly (BalanceRow & { row: StatementRow })[], layout: StatementLayout, column: string, direction: "+" | "-" | null): boolean | null {
+  const moved = rows.filter(({ amount }) => amount !== 0);
+  const isPayment = ({ row }: { row: StatementRow }) => CARD_PAYMENT.test(cell(row.record, layout, "description") || cell(row.record, layout, "party"));
+  const payments = moved.filter(isPayment);
+  if (payments.length === 0 || payments.some(({ row }) => amountSign(tidy(row.record[column] ?? "")) !== "-")) return null;
+  const spending = moved.filter((row) => !isPayment(row) && row.amount > 0).length;
+  return direction !== "+" && spending > (moved.length - payments.length) / 2;
+}
+
 /** What a single amount column says about its sign: a number's usual meaning, or null when only the owner can tell. */
-function signOf(table: StatementTable, column: string, rows: readonly BalanceRow[], direction: "+" | "-" | null): "out" | "in" | null {
+function signOf(table: StatementTable, layout: StatementLayout, column: string, rows: readonly (BalanceRow & { row: StatementRow })[], direction: "+" | "-" | null): "out" | "in" | null {
   const signs = new Set(values(table, column).filter((value) => /[1-9]/.test(value)).map(amountSign));
   // When every amount says which way it goes, there is nothing to work out.
   if (!signs.has("none") && (signs.has("+") || signs.has("marked"))) return "out";
+  const isCard = isCardByPayments(rows, layout, column, direction);
+  if (isCard !== null) return isCard ? "in" : null;
   const negative = rows.filter((row) => row.amount < 0).length;
   const positive = rows.filter((row) => row.amount > 0).length;
   // Most rows are spending. Settle it only when that agrees with the usual minus sign or with the balance.
@@ -387,7 +422,7 @@ function decideSign(table: StatementTable, layout: StatementLayout, questions: S
     layout.balanceOwed ??= owed("out");
     return;
   }
-  layout.negativeIs ??= signOf(table, column, rows, direction);
+  layout.negativeIs ??= signOf(table, layout, column, rows, direction);
   if (layout.negativeIs === "in") {
     // Beside unsigned spending a plus marks money in. Without any, it's only a positive number.
     layout.plusIsIn ??= signs.has("none") || (signs.has("+") ? false : null);

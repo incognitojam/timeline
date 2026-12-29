@@ -119,10 +119,10 @@ export async function importStatement(
   if (reading.missing.length > 0 || reading.questions.length > 0) throw new Error("A reviewed statement still has open questions");
 
   const insert = db.prepare(`
-    INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, tags, raw_data, import_batch)
-    VALUES ('bank', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, location_name, tags, raw_data, import_batch)
+    VALUES ('bank', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  const update = db.prepare("UPDATE events SET type = ?, timestamp = ?, title = ?, content = ?, tags = ?, raw_data = ? WHERE id = ?");
+  const update = db.prepare("UPDATE events SET type = ?, timestamp = ?, title = ?, content = ?, location_name = ?, tags = ?, raw_data = ? WHERE id = ?");
   const importBatch = `bank-${Date.now()}`;
   const result = db.transaction((): StatementResult => {
     const rows = db.query<StoredRow, []>(STORED_ROWS_SQL).all();
@@ -136,10 +136,10 @@ export async function importStatement(
     if (correct.length > (settings.corrects ?? correct.length)) throw new StatementError(`This account has changed since this file was checked. ${REVIEW}`);
     saveLayout(reading.layout);
     for (const event of correct) {
-      update.run(event.type, event.timestamp, event.title, event.content, event.tags, event.raw_data, event.id);
+      update.run(event.type, event.timestamp, event.title, event.content, event.location_name, event.tags, event.raw_data, event.id);
     }
     for (const event of plan.add) {
-      insert.run(event.sourceId, account, event.type, event.timestamp, event.title, event.content, event.tags, event.raw_data, importBatch);
+      insert.run(event.sourceId, account, event.type, event.timestamp, event.title, event.content, event.location_name, event.tags, event.raw_data, importBatch);
     }
     return { added: plan.add.length, corrected: correct.length };
   }).immediate();
