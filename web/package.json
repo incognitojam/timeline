@@ -12,7 +12,7 @@
     "test:e2e:update": "playwright test --update-snapshots"
   },
   "dependencies": {
-    "@fontsource-variable/fraunces": "^6.0.0",
+    "@fontsource-variable/fraunces": "^6.0.2",
     "@fontsource-variable/inter": "^6.0.0",
     "@fontsource/ibm-plex-mono": "^6.0.0",
     "@kobalte/core": "^0.13.15",
