@@ -1,4 +1,3 @@
-export const DISCORD_SUBSCRIPTION = "/api/discord/subscription";
 export const DISCORD_SUBSCRIPTIONS_KEY = "discord-subscriptions";
 
 export const DISCORD_REPORT = "Start with the server, channel and any thread, then report the posts with authors and times. Use contact names where given. is_self marks the user’s own posts.";

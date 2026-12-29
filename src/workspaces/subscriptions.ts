@@ -13,7 +13,6 @@ import { subscriptionSource } from "../platforms/discord/refresh";
 import { DISCORD_REPORT, DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
 
 interface Follow {
-  nativeId?: string;
   source?: FollowSource; // Existing rows are Discord follows.
   id: string;
   account: string;
@@ -115,7 +114,7 @@ export async function subscribe(db: QueryExecutor, conversationId: string, sourc
     if (source === "google-messages") {
       const current = await googleMessagesSource(db, conversationId);
       if (!current.account) return { error: current.unavailable };
-      if (current.account !== check.account || !("nativeId" in check) || current.nativeId !== check.nativeId) {
+      if (current.account !== check.account) {
         return { error: "The conversation changed. Choose it again." };
       }
     }
@@ -123,7 +122,7 @@ export async function subscribe(db: QueryExecutor, conversationId: string, sourc
   const latest = await db.get<{ cursor: number }>("SELECT coalesce(max(id), 0) AS cursor FROM events");
   if (!latest) throw new Error("Cannot determine subscription start");
   const row: Follow = {
-    target, source, nativeId: "nativeId" in check ? check.nativeId : undefined,
+    target, source,
     id: randomUUID(), conversationId, account: check.account, since: new Date().toISOString(),
     cursor: latest.cursor, pending: [], rejected: false, lastAccepted: null, problem: null,
   };

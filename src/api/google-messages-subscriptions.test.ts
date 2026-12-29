@@ -5,9 +5,9 @@ import { deleteSecret, setSecret } from "../config/secrets";
 import { deleteSyncState, getAppStateDb } from "../db/app-state";
 import { wrapDatabase } from "../db/pool";
 import { getDb, initDb } from "../db/schema";
-import { DISCORD_SUBSCRIPTION, DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
+import { DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
 import { importGoogleMessages } from "../platforms/google-messages/parser";
-import { GOOGLE_MESSAGES_SUBSCRIPTION } from "../shared/t3-integration";
+import { DISCORD_SUBSCRIPTION, GOOGLE_MESSAGES_SUBSCRIPTION } from "../shared/t3-integration";
 import { upsertSyncSourcePatch } from "../sync/config";
 import { fakeT3 } from "../testing/t3";
 import { deliverSubscriptions } from "../workspaces/subscriptions";
@@ -46,14 +46,14 @@ const t3 = fakeT3(({ name, arguments: args }) => {
   return reject ? new Error("retry") : { threadId: chat.id, delivery: "queued" };
 });
 
-function message(id: string, text: string, { source = "google-messages", account = "test-phone", folder = "INBOX", nativeId = "one",
+function message(id: string, text: string, { source = "google-messages", account = "test-phone", folder = "INBOX" as string | null, nativeId = "one",
   time = future, title = "Study group", sender = number, self = false } = {}) {
   const owner = "phone:+12025550125";
   const people = self ? [owner, ...id.split("~").map(address => "phone:" + address)] : ["phone:" + sender, owner];
   db.run(`INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, raw_data, conversation_id, people, import_batch)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'google-messages-test')`, [
     source, crypto.randomUUID(), account, self ? "rcs:sent" : "rcs:received", time, title, text,
-    JSON.stringify({ folder, conversation_id: nativeId, sender_number: sender, sender_name: sender, reply_to: "private", reactions: ["private"],
+    JSON.stringify({ folder: folder ?? undefined, conversation_id: nativeId, sender_number: sender, sender_name: sender, reply_to: "private", reactions: ["private"],
       media: [{ mime_type: "image/png", name: "private" }] }), id, JSON.stringify(people),
   ]);
 }
@@ -73,7 +73,7 @@ afterEach(() => {
   state.run("DELETE FROM sync_sources WHERE source='google-messages'");
   db.run("DELETE FROM google_messages_folders WHERE source_account='test-phone'");
   db.run("DELETE FROM events WHERE import_batch='google-messages-test'");
-  db.run("DELETE FROM identities WHERE platform='phone' AND platform_id=?", [number]);
+  db.run("DELETE FROM identities WHERE platform='phone' AND platform_id IN (?, '2')", [number]);
   db.run("DELETE FROM contacts WHERE display_name='Alice Example'");
   if (password === undefined) delete process.env.AUTH_PASSWORD;
   else process.env.AUTH_PASSWORD = password;
@@ -111,7 +111,7 @@ test("only the chosen Google Messages group reaches the chat, with no number met
   message(group, "different thread", { nativeId: "two" });
   message(group, "late", { time: "2099-01-03T01:00:00.000Z" });
   await tick();
-  expect(sends[1]?.message).not.toContain("different thread");
+  expect(sends[1]?.message).toContain("different thread");
   expect(sends[1]?.message).toContain('"text":"late"');
   expect(sends[1]?.message).toContain('"conversation":"Study group"');
 });
@@ -155,10 +155,40 @@ test("sync, account and folder restrictions apply at setup and before sending", 
   expect(await (await start(group)).text()).toContain("one account");
 });
 
-test("one Timeline group cannot opt two phone threads into delivery", async () => {
-  message(group, "first");
-  message(group, "second", { nativeId: "two" });
-  expect(await (await start(group)).text()).toContain("one phone thread");
+test("follow covers all phone threads but checks each message and its current folder", async () => {
+  message(group, "old", { nativeId: "older" });
+  message(group, "newer", { nativeId: "current" });
+  expect((await start(group)).status).toBe(200);
+  message(group, "pending", { nativeId: "older" });
+  reject = true;
+  await tick();
+  expect(sends[0]?.message).toContain("pending");
+  reject = false;
+  await importGoogleMessages(db, [JSON.stringify({
+    kind: "conversation", id: "older", folder: "SPAM_BLOCKED", participants: [],
+  })], { sourceAccount: "test-phone", importBatch: "google-messages-test" });
+  await tick();
+  expect((await (await api.request(url(group), { headers })).json()).problem).toContain("Delivery paused");
+  message(group, "blocked at receipt", { nativeId: "current", folder: "SPAM_BLOCKED" });
+  message(group, "still blocked", { nativeId: "older" });
+  message(group, "allowed", { nativeId: "current", folder: "ARCHIVE" });
+  message(group, "replacement", { nativeId: "new" });
+  await tick();
+  await tick();
+  expect(sends).toHaveLength(2);
+  expect(sends[1]?.message).not.toMatch(/pending|blocked/);
+  expect(sends[1]?.message).toContain("allowed");
+  expect(sends[1]?.message).toContain("replacement");
+});
+
+test("missing historical folders allow setup but never qualify a message for delivery", async () => {
+  message(number, "history", { folder: null });
+  expect((await start(number)).status).toBe(200);
+  message(number, "missing folder", { folder: null });
+  message(number, "visible");
+  await tick();
+  expect(sends[0]?.message).toContain("visible");
+  expect(sends[0]?.message).not.toContain("missing folder");
 });
 
 test("a folder-only refresh blocks retry without rewriting the original message", async () => {
@@ -176,7 +206,7 @@ test("a folder-only refresh blocks retry without rewriting the original message"
   expect(sends).toHaveLength(1);
 });
 
-test("a one-to-one title can use a visible contact but never a raw sender address", async () => {
+test("a one-to-one title can use a visible contact or a business name", async () => {
   const contact = db.run("INSERT INTO contacts (display_name, hidden) VALUES ('Alice Example', 1)").lastInsertRowid;
   db.run("INSERT INTO identities (platform, platform_id, contact_id) VALUES ('phone',?,?)", [number, contact]);
   message(number, "old", { title: number });
@@ -191,8 +221,8 @@ test("a one-to-one title can use a visible contact but never a raw sender addres
   expect((await start(address)).status).toBe(200);
   message(address, "new", { title: address, sender: address, nativeId: "shop" });
   await tick();
-  expect(sends[1]?.message).toContain("Unknown sender");
-  expect(sends[1]?.message).not.toContain(address);
+  expect(sends[1]?.message).toContain('"conversation":"ExampleShop"');
+  expect(sends[1]?.message).toContain('"sender":"ExampleShop"');
 });
 
 test("setup rechecks sync after the chat lookup and delivery stays with the paired account", async () => {
@@ -206,4 +236,37 @@ test("setup rechecks sync after the chat lookup and delivery stays with the pair
   upsertSyncSourcePatch("google-messages", { settings: { account: "replacement" } }, state);
   await tick();
   expect(sends).toHaveLength(0);
+});
+
+test("sender and conversation labels retain short names while excluding numbers and internal keys", async () => {
+  message(group, "history");
+  expect((await start(group)).status).toBe(200);
+  for (const label of ["O2", "Sam 2", "60065", "+1 (202) 555-0123", "Bob, +1 202 555 0123", "Bob １２ ３４５", "Shop ١٢٣٤٥", "a@example.com", "gm:abc", "gm-participant-xy"]) {
+    message(group, "hello", { sender: label, title: label });
+    await tick();
+    const sent = String(sends.at(-1)?.message);
+    if (label === "O2" || label === "Sam 2") {
+      expect(sent).toContain(`"sender":"${label}"`);
+      expect(sent).toContain(`"conversation":"${label}"`);
+    } else {
+      expect(sent).toContain('"sender":"Unknown sender"');
+      expect(sent).toContain('"conversation":"Google Messages conversation"');
+    }
+  }
+});
+
+test("business addresses with the same digits do not borrow each other’s identity name", async () => {
+  const receive = (address: string) => importGoogleMessages(db, [
+    { kind: "conversation", id: address, folder: "INBOX", is_group: false, type: "SMS",
+      participants: [{ participant_id: "shop", number: address, name: address, is_me: false }] },
+    { kind: "message", id: crypto.randomUUID(), conversation_id: address, timestamp_ms: Date.parse(future),
+      direction: "incoming", message_type: "sms", sender_participant_id: "shop", sender_number: address, text: "Ready" },
+  ].map(record => JSON.stringify(record)), { sourceAccount: "test-phone", importBatch: "google-messages-test" });
+  await receive("O2");
+  expect((await start("O2")).status).toBe(200);
+  await receive("O2");
+  await receive("Shop2");
+  await tick();
+  expect(sends[0]?.message).toContain('"sender":"O2"');
+  expect(sends[0]?.message).not.toContain("Shop2");
 });

@@ -1,5 +1,3 @@
-import { DISCORD_SUBSCRIPTION } from "../platforms/discord/shared/subscription";
-
 export const T3_API = "/api/integrations/t3";
 export const T3_CALLBACK = "/oauth/t3/callback";
 export const T3_AGENT_LABEL = "T3 Code (managed)";
@@ -45,6 +43,7 @@ export interface T3Target {
 }
 
 export type FollowSource = "discord" | "google-messages";
+export const DISCORD_SUBSCRIPTION = "/api/discord/subscription";
 export const GOOGLE_MESSAGES_SUBSCRIPTION = "/api/google-messages/subscription";
 
 export function subscriptionPath(source: FollowSource) {

@@ -1,6 +1,5 @@
 import { GMAIL_REVIEW_API, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
-import { DISCORD_SUBSCRIPTION } from "@platforms/discord/shared/subscription";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
@@ -3132,7 +3131,7 @@ export async function setProjectUsesAccountMemory(project: string, useAccountMem
 
 export async function discordFollowRequest(conversationId: string, follow: string) {
   const params = new URLSearchParams({ conversationId, follow });
-  const response = await apiFetch(`${API_BASE}${DISCORD_SUBSCRIPTION}?${params}`);
+  const response = await apiFetch(`${API_BASE}${subscriptionPath("discord")}?${params}`);
   return parseApiJson<{ chat: string; task: string }>(response, "Couldn’t check the follow request.");
 }
 
