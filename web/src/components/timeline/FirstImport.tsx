@@ -1,8 +1,7 @@
-import { BROWSER_UPLOAD_LIMIT } from "@shared/inbox-upload";
 import { A, useBeforeLeave } from "@solidjs/router";
 import { useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
-import { waitForJob } from "../../lib/api";
+import { uploadSizeError, waitForJob } from "../../lib/api";
 import { dateActivityQueryKey } from "../../lib/dateActivityQueries";
 import { formatFileSize } from "../../lib/format";
 import { invalidateTimelineEventQueries, useInboxAccounts, useInboxSources, useSaveInboxSource, useUploadInboxFile } from "../../lib/queries";
@@ -126,12 +125,13 @@ function ImportForm(props: { item: Choice; back: () => void; onActive: (active: 
     if (busy() || !files.length) return;
     const first = files[0];
     setFile(undefined);
+    const sizeError = uploadSizeError(props.item.parser, first.size);
     if (files.length !== 1 || !first.size || !first.name.toLowerCase().endsWith(extension)) {
       setError(`Choose one non-empty ${props.item.format} file.`);
     } else if (first.name.startsWith(".") || first.name.includes("..")) {
       setError("Rename the file to remove leading or repeated dots.");
-    } else if (first.size >= BROWSER_UPLOAD_LIMIT) {
-      setError("For files of 128 MiB or more, set up a watched folder in Sync.");
+    } else if (sizeError) {
+      setError(sizeError);
     } else {
       setError("");
       // The watcher's glob matches extensions case-sensitively on Linux.
@@ -174,7 +174,7 @@ function ImportForm(props: { item: Choice; back: () => void; onActive: (active: 
     try {
       const saved = await prepareSource();
       signal.throwIfAborted();
-      const result = await upload.mutateAsync({ source: saved.name, file: selected, expectedUpdatedAt: saved.updatedAt });
+      const result = await upload.mutateAsync({ source: saved.name, parser: props.item.parser, file: selected, expectedUpdatedAt: saved.updatedAt });
       if (!result.success || !result.jobId) throw new Error(result.message);
       uploaded = true;
       const job = await waitForJob(result.jobId, { signal });

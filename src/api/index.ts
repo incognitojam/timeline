@@ -441,7 +441,7 @@ mcpHttp.notFound(c => {
 
 app.use("*", createHostGuard(apiConfig.server));
 
-// The server takes bodies as large as the largest streamed token upload; every other request keeps Bun's default limit.
+// Only streamed uploads enforce their own body limits.
 const ordinaryBodyLimit = bodyLimit({ maxSize: BROWSER_UPLOAD_LIMIT, onError: c => c.json({ error: "request_too_large" }, 413) });
 
 // Public traffic terminates in the MCP-only router, including unmatched paths.
@@ -461,7 +461,7 @@ app.use("*", timing());
 const SLOW_REQUEST_MS = 100;
 let activeApiRequests = 0;
 
-// Streamed upload paths carry file names, such as a call recording's number, so only the route is logged.
+// Streamed token upload paths carry file names, such as a call recording's number, so only the route is logged.
 function logPath(path: string, isApiRequest: boolean): string {
   if (path.startsWith("/api/inbox/upload/")) return "/api/inbox/upload/:source/:filename";
   return isApiRequest || ["/mcp", "/status", "/status.md"].includes(path) ? path : "[non-API route]";
@@ -517,7 +517,9 @@ app.use("*", async (c, next) => {
 
 // Auth middleware (must be before cors so it runs first on API routes)
 app.use("*", uploadAuth);
-app.use("*", (c, next) => c.get("uploadSources") && c.req.method === "PUT" && c.req.path.startsWith("/api/inbox/upload/")
+app.use("*", (c, next) => c.req.method === "PUT" && (
+  c.req.path === "/api/inbox/upload" || (c.get("uploadSources") && c.req.path.startsWith("/api/inbox/upload/"))
+)
   ? next()
   : ordinaryBodyLimit(c, next));
 app.use("/api/*", originGuard);

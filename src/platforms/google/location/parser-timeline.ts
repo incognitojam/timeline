@@ -137,7 +137,7 @@ export async function importTimelineData(
     SELECT name, address FROM places WHERE place_id = ?
   `);
 
-  console.log("Loading Timeline.json...");
+  console.log("Loading Google Timeline export...");
   const data: TimelineExport = await Bun.file(importPath).json();
   console.log(`Found ${data.semanticSegments.length} segments`);
 

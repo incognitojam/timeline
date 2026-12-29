@@ -1,3 +1,5 @@
+import { TIMELINE_UPLOAD_LIMIT } from "@platforms/google/location/meta";
+import { BROWSER_UPLOAD_LIMIT } from "@shared/inbox-upload";
 import { GMAIL_REVIEW_API, GMAIL_SUBSCRIPTIONS, type GmailOption, type GmailSubscription, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
 import type { StatementLayout, StatementPreview } from "@platforms/bank/shared/statement";
@@ -2706,11 +2708,32 @@ export async function collectClaudeExport(
 
 export type InboxUpload = File | { files: File[]; expected: string[] };
 
-export async function uploadInboxFile(
-  file: InboxUpload,
-  source: string,
-  expectedUpdatedAt?: string,
-): Promise<UploadInboxResponse> {
+export function uploadSizeError(parser: string, size: number): string | undefined {
+  if (parser === "google-timeline") {
+    if (size > TIMELINE_UPLOAD_LIMIT) return `Choose a Google Timeline file of at most ${TIMELINE_UPLOAD_LIMIT / 1024 ** 2} MiB.`;
+  } else if (size >= BROWSER_UPLOAD_LIMIT) {
+    return "For files of 128 MiB or more, set up a watched folder in Sync.";
+  }
+}
+
+export async function uploadInboxFile({ file, source, parser, expectedUpdatedAt }: {
+  file: InboxUpload;
+  source: string;
+  parser: string;
+  expectedUpdatedAt?: string;
+}): Promise<UploadInboxResponse> {
+  if (parser === "google-timeline" && file instanceof File) {
+    const res = await apiFetch(`${API_BASE}/api/inbox/upload`, {
+      method: "PUT",
+      headers: {
+        "X-Timeline-Source": source,
+        "X-Timeline-Filename": encodeURIComponent(file.name),
+        ...(expectedUpdatedAt && { "X-Timeline-Updated-At": expectedUpdatedAt }),
+      },
+      body: file,
+    });
+    return parseApiJson(res, `Upload failed (HTTP ${res.status}).`);
+  }
   const formData = new FormData();
   if (file instanceof File) {
     formData.append("file", file);

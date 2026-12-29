@@ -1,5 +1,7 @@
 import type { PlatformSource } from "../../types";
 
+export const TIMELINE_UPLOAD_LIMIT = 512 * 1024 * 1024;
+
 export const locationSources = [
   {
     id: "google-location",

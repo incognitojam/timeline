@@ -569,7 +569,7 @@ export default function SyncView() {
     });
     const selected = () => picked() ?? (matches().length === 1 ? matches()[0] : undefined);
     const problem = () => {
-      if (received() === "oversize") return "This upload is too large. Share less than 128 MiB at a time.";
+      if (received() === "oversize") return "Share less than 128 MiB at a time. For larger Google Timeline exports, choose the file in Sync.";
       if (!files().length) return "No shared files are available. Share them again from the other app.";
       if (!share()?.inbox) return "Couldn’t load import sources. Share the files again.";
       const source = selected();

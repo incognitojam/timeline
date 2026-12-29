@@ -1,6 +1,6 @@
 import { canImportClaudeBatch, canonicalPart, completeParts } from "@platforms/claude/shared/parts";
 import { createSignal, For, onCleanup, Show } from "solid-js";
-import { ApiError, type InboxSourceInfo, type InboxUpload, type UploadInboxResponse, waitForJob } from "../lib/api";
+import { ApiError, type InboxSourceInfo, type InboxUpload, type UploadInboxResponse, uploadSizeError, waitForJob } from "../lib/api";
 import { summarizeInboxJob } from "../lib/sync-jobs";
 import { formatFileSize, formatRelativeTime } from "../lib/format";
 import { useUploadInboxFile } from "../lib/queries";
@@ -75,7 +75,9 @@ export default function InboxImport(props: {
     resetUpload();
     const first = files[0];
     if (files.length === 1) {
-      if (claude() && !first.name.toLowerCase().endsWith(".zip")) setManifest(first);
+      const sizeError = uploadSizeError(props.source.parser, first.size);
+      if (sizeError) setUploadMessage({ success: false, message: sizeError });
+      else if (claude() && !first.name.toLowerCase().endsWith(".zip")) setManifest(first);
       else setSelection(first);
       return;
     }
@@ -101,7 +103,10 @@ export default function InboxImport(props: {
 
     let result: Awaited<ReturnType<typeof uploadInboxFileMutation.mutateAsync>>;
     try {
-      result = await uploadInboxFileMutation.mutateAsync({ file, source, expectedUpdatedAt: props.takeSharedFiles ? props.source.updatedAt ?? undefined : undefined });
+      result = await uploadInboxFileMutation.mutateAsync({
+        file, source, parser: props.source.parser,
+        expectedUpdatedAt: props.takeSharedFiles ? props.source.updatedAt ?? undefined : undefined,
+      });
     } catch (error) {
       setUploadMessage({ message: error instanceof ApiError ? error.message : "Upload failed", success: false });
       return;
