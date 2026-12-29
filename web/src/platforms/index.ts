@@ -1,5 +1,6 @@
 import { amexDisplay } from "./amex";
 import { ampDisplay } from "./amp";
+import { bankDisplay } from "./bank";
 import { callRecordingsDisplay } from "./call-recordings";
 import { chatgptDisplay } from "./chatgpt";
 import { claudeDisplay } from "./claude";
@@ -64,6 +65,7 @@ export const PLATFORM_DISPLAYS: readonly PlatformDisplay[] = [
   chatgptDisplay,
   minecraftDisplay,
   amexDisplay,
+  bankDisplay,
   recallDisplay,
   callRecordingsDisplay,
   whatsappDisplay,

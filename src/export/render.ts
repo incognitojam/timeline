@@ -9,6 +9,8 @@ import {
 } from "../lib/format";
 import type { ConversationRangeExportTimestampStyle } from "../shared/conversation-export";
 import { isConversationEventType } from "../shared/grouping";
+import type { AccountNamer } from "../inbox/sources-store";
+import { isDateOnly } from "../platforms/bank/shared/event";
 import { getDiscordComponentsText } from "../platforms/discord/shared/components";
 import { getDiscordForwardedText, getDiscordMessageAttachments, getDiscordPollText } from "../platforms/discord/shared/forward";
 import { discordMentionsToPlainText } from "../platforms/discord/shared/mentions";
@@ -37,6 +39,11 @@ interface ReplyQuoteRenderOptions {
 interface DiscordMentionRenderOptions {
   displayNames?: Record<string, string>;
   discordUserResolver?: (id: string) => string | null;
+}
+
+interface AccountRenderOptions {
+  /** Names the account of an event that isn't stored under a readable one. */
+  accountName?: AccountNamer;
 }
 
 interface TimestampParts {
@@ -320,7 +327,7 @@ function isMessageEvent(type: string): boolean {
  */
 export function renderEvent(
   event: TimelineEvent,
-  options: TimeZoneOptions & AttachmentRenderOptions & ReplyQuoteRenderOptions & DiscordMentionRenderOptions = {},
+  options: TimeZoneOptions & AttachmentRenderOptions & ReplyQuoteRenderOptions & DiscordMentionRenderOptions & AccountRenderOptions = {},
 ): string {
   const { type, source, timestamp, end_timestamp, duration_ms, people, location_name } = event;
   // Convert legacy Facebook emoji codes to Unicode
@@ -480,7 +487,9 @@ export function renderEvent(
   }
 
   // Default fallback
-  return `${formatTimestamp(timestamp, options)} [${source}/${type}] ${title || content || ""}`;
+  const account = options.accountName?.(event);
+  const line = `[${source}/${type}${account ? `, ${account}` : ""}] ${title || content || ""}`;
+  return `${isDateOnly(event) ? timestamp?.slice(0, 10) : formatTimestamp(timestamp, options)} ${line}`;
 }
 
 /**
@@ -489,7 +498,7 @@ export function renderEvent(
 export function renderEventGroup(
   events: TimelineEvent[],
   header: string,
-  options: TimeZoneOptions & AttachmentRenderOptions & ReplyQuoteRenderOptions & DiscordMentionRenderOptions = {},
+  options: TimeZoneOptions & AttachmentRenderOptions & ReplyQuoteRenderOptions & DiscordMentionRenderOptions & AccountRenderOptions = {},
 ): string {
   const lines = [`## ${header}`];
   for (const event of events) {
@@ -509,7 +518,7 @@ function formatTimeRangeShort(start: string | null, end: string | null, options:
   return `${startTime}-${endTime}`;
 }
 
-export interface RenderOptions extends TimeZoneOptions {
+export interface RenderOptions extends TimeZoneOptions, AccountRenderOptions {
   compactAuthors: boolean;
   noSummaries: boolean;  // Disable summary metadata in headers
   fullTimestamps: boolean; // Always show full date+time
@@ -527,7 +536,7 @@ interface TimestampRenderOptions extends TimeZoneOptions {
   dateHeaders?: boolean;
 }
 
-interface EventLineRenderOptions extends TimestampRenderOptions {
+interface EventLineRenderOptions extends TimestampRenderOptions, AccountRenderOptions {
   compactAuthors: boolean;
   displayNames?: Record<string, string>;
   discordUserResolver?: (id: string) => string | null;
@@ -614,11 +623,24 @@ function renderEventCompact(
     }
   }
   
-  // For other event types, use standard rendering but replace timestamp
+  return { ...renderOtherCompact(event, lastDate, { formatted: timeStr, date }, options), sender: null };
+}
+
+/** An event with no compact form of its own: the standard line, with its timestamp shortened. */
+function renderOtherCompact(
+  event: TimelineEvent,
+  lastDate: string | null,
+  compact: { formatted: string; date: string | null },
+  options: EventLineRenderOptions,
+): { line: string; date: string | null } {
+  const { timestamp } = event;
   const standardLine = renderEvent(event, options);
-  // Replace first timestamp occurrence with compact version
-  const compactLine = standardLine.replace(formatTimestamp(timestamp, options), timeStr);
-  return { line: compactLine, date, sender: null };
+  if (timestamp && isDateOnly(event)) {
+    const day = timestamp.slice(0, 10);
+    const known = options.dateHeaders || (!options.fullTimestamps && day === lastDate);
+    return { line: known ? standardLine.slice(day.length + 1) : standardLine, date: day };
+  }
+  return { line: standardLine.replace(formatTimestamp(timestamp, options), compact.formatted), date: compact.date };
 }
 
 export interface ConversationTranscriptOptions {

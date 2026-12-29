@@ -33,6 +33,7 @@
 | Thriva | Blood test biomarkers | API sync |
 | Monzo | Transactions | API sync |
 | Amex | Transactions | CSV export |
+| Any other bank | Transactions | CSV export |
 | GitHub | Issues, PRs, comments, reviews, stars, forks | API sync / export |
 | WakaTime | Coding sessions | API sync / export |
 | Claude, ChatGPT | Chat history | File export |
@@ -299,6 +300,19 @@ Monzo uses OAuth2 (not file exports) and requires special setup:
 After that, each sync reads from a week before the newest transaction it has, or from an older transaction still pending in the last 30 days, and updates transactions Monzo has changed since, such as a payment that settled or was recategorised.
 
 Monzo Flex accounts appear as `uk_monzo_flex` type but individual Flex backing loans have restricted API access.
+
+## Bank statements
+
+Timeline imports transactions from any bank's CSV export, including midata files. Open **Sync → Add source → Import bank statements** and choose one account's files, several at once if the bank limits how long an export can be. Name the account, check the preview, then import. Files chosen together import all together or not at all, and dates that overlap are counted once.
+
+The preview shows how Timeline read the columns, what is new, and the totals out and in. It asks when a file can be read two ways, such as `01/02/2026`, and warns when the running balance doesn't add up, when a period is missing between files, or when another account already has the same transactions. **Change columns** corrects a wrong guess. The columns are remembered, so the account's later files need no setup: select **Import** beside it in **Sync**.
+
+- **Check the account and the totals before importing.** An import can't be removed. If only the columns were wrong, import a file with the same columns again with the right ones, and every transaction read from those columns is corrected in place.
+- **Duplicates** are found by the bank's transaction ID on the same day, or by date, amount, currency and description. Two identical purchases on one day are both kept when one file holds both. If two files each hold a different one of them, only one is kept.
+- **Pending transactions** are left out until a later file shows them finished. Declined ones are never imported.
+- **Files put in the account's folder** import without a preview, so one that needs a question answered, has rows that can't be read, doesn't add up or belongs to another account stays in the folder and shows as failed under **Activity**. Import it from **Sync** instead.
+
+Don't import statements from an account that Timeline already syncs: each transaction would appear twice.
 
 ## Thriva Setup
 

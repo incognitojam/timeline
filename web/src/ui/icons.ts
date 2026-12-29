@@ -8,6 +8,7 @@ import type { Component, ComponentProps } from "solid-js";
 
 export type IconComponent = Component<ComponentProps<"svg">>;
 
+export { default as IconAccountBalance } from "~icons/material-symbols/account-balance-outline-rounded";
 export { default as IconAdd } from "~icons/material-symbols/add-rounded";
 export { default as IconArchive } from "~icons/material-symbols/archive-rounded";
 export { default as IconArrowDownward } from "~icons/material-symbols/arrow-downward-rounded";

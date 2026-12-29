@@ -42,13 +42,35 @@ function serializeSource(config: ServiceConfig, name: string, source: InboxSourc
     local: source.local,
     remote: source.remote ?? null,
     parser: source.parser,
-    account: source.account ?? null,
+    account: accountOf(source) ?? null,
+    sourceAccount: source.account ?? null,
     patterns: source.patterns ?? null,
     enabled: source.enabled !== false,
     folder: resolveSourcePath(config, source),
     updatedAt,
     accountLocked: inboxSourceHasImports(getAppStateDb(), name),
   };
+}
+
+/** The account as its owner knows it. */
+function accountOf(source: InboxSourceConfig): string | undefined {
+  return source.accountName ?? source.account;
+}
+
+const comparable = (name: string | undefined) => name?.normalize("NFKC").toLowerCase();
+
+/**
+ * Refuses a name that another account of the same kind has, or is stored under,
+ * so two never look alike. The source's own name must be free too, as its
+ * events are stored under it.
+ */
+function checkAccountName(sources: Record<string, InboxSourceConfig>, name: string, parser: string, account: string | undefined): void {
+  if (!inboxParser(parser)?.namesAccounts || !account) return;
+  const others = Object.entries(sources).filter(([other, source]) => other !== name && source.parser === parser).map(([, source]) => source);
+  if (others.some((source) => [accountOf(source), source.account].some((used) => comparable(used) === comparable(account)))) {
+    throw new InboxSourceError(`You already have an account called "${account}"`, "account", 409);
+  }
+  if (others.some((source) => source.account === name)) throw new InboxSourceError(`Another account's transactions are stored under "${name}"; choose another name`, "name", 409);
 }
 
 /** An account as compared for changes: trimmed, with blank as none. */
@@ -91,13 +113,18 @@ async function confirmExistingFiles(
   }, 409);
 }
 
-function withFields(base: InboxSourceConfig | Record<string, never>, fields: InboxSourceFields, account: string | undefined): InboxSourceConfig {
+function withFields(name: string, base: InboxSourceConfig | Record<string, never>, fields: InboxSourceFields, account: string | undefined): InboxSourceConfig {
   const next: InboxSourceConfig = { ...base, type: fields.type, local: fields.local, parser: fields.parser, enabled: fields.enabled };
   delete next.remote;
   delete next.account;
+  delete next.accountName;
   delete next.patterns;
+  if (base.parser !== fields.parser) delete next.statement;
   if (fields.remote !== undefined) next.remote = fields.remote;
-  if (account !== undefined) next.account = account;
+  if (inboxParser(fields.parser)?.namesAccounts) {
+    next.account = (base.parser === fields.parser ? base.account : undefined) ?? name;
+    next.accountName = account;
+  } else if (account !== undefined) next.account = account;
   if (fields.patterns !== undefined && fields.patterns.length > 0) next.patterns = fields.patterns;
   return next;
 }
@@ -114,12 +141,16 @@ async function editedSource(
   body: Record<string, unknown>,
 ): Promise<InboxSourceConfig> {
   const fields = parseInboxSourceFields(body);
-  const keepsAccount = fields.parser === before.parser && (fields.account === undefined || blank(fields.account) === blank(before.account));
-  const account = keepsAccount ? before.account : await checkInboxAccount(fields.parser, fields.account);
-  if (blank(account) !== blank(before.account) && inboxSourceImporting(getAppStateDb(), name)) {
+  if (fields.parser !== before.parser && inboxParser(before.parser)?.namesAccounts && inboxSourceHasImports(getAppStateDb(), name)) {
+    throw new InboxSourceError("This source names an account that has transactions, so its parser can't change. Add a new source instead.", "parser", 409);
+  }
+  const keepsAccount = fields.parser === before.parser && (fields.account === undefined || blank(fields.account) === blank(accountOf(before)));
+  const account = keepsAccount ? accountOf(before) : await checkInboxAccount(fields.parser, fields.account);
+  if (!keepsAccount) checkAccountName(config.inbox.sources, name, fields.parser, account);
+  if (blank(account) !== blank(accountOf(before)) && inboxSourceImporting(getAppStateDb(), name)) {
     throw new InboxSourceError("This source is importing a file now; change its account once that has finished", "account", 409);
   }
-  if (blank(account) !== blank(before.account) && inboxSourceHasImports(getAppStateDb(), name)) {
+  if (blank(account) !== blank(accountOf(before)) && inboxSourceHasImports(getAppStateDb(), name)) {
     throw new InboxSourceError(
       "The account can't change once this source has imported a file: later files would land under a second account. Add a new source for the other account.",
       "account",
@@ -127,7 +158,7 @@ async function editedSource(
     );
   }
   if (fields.local !== before.local || fields.type !== before.type) await checkInboxFolder(config, name, fields.local);
-  return withFields(before, fields, account);
+  return withFields(name, before, fields, account);
 }
 
 function changesDestination(before: InboxSourceConfig, after: InboxSourceConfig) {
@@ -138,9 +169,9 @@ let saving: Promise<unknown> = Promise.resolve();
 
 /**
  * Runs saves one at a time, so two saves can't both check a folder against the
- * same list of sources and then both claim it.
+ * same list of sources and then both claim it, or write over each other.
  */
-function oneAtATime(save: () => Promise<Response>): Promise<Response> {
+export function oneAtATime(save: () => Promise<Response>): Promise<Response> {
   const run = saving.then(save);
   saving = run.catch(() => {});
   return run;
@@ -179,7 +210,7 @@ export function createInboxSourceRoutes(timelineDb: QueryExecutor) {
       const parserName = c.req.query("parser") ?? "";
       const parser = inboxParser(parserName);
       if (!parser) return c.json({ error: `Unknown parser: ${parserName}` }, 400);
-      if (!parser.eventSource || parser.account === "unused") return c.json({ accounts: [] });
+      if (!parser.eventSource || parser.account === "unused" || parser.namesAccounts) return c.json({ accounts: [] });
       const rows = await timelineDb.query<{ source_account: string }>(
         "SELECT DISTINCT source_account FROM events WHERE source = ? AND source_account IS NOT NULL AND source_account <> '' ORDER BY source_account",
         parser.eventSource,
@@ -213,9 +244,10 @@ export function createInboxSourceRoutes(timelineDb: QueryExecutor) {
         name = validateNewInboxSourceName(body.name, Object.keys(config.inbox.sources));
         const fields = parseInboxSourceFields(body);
         const account = await checkInboxAccount(fields.parser, fields.account);
+        checkAccountName(config.inbox.sources, name, fields.parser, account);
         await checkInboxFolder(config, name, fields.local);
         const patterns = fields.patterns ?? inboxParser(fields.parser)?.defaultPatterns;
-        source = withFields({}, { ...fields, patterns }, account);
+        source = withFields(name, {}, { ...fields, patterns }, account);
       } catch (error) {
         if (error instanceof InboxSourceError) return refuse(c, error);
         throw error;

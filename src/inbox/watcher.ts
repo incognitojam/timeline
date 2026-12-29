@@ -10,7 +10,7 @@ import { mkdir, stat } from "fs/promises";
 import { basename, join } from "path";
 import type { ServiceConfig, InboxSourceConfig } from "../config";
 import { resolveSourcePath } from "../config";
-import { processSource, type ProcessOptions, type ProcessResult } from "./process";
+import { processSource, shownFile, type ProcessOptions, type ProcessResult } from "./process";
 import type { InboxConfig } from "./config";
 import { isHiddenInboxFile } from "./filename";
 import { enqueueJob } from "../jobs/store";
@@ -180,7 +180,7 @@ export class InboxWatcher {
     // A job queued before the source was turned off reads nothing: turning a
     // source off is how its folder is left alone.
     if (sourceConfig.enabled === false) {
-      return { source: sourceName, filesProcessed: 0, filesSkipped: 0, filesWaiting: 0, callsAdded: 0, eventsAdded: 0, errors: [] };
+      return { source: sourceName, filesProcessed: 0, filesSkipped: 0, filesWaiting: 0, callsAdded: 0, eventsAdded: 0, eventsUpdated: 0, errors: [] };
     }
 
     const inboxConfig: InboxConfig = {
@@ -304,7 +304,7 @@ export class InboxWatcher {
     const key = `${sourceName}:${filePath}`;
 
     if (this.verbose) {
-      console.log(`InboxWatcher: ${eventType} event for ${filename} in ${sourceName}`);
+      console.log(`InboxWatcher: ${eventType} event for ${shownFile(sourceConfig.parser, filename)} in ${sourceName}`);
     }
 
     // Add to pending files for stability checking

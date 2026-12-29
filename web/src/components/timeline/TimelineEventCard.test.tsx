@@ -74,6 +74,21 @@ function stubClamping(overflows: boolean) {
   vi.stubGlobal("ResizeObserver", TestResizeObserver);
 }
 
+describe("bank transaction times", () => {
+  const transaction = (time: string | null) => makeYouTubeEvent({
+    source: "bank", source_account: null, type: "transaction", title: "-£3.20 - Coffee", content: "-£3.20 - Coffee", people: null, tags: null,
+    timestamp: "2026-01-15T00:00:00Z", raw_data: JSON.stringify({ row: {}, transaction: { time } }),
+  });
+
+  it("shows no time for a date alone, and keeps a genuine midnight", () => {
+    const alone = render(() => <TimelineEventCard event={transaction(null)} />);
+    expect(alone.container.textContent).toContain("-£3.20 - Coffee");
+    expect(alone.container.textContent).not.toMatch(/\d\d:\d\d/);
+    const timed = render(() => <TimelineEventCard event={transaction("00:00:00")} />);
+    expect(timed.container.textContent).toMatch(/\d\d:\d\d/);
+  });
+});
+
 describe("Jellyfin episode titles", () => {
   const episode = { Name: "Low Tide", SeriesName: "Lantern Row", ParentIndexNumber: 2, IndexNumber: 3 };
 

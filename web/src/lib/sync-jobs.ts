@@ -1,5 +1,5 @@
 import { foundNothingNew } from "@shared/sync-outcome";
-import type { Job } from "./api";
+import { isJobTerminal, type Job, listJobs, waitForJob } from "./api";
 
 /** Summarize a finished sync job for status toasts/labels. */
 export function summarizeSyncJob(job: Job): { message: string; success: boolean } {
@@ -42,4 +42,30 @@ export function summarizeInboxJob(job: Job): { message: string; success: boolean
     return { success: false, message: "Processing was cancelled" };
   }
   return { success: false, message: job.error ?? "Processing failed" };
+}
+
+/**
+ * Wait for the worker to load a new source and finish its empty scan. Otherwise
+ * it can pick up the upload before the job whose result we display.
+ */
+export async function waitForScan(source: string, signal: AbortSignal) {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    signal.throwIfAborted();
+    const { jobs } = await listJobs({ kind: "inbox-process", source, limit: 1 });
+    const scan = jobs[0];
+    if (scan) {
+      if (!isJobTerminal(scan)) await waitForJob(scan.id, { signal });
+      return;
+    }
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  throw new Error("The folder isn’t ready yet. Check the source in Sync before retrying.");
+}
+
+/** The newest imported event's day, from an inbox job's `latestEvent`. */
+export function importedDay(event: unknown) {
+  if (event && typeof event === "object" && "date" in event && typeof event.date === "string" &&
+      "id" in event && typeof event.id === "number") {
+    return { date: event.date, eventId: event.id };
+  }
 }

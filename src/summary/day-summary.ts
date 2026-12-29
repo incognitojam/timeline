@@ -6,6 +6,7 @@ import {
   generateText,
   streamText,
 } from "ai";
+import { type AccountNamer, accountNamer } from "../inbox/sources-store";
 import { getEvents } from "../db/queries";
 import type { QueryExecutor } from "../db/pool";
 import { renderEvents, groupEvents, renderEventGroup } from "../export/render";
@@ -265,11 +266,13 @@ export function streamDaySummary(
 
       // Render events and count tokens
       const replyQuotes = await loadReplyQuotesForEvents(timelineDb, events);
+      const accountName = accountNamer(appStateDb);
       const rendered = renderEvents(events, {
         compactAuthors: true,
         noSummaries: false,
         fullTimestamps: false,
         replyQuotes,
+        accountName,
         splitConversations: true,
       });
       const estimatedTokenCount = countTokens(rendered);
@@ -308,7 +311,7 @@ export function streamDaySummary(
           };
         } else {
           const chunked = await chunkedSummarizeStreaming(
-            events, date, languageModel, tokenThreshold, write, replyQuotes,
+            events, date, languageModel, tokenThreshold, write, replyQuotes, accountName,
           );
           summary = chunked.summary;
           metadata = chunked.metadata;
@@ -364,6 +367,7 @@ async function chunkedSummarizeStreaming(
   tokenThreshold: number,
   write: (text: string) => Promise<void>,
   replyQuotes: ReplyQuotesByEvent,
+  accountName: AccountNamer,
 ): Promise<{ summary: string; metadata: SummaryMetadata }> {
   // Group events by source
   const groups = groupEvents(events);
@@ -381,7 +385,7 @@ async function chunkedSummarizeStreaming(
   const maxTokensPerSource = Math.floor(tokenThreshold * 0.4);
 
   for (const [source, sourceEvents] of sourceGroups) {
-    const rendered = renderEventGroup(sourceEvents, source, { replyQuotes });
+    const rendered = renderEventGroup(sourceEvents, source, { replyQuotes, accountName });
     const tokens = countTokens(rendered);
 
     let truncatedRendered = rendered;

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { loadConfig, type ServiceConfig } from "../config";
 import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
 import { getDb } from "../db/schema";
-import { inboxSourcesImported } from "../inbox/sources-store";
+import { getInboxSourceRow, inboxSourcesImported } from "../inbox/sources-store";
 import { enqueueJob } from "../jobs/store";
 import { app } from "./index";
 import { setInboxConfigChangedNotifier } from "./service-control";
@@ -95,6 +95,23 @@ test("guided uploads check the saved source version, archive and Spotify package
   } finally {
     setServiceComponents({ watcherEnabled: false });
   }
+});
+
+test("a bank account is stored under its source's name and can be called anything no other account is", async () => {
+  const bank = { name: "ui-bank", type: "local", local: "ui-bank", parser: "bank", account: "Everyday account" };
+  expect(await (await create(bank)).json()).toMatchObject({ account: "Everyday account", sourceAccount: "ui-bank" });
+  expect(getInboxSourceRow(getAppStateDb(), "ui-bank")?.config).toMatchObject({ account: "ui-bank", accountName: "Everyday account" });
+  expect(await refusal(create({ ...bank, name: "ui-bank-2", local: "ui-bank-2", account: "everyday ACCOUNT" }))).toMatchObject({ status: 409, field: "account" });
+  // Nor one it would be confused with: another account's stored name, or the same text written differently.
+  for (const account of ["UI-BANK", "Everyday\u00a0account", "Every\u200bday  account", "Everyday \u200b account", "Every\u034fday account", "Everyday\ufe0f account"]) {
+    expect(await refusal(create({ ...bank, name: "ui-bank-2", local: "ui-bank-2", account }))).toMatchObject({ status: 409, field: "account" });
+  }
+  expect(await refusal(create({ ...bank, name: "ui-bank-2", local: "ui-bank-2", account: "x".repeat(61) }))).toMatchObject({ status: 400, field: "account" });
+  expect(await (await create({ ...bank, name: "ui-bank-2", local: "ui-bank-2", account: "Two\nlines" })).json()).toMatchObject({ account: "Two lines" });
+
+  getAppStateDb().run("INSERT INTO processed_files (source, file_path, file_hash, file_size) VALUES ('ui-bank', 'x.csv', 'hash', 1)");
+  const updatedAt = getInboxSourceRow(getAppStateDb(), "ui-bank")?.updatedAt;
+  expect(await refusal(patch("ui-bank", { ...bank, name: undefined, parser: "amex", expectedUpdatedAt: updatedAt }))).toMatchObject({ status: 409, field: "parser" });
 });
 
 describe("adding a source", () => {

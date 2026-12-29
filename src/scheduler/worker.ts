@@ -133,6 +133,7 @@ function buildHandlers(
         filesWaiting: result.filesWaiting,
         latestEvent: result.latestEvent,
         eventsAdded: result.eventsAdded,
+        eventsUpdated: result.eventsUpdated,
         errors: result.errors,
       };
     },

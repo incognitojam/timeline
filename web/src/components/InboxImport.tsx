@@ -4,11 +4,10 @@ import { ApiError, type InboxSourceInfo, type InboxUpload, type UploadInboxRespo
 import { summarizeInboxJob } from "../lib/sync-jobs";
 import { formatFileSize, formatRelativeTime } from "../lib/format";
 import { useUploadInboxFile } from "../lib/queries";
-import { getSourceColorValue } from "../lib/source-styles";
 import ClaudeDownloadCheck from "../platforms/claude/ClaudeDownloadCheck";
 import ClaudeManifest from "../platforms/claude/ClaudeManifest";
-import { IconAttachFile, IconCheck, IconChevronLeft, IconCloudUpload } from "../ui/icons";
-import SourceIcon from "./SourceIcon";
+import { IconCheck } from "../ui/icons";
+import ImportScreen, { FileChooser } from "./ImportScreen";
 
 export default function InboxImport(props: {
   source: InboxSourceInfo;
@@ -126,61 +125,25 @@ export default function InboxImport(props: {
     const item = selection();
     return item instanceof File ? [item] : item?.files ?? [];
   };
-  const single = () => {
+  const chosenFile = () => {
     const files = chosen();
-    return files.length === 1 ? files[0] : undefined;
+    const file = manifest();
+    if (file) return { name: file.name };
+    return files.length > 1 ? { name: `${files.length} ZIPs selected` } : files[0];
   };
 
   return (
-    <section class="max-w-2xl mx-auto text-sm"
-      onDragOver={event => event.preventDefault()}
-      onDrop={event => {
-        event.preventDefault();
-        if (uploadBusy() || complete() || !event.dataTransfer) return;
-        (selectParts ?? select)(event.dataTransfer.files);
+    <ImportScreen icon={props.icon} title={complete() ? "Import complete" : title()} busy={uploadBusy()} back={props.back}
+      subtitle={`${props.source.name}${props.source.account ? ` · ${props.source.account}` : ""}`}
+      onDrop={files => {
+        if (!uploadBusy() && !complete()) (selectParts ?? select)(files);
       }}>
-      <button type="button" class="flex items-center gap-1 py-2 mb-3 text-primary hover:underline disabled:opacity-50"
-        disabled={uploadBusy()} onClick={props.back}><IconChevronLeft /> Sources</button>
-      <div class="flex items-center gap-3 mb-5">
-        <SourceIcon source={props.icon} class="size-7 shrink-0" style={{ color: getSourceColorValue(props.icon) }} />
-        <div class="min-w-0">
-          <h2 class="text-lg font-medium">{complete() ? "Import complete" : title()}</h2>
-          <p class="text-muted-foreground break-all">{props.source.name}{props.source.account && ` · ${props.source.account}`}</p>
-        </div>
-      </div>
       <Show when={!complete()}>
-        <label class={manifest() || selection()
-          ? "relative flex items-center gap-2 border-b border-border py-3 cursor-pointer focus-within:ring-2 focus-within:ring-ring"
-          : "relative block text-center rounded-xl cursor-pointer border border-dashed border-primary/50 bg-primary/5 p-6 hover:bg-primary/10 focus-within:ring-2 focus-within:ring-ring"}>
-          <input id="file-upload" type="file" class="sr-only" multiple={batch()}
-            aria-label={batch() ? "Claude export JSON or ZIP" : "File to upload"}
-            accept={batch() ? ".json,.zip" : claude() ? ".zip" : undefined}
-            disabled={uploadBusy()} onChange={event => {
-              const input = event.currentTarget;
-              if (input.files) select(input.files);
-              input.value = "";
-            }} />
-          <Show when={manifest() || selection()} fallback={
-            <>
-              <IconCloudUpload class="mx-auto size-8 text-primary mb-2" />
-              <span class="block text-base font-medium">{claude() ? "Drop your export here" : "Drop a file here"}</span>
-              <span class="block text-muted-foreground my-3">
-                {batch() ? "Use the JSON from Claude’s email or the ZIPs you already have." :
-                  claude() ? "Choose a Claude ZIP." : props.source.patterns?.join(", ")}
-              </span>
-              <span class="inline-block rounded-lg bg-primary px-4 py-2 font-medium text-primary-foreground">
-                {batch() ? "Choose files" : "Choose file"}
-              </span>
-            </>
-          }>
-            <IconAttachFile class="shrink-0 size-5 text-primary" />
-            <span class="wrap-anywhere">{(manifest() ?? single())?.name ?? `${chosen().length} ZIPs selected`}</span>
-            <Show when={single()}>
-              {file => <span class="shrink-0 text-muted-foreground">{formatFileSize(file().size)}</span>}
-            </Show>
-            <span class="ml-auto shrink-0 text-primary">Change</span>
-          </Show>
-        </label>
+        <FileChooser chosen={chosenFile()} disabled={uploadBusy()} onSelect={select} multiple={batch()}
+          label={batch() ? "Claude export JSON or ZIP" : "File to upload"} accept={batch() ? ".json,.zip" : claude() ? ".zip" : undefined}
+          prompt={claude() ? "Drop your export here" : "Drop a file here"} button={batch() ? "Choose files" : "Choose file"}
+          hint={batch() ? "Use the JSON from Claude’s email or the ZIPs you already have." :
+            claude() ? "Choose a Claude ZIP." : props.source.patterns?.join(", ")} />
         <Show when={selection()}>
           <Show when={chosen().length > 1}>
             <For each={chosen()}>{file => (
@@ -224,6 +187,6 @@ export default function InboxImport(props: {
           <button type="button" class="text-primary hover:underline" onClick={resetUpload}>Import another</button>
         </div>
       </Show>
-    </section>
+    </ImportScreen>
   );
 }

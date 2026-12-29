@@ -1,3 +1,4 @@
+import { isDateOnly } from "@platforms/bank/shared/event";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import {
@@ -56,6 +57,11 @@ function formatTimestamp(ts: string | Date | null): string {
   if (!ts) return "—";
   const date = ts instanceof Date ? ts : new Date(ts);
   return date.toLocaleString();
+}
+
+/** The date alone, read in UTC so it stays the day the event gives. */
+function formatDate(ts: string | Date | null): string {
+  return ts ? new Date(ts).toLocaleDateString(undefined, { timeZone: "UTC" }) : "—";
 }
 
 function getSender(event: TimelineEvent): string | null {
@@ -801,7 +807,7 @@ export default function SearchView() {
 
                         <div class="flex flex-col items-end gap-1 shrink-0" classList={{ "max-sm:ml-auto max-sm:flex-row max-sm:flex-wrap max-sm:max-w-full": !!discordChat }}>
                           <div class="text-xs text-muted-foreground font-mono">
-                            {formatTimestamp(event.timestamp)}
+                            {isDateOnly(event) ? formatDate(event.timestamp) : formatTimestamp(event.timestamp)}
                           </div>
                           <Show when={mode() === "semantic" ? event.distance : undefined}>
                             {(distance) => (

@@ -24,6 +24,7 @@ import { getSourceColorValue } from "../lib/source-styles";
 import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-status";
 import { historyStatusLabel, QUIET_TONE } from "../lib/sync-history";
 import { summarizeSyncJob } from "../lib/sync-jobs";
+import BankImport from "../platforms/bank/BankImport";
 import { IconAdd, IconChevronLeft, IconChevronRight, IconCloudUpload, IconSearch, IconWarning } from "../ui/icons";
 import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
@@ -343,7 +344,7 @@ export default function SyncView() {
   };
 
   const [params, navigate] = useSearchParams<{ tab: string; import: string }>();
-  const tab = () => params.tab === "activity" || params.tab === "service" || params.tab === "add" ? params.tab : "sources";
+  const tab = () => params.tab === "activity" || params.tab === "service" || params.tab === "add" || params.tab === "bank" ? params.tab : "sources";
   const go = (tab?: string) => {
     if (tab === "activity") setHistoryFilter("");
     navigate({ tab, import: undefined });
@@ -359,6 +360,8 @@ export default function SyncView() {
     return date ? timestampToIso(date) : undefined;
   };
   const inboxLabel = (item: InboxSourceInfo) => {
+    // Each bank account is its own source, so the account tells them apart.
+    if (item.parser === "bank" && item.account) return item.account;
     const inbox = inboxSources();
     return inbox ? parserLabel(inbox, item.parser) : sourceLabel(item.parser);
   };
@@ -425,6 +428,7 @@ export default function SyncView() {
     const subtitle = () => {
       if ("parser" in item) {
         const method = item.type === "rclone" ? "Remote folder" : item.parser === "claude" ? "File import" : "Watched folder";
+        if (item.parser === "bank") return `Bank · ${method}`;
         return [method, item.name !== item.parser && item.name, item.account].filter(Boolean).join(" · ");
       }
       return item.intervalMs === 3600000 ? "Every hour" : `Every ${formatIntervalMs(item.intervalMs)}`;
@@ -497,10 +501,15 @@ export default function SyncView() {
                   <p>{inboxSourcesQuery.isPending ? "Loading…" : "This import source is unavailable."}</p>
                 </Show>
               </>
-            }>{source => (
+            }>{source => source.parser === "bank" ? (
+              <BankImport source={source} sources={inboxSources()?.sources ?? []} back={() => go()} refresh={refresh} />
+            ) : (
               <InboxImport source={source} icon={inboxIcon(source.parser)} label={inboxLabel(source)} automatic={!!inboxSources()?.claudeDownloads}
                 lastImport={lastImport(source.name)} back={() => go()} activity={() => go("activity")} refresh={refresh} />
             )}</Show>
+          </Match>
+          <Match when={tab() === "bank"}>
+            <BankImport sources={inboxSources()?.sources ?? []} back={() => go()} refresh={refresh} />
           </Match>
           <Match when={tab() === "add"}>
             <button type="button" class="flex items-center gap-1 text-primary py-2" onClick={() => go()}><IconChevronLeft /> Sources</button>
@@ -508,6 +517,11 @@ export default function SyncView() {
             <Show when={inboxSourcesQuery.isError}><p role="alert">Failed to load inbox sources.</p></Show>
             <Show when={inboxSources()}>{inbox => <InboxSourceNotices inbox={inbox()} />}</Show>
             <Show when={inboxSources()?.imported}>
+              <Show when={inboxSources()?.watchEnabled}>
+                <A href="/sync?tab=bank" class="flex items-center gap-3 rounded-lg bg-primary/10 text-primary hover:bg-primary/15 p-4 mb-3">
+                  <SourceIcon source="bank" class="size-5" /> Import bank statements <IconChevronRight class="size-5 ml-auto" />
+                </A>
+              </Show>
               <A href="/sync/inbox/new" class="flex items-center gap-3 rounded-lg bg-primary/10 text-primary hover:bg-primary/15 p-4 mb-5">
                 <IconAdd class="size-5" /> Add watched folder <IconChevronRight class="size-5 ml-auto" />
               </A>

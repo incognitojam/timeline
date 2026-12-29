@@ -1,5 +1,6 @@
 import { GMAIL_REVIEW_API, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
+import type { StatementLayout, StatementPreview } from "@platforms/bank/shared/statement";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
@@ -2003,6 +2004,8 @@ export interface InboxSourceInfo {
   remote: string | null;
   parser: string;
   account: string | null;
+  /** The `source_account` its events are stored under. */
+  sourceAccount: string | null;
   /** Null when every file in the folder is read. */
   patterns: string[] | null;
   enabled: boolean;
@@ -2722,6 +2725,40 @@ export async function uploadInboxFile(
     throw new ApiError(`The upload exceeds 128 MiB.${guidance}`, res.status);
   }
   return parseApiJson(res, `Upload failed (HTTP ${res.status}).`);
+}
+
+export interface BankStatementRequest {
+  files: readonly File[];
+  /** The account's inbox source, once it has one. */
+  source: string | null;
+  /** The columns as the owner has corrected them. */
+  layout: StatementLayout | null;
+}
+
+function bankStatementForm(request: BankStatementRequest): FormData {
+  const form = new FormData();
+  for (const file of request.files) form.append("files", file);
+  if (request.source !== null) form.append("source", request.source);
+  if (request.layout) form.append("layout", JSON.stringify(request.layout));
+  return form;
+}
+
+export async function previewBankStatement(request: BankStatementRequest, signal: AbortSignal): Promise<StatementPreview> {
+  const res = await apiFetch(`${API_BASE}/api/inbox/bank/preview`, { method: "POST", body: bankStatementForm(request), signal });
+  return parseApiJson(res, "Couldn’t read these files.");
+}
+
+/**
+ * Saves the account's columns and queues the files as one import. Refused when it would no longer do what `preview` says.
+ * A balance the preview shows doesn't add up is accepted.
+ */
+export async function importBankStatement(request: BankStatementRequest, preview: StatementPreview): Promise<UploadInboxResponse> {
+  const form = bankStatementForm(request);
+  form.append("added", String(preview.added));
+  form.append("corrected", String(preview.corrected));
+  if (preview.balance.status === "wrong") form.append("unbalanced", "1");
+  const res = await apiFetch(`${API_BASE}/api/inbox/bank/import`, { method: "POST", body: form });
+  return parseApiJson(res, "Import failed.");
 }
 
 /** Null when there is no such job. */

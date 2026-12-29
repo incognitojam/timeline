@@ -46,6 +46,7 @@ function source(overrides?: Partial<InboxSourceInfo>): InboxSourceInfo {
     enabled: true,
     folder: "/srv/inbox/sms",
     updatedAt: "2026-12-01T00:00:00.000Z",
+    sourceAccount: null,
     accountLocked: false,
     ...overrides,
   };

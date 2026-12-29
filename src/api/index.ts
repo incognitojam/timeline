@@ -69,7 +69,9 @@ import { createSyncSourceRoutes } from "./sync-sources";
 import { createOAuthRoutes } from "./oauth";
 import { t3Integration } from "./t3";
 import { createInboxSourceRoutes } from "./inbox-sources";
+import { createBankImportRoutes } from "./bank-import";
 import { MAX_REQUEST_BODY_BYTES } from "../inbox/process";
+import { isDateOnly } from "../platforms/bank/shared/event";
 import { importTomlInboxSourcesOnce } from "../inbox/sources-store";
 import { createSecretRoutes } from "./secrets";
 import { createTranscriptionRoutes } from "./transcription";
@@ -545,6 +547,7 @@ app.route("/", createOAuthRoutes());
 app.route("/", t3Integration.routes);
 app.route("/", createSyncSourceRoutes(apiConfig.scheduler.default_interval));
 app.route("/", createInboxSourceRoutes(readDb));
+app.route("/", createBankImportRoutes(readDb));
 app.route("/", createSecretRoutes());
 app.route("/", createTranscriptionRoutes(db));
 app.route("/", createRemoteAgentsRoutes());
@@ -1558,7 +1561,7 @@ app.get("/api/journal/:date", async (c) => {
           label: group.label,
           summary: group.summary,
           eventCount: group.events.length,
-          timeRange: group.timeRange,
+          timeRange: group.events.every(isDateOnly) ? { start: null, end: null } : group.timeRange,
           participants: group.participants,
         };
       }
@@ -1688,7 +1691,7 @@ app.post("/api/journal/:date/reflection", async (c) => {
     answer: e.content ?? "",
   }));
 
-  const stream = streamJournalReflection(readDb, { date, model, qaPairs });
+  const stream = streamJournalReflection(readDb, getAppStateDb(), { date, model, qaPairs });
   return new Response(stream, {
     headers: { "Content-Type": "text/plain; charset=utf-8" },
   });

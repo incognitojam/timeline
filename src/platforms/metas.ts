@@ -1,5 +1,6 @@
 import { amexMeta } from "./amex/meta";
 import { ampMeta } from "./amp/meta";
+import { bankMeta } from "./bank/meta";
 import { callRecordingsMeta } from "./call-recordings/meta";
 import { chatgptMeta } from "./chatgpt/meta";
 import { claudeMeta } from "./claude/meta";
@@ -67,6 +68,7 @@ export const PLATFORM_METAS = [
   chatgptMeta,
   minecraftMeta,
   amexMeta,
+  bankMeta,
   recallMeta,
   callRecordingsMeta,
   whatsappMeta,

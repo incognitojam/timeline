@@ -14,6 +14,8 @@ import type { ZodRawShapeCompat } from "@modelcontextprotocol/sdk/server/zod-com
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type { CallToolResult, RequestId, ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { accountNamer } from "./inbox/sources-store";
+import { isDateOnly } from "./platforms/bank/shared/event";
 import { getAppStateDb } from "./db/app-state";
 import {
   deleteMemoryNote,
@@ -394,13 +396,14 @@ export async function formatEvents(
 
   const discordUserResolver = (id: string): string | null => resolved[`discord:${id}`]?.name ?? null;
 
+  const accountName = accountNamer(getAppStateDb());
   const lines = ["Times in UTC."];
   let day: string | undefined;
   let run: string | undefined;
   for (const e of events) {
     const { runLine, parts } = isConversationEventType(e.type)
       ? conversationEventLine(e, resolved, discordUserResolver, fullContent)
-      : otherEventLine(e, fullContent);
+      : otherEventLine(e, accountName(e), fullContent);
     if (e.location_name) {
       parts.push(`@ ${e.location_name}`);
     }
@@ -415,7 +418,7 @@ export async function formatEvents(
       lines.push(runLine);
       run = runLine;
     }
-    lines.push([at.time, `#${e.id}`, ...parts].filter(Boolean).join(" "));
+    lines.push([isDateOnly(e) ? "" : at.time, `#${e.id}`, ...parts].filter(Boolean).join(" "));
   }
   return lines.join("\n");
 }
@@ -463,15 +466,15 @@ function conversationEventLine(
   return { runLine: e.title && !titleIsContent ? `[${e.source}] ${e.title}` : `[${e.source}]`, parts };
 }
 
-/** Anything else: `[source/type]` heads the run; the line is `title - content`. */
-function otherEventLine(e: TimelineEvent, fullContent: boolean): EventLine {
+/** Anything else: `[source/type]`, and the account's name if it has one, heads the run; the line is `title - content`. */
+function otherEventLine(e: TimelineEvent, account: string | null, fullContent: boolean): EventLine {
   // Some sources (Spotify) repeat the title as the content's first words.
   const content = e.content && e.content !== e.title ? e.content : null;
   const title = e.title && !content?.startsWith(`${e.title} `) ? oneLine(e.title) : null;
   const parts: string[] = [];
   if (title) parts.push(title);
   if (content) parts.push(`${title ? "- " : ""}${preview(content, 100, fullContent)}`);
-  return { runLine: `[${e.source}/${e.type}]`, parts };
+  return { runLine: `[${e.source}/${e.type}]${account ? ` ${account}` : ""}`, parts };
 }
 
 const groupParam = z.boolean().optional().describe("Instead of events, one line per conversation: hits, dates, an #id");
@@ -1444,9 +1447,16 @@ Examples:
           "SELECT type, count(*) AS n FROM events WHERE source = ? GROUP BY type ORDER BY n DESC",
           source,
         );
+        const accountName = accountNamer(getMcpHistoryDb());
+        const accounts = (await db.query<{ source_account: string }>("SELECT DISTINCT source_account FROM events WHERE source = ? AND source_account IS NOT NULL", source))
+          .flatMap(({ source_account }) => {
+            const name = accountName({ source, source_account });
+            return name ? [`${source_account} = ${name}`] : [];
+          });
         const lines = [
           `Source: ${source}${type ? ` (type: ${type})` : ""}`,
           `Types: ${types.map((t) => `${t.type} ${t.n}`).join(", ")}`,
+          ...(accounts.length > 0 ? [`Accounts (source_account = name): ${accounts.join(", ")}`] : []),
           freshness,
           `Samples analyzed: ${schema.sampleCount}`,
           "",

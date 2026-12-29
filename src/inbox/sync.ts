@@ -9,7 +9,7 @@ import { resolveSourcePath, getEnabledSources } from "./config";
 import { spawn } from "child_process";
 import { mkdir } from "fs/promises";
 import { backgroundCommand } from "../lib/background-priority";
-import { parserLeavesWaiting } from "./process";
+import { hidesFileNames, parserLeavesWaiting } from "./process";
 
 export interface SyncOptions {
   verbose?: boolean;
@@ -82,7 +82,8 @@ export async function syncSource(
 
     const [command, ...commandArgs] = backgroundCommand(["rclone", ...args]);
     const proc = spawn(command, commandArgs, {
-      stdio: options.verbose ? "inherit" : "pipe",
+      // rclone names the files it copies, and any it can't.
+      stdio: hidesFileNames(sourceConfig.parser) ? "ignore" : options.verbose ? "inherit" : "pipe",
     });
 
     let stderr = "";

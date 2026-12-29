@@ -15,6 +15,7 @@ import { resolveSourcePath } from "../config";
 import type { InboxSourceConfig, ServiceConfig } from "../config/types";
 import type { Database } from "../db/sqlite";
 import { isHiddenInboxFile } from "./filename";
+import type { StatementLayout, StatementSettings } from "../platforms/bank/shared/statement";
 import { inboxParser } from "./process";
 
 /** app_settings key whose presence means the TOML sections have been copied. */
@@ -50,6 +51,16 @@ export function listInboxSourceRows(db: Database): InboxSourceRow[] {
 
 export function getInboxSourceRow(db: Database, name: string): InboxSourceRow | null {
   return listInboxSourceRows(db).find((row) => row.name === name) ?? null;
+}
+
+/** Gives an event's account the name its owner uses, when that isn't what the event is stored under. */
+export type AccountNamer = (event: { source: string; source_account: string | null }) => string | null;
+
+/** See `InboxSourceConfig.accountName`. */
+export function accountNamer(db: Database): AccountNamer {
+  const names = new Map(listInboxSourceRows(db).flatMap(({ config }) =>
+    config.accountName ? [[`${inboxParser(config.parser)?.eventSource} ${config.account}`, config.accountName] as const] : []));
+  return ({ source, source_account }) => names.get(`${source} ${source_account}`) ?? null;
 }
 
 /**
@@ -117,7 +128,11 @@ export function insertInboxSource(db: Database, name: string, config: InboxSourc
   return row;
 }
 
-/** Replaces a source's settings if nobody changed them since `expectedUpdatedAt`; null when they did. */
+/**
+ * Replaces a source's settings if nobody changed them since `expectedUpdatedAt`;
+ * null when they did. How to read a bank account's statements stays as it is
+ * now, since an import may have saved it meanwhile, until the parser changes.
+ */
 export function updateInboxSource(
   db: Database,
   name: string,
@@ -125,13 +140,28 @@ export function updateInboxSource(
   expectedUpdatedAt: string,
 ): InboxSourceRow | null {
   const changed = db.prepare(
-    `UPDATE inbox_sources SET config = ?, updated_at = max(
+    `UPDATE inbox_sources SET config = iif(config -> '$.statement' IS NULL OR config ->> '$.parser' IS NOT ?1 ->> '$.parser', ?1, json_set(?1, '$.statement', config -> '$.statement')), updated_at = max(
        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
        strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds')
      )
-     WHERE name = ? AND updated_at = ?`,
+     WHERE name = ?2 AND updated_at = ?3`,
   ).run(JSON.stringify(config), name, expectedUpdatedAt);
   return changed.changes === 0 ? null : getInboxSourceRow(db, name);
+}
+
+/**
+ * Saves how to read a bank account's statements, if the source hasn't changed
+ * since `expectedUpdatedAt`. Its version stays, since nothing the form edits did.
+ */
+export function saveStatementSettings(db: Database, name: string, statement: StatementSettings, expectedUpdatedAt: string): boolean {
+  return db.prepare("UPDATE inbox_sources SET config = json_set(config, '$.statement', json(?)) WHERE name = ? AND updated_at = ?")
+    .run(JSON.stringify(statement), name, expectedUpdatedAt).changes > 0;
+}
+
+/** Saves what an import settled about reading the account's statements. Returns false when someone has chosen another layout since `before`. */
+export function saveSettledLayout(db: Database, name: string, before: StatementLayout, after: StatementLayout): boolean {
+  return db.prepare("UPDATE inbox_sources SET config = json_set(config, '$.statement.layout', json(?)) WHERE name = ? AND config -> '$.statement.layout' = json(?)")
+    .run(JSON.stringify(after), name, JSON.stringify(before)).changes > 0;
 }
 
 /** Whether any file has been imported under this source name. */

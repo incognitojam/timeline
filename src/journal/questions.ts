@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { streamText } from "ai";
+import { type AccountNamer, accountNamer } from "../inbox/sources-store";
 import { getEvents } from "../db/queries";
 import type { QueryExecutor } from "../db/pool";
 import type { TimelineEvent } from "../db/schema";
@@ -101,6 +102,7 @@ ${qaText}`;
 function renderGroupedEventsWithIds(
   groups: EventGroupData<TimelineEvent>[],
   replyQuotes: ReplyQuotesByEvent,
+  accountName: AccountNamer,
 ): string {
   const sections: string[] = [];
   for (const group of groups) {
@@ -109,6 +111,7 @@ function renderGroupedEventsWithIds(
       noSummaries: false,
       fullTimestamps: false,
       replyQuotes,
+      accountName,
     });
     // Inject group ID into the header line
     const lines = rendered.split("\n");
@@ -132,6 +135,7 @@ interface DayEventsData {
  */
 async function fetchDayEventsRendered(
   timelineDb: QueryExecutor,
+  appStateDb: Database,
   date: string,
   model: string,
 ): Promise<DayEventsData | null> {
@@ -140,7 +144,7 @@ async function fetchDayEventsRendered(
 
   const groups = groupEvents(events);
   const replyQuotes = await loadReplyQuotesForEvents(timelineDb, events);
-  const rendered = renderGroupedEventsWithIds(groups, replyQuotes);
+  const rendered = renderGroupedEventsWithIds(groups, replyQuotes, accountNamer(appStateDb));
   const tokenCount = countTokens(rendered);
   const contextLength = getContextLength(model);
   const maxTokens = Math.floor(10 * Math.pow(contextLength, 0.75));
@@ -209,7 +213,7 @@ export function streamJournalQuestions(
       }
 
       // Fetch events
-      const dayData = await fetchDayEventsRendered(timelineDb, date, model);
+      const dayData = await fetchDayEventsRendered(timelineDb, appStateDb, date, model);
       if (!dayData) {
         const fallbackQuestions: JournalQuestion[] = [
           { question: "How are you feeling right now?", category: "mood" },
@@ -296,6 +300,7 @@ export function streamJournalQuestions(
  */
 export function streamJournalReflection(
   timelineDb: QueryExecutor,
+  appStateDb: Database,
   options: {
     date: string;
     model?: string;
@@ -313,7 +318,7 @@ export function streamJournalReflection(
 
   (async () => {
     try {
-      const dayData = await fetchDayEventsRendered(timelineDb, date, model);
+      const dayData = await fetchDayEventsRendered(timelineDb, appStateDb, date, model);
       const rendered = dayData?.rendered ?? "(no activity data available)";
       const eventCount = dayData?.eventCount ?? 0;
 
