@@ -2749,11 +2749,12 @@ export async function previewBankStatement(request: BankStatementRequest, signal
 }
 
 /**
- * Saves the account's columns and queues the files as one import. Refused when it would no longer do what `preview` says.
- * A balance the preview shows doesn't add up is accepted.
+ * Saves the account's columns and queues the files as one import. Refused when it would no longer do what `preview` says,
+ * or the account is no longer called `account`. A balance the preview shows doesn't add up is accepted.
  */
-export async function importBankStatement(request: BankStatementRequest, preview: StatementPreview): Promise<UploadInboxResponse> {
+export async function importBankStatement(request: BankStatementRequest & { account: string }, preview: StatementPreview): Promise<UploadInboxResponse> {
   const form = bankStatementForm(request);
+  form.append("account", request.account);
   form.append("added", String(preview.added));
   form.append("corrected", String(preview.corrected));
   if (preview.balance.status === "wrong") form.append("unbalanced", "1");

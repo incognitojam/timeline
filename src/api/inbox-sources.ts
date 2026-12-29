@@ -48,7 +48,7 @@ function serializeSource(config: ServiceConfig, name: string, source: InboxSourc
     enabled: source.enabled !== false,
     folder: resolveSourcePath(config, source),
     updatedAt,
-    accountLocked: inboxSourceHasImports(getAppStateDb(), name),
+    accountLocked: !inboxParser(source.parser)?.namesAccounts && inboxSourceHasImports(getAppStateDb(), name),
   };
 }
 
@@ -147,10 +147,12 @@ async function editedSource(
   const keepsAccount = fields.parser === before.parser && (fields.account === undefined || blank(fields.account) === blank(accountOf(before)));
   const account = keepsAccount ? accountOf(before) : await checkInboxAccount(fields.parser, fields.account);
   if (!keepsAccount) checkAccountName(config.inbox.sources, name, fields.parser, account);
-  if (blank(account) !== blank(accountOf(before)) && inboxSourceImporting(getAppStateDb(), name)) {
+  // Renaming an account moves nothing: its events are stored under the source's own name.
+  const renames = fields.parser === before.parser && inboxParser(before.parser)?.namesAccounts === true;
+  if (!renames && blank(account) !== blank(accountOf(before)) && inboxSourceImporting(getAppStateDb(), name)) {
     throw new InboxSourceError("This source is importing a file now; change its account once that has finished", "account", 409);
   }
-  if (blank(account) !== blank(accountOf(before)) && inboxSourceHasImports(getAppStateDb(), name)) {
+  if (!renames && blank(account) !== blank(accountOf(before)) && inboxSourceHasImports(getAppStateDb(), name)) {
     throw new InboxSourceError(
       "The account can't change once this source has imported a file: later files would land under a second account. Add a new source for the other account.",
       "account",

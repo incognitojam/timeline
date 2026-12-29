@@ -2,11 +2,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { loadConfig, type ServiceConfig } from "../config";
+import { type InboxSourceConfig, loadConfig, type ServiceConfig } from "../config";
 import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
 import { getDb } from "../db/schema";
 import { getInboxSourceRow, inboxSourcesImported } from "../inbox/sources-store";
 import { enqueueJob } from "../jobs/store";
+import { importStatement } from "../platforms/bank/parser";
+import { readStatement } from "../platforms/bank/read";
 import { app } from "./index";
 import { setInboxConfigChangedNotifier } from "./service-control";
 import { getStartupConfig, setServiceComponents } from "./status";
@@ -112,6 +114,79 @@ test("a bank account is stored under its source's name and can be called anythin
   getAppStateDb().run("INSERT INTO processed_files (source, file_path, file_hash, file_size) VALUES ('ui-bank', 'x.csv', 'hash', 1)");
   const updatedAt = getInboxSourceRow(getAppStateDb(), "ui-bank")?.updatedAt;
   expect(await refusal(patch("ui-bank", { ...bank, name: undefined, parser: "amex", expectedUpdatedAt: updatedAt }))).toMatchObject({ status: 409, field: "parser" });
+});
+
+describe("renaming a bank account", () => {
+  const HEADER = "Date,Description,Amount";
+  const statement = `${HEADER}\n2026-01-15,Coffee,-3.20\n2026-01-15,Coffee,-3.20\n2026-01-16,Pay,100.00`;
+  const { layout } = readStatement(new TextEncoder().encode(statement), null);
+  const bank = (n: string, account: string) => ({ name: `ui-bank-${n}`, type: "local", local: `ui-bank-${n}`, parser: "bank", account });
+  const db = getDb();
+  const events = () => db.query("SELECT * FROM events ORDER BY id").all();
+  const row = (name: string) => getInboxSourceRow(getAppStateDb(), name);
+
+  async function importInto(name: string, text: string) {
+    const path = join(dir, `${name}.csv`);
+    writeFileSync(path, text);
+    const account = row(name)?.config.account;
+    if (!account) throw new Error(`No account for ${name}`);
+    return importStatement(db, path, account, { layout }, "UTC");
+  }
+
+  async function rename(name: string, account: string, overrides: Record<string, unknown> = {}) {
+    const current = row(name);
+    if (!current) throw new Error(`No source ${name}`);
+    return patch(name, { ...bank(name.replace("ui-bank-", ""), account), name: undefined, patterns: ["*.csv"], expectedUpdatedAt: current.updatedAt, ...overrides });
+  }
+
+  afterEach(() => db.run("DELETE FROM events WHERE source = 'bank' OR title = 'Someone else''s'"));
+  afterAll(() => db.close());
+
+  test("changes only that account's name, after imports and during one, and an old file still finds its transactions", async () => {
+    await create(bank("a", "Everyday account"));
+    await create(bank("b", "Savings"));
+    for (const [name, text] of [["ui-bank-a", statement], ["ui-bank-b", statement.replaceAll("2026-01", "2026-02")]] as const) {
+      expect(await importInto(name, text)).toMatchObject({ added: 3 });
+      getAppStateDb().run("INSERT INTO processed_files (source, file_path, file_hash, file_size) VALUES (?, 'x.csv', 'hash', 1)", [name]);
+    }
+    db.run("INSERT INTO events (source, source_id, source_account, type, timestamp, title, raw_data) VALUES ('manual', 'n1', 'Everyday account', 'note', '2026-01-15T00:00:00Z', 'Someone else''s', '{}')");
+    getAppStateDb().run("UPDATE inbox_sources SET config = json_set(config, '$.statement', json(?)) WHERE name = 'ui-bank-a'", [JSON.stringify({ layout })]);
+    const before = { events: events(), other: row("ui-bank-b"), source: row("ui-bank-a") };
+    const job = enqueueJob({ kind: "inbox-process", source: "ui-bank-a", trigger: "upload" });
+    getAppStateDb().run("UPDATE jobs SET status = 'running' WHERE id = ?", [job.jobId]);
+    try {
+      const renamed = await rename("ui-bank-a", "Joint account");
+      expect(renamed.status).toBe(200);
+      expect(await renamed.json()).toMatchObject({ account: "Joint account", sourceAccount: "ui-bank-a", accountLocked: false, folder: join(base, "ui-bank-a") });
+    } finally {
+      getAppStateDb().run("DELETE FROM jobs WHERE id = ?", [job.jobId]);
+    }
+    expect(events()).toEqual(before.events);
+    expect(row("ui-bank-b")).toEqual(before.other);
+    expect(row("ui-bank-a")?.config).toEqual({ ...before.source?.config, accountName: "Joint account" } as InboxSourceConfig);
+    expect(await importInto("ui-bank-a", statement)).toMatchObject({ added: 0, corrected: 0 });
+    expect(await importInto("ui-bank-a", `${HEADER}\n2026-01-16,Pay,100.00\n2026-01-17,Shop,-1.00`)).toMatchObject({ added: 1 });
+  });
+
+  test("refuses another account's name and leaves both as they were, then frees the old name", async () => {
+    await create(bank("a", "Everyday account"));
+    await create(bank("b", "Savings"));
+    const before = [row("ui-bank-a"), row("ui-bank-b")];
+    for (const taken of ["Savings", " savings "]) expect(await refusal(rename("ui-bank-a", taken))).toMatchObject({ status: 409, field: "account" });
+    expect(await refusal(rename("ui-bank-a", " "))).toMatchObject({ status: 400, field: "account" });
+    expect([row("ui-bank-a"), row("ui-bank-b")]).toEqual(before);
+    expect((await rename("ui-bank-a", "EVERYDAY account")).status).toBe(200);
+    expect((await rename("ui-bank-a", "Joint account")).status).toBe(200);
+    expect(await (await create(bank("c", "Everyday account"))).json()).toMatchObject({ account: "Everyday account", sourceAccount: "ui-bank-c" });
+  });
+
+  test("refuses a rename made from an older copy of the account", async () => {
+    await create(bank("a", "Everyday account"));
+    const stale = row("ui-bank-a")?.updatedAt;
+    await rename("ui-bank-a", "Joint account");
+    expect((await rename("ui-bank-a", "Holiday fund", { expectedUpdatedAt: stale })).status).toBe(409);
+    expect(row("ui-bank-a")?.config.accountName).toBe("Joint account");
+  });
 });
 
 describe("adding a source", () => {

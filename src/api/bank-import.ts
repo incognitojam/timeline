@@ -112,6 +112,9 @@ export function createBankImportRoutes(timelineDb: QueryExecutor) {
     .post("/api/inbox/bank/import", (c) => answer(c, () => oneAtATime(async () => {
       const { body, set, source, preview, otherLayouts, readAsSeen } = await previewRequest(c, timelineDb);
       if (!source) throw new Refusal("Choose the account these transactions belong to.");
+      // A screen opened before a rename still shows the old name, which may be another account's by now.
+      const name = source.config.accountName ?? source.config.account;
+      if (body.account !== name) throw new Refusal(`This account is now called "${name}". Go back to Sources and choose it again.`, 409);
       if (preview.missing.length > 0 || preview.questions.length > 0) throw new Refusal("Answer the questions about these transactions first.", 409);
       if (preview.balance.status === "wrong" && body.unbalanced !== "1") throw new Refusal("The balance doesn't add up. Check it before importing.", 409);
       if (!readAsSeen || body.added !== String(preview.added) || body.corrected !== String(preview.corrected)) {

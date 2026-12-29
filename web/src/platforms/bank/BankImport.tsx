@@ -370,7 +370,7 @@ export default function BankImport(props: {
     setError("");
     try {
       const target = source() ?? await addAccount();
-      const queued = await importBankStatement({ files: selection.files, source: target.name, layout: data.layout }, data);
+      const queued = await importBankStatement({ files: selection.files, source: target.name, account: target.account ?? "", layout: data.layout }, data);
       if (!queued.jobId) throw new Error(queued.message);
       const job = await waitForJob(queued.jobId, { signal: controller.signal });
       // The job covers the account's whole folder, where files that were refused earlier may still be waiting.
@@ -428,7 +428,7 @@ export default function BankImport(props: {
                     value={name()} onInput={event => { setError(""); setName(event.currentTarget.value); }} />
                 </label>
                 <p class="mt-1 text-muted-foreground">
-                  {source() ? "Adds to the account you already have." : "Shown on each transaction. It can’t change after importing."}
+                  {source() ? "Adds to the account you already have." : "Shown on each transaction. You can rename it later."}
                 </p>
               </Show>
               <Show when={data().files.unusable.length > 0}><LeftOut files={data().files.unusable} /></Show>
