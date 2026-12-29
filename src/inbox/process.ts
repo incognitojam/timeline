@@ -214,14 +214,14 @@ const PARSERS: Record<string, ParserDefinition> = {
     },
   },
   "bank": {
-    label: "Bank statement CSV",
+    label: "Bank statements",
     account: "required",
     namesAccounts: true,
     validateAccount: async (account) => (await import("../platforms/bank/parser")).normaliseAccountName(account),
     // Uploads get a name that says nothing.
     privateFileName: (name) => !isUploadName(name),
     eventSource: "bank",
-    defaultPatterns: ["*.csv"],
+    defaultPatterns: ["*.csv", "*.pdf"],
     tokenEligible: true,
     load: async () => (await import("../platforms/bank/parser")).processStatementFile,
   },

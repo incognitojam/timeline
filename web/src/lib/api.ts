@@ -2,7 +2,7 @@ import { TIMELINE_UPLOAD_LIMIT } from "@platforms/google/location/meta";
 import { BROWSER_UPLOAD_LIMIT } from "@shared/inbox-upload";
 import { GMAIL_REVIEW_API, GMAIL_SUBSCRIPTIONS, type GmailOption, type GmailSubscription, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
-import type { StatementLayout, StatementPreview } from "@platforms/bank/shared/statement";
+import { doubts, type StatementLayout, type StatementPreview } from "@platforms/bank/shared/statement";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
@@ -2764,6 +2764,8 @@ export interface BankStatementRequest {
   source: string | null;
   /** The columns as the owner has corrected them. */
   layout: StatementLayout | null;
+  /** The key of the table to read from PDFs that have several, or null for the account's usual one. */
+  table: string | null;
 }
 
 function bankStatementForm(request: BankStatementRequest): FormData {
@@ -2771,6 +2773,7 @@ function bankStatementForm(request: BankStatementRequest): FormData {
   for (const file of request.files) form.append("files", file);
   if (request.source !== null) form.append("source", request.source);
   if (request.layout) form.append("layout", JSON.stringify(request.layout));
+  if (request.table !== null) form.append("table", request.table);
   return form;
 }
 
@@ -2781,14 +2784,14 @@ export async function previewBankStatement(request: BankStatementRequest, signal
 
 /**
  * Saves the account's columns and queues the files as one import. Refused when it would no longer do what `preview` says,
- * or the account is no longer called `account`. A balance the preview shows doesn't add up is accepted.
+ * or has a doubt that `preview` didn't, or the account is no longer called `account`.
  */
 export async function importBankStatement(request: BankStatementRequest & { account: string }, preview: StatementPreview): Promise<UploadInboxResponse> {
   const form = bankStatementForm(request);
   form.append("account", request.account);
   form.append("added", String(preview.added));
   form.append("corrected", String(preview.corrected));
-  if (preview.balance.status === "wrong") form.append("unbalanced", "1");
+  for (const doubt of doubts(preview)) form.append("doubts", doubt);
   const res = await apiFetch(`${API_BASE}/api/inbox/bank/import`, { method: "POST", body: form });
   return parseApiJson(res, "Import failed.");
 }

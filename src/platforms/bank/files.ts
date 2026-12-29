@@ -1,12 +1,25 @@
 /** Sorts the files someone chose together into those to read, those with nothing in them, and those that can't be used. */
 
 import { changesReading, combineTables, readTable, sameColumns, type StatementReading, withSettled } from "./read";
-import type { StatementLayout } from "./shared/statement";
+import type { StatedAmounts, StatementLayout } from "./shared/statement";
+import { settleSign } from "./stated";
 import { decodeStatement, findTable, StatementError, type StatementTable } from "./table";
 
 export interface StatementFile {
   name: string;
   bytes: Uint8Array;
+  /** For a PDF that `openFiles` has turned into the CSV of one of its tables. */
+  pdf?: {
+    /** The table's title, as printed. */
+    title: string;
+    /** The page each line of the CSV came from. */
+    pages: number[];
+    stated: StatedAmounts;
+    /** The statement gives more than one year that its dates could be in. */
+    unclearYear: boolean;
+  };
+  /** Why a PDF couldn't be turned into one. */
+  refused?: string;
 }
 
 export interface StatementSet {
@@ -78,6 +91,7 @@ export function readFiles(
   stored: readonly Record<string, string>[] = [],
 ): StatementSet {
   const read = files.map((file) => {
+    if (file.refused !== undefined) return { ...file, text: "", table: file.refused };
     const text = decodeStatement(file.bytes);
     if (text.includes(FILE_SEPARATOR)) return { ...file, text: "", table: "It has characters no statement uses, so it may be damaged." };
     return { ...file, text, table: text.trim() ? tryTable(text, null) : "There’s nothing in it." };
@@ -86,14 +100,15 @@ export function readFiles(
   const common = commonColumns(chosen ? found.filter(({ table }) => sameColumns(chosen, table)) : found, saved);
   const set: StatementSet = { used: [], empty: [], unusable: [], reading: null };
   const tables: StatementTable[] = [];
-  for (const { name, bytes, text, table } of read) {
+  for (const { text, table, ...file } of read) {
+    const { name } = file;
     // Headings Timeline doesn't know are still recognised when they are the other files' headings.
     const settled = typeof table === "string" && common?.header && text.trim() ? tryTable(text, common.columns) : table;
     if (typeof settled === "string") set.unusable.push({ name, reason: table as string });
     else if (settled.rows.length === 0) set.empty.push(name);
     else if (common && !sameColumns(common, settled)) set.unusable.push({ name, reason: "Its columns are different from the other files’." });
     else {
-      set.used.push({ name, bytes });
+      set.used.push(file);
       tables.push(settled);
     }
   }
@@ -101,7 +116,8 @@ export function readFiles(
   if (first) {
     const table = combineTables([first, ...others]);
     const known = [...(saved ? [saved] : []), ...earlier].find((layout) => sameColumns(layout, table)) ?? null;
-    set.reading = readKnown(table, chosen, known, saved?.currency ?? null, stored);
+    const readWith = (layout: StatementLayout | null) => readKnown(table, layout, known, saved?.currency ?? null, stored);
+    set.reading = settleSign(readWith(chosen), set.used.map(({ pdf }) => pdf?.stated), readWith);
   }
   return set;
 }

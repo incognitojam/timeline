@@ -83,6 +83,17 @@ export function getDbPoolWorkerPath(): string | URL {
   return new URL("./db/pool-worker.ts", import.meta.url);
 }
 
+export function getPdfWorkerPath(): string | URL {
+  const resourceRoot = getPackagedResourceRoot();
+  if (resourceRoot) {
+    return requirePackagedPath(
+      join(resourceRoot, "runtime", "platforms", "bank", "pdf-worker.js"),
+      "PDF statement worker",
+    );
+  }
+  return new URL("./platforms/bank/pdf-worker.ts", import.meta.url);
+}
+
 export function getMonzoParserPath(): string {
   const resourceRoot = getPackagedResourceRoot();
   if (resourceRoot) {

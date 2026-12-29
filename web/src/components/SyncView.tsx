@@ -548,23 +548,21 @@ export default function SyncView() {
     const matches = createMemo(() => {
       const inbox = share()?.inbox;
       if (!inbox || !files().length) return [];
+      const statements = files().every(file => STATEMENT_EXTENSIONS.some(ext => file.name.toLowerCase().endsWith(ext)));
       const choices: Destination[] = inbox.sources.filter(source => {
         if (!source.enabled || (files().length > 1 && source.parser !== "bank")) return false;
         const parser = inbox.parsers.find(item => item.name === source.parser);
         const defaults = parser?.defaultPatterns ?? [];
         const patterns = source.patterns ?? defaults;
         if (source.parser === "bank") {
-          // The bank importer archives a generated filename, never the original.
-          return patterns.some(pattern => matchesInboxPattern(uploadName("00000000"), pattern, true)) &&
-            files().every(file => patterns.some(pattern => matchesInboxPattern(file.name, pattern)));
+          // The bank importer archives a generated filename, never the original, and a PDF as a CSV.
+          return statements && patterns.some(pattern => matchesInboxPattern(uploadName("00000000"), pattern, true));
         }
         return files().every(({ name }) => !name.startsWith(".") && !name.includes("..") &&
           patterns.some(pattern => matchesInboxPattern(uploadFilename(name, source), pattern, true)) &&
           (!defaults.length || defaults.some(pattern => matchesInboxPattern(name, pattern))));
       });
-      if (files().every(file => STATEMENT_EXTENSIONS.some(ext => file.name.toLowerCase().endsWith(ext)))) {
-        choices.push("new-bank");
-      }
+      if (statements) choices.push("new-bank");
       return choices;
     });
     const selected = () => picked() ?? (matches().length === 1 ? matches()[0] : undefined);

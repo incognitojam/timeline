@@ -1,5 +1,14 @@
 /** More than anyone's history needs. The shortest rows take about a second a megabyte to read, and the API waits meanwhile. */
 export const MAX_STATEMENT_BYTES = 10 * 1024 * 1024;
+/** For PDFs, which hold far less than their size, and are read away from the API: a year of them chosen together. */
+export const MAX_PDF_BYTES = 50 * 1024 * 1024;
+
+/** Why files chosen together are too large, if they are. */
+export function tooLarge(files: readonly { size: number; pdf: boolean }[]): string | null {
+  const sizeOf = (some: readonly { size: number }[]) => some.reduce((total, { size }) => total + size, 0);
+  if (sizeOf(files) > MAX_PDF_BYTES) return "Choose files smaller than 50 MB in total.";
+  return sizeOf(files.filter(({ pdf }) => !pdf)) > MAX_STATEMENT_BYTES ? "Choose CSV files smaller than 10 MB in total." : null;
+}
 
 /** What a column of a bank statement can hold. */
 export const COLUMN_ROLES = [
@@ -70,6 +79,8 @@ export interface StatementSettings {
   reviewedFile?: string;
   /** How many stored transactions the owner was told that file would correct. */
   corrects?: number;
+  /** The key of the table this account is read from in PDFs, once one has had several. */
+  table?: string;
 }
 
 /** A choice only the owner can make. Each option carries the layout it leads to. */
@@ -79,10 +90,20 @@ export interface StatementQuestion {
   options: { label: string; detail?: string; layout: StatementLayout }[];
 }
 
+/** Something a statement prints about a table that the transactions read from it can be held against. */
+export type StatedFigure = "in" | "out" | "balance" | "opening" | "closing";
+
+/** What a PDF statement prints about a table of its own, as printed. Several for one figure when it appears more than once. */
+export interface StatedAmounts {
+  opening: string[];
+  closing: string[];
+  moneyIn: string[];
+  moneyOut: string[];
+}
+
 export interface BalanceBreak {
-  /** The file's name, when several are read together. */
-  file: string | null;
-  line: number;
+  /** Such as "line 5", with the file's name when several are read together. */
+  place: string;
   day: string;
   expected: string;
   found: string;
@@ -121,7 +142,7 @@ export interface StatementPreview {
   from: string | null;
   to: string | null;
   /** A few transactions to check: those around a gap in the balance, else new ones, else any. */
-  sample: { line: number; day: string; time: string | null; description: string; amount: string }[];
+  sample: { day: string; time: string | null; description: string; amount: string }[];
   balance: BalanceCheck;
   pending: number;
   declined: number;
@@ -136,6 +157,56 @@ export interface StatementPreview {
   lookalikes: number;
   /** Another account that already has most of this file. */
   otherAccount: string | null;
+  /** Only when a PDF was read. */
+  pdf: PdfPreview | null;
+}
+
+export interface PdfTableOption {
+  /** Its title without any dates, and whatever else it takes to tell it from the others. */
+  key: string;
+  title: string;
+  transactions: number;
+}
+
+export interface PdfPreview {
+  /** The key of the table that was read, when there was a choice or the account has one saved. */
+  table: string | null;
+  /** The tables to choose from, each an account of its own. Empty when there is no choice. */
+  tables: PdfTableOption[];
+  /**
+   * Where a statement's own figures disagree with what was read. `balance` is how
+   * far the balance moved, `opening` and `closing` balances. `balancesAgree` when the balance after every row still
+   * follows, so only the printed total is different.
+   */
+  differences: { file: string | null; figure: StatedFigure; says: string; read: string; balancesAgree: boolean }[];
+  /** Files with nothing to show whether every transaction was read, and read right. */
+  unconfirmed: string[];
+  /** Files whose dates have no year and could be in more than one. */
+  unclearYear: string[];
+  /** One title for each account, when files read together name more than one. */
+  differentTitles: string[];
+  /** The table the account was last read from and this one, when they aren't the same, or only their order says they are. */
+  otherTable: { saved: string; read: string } | null;
+}
+
+/**
+ * What should be looked at before importing, each with what it rests on, so
+ * that one which has changed is another. The import goes ahead only with those
+ * that were on screen.
+ */
+export function doubts({ balance, otherAccount, columnsMatch, lookalikes, pdf }: StatementPreview): string[] {
+  const each = (kind: string, values: readonly unknown[] = []) => values.filter(Boolean).map((value) => JSON.stringify([kind, value]));
+  return [
+    ...each("balance", [balance.status === "wrong" && balance]),
+    ...each("other account", [otherAccount]),
+    ...each("columns", [columnsMatch]),
+    ...each("lookalikes", [lookalikes]),
+    ...each("difference", pdf?.differences.filter(({ balancesAgree }) => !balancesAgree)),
+    ...each("unconfirmed", pdf?.unconfirmed),
+    ...each("year", pdf?.unclearYear),
+    ...each("title", pdf?.differentTitles),
+    ...each("table", [pdf?.otherTable]),
+  ];
 }
 
 /** Changes what one column holds, and forgets the decisions that rested on the columns it replaces. */

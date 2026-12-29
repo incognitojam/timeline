@@ -3885,7 +3885,7 @@ test("shared files are claimed once by the matching import and wait for confirma
   await expect(page.getByRole("button", { name: "Upload", exact: true })).toHaveCount(0);
   await page.reload();
   await expect(page.getByText(/No shared files/)).toBeVisible();
-  await share(["one.CSV", "two.csv"]);
+  await share(["one.CSV", "two.pdf"]);
   await expect(page.getByRole("button", { name: /New bank account/ })).toBeVisible();
   await page.getByRole("button", { name: /Savings/ }).click();
   await expect(page.getByText("2 files selected")).toBeVisible();

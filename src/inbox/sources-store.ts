@@ -15,7 +15,7 @@ import { resolveSourcePath } from "../config";
 import type { InboxSourceConfig, ServiceConfig } from "../config/types";
 import type { Database } from "../db/sqlite";
 import { isHiddenInboxFile } from "./filename";
-import type { StatementLayout, StatementSettings } from "../platforms/bank/shared/statement";
+import type { StatementSettings } from "../platforms/bank/shared/statement";
 import { inboxParser } from "./process";
 
 /** app_settings key whose presence means the TOML sections have been copied. */
@@ -158,9 +158,9 @@ export function saveStatementSettings(db: Database, name: string, statement: Sta
     .run(JSON.stringify(statement), name, expectedUpdatedAt).changes > 0;
 }
 
-/** Saves what an import settled about reading the account's statements. Returns false when someone has chosen another layout since `before`. */
-export function saveSettledLayout(db: Database, name: string, before: StatementLayout, after: StatementLayout): boolean {
-  return db.prepare("UPDATE inbox_sources SET config = json_set(config, '$.statement.layout', json(?)) WHERE name = ? AND config -> '$.statement.layout' = json(?)")
+/** Saves what an import settled about reading the account's statements. Returns false when someone has changed that since `before`. */
+export function saveSettledLayouts(db: Database, name: string, before: StatementSettings, after: StatementSettings): boolean {
+  return db.prepare("UPDATE inbox_sources SET config = json_set(config, '$.statement', json(?)) WHERE name = ? AND config -> '$.statement' = json(?)")
     .run(JSON.stringify(after), name, JSON.stringify(before)).changes > 0;
 }
 
