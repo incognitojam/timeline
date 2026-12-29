@@ -83,7 +83,7 @@ function eventType(transaction: StatementTransaction, layout: StatementLayout): 
   return CATEGORY_TYPES.find(([words]) => words.test(category))?.[1] ?? "transaction";
 }
 
-function buildEvent(row: Record<string, string>, transaction: StatementTransaction, layout: StatementLayout, timeZone: string): BankEvent {
+export function buildEvent(row: Record<string, string>, transaction: StatementTransaction, layout: StatementLayout, timeZone: string): BankEvent {
   const type = eventType(transaction, layout);
   const amount = formatAmount(transaction.amount, transaction.currency);
   const { party, description, notes, category, place } = transaction;
