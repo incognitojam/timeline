@@ -6,8 +6,9 @@ import { initDb } from "../../db/schema";
 import { Database } from "../../db/sqlite";
 import { Rng } from "../../seed/rng";
 import { joinFiles, readFiles } from "./files";
+import { matchTransactions } from "./match";
 import { importStatement, statementHash } from "./parser";
-import { readStatement } from "./read";
+import { readStatement, type StatementTransaction } from "./read";
 import { assignColumn, type StatementLayout, type StatementSettings } from "./shared/statement";
 
 const ACCOUNT = "Everyday account";
@@ -115,13 +116,20 @@ describe("duplicates", () => {
     expect(await reviewed(`${text}\n2026-01-15,Coffee,-3.20`)).toMatchObject({ added: 1 });
   });
 
-  test("nor are thousands on one day that differ only in their descriptions", async () => {
-    const text = (name: string) => [HEADER, ...Array.from({ length: 20_000 }, (_, index) => `2026-01-15,${name} ${index},-3.20`)].join("\n");
-    await reviewed(text("Shop"));
-    const start = performance.now();
-    expect(await reviewed(text("Cafe"))).toMatchObject({ added: 20_000 });
-    expect(performance.now() - start).toBeLessThan(8000);
-  }, 30_000);
+  test("nor are thousands on one day that differ only in their descriptions", () => {
+    let reads = 0;
+    const rows = (name: string) => Array.from({ length: 2000 }, (_, index): StatementTransaction => ({
+      day: "2026-01-15", time: null, offset: null, amount: -32_000, currency: "GBP", balance: null, id: null, party: null, category: null, notes: null,
+      get description() {
+        reads++;
+        return `${name} ${index}`;
+      },
+    }));
+    const stored = rows("Shop").map((transaction, eventId) => ({ eventId, transaction }));
+    expect(matchTransactions(rows("Cafe"), stored).eventIds.every((id) => id === null)).toBe(true);
+    // Comparing every pair would read them millions of times.
+    expect(reads).toBeLessThan(200_000);
+  });
 
   test("accounts are separate", async () => {
     await reviewed(JANUARY);
