@@ -1,4 +1,5 @@
-import DiscordFollow, { DiscordFollowReview } from "../platforms/discord/DiscordSubscription";
+import type { FollowSource } from "@shared/t3-integration";
+import ConversationFollow, { DiscordFollowReview } from "./ConversationSubscription";
 import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
@@ -431,6 +432,15 @@ export default function ConversationView() {
     }
     return false;
   };
+
+  const followSource = createMemo<FollowSource | undefined>(() => {
+    if (source() === "google-messages") return "google-messages";
+    if (source() === "discord" && scroller.items().some(event => event.type.startsWith("message:guild"))) return "discord";
+  });
+  const follow = createMemo(() => {
+    const platform = followSource();
+    return platform && !review() && { source: platform, conversationId: conversationId() };
+  });
 
   const toolResultMap = createMemo(() =>
     pairedToolResults(scroller.items(), isCodingReader(source()) ? highlightEventId() : undefined)
@@ -1104,8 +1114,8 @@ export default function ConversationView() {
                   )}
                 </Show>
 
-                <Show when={!review() && source() === "discord" && scroller.items().some((event) => event.type.startsWith("message:guild")) && conversationId()} keyed>
-                  {(id) => <DiscordFollow conversationId={id} title={displayTitle()} />}
+                <Show when={follow()} keyed>
+                  {conversation => <ConversationFollow {...conversation} title={displayTitle()} />}
                 </Show>
 
                 <Show when={stats()}>

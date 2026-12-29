@@ -23,7 +23,7 @@ import {
 import { hiddenContactIds } from "../mcp/hidden-contacts";
 import { mcpInstructions, registerTools } from "../mcp-tools";
 import { PRODUCT_VERSION } from "../product-version";
-import { discordWebhookBase } from "../platforms/discord/subscriptions";
+import { discordWebhookBase } from "../workspaces/subscriptions";
 import { isAuthEnabled } from "./auth";
 import { prepareDiscordFollow } from "./discord-pairing";
 import type { createGmailReviews } from "./gmail-search";

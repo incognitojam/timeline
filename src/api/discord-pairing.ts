@@ -1,7 +1,7 @@
 import { hiddenEventExclusionClause } from "../db/events";
 import type { QueryExecutor } from "../db/pool";
 import { DISCORD_TASK_PROMPT, DISCORD_REPLAY_KEY } from "../platforms/discord/shared/subscription";
-import { activeSubscription, eligibleConversation, validWebhook } from "../platforms/discord/subscriptions";
+import { activeSubscription, eligibleConversation, validWebhook } from "../workspaces/subscriptions";
 import { ROUTES } from "../shared/page-routes";
 import { isAuthEnabled } from "./auth";
 import { mcpAccessForHash } from "./mcp-tokens";
@@ -54,8 +54,8 @@ export async function prepareDiscordFollow(
     WHERE e.id = ? AND e.source = 'discord' AND e.type LIKE 'message:guild%'
       AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}`, input.event_id);
   if (!event?.id) return { error: "Choose a visible Discord server message from query_events." };
-  const status = await eligibleConversation(db, event.id);
-  if (activeSubscription(event.id)) return { error: "Already following this conversation. Check Info in Timeline." };
+  const status = await eligibleConversation(db, event.id, "discord");
+  if (activeSubscription(event.id, "discord")) return { error: "Already following this conversation. Check Info in Timeline." };
   if (!status.account || status.account !== event.account) return { error: status.unavailable || "Discord account changed." };
   if (requests.size >= 32) return { error: "Too many pending requests. Try again in ten minutes." };
   if (input.webhook_url === undefined && input.chat_title === undefined) {

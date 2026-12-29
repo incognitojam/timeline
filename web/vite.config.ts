@@ -5,7 +5,7 @@ import Icons from "unplugin-icons/vite";
 import { resolve } from "node:path";
 import { GMAIL_REVIEW_API } from "../src/platforms/google/gmail/shared/search.ts";
 import { DISCORD_SUBSCRIPTION } from "../src/platforms/discord/shared/subscription.ts";
-import { T3_API, T3_CALLBACK } from "../src/shared/t3-integration.ts";
+import { GOOGLE_MESSAGES_SUBSCRIPTION, T3_API, T3_CALLBACK } from "../src/shared/t3-integration.ts";
 import { GOOGLE_HEALTH_CONNECT, OAUTH_WEB_CALLBACK } from "../src/shared/oauth.ts";
 import {
   MANUAL_ATTACHMENT_DESCRIPTION_PATH_PATTERN,
@@ -67,6 +67,7 @@ export default defineConfig({
       // The callback must use the same browser-facing origin as the start request.
       [GMAIL_REVIEW_API]: { target: apiTarget, changeOrigin: false },
       [DISCORD_SUBSCRIPTION]: { target: apiTarget, changeOrigin: false },
+      [GOOGLE_MESSAGES_SUBSCRIPTION]: { target: apiTarget, changeOrigin: false },
       [T3_API]: { target: apiTarget, changeOrigin: false },
       [T3_CALLBACK]: { target: apiTarget, changeOrigin: false },
       [GOOGLE_HEALTH_CONNECT]: { target: apiTarget, changeOrigin: false },

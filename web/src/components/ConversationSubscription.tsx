@@ -1,12 +1,12 @@
-import type { T3Target, T3Choice } from "@shared/t3-integration";
-import { DISCORD_TASK_PROMPT, DISCORD_REPLAY_KEY, type DiscordSubscription } from "@platforms/discord/shared/subscription";
+import type { ConversationSubscription, FollowSource, T3Target, T3Choice } from "@shared/t3-integration";
+import { DISCORD_TASK_PROMPT, DISCORD_REPLAY_KEY } from "@platforms/discord/shared/subscription";
 import { createQuery } from "@tanstack/solid-query";
 import { createMemo, createSignal, createUniqueId, For, type JSX, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
-import { ROUTES } from "../../lib/routes";
-import { discordDestinations, discordFollowIcon, discordFollowRequest, discordSubscription } from "../../lib/api";
-import Dialog from "../../ui/Dialog";
-import { IconCheck, IconWarning } from "../../ui/icons";
-import { DayProjectIcon as ProjectIcon } from "../t3code/T3ProjectIcon";
+import { ROUTES } from "../lib/routes";
+import { followDestinations, followIcon, discordFollowRequest, conversationSubscription } from "../lib/api";
+import Dialog from "../ui/Dialog";
+import { IconCheck, IconWarning } from "../ui/icons";
+import { DayProjectIcon as ProjectIcon } from "../platforms/t3code/T3ProjectIcon";
 
 const setup = `Create an enabled webhook task bound to this T3 chat for Discord updates from Timeline. Use replayKey "${DISCORD_REPLAY_KEY}" without coalescing or filters. Use this exact prompt: "${DISCORD_TASK_PROMPT}" Tell me where to copy the URL in Settings. Keep the secret URL out of chat.`;
 const shared = "server, channel and thread names, usernames, linked contact names (including which is you), times and text";
@@ -34,7 +34,7 @@ export function DiscordFollowReview(props: {
     if (busy()) return;
     setBusy(true);
     try {
-      await discordSubscription(props.conversationId, approve ? { approve: props.follow } : { decline: props.follow });
+      await conversationSubscription("discord", props.conversationId, approve ? { approve: props.follow } : { decline: props.follow });
       if (approve) setApproved(true);
       else props.onClose();
     } catch (e) {
@@ -83,6 +83,7 @@ function optionTitle(item: T3Choice) {
 }
 
 function Destination(props: {
+  source: FollowSource;
   conversationId: string;
   projectId?: string;
   onChoose: (item?: T3Choice) => void;
@@ -103,7 +104,7 @@ function Destination(props: {
   onMount(() => {
     const controller = new AbortController();
     onCleanup(() => controller.abort());
-    void discordDestinations(props.conversationId, props.projectId, controller.signal).then(setOptions, e => {
+    void followDestinations(props.source, props.conversationId, props.projectId, controller.signal).then(setOptions, e => {
       if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Couldn’t load T3 Code.");
     });
   });
@@ -125,6 +126,7 @@ function Destination(props: {
 }
 
 function ChooseChat(props: {
+  source: FollowSource;
   conversationId: string;
   busy: boolean;
   cancel: () => void;
@@ -139,15 +141,18 @@ function ChooseChat(props: {
       const thread = chat();
       if (selected && thread) props.approve({ project: selected, chat: thread });
     }}>
-      <p>Send new posts to an existing T3 chat after Discord syncs. This gives the chat no additional access to Timeline.</p>
+      <p>{props.source === "discord" ? "Send new posts to an existing T3 chat after Discord syncs."
+        : "Send new messages to an existing T3 chat. Timeline can’t send texts back."} This gives the chat no additional access to Timeline.</p>
       <fieldset class="min-w-0 space-y-3" disabled={props.busy}>
-        <Destination conversationId={props.conversationId} onChoose={value => { setChat(undefined); setProject(value); }} />
+        <Destination source={props.source} conversationId={props.conversationId} onChoose={value => { setChat(undefined); setProject(value); }} />
         <Show when={project()} keyed fallback={<label class="block space-y-1.5"><span class="font-medium">Chat</span>
           <select disabled class="block w-full rounded-md border border-border bg-background px-3 py-2 opacity-60"><option>Choose a project first</option></select></label>}>
-          {selected => <Destination conversationId={props.conversationId} projectId={selected.id} onChoose={setChat} />}
+          {selected => <Destination source={props.source} conversationId={props.conversationId} projectId={selected.id} onChoose={setChat} />}
         </Show>
       </fieldset>
-      <p class="text-xs leading-relaxed text-muted-foreground">The chat and its AI provider receive {shared}. No history, files or other threads. Each batch can use AI credits.</p>
+      <p class="text-xs leading-relaxed text-muted-foreground">The chat and its AI provider receive {props.source === "discord"
+        ? `${shared}. No history, files or other threads.`
+        : "the conversation name, sender names, which messages are yours, times and text. No history, files, reactions or quoted replies."} Each batch can use AI credits.</p>
       <div class="flex justify-end gap-2">
         <button type="button" class={secondary} disabled={props.busy} onClick={props.cancel}>Cancel</button>
         <button class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50" disabled={!chat() || props.busy}>Start following</button>
@@ -156,10 +161,10 @@ function ChooseChat(props: {
   );
 }
 
-function FollowIcon(props: { conversationId: string; followId: string; title: string }) {
+function FollowIcon(props: { source: FollowSource; conversationId: string; followId: string; title: string }) {
   const icon = createQuery(() => ({
-    queryKey: ["discordFollowIcon", props.conversationId, props.followId] as const,
-    queryFn: ({ queryKey: [, conversationId, followId], signal }) => discordFollowIcon(conversationId, followId, signal),
+    queryKey: ["followIcon", props.source, props.conversationId, props.followId] as const,
+    queryFn: ({ queryKey: [, source, conversationId, followId], signal }) => followIcon(source, conversationId, followId, signal),
     retry: 1,
     refetchOnWindowFocus: true,
   }));
@@ -187,10 +192,10 @@ function deliveryTime(time: string) {
     : date.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
 }
 
-export default function DiscordFollow(props: { conversationId: string; title: string }) {
+export default function ConversationFollow(props: { source: FollowSource; conversationId: string; title: string }) {
   const heading = createUniqueId();
   const [open, setOpen] = createSignal(false);
-  const [status, setStatus] = createSignal<DiscordSubscription>();
+  const [status, setStatus] = createSignal<ConversationSubscription>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [manual, setManual] = createSignal(false);
@@ -203,10 +208,10 @@ export default function DiscordFollow(props: { conversationId: string; title: st
   async function stop(id: string) {
     const conversation = props.conversationId;
     try {
-      return await discordSubscription(conversation, { stop: id });
+      return await conversationSubscription(props.source, conversation, { stop: id });
     } catch (e) {
       // Another device may have replaced the follow. Read its status, never retry the DELETE.
-      const result = await discordSubscription(conversation);
+      const result = await conversationSubscription(props.source, conversation);
       if (result.active) setError(e instanceof Error ? e.message : "Couldn’t stop following.");
       return result;
     }
@@ -220,7 +225,7 @@ export default function DiscordFollow(props: { conversationId: string; title: st
     const button = document.activeElement;
     try {
       const stopping = change && "stop" in change;
-      const result = stopping ? await stop(change.stop) : await discordSubscription(props.conversationId, change);
+      const result = stopping ? await stop(change.stop) : await conversationSubscription(props.source, props.conversationId, change);
       const closing = open() && (change || result.active || result.unavailable);
       const focusState = closing || (stopping && (document.activeElement === button || document.activeElement === document.body));
       if (closing) setOpen(false);
@@ -242,7 +247,7 @@ export default function DiscordFollow(props: { conversationId: string; title: st
       if (document.hidden || open() || busy()) return;
       const read = ++revision;
       try {
-        const result = await discordSubscription(props.conversationId);
+        const result = await conversationSubscription(props.source, props.conversationId);
         if (read !== revision) return;
         setStatus(result);
         setError("");
@@ -318,7 +323,7 @@ export default function DiscordFollow(props: { conversationId: string; title: st
                   <Row label="Chat"><bdi title={target().chat.id.slice(-8)}>{target().chat.title}</bdi></Row>
                   <Row label="Project">
                     <span class="flex items-center justify-end gap-1.5">
-                      <FollowIcon conversationId={props.conversationId} followId={subscription().id} title={target().project.title} />
+                      <FollowIcon source={props.source} conversationId={props.conversationId} followId={subscription().id} title={target().project.title} />
                       <bdi class="min-w-0 wrap-anywhere" title={target().project.id.slice(-8)}>{target().project.title}</bdi>
                     </span>
                   </Row>
@@ -343,7 +348,7 @@ export default function DiscordFollow(props: { conversationId: string; title: st
           <Show when={available()}>{config => (
             <>
               <Show when={!config().direct || manual()} fallback={
-                <ChooseChat conversationId={props.conversationId} busy={busy()} cancel={close}
+                <ChooseChat source={props.source} conversationId={props.conversationId} busy={busy()} cancel={close}
                   approve={target => void request({ target })} />
               }>
                 <Show when={!config().direct}><p><a href={ROUTES.T3_INTEGRATION} class="text-primary underline">Connect T3 Code</a> to choose a chat directly.</p></Show>

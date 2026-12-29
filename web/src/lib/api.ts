@@ -1,6 +1,6 @@
 import { GMAIL_REVIEW_API, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
-import { DISCORD_SUBSCRIPTION, type DiscordSubscription } from "@platforms/discord/shared/subscription";
+import { DISCORD_SUBSCRIPTION } from "@platforms/discord/shared/subscription";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
 import type { TranscriptCorrection } from "@shared/transcript-corrections";
 import type { RecordingsPage } from "@shared/recordings";
@@ -26,7 +26,7 @@ import type {
   MusicRankingsOverview,
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
-import { T3_API, type T3Integration, type T3Target, type T3Choice } from "@shared/t3-integration";
+import { subscriptionPath, type ConversationSubscription, type FollowSource, T3_API, type T3Integration, type T3Target, type T3Choice } from "@shared/t3-integration";
 import type { IndexingStatus } from "@shared/indexing";
 import type { BackupStatus } from "@shared/backup-status";
 import type { NetworkSettings } from "@shared/network-settings";
@@ -3136,27 +3136,27 @@ export async function discordFollowRequest(conversationId: string, follow: strin
   return parseApiJson<{ chat: string; task: string }>(response, "Couldn’t check the follow request.");
 }
 
-export async function discordDestinations(conversationId: string, projectId: string | undefined, signal: AbortSignal) {
+export async function followDestinations(source: FollowSource, conversationId: string, projectId: string | undefined, signal: AbortSignal) {
   const params = new URLSearchParams({ conversationId, destinations: "1" });
   if (projectId) params.set("projectId", projectId);
-  const response = await apiFetch(`${API_BASE}${DISCORD_SUBSCRIPTION}?${params}`, { signal, cache: "no-store" });
+  const response = await apiFetch(`${API_BASE}${subscriptionPath(source)}?${params}`, { signal, cache: "no-store" });
   return parseApiJson<T3Choice[]>(response, "Couldn’t load T3 destinations.");
 }
 
-export async function discordFollowIcon(conversationId: string, iconFor: string, signal: AbortSignal) {
+export async function followIcon(source: FollowSource, conversationId: string, iconFor: string, signal: AbortSignal) {
   const params = new URLSearchParams({ conversationId, iconFor });
-  const response = await apiFetch(`${API_BASE}${DISCORD_SUBSCRIPTION}?${params}`, { signal, cache: "no-store" });
+  const response = await apiFetch(`${API_BASE}${subscriptionPath(source)}?${params}`, { signal, cache: "no-store" });
   return parseApiJson<{ icon: T3ProjectIcon | null }>(response, "Couldn’t load the T3 project icon.");
 }
 
-export async function discordSubscription(
-  conversationId: string, change?: { target: T3Target } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
+export async function conversationSubscription(
+  source: FollowSource, conversationId: string, change?: { target: T3Target } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
 ) {
-  const url = `${API_BASE}${DISCORD_SUBSCRIPTION}?${new URLSearchParams({ conversationId })}`;
+  const url = `${API_BASE}${subscriptionPath(source)}?${new URLSearchParams({ conversationId })}`;
   const response = await apiFetch(url, change && {
     method: "stop" in change || "decline" in change ? "DELETE" : "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(change),
   });
-  return parseApiJson<DiscordSubscription>(response, "Couldn’t load the Discord subscription.");
+  return parseApiJson<ConversationSubscription>(response, "Couldn’t load the subscription.");
 }
