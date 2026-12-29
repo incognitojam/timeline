@@ -187,6 +187,13 @@ function isUnique(table: StatementTable, column: string): boolean {
   });
 }
 
+/** Whether a "Reference" column holds the bank's own IDs rather than what was typed with a payment: codes of one length, each used once. */
+function holdsIds(table: StatementTable, column: string): boolean {
+  const items = values(table, column);
+  const length = items[0]?.length;
+  return items.length >= 3 && isUnique(table, column) && items.every((value) => value.length === length && /^(?=.*\d)[\w-]{8,}$/.test(value));
+}
+
 /** A column with more kinds of value than this isn't a status. */
 const MOST_STATUSES = 12;
 
@@ -280,7 +287,9 @@ function guessRoles(table: StatementTable): StatementLayout["roles"] {
       delete roles.moneyOut;
       assign("amount", byName("amount"));
     }
-    for (const role of ["balance", "currency", "id", "description", "party", "category", "notes", "status"] as const) assign(role, byName(role));
+    for (const role of ["balance", "currency", "id"] as const) assign(role, byName(role));
+    if (roles.id === undefined) assign("id", free().find((name) => plainHeader(name) === "reference" && holdsIds(table, name)));
+    for (const role of ["description", "party", "category", "notes", "status"] as const) assign(role, byName(role));
   }
   if (roles.date === undefined) assign("date", free().find((name) => share(values(table, name), isDate) >= 0.8));
   if (roles.currency === undefined) {
