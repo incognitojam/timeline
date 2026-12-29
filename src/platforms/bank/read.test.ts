@@ -114,6 +114,30 @@ describe("layouts", () => {
     for (const typed of typedIn) expect(rolesOf(...typed)).toMatchObject({ notes: "Reference" });
   });
 
+  test("a card's references are its IDs in quotes too, but codes of several lengths may have been typed", () => {
+    const rolesOf = (...references: string[]) => read(["Date,Description,Amount,Reference,Extended Details", ...references.map((reference, index) => `2026-01-1${index},Shop,-5.00,${reference},`)].join("\n")).layout.roles;
+    const card = ["'AT260000000000000000001'", "'AT260000000000000000002'", "'10002600000000000000009'"];
+    expect(rolesOf(...card)).toMatchObject({ id: "Reference", notes: "Extended Details" });
+    expect(rolesOf(...card.map((reference) => reference.replaceAll("'", "")))).toMatchObject({ id: "Reference" });
+    expect(rolesOf("100000202601151", "1000002026011622", "10000020260117333")).toMatchObject({ notes: "Reference" });
+    expect(rolesOf("'INV-2026-01'", "'INV-2026-002'", "'INV-2026-0003'")).toMatchObject({ notes: "Reference" });
+  });
+
+  test("the only text a file has is its description, whatever its heading", () => {
+    for (const heading of ["Additional Information", "Extended Details", "Location", "Address", "City"]) {
+      const { layout, transactions } = read(`Date,${heading},Amount,Type\n2026-01-15,Corner shop,-5.00,CARD\n2026-01-15,Noodle bar,-5.00,CARD\n2026-01-16,Book shop,-7.00,CARD`);
+      expect([heading, layout.roles.description]).toEqual([heading, heading]);
+      expect(transactions.map(({ transaction }) => transaction.description)).toEqual(["Corner shop", "Noodle bar", "Book shop"]);
+    }
+  });
+
+  test("a merchant's address is found under the names exports give it, and doesn't change where the headings are", () => {
+    const rolesOf = (headings: string) => read(`${headings}\n2026-01-15,Shop,-5.00,1 Example Road,Exampleton,ZZ1 1ZA`).layout.roles;
+    expect(rolesOf("Date,Description,Amount,Address,Town/City,Postcode")).toMatchObject({ address: "Address", town: "Town/City", postcode: "Postcode" });
+    expect(rolesOf("Date,Description,Amount,Merchant Address,Merchant City,Zip Code")).toMatchObject({ address: "Merchant Address", town: "Merchant City", postcode: "Zip Code" });
+    expect(read("Example Bank\nAddress,Town,Postcode\n1 Example Road,Exampleton,ZZ1 1ZA\n\nDate,Description,Amount\n2026-01-15,Shop,-5.00")).toMatchObject({ layout: { columns: ["Date", "Description", "Amount"] }, transactions: [{ line: 6 }] });
+  });
+
   test("a reference that repeats isn't used as an ID", () => {
     const reading = read("Date,Description,Transaction ID,Amount\n2026-01-15,Shop,7,-5.00\n2026-01-16,Shop,7,-6.00");
     expect(reading.layout.roles.id).toBeUndefined();
@@ -397,6 +421,31 @@ describe("amounts that could be misread", () => {
     const reading = read(text);
     expect(reading.questions[0]?.text).toContain("Shop, 20.00");
     expect(brief(read(text, answer(reading, "sign", "Money out")))).toEqual(["2026-01-15 Shop -20", "2026-01-16 Cafe -3", "2026-01-17 Payment received 100"]);
+  });
+
+  test("a card's payments with a minus say that a minus is money in, when most of the rest is spending", () => {
+    const card = (...rows: string[]) => read(["Date,Description,Amount", ...rows.map((row, index) => `2026-01-1${index},${row}`)].join("\n"));
+    for (const words of ["PAYMENT RECEIVED - THANK YOU", "Payment Thank You-Mobile", "Thank you for your payment"]) {
+      expect(brief(card(`${words},-100.00`, "Shop,20.00", "Cafe,3.00", "Shop refund,-5.00"))).toEqual([`2026-01-10 ${words} 100`, "2026-01-11 Shop -20", "2026-01-12 Cafe -3", "2026-01-13 Shop refund 5"]);
+    }
+    // More words, before or after, can say what became of a payment, so then the usual minus stands.
+    for (const words of ["Reversal of payment received", "Payment received returned", "Payment received - thank you - returned", "Payment Thank You-Mobile REVERSAL", "Thank you for your payment to Bob"]) {
+      expect(brief(card("Salary,2000.00", `${words},-100.00`, "Groceries,-50.00"))).toEqual(["2026-01-10 Salary 2000", `2026-01-11 ${words} -100`, "2026-01-12 Groceries -50"]);
+      expect(brief(card("Salary,2000.00", `${words},-100.00`))).toEqual(["2026-01-10 Salary 2000", `2026-01-11 ${words} -100`]);
+    }
+    // Where the rest doesn't look like a card's, or there is no payment with a minus, only the owner can tell.
+    for (const rows of [["Payment received,-100.00", "Salary,2000.00", "Groceries,-50.00"], ["Payment received,-100.00", "Payment received,-50.00"], ["Refund,-100.00", "Shop,20.00", "Cafe,3.00"], ["Payment received,100.00", "Shop,20.00", "Cafe,3.00"]]) {
+      expect([rows, card(...rows).questions.map(({ id }) => id)]).toEqual([rows, ["sign"]]);
+    }
+  });
+
+  test("a balance and a card's payments that say different things are asked about", () => {
+    const text = "Date,Description,Amount,Balance\n2026-01-15,Shop,20.00,120.00\n2026-01-16,Payment received,-50.00,70.00\n2026-01-17,Refund,-5.00,65.00";
+    const reading = read(text);
+    expect(reading.questions).toMatchObject([{ id: "sign" }]);
+    const settled = read(text, answer(reading, "sign", "Money out"));
+    expect(settled).toMatchObject({ layout: { negativeIs: "in", balanceOwed: true }, balance: { status: "ok" } });
+    expect(brief(settled)).toEqual(["2026-01-15 Shop -20", "2026-01-16 Payment received 50", "2026-01-17 Refund 5"]);
   });
 
   test("a currency already chosen for the account isn't changed by one amount in another", () => {

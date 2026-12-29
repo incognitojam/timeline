@@ -119,7 +119,7 @@ describe("duplicates", () => {
   test("nor are thousands on one day that differ only in their descriptions or times", () => {
     let reads = 0;
     const rows = (name: string, time: string | null, balance: number | null) => Array.from({ length: 2000 }, (_, index): StatementTransaction => ({
-      day: "2026-01-15", offset: null, amount: -32_000, currency: "GBP", balance, id: null, party: null, category: null, notes: null,
+      day: "2026-01-15", offset: null, amount: -32_000, currency: "GBP", balance, id: null, party: null, category: null, notes: null, place: null,
       get time() {
         reads++;
         return time;
@@ -202,7 +202,7 @@ describe("several files at once", () => {
 /** Rows such as "12:00 Cafe -5 95", with the balance last and "?" for one that isn't given. */
 const parsed = (rows: readonly string[]) => rows.map((row): StatementTransaction => {
   const [, time, description = "", amount, balance] = /^(?:(\d\d:\d\d) )?(.+) (-?\d+) (\d+|\?)$/.exec(row) ?? [];
-  return { day: "2026-05-05", time: time ? `${time}:00` : null, offset: null, description, party: null, amount: Number(amount) * 10_000, currency: "GBP", balance: balance === "?" ? null : Number(balance) * 10_000, id: null, category: null, notes: null };
+  return { day: "2026-05-05", time: time ? `${time}:00` : null, offset: null, description, party: null, amount: Number(amount) * 10_000, currency: "GBP", balance: balance === "?" ? null : Number(balance) * 10_000, id: null, category: null, notes: null, place: null };
 });
 
 /** What importing `file` adds to an account that has `stored`, and how many of those the preview warns of. */
@@ -267,7 +267,7 @@ describe("two files of one history", () => {
           const back = history.length > 0 && rng.chance(0.4) ? (rng.pick(history.slice(-4)).balance ?? 0) - balance : 0;
           const amount = back || rng.pick([-50_000, -50_000, -30_000, 70_000]);
           balance += amount;
-          history.push({ n: history.length, day: `2026-05-0${day}`, time: `${String(hour).padStart(2, "0")}:00:00`, offset: null, description: amount > 0 ? "Pay" : rng.pick(["Cafe", "Bus", "Shop"]), party: null, amount, currency: "GBP", balance, id: null, category: null, notes: null });
+          history.push({ n: history.length, day: `2026-05-0${day}`, time: `${String(hour).padStart(2, "0")}:00:00`, offset: null, description: amount > 0 ? "Pay" : rng.pick(["Cafe", "Bus", "Shop"]), party: null, amount, currency: "GBP", balance, id: null, category: null, notes: null, place: null });
         }
       }
       const timed = rng.chance(0.3);
@@ -417,6 +417,15 @@ describe("descriptions the bank hides", () => {
 
 describe("transaction IDs", () => {
   const WITH_IDS = "Transaction ID,Date,Description,Amount\nT1,2026-01-15,Coffee,-3.20\nT2,2026-01-15,Coffee,-3.20";
+
+  test("short ones in quotes still tell equal purchases in separate files apart", async () => {
+    const file = (id: string) => `Transaction ID,Date,Description,Amount\n${id},2026-01-15,Coffee,-3.20\n${id.replace("123", "223")},2026-01-16,Shop ${id.replaceAll("'", "")},-5.00`;
+    const { layout } = readStatement(bytes(file("'123456'")), null);
+    expect(await drop(file("'123456'"), layout)).toEqual({ added: 2, corrected: 0 });
+    expect(await reviewed(file("'123457'"), layout)).toEqual({ added: 2, corrected: 0 });
+    expect(events().filter(({ title }) => title.endsWith("Coffee"))).toHaveLength(2);
+    expect(await reviewed(file("'123457'"), layout)).toEqual({ added: 0, corrected: 0 });
+  });
 
   test("tell identical purchases in separate files apart, even when a description changes", async () => {
     await reviewed("Transaction ID,Date,Description,Amount\nT1,2026-01-15,Coffee,-3.20\nT0,2026-01-14,Shop,-1.00");
@@ -590,6 +599,91 @@ test("importing again after the host's time zone changes moves nothing", async (
   const settings = { layout, reviewedFile: statementHash(bytes(text)) };
   await importStatement(db, path, ACCOUNT, settings, "Europe/London");
   expect(await importStatement(db, path, ACCOUNT, settings, "Asia/Tokyo")).toMatchObject({ added: 0, corrected: 0 });
+});
+
+describe("a card's export", () => {
+  const HEADINGS = "Date,Description,Card Member,Amount,Extended Details,Address,Town/City,Postcode,Reference,Category";
+  const ROWS = [
+    "25/01/2026,PAYMENT RECEIVED - THANK YOU,A CARDHOLDER,-100.00,,,,,'10002600000000000000009',",
+    "15/01/2026,SUPERMARKET            EXAMPLETON,A CARDHOLDER,12.50,GOODS,1 EXAMPLE ROAD,EXAMPLETON,ZZ1 1ZA,'AT260000000000000000001',General Purchases-Groceries",
+    "13/01/2026,GADGET STORE,A CARDHOLDER,-40.00,,4 EXAMPLE ROAD,EXAMPLETON,ZZ1 1ZD,'AT260000000000000000004',General Purchases-Electronics Stores",
+    "10/01/2026,DENTIST,A CARDHOLDER,\"1,060.00\",,5 EXAMPLE ROAD,EXAMPLETON,ZZ1 1ZE,'AT260000000000000000005',Business Services-Health Care Services",
+    "09/01/2026,CLOUD SERVICE,A CARDHOLDER,3.82,Foreign Spend Amount: 5.00 EXAMPLE DOLLAR,\"100 EXAMPLE STREET\nSUITE 200\",SAMPLE CITY,00000,'AT260000000000000000006',General Purchases-Computer Supplies",
+    "08/01/2026,GOODWILL CREDIT,A CARDHOLDER,-5.00,,,,,'AT260000000000000000008',",
+  ];
+  const card = (rows: readonly string[]) => [HEADINGS, ...rows].join("\n");
+  const stored = () => db.query<Record<string, string | null>, []>("SELECT source_id, type, title, content, location_name FROM events ORDER BY timestamp DESC").all().map((event) => Object.values(event));
+
+  test("keeps its references, addresses and details, and tells payments, refunds and other credits apart", async () => {
+    expect(await reviewed(card(ROWS))).toEqual({ added: 6, corrected: 0 });
+    expect(stored()).toEqual([
+      ["id:10002600000000000000009", "transaction:payment", "+£100.00 - PAYMENT RECEIVED - THANK YOU", "+£100.00 - PAYMENT RECEIVED - THANK YOU", null],
+      ["id:AT260000000000000000001", "transaction:groceries", "-£12.50 - SUPERMARKET EXAMPLETON", "GOODS — General Purchases-Groceries — 1 EXAMPLE ROAD, EXAMPLETON, ZZ1 1ZA", "1 EXAMPLE ROAD, EXAMPLETON, ZZ1 1ZA"],
+      ["id:AT260000000000000000004", "transaction:refund", "+£40.00 refund from GADGET STORE", "General Purchases-Electronics Stores — 4 EXAMPLE ROAD, EXAMPLETON, ZZ1 1ZD", "4 EXAMPLE ROAD, EXAMPLETON, ZZ1 1ZD"],
+      ["id:AT260000000000000000005", "transaction:health", "-£1,060.00 - DENTIST", "Business Services-Health Care Services — 5 EXAMPLE ROAD, EXAMPLETON, ZZ1 1ZE", "5 EXAMPLE ROAD, EXAMPLETON, ZZ1 1ZE"],
+      ["id:AT260000000000000000006", "transaction:shopping", "-£3.82 - CLOUD SERVICE", "Foreign Spend Amount: 5.00 EXAMPLE DOLLAR — General Purchases-Computer Supplies — 100 EXAMPLE STREET SUITE 200, SAMPLE CITY, 00000", "100 EXAMPLE STREET SUITE 200, SAMPLE CITY, 00000"],
+      ["id:AT260000000000000000008", "transaction:credit", "+£5.00 - GOODWILL CREDIT", "+£5.00 - GOODWILL CREDIT", null],
+    ]);
+  });
+
+  test("overlapping exports match by reference, however it is quoted or padded, even when the description changes", async () => {
+    const account = openAccount();
+    await account.review(card(ROWS.slice(2)));
+    const written = [(row: string) => row, (row: string) => row.replaceAll("'", ""), (row: string) => row.replace(/'(\w+)'/, "  $1 "), (row: string) => row.replace(/'(\w+)'/, "\"=\"\"$1\"\"\""), (row: string) => row.replace(/'(\w+)'/, "\u2018$1\u2019")];
+    for (const [index, write] of written.entries()) expect(await account.review(card(ROWS.map(write)))).toEqual({ added: index === 0 ? 2 : 0, corrected: 0 });
+    expect(await account.review(card(ROWS.map((row) => row.replace("DENTIST,", "DENTAL PRACTICE,"))))).toEqual({ added: 0, corrected: 0 });
+    expect(events()).toHaveLength(6);
+  });
+
+  test("a payment or refund is only called one where the row says so", async () => {
+    const typesOf = async (text: string, answer?: string) => {
+      db.run("DELETE FROM events");
+      await openAccount().review(text, { answer });
+      return events().map(({ type }) => type.replace("transaction:", ""));
+    };
+    // What a card's balance shows is as good as the sign of its amounts.
+    expect(await typesOf("Date,Merchant,Debit,Credit,Balance,Category\n2026-01-15,Shop,20.00,,120.00,Shopping\n2026-01-16,Autopay,,50.00,70.00,\n2026-01-17,Shop,,5.00,65.00,Shopping\n2026-01-18,Adjustment,,1.00,64.00,", "Yes, it’s what I owe"))
+      .toEqual(["shopping", "payment", "refund", "credit"]);
+    // A category of more than one kind is the first of them, and a row that says it is a refund isn't told so twice.
+    expect(await typesOf("Date,Description,Amount,Category\n2026-01-15,Shop,20.00,Cash & shopping\n2026-01-16,Gym,20.00,Health & leisure\n2026-01-17,Payment received,-50.00,\n2026-01-18,Shop refund,-5.00,Shopping")).toEqual(["shopping", "entertainment", "payment", "refund"]);
+    expect(titles().at(-1)).toBe("2026-01-18 +£5.00 - Shop refund");
+    // Money that comes into an account of one's own is neither, wherever it was paid in.
+    expect(await typesOf("Date,Description,Amount,Address,Category\n2026-01-15,Shop,-20.00,1 Example Road,Shopping\n2026-01-16,Payment received,50.00,,Income\n2026-01-17,Cafe,-5.00,,Eating out\n2026-01-18,Cash paid in,5.00,1 Example Road,\n2026-01-19,Shop,-2.00,,")).toEqual(["shopping", "credit", "food", "credit", "transaction"]);
+  });
+
+  /** Leaves what is stored as it was before addresses, payments and refunds were read and quotes were left off IDs. */
+  function asBefore(): void {
+    for (const { id, title, raw_data } of events()) {
+      const { row, transaction: { place: _place, ...transaction } } = JSON.parse(raw_data);
+      const quoted = `'${transaction.id}'`;
+      db.run("UPDATE events SET source_id = ?, type = ?, title = ?, location_name = NULL, raw_data = ? WHERE id = ?", [
+        `id:${quoted}`, title.startsWith("+") ? "transaction:credit" : "transaction", title.replace("refund from", "-"), JSON.stringify({ row, transaction: { ...transaction, id: quoted } }), id,
+      ]);
+    }
+  }
+
+  test("rows stored before this are found and corrected, not added again", async () => {
+    const older = card(ROWS.slice(2));
+    const { address: _address, town: _town, postcode: _postcode, ...roles } = readStatement(bytes(card(ROWS)), null).layout.roles;
+    const layout = { ...readStatement(bytes(card(ROWS)), null).layout, roles };
+    await importText(older, { layout, reviewedFile: statementHash(bytes(older)) });
+    asBefore();
+    // From the folder nothing already stored changes, since nobody has been told of it.
+    expect(await drop(card(ROWS.slice(1)), layout)).toEqual({ added: 1, corrected: 0 });
+    expect(await reviewed(card(ROWS), layout)).toEqual({ added: 1, corrected: 4 });
+    expect(await reviewed(card(ROWS), layout)).toEqual({ added: 0, corrected: 0 });
+    expect(stored().map(([, type]) => type)).toEqual(["transaction:payment", "transaction:groceries", "transaction:refund", "transaction:health", "transaction:shopping", "transaction:credit"]);
+    // An account keeps the columns saved for it, so its addresses come once their column is chosen.
+    expect(stored().map((row) => row.at(-1))).toEqual([null, null, null, null, null, null]);
+    expect(await reviewed(card(ROWS), assignColumn(layout, "Address", "address"))).toEqual({ added: 0, corrected: 4 });
+    expect(stored().map((row) => row.at(-1))).toEqual([null, "1 EXAMPLE ROAD", "4 EXAMPLE ROAD", "5 EXAMPLE ROAD", "100 EXAMPLE STREET SUITE 200", null]);
+  });
+
+  test("an ID stored with its quotes is the same without them in another of the bank's exports", async () => {
+    await reviewed(card(ROWS));
+    asBefore();
+    expect(await reviewed("ID,Posted Date,Details,Amount\nAT260000000000000000005,2026-01-10,DENTIST,-1060.00")).toEqual({ added: 0, corrected: 0 });
+  });
 });
 
 describe("a file nobody has previewed", () => {

@@ -13,7 +13,7 @@ export function tooLarge(files: readonly { size: number; pdf: boolean }[]): stri
 /** What a column of a bank statement can hold. */
 export const COLUMN_ROLES = [
   "date", "time", "description", "party", "amount", "moneyOut", "moneyIn", "balance",
-  "currency", "id", "category", "notes", "status",
+  "currency", "id", "category", "notes", "status", "address", "town", "postcode",
 ] as const;
 export type ColumnRole = (typeof COLUMN_ROLES)[number];
 
@@ -31,6 +31,9 @@ export const COLUMN_ROLE_LABELS: Record<ColumnRole, string> = {
   category: "Category",
   notes: "Notes",
   status: "Status",
+  address: "Address",
+  town: "Town or city",
+  postcode: "Postcode",
 };
 
 export type RowStatus = "done" | "pending" | "declined";

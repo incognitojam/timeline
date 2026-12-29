@@ -1,7 +1,8 @@
 /** Works out what importing a statement would add, leave and correct. The preview and the import share it. */
 
 import { countLookalikes, matchTransactions, sourceIds, type Stored } from "./match";
-import { hasColumns, type ReadRow, readRow, type StatementReading, type StatementTransaction } from "./read";
+import { CARD_PAYMENT, hasColumns, type ReadRow, readRow, type StatementReading, type StatementTransaction, unquoted } from "./read";
+import type { StatementLayout } from "./shared/statement";
 import { formatAmount, statementTimestamp } from "./values";
 
 export interface StoredRow {
@@ -12,12 +13,13 @@ export interface StoredRow {
   timestamp: string;
   title: string;
   content: string;
+  location_name: string | null;
   tags: string;
   raw_data: string;
 }
 
 /** Every stored transaction, for one account or all of them. Bank rows are a small, indexed part of `events`. */
-export const STORED_ROWS_SQL = `SELECT id, source_id, source_account, type, timestamp, title, content, tags, raw_data
+export const STORED_ROWS_SQL = `SELECT id, source_id, source_account, type, timestamp, title, content, location_name, tags, raw_data
   FROM events WHERE source = 'bank'`;
 
 /** `row` is the statement's own cells and is never changed; `transaction` is how they were last read. */
@@ -31,6 +33,7 @@ export interface BankEvent {
   timestamp: string;
   title: string;
   content: string;
+  location_name: string | null;
   tags: string;
   raw_data: string;
 }
@@ -47,6 +50,7 @@ export interface ImportPlan {
   lookalikes: number;
 }
 
+/** The first that fits, so the broadest words come last. */
 const CATEGORY_TYPES: [RegExp, string][] = [
   [/grocer|supermarket/, "transaction:groceries"],
   [/eating|restaurant|dining|food|caf[eé]|coffee/, "transaction:food"],
@@ -55,33 +59,56 @@ const CATEGORY_TYPES: [RegExp, string][] = [
   [/shopping|retail/, "transaction:shopping"],
   [/\bbills?\b|utilit/, "transaction:bills"],
   [/\bcash\b|\batm\b/, "transaction:cash"],
+  [/health|medical|dental|dentist|doctor|hospital/, "transaction:health"],
+  [/purchase|\b(?:stores?|shops?)\b/, "transaction:shopping"],
 ];
 
-function eventType(transaction: StatementTransaction): string {
-  if (transaction.amount > 0) return "transaction:credit";
+/**
+ * What money in is, going by its own row. Only a card, or another account that
+ * is owed, has payments and refunds: a payment is called one, and a refund has
+ * the address or category of a purchase. Anything else, such as a goodwill
+ * credit, stays a credit: the file doesn't say.
+ */
+function creditType({ description, party, category, place }: StatementTransaction, { negativeIs, balanceOwed }: StatementLayout): string {
+  if (negativeIs !== "in" && !balanceOwed) return "transaction:credit";
+  if (CARD_PAYMENT.test(party ?? description)) return "transaction:payment";
+  if (place) return "transaction:refund";
+  if (/\b(?:payments?|autopay|direct debit)\b/i.test([description, party, category].join(" "))) return "transaction:payment";
+  return category ? "transaction:refund" : "transaction:credit";
+}
+
+function eventType(transaction: StatementTransaction, layout: StatementLayout): string {
+  if (transaction.amount > 0) return creditType(transaction, layout);
   const category = transaction.category?.toLowerCase() ?? "";
   return CATEGORY_TYPES.find(([words]) => words.test(category))?.[1] ?? "transaction";
 }
 
-function buildEvent(row: Record<string, string>, transaction: StatementTransaction, timeZone: string): BankEvent {
+function buildEvent(row: Record<string, string>, transaction: StatementTransaction, layout: StatementLayout, timeZone: string): BankEvent {
+  const type = eventType(transaction, layout);
   const amount = formatAmount(transaction.amount, transaction.currency);
-  const title = transaction.party
-    ? `${amount} ${transaction.amount < 0 ? "to" : "from"} ${transaction.party}`
-    : `${amount} - ${transaction.description}`;
-  const details = [transaction.party && transaction.description !== transaction.party ? transaction.description : null, transaction.notes, transaction.category]
-    .filter((detail) => detail !== null);
+  const { party, description, notes, category, place } = transaction;
+  const title = type === "transaction:refund" && !/refund/i.test(party ?? description) ? `${amount} refund from ${party ?? description}`
+    : party ? `${amount} ${transaction.amount < 0 ? "to" : "from"} ${party}` : `${amount} - ${description}`;
+  const details = [party && description !== party ? description : null, notes, category, place].filter((detail) => detail !== null);
   return {
-    type: eventType(transaction),
+    type,
     timestamp: statementTimestamp(transaction, timeZone),
     title,
     content: details.join(" — ") || title,
+    location_name: place,
     tags: JSON.stringify(transaction.category ? [transaction.category] : []),
     raw_data: JSON.stringify({ row, transaction } satisfies RawTransaction),
   };
 }
 
 function changed(before: StoredRow, after: BankEvent): boolean {
-  return (["type", "timestamp", "title", "content", "tags", "raw_data"] as const).some((field) => before[field] !== after[field]);
+  return (["type", "timestamp", "title", "content", "location_name", "tags", "raw_data"] as const).some((field) => before[field] !== after[field]);
+}
+
+/** A stored row as it was last read. Its ID may have been stored with the quotes some exports put round it. */
+function lastRead({ raw_data }: StoredRow): StatementTransaction {
+  const { transaction } = JSON.parse(raw_data) as RawTransaction;
+  return { ...transaction, id: transaction.id && unquoted(transaction.id) };
 }
 
 /** An account's stored rows as the bank gave them. */
@@ -98,13 +125,13 @@ export function planImport(rows: readonly StoredRow[], reading: Pick<StatementRe
   let unreadable = 0;
   const stored = rows.map((row): Stored => {
     const raw = JSON.parse(row.raw_data) as RawTransaction;
-    if (!hasColumns(raw.row, reading.layout)) return { eventId: row.id, transaction: raw.transaction };
+    if (!hasColumns(raw.row, reading.layout)) return { eventId: row.id, transaction: lastRead(row) };
     const again = readRow(raw.row, reading.layout);
     if (again.kind !== "done") {
       unreadable++;
-      return { eventId: row.id, transaction: raw.transaction };
+      return { eventId: row.id, transaction: lastRead(row) };
     }
-    const event = buildEvent(raw.row, again.transaction, timeZone);
+    const event = buildEvent(raw.row, again.transaction, reading.layout, timeZone);
     const { day, time, offset } = raw.transaction;
     // A time without an offset was placed in the host's zone at the time, which may have changed since.
     if (again.transaction.day === day && again.transaction.time === time && again.transaction.offset === offset) event.timestamp = row.timestamp;
@@ -121,7 +148,7 @@ export function planImport(rows: readonly StoredRow[], reading: Pick<StatementRe
     fresh,
     add: fresh.map((row) => ({
       sourceId: newSourceId(row.transaction),
-      ...buildEvent(row.record, row.transaction, timeZone),
+      ...buildEvent(row.record, row.transaction, reading.layout, timeZone),
     })),
     correct,
     alreadyImported: reading.transactions.length - fresh.length,
@@ -132,7 +159,7 @@ export function planImport(rows: readonly StoredRow[], reading: Pick<StatementRe
 
 /** How many of the transactions an account already has, out of those on days it covers. */
 function countKnown(rows: readonly StoredRow[], transactions: readonly ReadRow[]): { known: number; shared: number } {
-  const stored = rows.map((row): Stored => ({ eventId: row.id, transaction: (JSON.parse(row.raw_data) as RawTransaction).transaction }));
+  const stored = rows.map((row): Stored => ({ eventId: row.id, transaction: lastRead(row) }));
   const days = stored.map((item) => item.transaction.day).sort();
   const incoming = transactions.map((row) => row.transaction);
   return {
