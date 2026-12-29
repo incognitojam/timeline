@@ -166,7 +166,6 @@ import {
   updateNetworkSettings,
   updateSyncSourceConfiguration,
   updateTransportEvent,
-  type InboxUpload,
   uploadInboxFile,
   type WakaTimePreset,
   type AudioPreparation,
@@ -2805,8 +2804,7 @@ export function useUploadInboxFile() {
   const queryClient = useQueryClient();
 
   return createMutation(() => ({
-    mutationFn: ({ file, source, expectedUpdatedAt }: { file: InboxUpload; source: string; expectedUpdatedAt?: string }) =>
-      uploadInboxFile(file, source, expectedUpdatedAt),
+    mutationFn: uploadInboxFile,
     // A refusal can mean the source changed, so read it again either way.
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.serviceStatus() });

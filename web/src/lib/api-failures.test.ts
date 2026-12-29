@@ -163,7 +163,7 @@ const changes: Record<string, unknown[]> = {
   triggerSyncSource: ["spotify"],
   checkClaudeDownload: [signal],
   collectClaudeExport: [{ source: "claude", account: "personal", parts: [], expires: 0 }, signal, () => {}],
-  uploadInboxFile: [new File(["x"], "export.zip"), "claude"],
+  uploadInboxFile: [{ file: new File(["x"], "export.zip"), source: "claude", parser: "claude" }],
   previewBankStatement: [{ files: [new File(["x"], "statement.csv")], source: null, layout: null }, signal],
   importBankStatement: [{ files: [new File(["x"], "statement.csv")], source: "bank", layout: null }, { added: 1, corrected: 0, balance: { status: "none" } }],
   createMcpToken: [{ label: "Example", read_only: true, tailnet_only: true }],
@@ -184,7 +184,7 @@ const requests = { ...reads, ...changes };
 const NOT_REQUESTS = [
   "ApiError", "SyncSourceConfigurationError", "InboxSourceSaveError", "parseApiJson", "signalAuthRequired",
   "createTimelineEventCursor", "resolveConversationRangeExportRequest", "isJobTerminal",
-  "waitForJob",
+  "waitForJob", "uploadSizeError",
 ];
 /** These replace the server's reason with a sentence of their own. */
 const OWN_MESSAGE = ["connectGoogle", "disconnectGmail"];
@@ -222,6 +222,7 @@ describe("failed API requests", () => {
     ["scribeVocabulary", [undefined, signal, { action: "delete", id: 1, revision: 1 }], "POST", "/api/transcription/vocabulary"],
     ["saveSecret", ["EXAMPLE", "value", null], "PUT", "/api/secrets/EXAMPLE"],
     ["saveInboxSource", [{ name: "example", fields: {}, expectedUpdatedAt: "v1" }], "PATCH", "/api/inbox/sources/example"],
+    ["uploadInboxFile", [{ file: new File(["{}"], "Timeline.json"), source: "location", parser: "google-timeline" }], "PUT", "/api/inbox/upload"],
   ])("%s with %j throws the server's reason", async (name, args, method, path) => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ error: "Synthetic outage" }, { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);

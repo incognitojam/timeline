@@ -13,6 +13,7 @@ import {
   markFileProcessed,
   getSourceStats,
 } from "./tracker";
+import { TIMELINE_UPLOAD_LIMIT } from "../platforms/google/location/meta";
 import { isUploadName } from "../platforms/bank/shared/statement";
 import { onImportComplete } from "../db/import-hooks";
 import { hiddenEventExclusionClause } from "../db/events";
@@ -154,6 +155,7 @@ const PARSERS: Record<string, ParserDefinition> = {
   },
   "google-timeline": {
     label: "Google Timeline export",
+    privateFileName: () => true,
     account: "required",
     eventSource: "google-location",
     defaultPatterns: ["*.json"],
@@ -313,6 +315,7 @@ export function streamedUploadLimit(parser: string): number {
 /** The server's request body limit: the largest streamed upload any parser takes. */
 export const MAX_REQUEST_BODY_BYTES = Math.max(
   STREAMED_UPLOAD_MAX_BYTES,
+  TIMELINE_UPLOAD_LIMIT,
   ...Object.values(PARSERS).map(parser => parser.maxStreamedUploadBytes ?? 0),
 );
 

@@ -347,7 +347,37 @@ test("a WhatsApp source takes only .crypt15 uploads, whatever its patterns", asy
   } finally { storeSource("whatsapp", whatsapp); }
 });
 
-test("requests other than a token's streamed upload keep a 128 MiB body limit", async () => {
+test("only signed-in Google Timeline uploads can use the browser stream", async () => {
+  const local = join(dir, "location");
+  storeSource("location", { ...calls, local, parser: "google-timeline", patterns: ["*"] });
+  const url = "/api/inbox/upload";
+  const headers = {
+    Authorization: "Basic " + btoa(":" + process.env.AUTH_PASSWORD),
+    "X-Timeline-Source": "location", "X-Timeline-Filename": "My%20Timeline.json", "Content-Length": "2",
+  };
+  const send = (extra: Record<string, string> = {}) =>
+    app.request(url, { method: "PUT", headers: { ...headers, ...extra }, body: "{}" });
+  try {
+    expect((await send({ Authorization: "" })).status).toBe(401);
+    expect((await send({ Origin: "https://foreign.example.com" })).status).toBe(403);
+    expect((await request(url, { method: "PUT", body: "{}" })).status).toBe(403);
+    expect((await send({ "X-Timeline-Source": "calls", "X-Timeline-Filename": "calls.xml" })).status).toBe(400);
+    expect((await send({ "X-Timeline-Filename": "wrong.zip" })).status).toBe(400);
+    expect((await send({ "X-Timeline-Filename": "..%2Fother.json" })).status).toBe(400);
+    expect((await send({ "Content-Length": String(512 * 1024 ** 2 + 1) })).status).toBe(413);
+    expect((await send({ "X-Timeline-Updated-At": "stale" })).status).toBe(409);
+    freeSpace.mockResolvedValue({ bavail: 10 * gib, bsize: 1 } as Statfs);
+    expect((await send({ "Content-Length": String(512 * 1024 ** 2) })).status).toBe(507);
+    expect(readdirSync(local)).toEqual([]);
+    freeSpace.mockResolvedValue({ bavail: 11 * gib, bsize: 1 } as Statfs);
+    expect((await send()).status).toBe(200);
+    expect(await Bun.file(join(local, "My Timeline.json")).text()).toBe("{}");
+  } finally {
+    storeSource("location", null);
+  }
+});
+
+test("ordinary requests and Funnel keep a 128 MiB body limit", async () => {
   const declared = { "Content-Length": String(128 * 1024 * 1024 + 1) };
   const cookie = (await app.request("/api/auth/status", { headers: { Authorization: "Basic " + btoa(":" + process.env.AUTH_PASSWORD) } }))
     .headers.get("set-cookie")?.split(";")[0] ?? "";

@@ -14,6 +14,7 @@ import { Hono, type Context } from "hono";
 import { stream } from "hono/streaming";
 import { bodyLimit } from "hono/body-limit";
 import { collectExport, collectionRequest, partWaitMs } from "../platforms/claude/collect";
+import { TIMELINE_UPLOAD_LIMIT } from "../platforms/google/location/meta";
 import { matchesInboxPattern } from "../shared/inbox-upload";
 import { basename, join } from "path";
 import { loadConfig, resolveSourcePath } from "../config";
@@ -616,55 +617,74 @@ export const statusRoutes = new Hono()
       return c.json({ success: false, message: "Missing source parameter" }, 400);
     }
 
-    // 500MB limit
-    if (file.size > 500 * 1024 * 1024) {
-      return c.json({ success: false, message: "File too large (max 500MB)" }, 400);
-    }
-
     const target = await uploadTarget(c, sourceName, basename(file.name));
     if (target instanceof Response) return target;
     if (typeof body.expectedUpdatedAt === "string") target.expectedUpdatedAt = body.expectedUpdatedAt;
     return storeUpload(c, target, (path) => Bun.write(path, file).then(() => {}));
   })
 
-  // Token uploads larger than the multipart route's request limit, streamed to disk
-  .put("/api/inbox/upload/:source/:filename", async (c) => {
+  .put("/api/inbox/upload/:source/:filename", (c) => {
     if (!c.get("uploadSources")) return c.json({ error: "token_required" }, 403);
-    if (!watcherEnabled) return watcherDisabled(c);
-    const declared = c.req.header("Content-Length");
-    if (!declared || !/^\d+$/.test(declared) || c.req.header("Transfer-Encoding")) {
-      return c.json({ error: "length_required" }, 411);
+    return streamUpload(c, c.req.param("source"), c.req.param("filename"));
+  })
+  .put("/api/inbox/upload", (c) => {
+    let filename: string;
+    try {
+      filename = decodeURIComponent(c.req.header("X-Timeline-Filename") ?? "");
+    } catch {
+      return c.json({ success: false, message: "Invalid filename" }, 400);
     }
-    const length = Number(declared);
-    // Over every parser's limit, refused before the source is looked up.
-    if (length > MAX_REQUEST_BODY_BYTES) return c.json({ error: "upload_too_large" }, 413);
-    const target = await uploadTarget(c, c.req.param("source"), c.req.param("filename"));
-    if (target instanceof Response) return target;
-    const parser = target.config.inbox.sources[target.sourceName]?.parser ?? "";
-    if (length > streamedUploadLimit(parser)) return c.json({ error: "upload_too_large" }, 413);
-    // Every upload stays in the inbox or archive, so a stream of them must not fill the disk timeline.db is on.
-    const { bavail, bsize } = await statfs(target.targetDir);
-    if (bavail * bsize - length < STREAMED_UPLOAD_FREE_SPACE_BYTES) return c.json({ error: "insufficient_storage" }, 507);
-    return storeUpload(c, target, async (path) => {
-      const handle = await open(path, "wx");
-      let written = 0;
-      try {
-        for await (const chunk of c.req.raw.body ?? []) {
-          written += chunk.length;
-          if (written > length) break;
-          // A write may take only part of a chunk.
-          for (let offset = 0; offset < chunk.length;) {
-            const { bytesWritten } = await handle.write(chunk, offset);
-            if (bytesWritten === 0) throw new Error("Upload write made no progress");
-            offset += bytesWritten;
-          }
-        }
-      } finally {
-        await handle.close();
-      }
-      if (written !== length) throw new Error(`Upload body was ${written} bytes, not ${length}`);
-    });
+    return streamUpload(c, c.req.header("X-Timeline-Source") ?? "", filename);
   });
+
+async function streamUpload(c: Context, source: string, filename: string) {
+  if (!watcherEnabled) return watcherDisabled(c);
+  const declared = c.req.header("Content-Length");
+  if (!declared || !/^\d+$/.test(declared) || c.req.header("Transfer-Encoding")) {
+    return c.json({ error: "length_required" }, 411);
+  }
+  const length = Number(declared);
+  // Over every parser's limit, refused before the source is looked up.
+  if (length > MAX_REQUEST_BODY_BYTES) return c.json({ error: "upload_too_large" }, 413);
+  const target = await uploadTarget(c, source, filename);
+  if (target instanceof Response) return target;
+  const parser = target.config.inbox.sources[target.sourceName]?.parser ?? "";
+  if (!target.scope) {
+    if (!length || parser !== "google-timeline" || !filename.toLowerCase().endsWith(".json") || filename.includes("\0")) {
+      return c.json({ success: false, message: "Choose a Google Timeline JSON export." }, 400);
+    }
+    target.expectedUpdatedAt = c.req.header("X-Timeline-Updated-At");
+  }
+  const limit = target.scope ? streamedUploadLimit(parser) : TIMELINE_UPLOAD_LIMIT;
+  if (length > limit) return c.json({ error: "upload_too_large" }, 413);
+  // Every upload stays in the inbox or archive, so a stream of them must not fill the disk timeline.db is on.
+  const { bavail, bsize } = await statfs(target.targetDir);
+  if (bavail * bsize - length < STREAMED_UPLOAD_FREE_SPACE_BYTES) {
+    return c.json({
+      error: "insufficient_storage",
+      ...(!target.scope && { message: "There isn’t enough space on the host for this upload." }),
+    }, 507);
+  }
+  return storeUpload(c, target, async (path) => {
+    const handle = await open(path, "wx");
+    let written = 0;
+    try {
+      for await (const chunk of c.req.raw.body ?? []) {
+        written += chunk.length;
+        if (written > length) break;
+        // A write may take only part of a chunk.
+        for (let offset = 0; offset < chunk.length;) {
+          const { bytesWritten } = await handle.write(chunk, offset);
+          if (bytesWritten === 0) throw new Error("Upload write made no progress");
+          offset += bytesWritten;
+        }
+      }
+    } finally {
+      await handle.close();
+    }
+    if (written !== length) throw new Error(`Upload body was ${written} bytes, not ${length}`);
+  });
+}
 
 function watcherDisabled(c: Context) {
   return c.json({ success: false, message: "Inbox watcher is not enabled — uploaded files would not be processed" }, 400);
