@@ -1,4 +1,4 @@
-import { GMAIL_REVIEW_API, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
+import { GMAIL_REVIEW_API, GMAIL_SUBSCRIPTIONS, type GmailOption, type GmailSubscription, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
 import type { StatementLayout, StatementPreview } from "@platforms/bank/shared/statement";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
@@ -2138,7 +2138,7 @@ export interface SyncSourceInfo {
 
 export async function reviewGmailSearch(
   id: string, action: GmailReviewAction, signal: AbortSignal, selected?: string[],
-): Promise<GmailReview | { tooLarge: true } | { waiting: true; expires: number } | { done: true }> {
+): Promise<GmailReview | { tooLarge: true } | { waiting: true; expires: number } | { done: true; choices?: GmailOption[] }> {
   const draft = action === "review" && id.startsWith("t3?") ? new URLSearchParams(id.slice(3)) : undefined;
   const res = await apiFetch(API_BASE + GMAIL_REVIEW_API, {
     method: "POST", headers: { "Content-Type": "application/json" }, signal, cache: "no-store",
@@ -2148,6 +2148,14 @@ export async function reviewGmailSearch(
     } : { id, action, selected }),
   });
   return parseApiJson(res, "Couldn’t load this request.");
+}
+
+export async function gmailSubscriptions(stop?: string): Promise<GmailSubscription[]> {
+  const res = await apiFetch(API_BASE + GMAIL_SUBSCRIPTIONS, {
+    cache: "no-store",
+    ...(stop && { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stop }) }),
+  });
+  return parseApiJson(res, "Couldn’t load followed conversations.");
 }
 
 export async function fetchGmailPreview(date: string | undefined, signal: AbortSignal): Promise<GmailPreview> {

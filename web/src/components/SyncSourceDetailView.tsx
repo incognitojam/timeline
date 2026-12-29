@@ -34,6 +34,7 @@ import { IconChevronLeft } from "../ui/icons";
 import DiscordMaintenance from "../platforms/discord/DiscordMaintenance";
 import GoogleConnection from "../platforms/google/GoogleConnection";
 import GmailPreview from "../platforms/google/gmail/GmailPreview";
+import GmailSubscriptions from "../platforms/google/gmail/GmailSubscriptions";
 import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
 import RemoteAgentsSshPanel from "./RemoteAgentsSshPanel";
@@ -479,6 +480,7 @@ export default function SyncSourceDetailView() {
             >{source => (
               <SourceSections source={source()}>
                 <Show when={source().name === "gmail"}>
+                  <GmailSubscriptions />
                   <Show when={source().authStatus === "connected"} fallback={<A href="/sync/gmail?tab=settings" class="mb-5 block text-sm text-primary hover:underline">Connect Gmail in Settings →</A>}>
                     <GmailPreview refresh={history()[0]?.finished_at} />
                   </Show>

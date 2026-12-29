@@ -9,7 +9,7 @@ import { wrapDatabase } from "../db/pool";
 import { getDb } from "../db/schema";
 import { DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
 import { DISCORD_SUBSCRIPTION } from "../shared/t3-integration";
-import { deliverSubscriptions } from "../workspaces/subscriptions";
+import { deliverGmailSubscriptions, deliverSubscriptions, subscribeGmail } from "../workspaces/subscriptions";
 import { upsertSyncSourcePatch } from "../sync/config";
 import { authMiddleware } from "./auth";
 import { subscriptionRoutes } from "./subscriptions";
@@ -582,4 +582,38 @@ test("the owner selects an unmanaged T3 chat and only new posts are queued there
   post("after stop");
   await tick();
   expect(sends).toHaveLength(2);
+});
+
+test("a stalled Gmail poll cannot delay a Discord delivery or overwrite its cursor", async () => {
+  await start();
+  post("Due now");
+  const started = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<Response>();
+  const delivered: string[] = [];
+  using fake = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+    if (String(input) === webhook) {
+      delivered.push(String(init?.body));
+      return new Response(null, { status: 202 });
+    }
+    started.resolve();
+    return reply.promise;
+  }) as typeof fetch);
+  const email = "owner@example.com";
+  setSyncState(state, "gmail", { account: email, grant: "fake", access_token: "test", client: {}, expires_at: Date.now() + 3600000 });
+  secrets.setSecret(T3_SECRET, JSON.stringify({ url: "http://localhost:12345/mcp", token: "test", expiresAt: Date.now() + 3600000 }));
+  const target = { id: "demo", title: "Demo" };
+  subscribeGmail(email, "synthetic", "Meeting", { project: target, chat: target, environmentId: crypto.randomUUID() }, Date.now(), [], "synthetic");
+  const running = deliverGmailSubscriptions(new AbortController().signal);
+  try {
+    await started.promise;
+    await tick();
+    expect(delivered[0]).toContain("Due now");
+    expect(fake).toHaveBeenCalledTimes(2);
+  } finally {
+    reply.resolve(new Response(null, { status: 404 }));
+    await running;
+    deleteSyncState(state, "gmail");
+  }
+  await tick();
+  expect(delivered).toHaveLength(1);
 });

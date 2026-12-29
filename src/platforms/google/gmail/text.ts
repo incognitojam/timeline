@@ -10,12 +10,15 @@ const part = z.object({
   parts: z.array(z.unknown()).optional(),
 });
 
-function htmlText(html: string) {
+function htmlText(html: string, reply: boolean) {
   const text: string[] = [];
   let depth = 0;
   let tooDeep = false;
   let skip = 0;
   let pre = 0;
+  let quoteDepth = 0;
+  let blockDepth = 0;
+  let trailingQuote: { start: number; end?: number } | undefined;
   const block = /^(?:br|p|div|li|h[1-6]|tr|table|pre|blockquote|hr|section)$/;
   const parser = new Parser({
     onopentag(tag, attrs) {
@@ -28,6 +31,11 @@ function htmlText(html: string) {
         "hidden" in attrs || /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(attrs.style ?? "")) {
         skip++;
       } else {
+        if (reply && !quoteDepth && /(?:^|\s)gmail_quote(?:\s|$)/.test(attrs.class ?? "")) quoteDepth = depth;
+        if (quoteDepth && tag === "blockquote" && !trailingQuote) {
+          blockDepth = depth;
+          trailingQuote = { start: text.length };
+        }
         if (tag === "pre") pre++;
         if (block.test(tag)) text.push("\n");
       }
@@ -36,6 +44,11 @@ function htmlText(html: string) {
       if (!skip) text.push(pre ? value : value.replace(/\s+/g, " "));
     },
     onclosetag(tag) {
+      if (depth === quoteDepth) quoteDepth = 0;
+      if (depth === blockDepth && trailingQuote) {
+        trailingQuote.end = text.length;
+        blockDepth = 0;
+      }
       depth--;
       if (skip) {
         skip--;
@@ -47,7 +60,14 @@ function htmlText(html: string) {
     },
   });
   parser.end(html);
-  return tooDeep ? "" : text.join("");
+  if (tooDeep) return "";
+  // A Gmail quote wrapper may also contain inline answers or a forward.
+  // Only drop a single trailing blockquote, never the whole wrapper.
+  if (trailingQuote?.end && !text.slice(trailingQuote.end).join("").trim()) {
+    const before = text.slice(0, trailingQuote.start).join("").trimEnd();
+    if (!/forwarded message/i.test(before)) return before.replace(/(?:^|\n)On [^\n]{1,500} wrote:$/, "");
+  }
+  return text.join("");
 }
 
 function bodyType({ filename, headers }: z.infer<typeof part>) {
@@ -60,7 +80,7 @@ function bodyType({ filename, headers }: z.infer<typeof part>) {
 
 // Use only the message body. Never descend into attached messages, or
 // concatenate alternative renderings, signatures or related inline files.
-function readPart(input: unknown, depth = 0): { text: string; truncated: boolean } | null {
+function readPart(input: unknown, reply: boolean, depth = 0): { text: string; truncated: boolean } | null {
   if (depth > 12) return null;
   const parsed = part.safeParse(input);
   if (!parsed.success) return null;
@@ -71,18 +91,18 @@ function readPart(input: unknown, depth = 0): { text: string; truncated: boolean
     // MIME alternatives are ordered from least to most faithful (RFC 2046 §5.1.4).
     // Many receipts have a placeholder in the plain part.
     for (const choice of parts.reverse()) {
-      const body = readPart(choice, depth + 1);
+      const body = readPart(choice, reply, depth + 1);
       if (body) return body;
     }
     return null;
   }
-  if (mimeType === "multipart/related") return readPart(relatedRoot(parts, type), depth + 1);
+  if (mimeType === "multipart/related") return readPart(relatedRoot(parts, type), reply, depth + 1);
   if (mimeType === "multipart/mixed" || mimeType === "multipart/signed") {
-    const body = readPart(parts[0], depth + 1);
+    const body = readPart(parts[0], reply, depth + 1);
     if (body && mimeType === "multipart/mixed" && parts.length > 1) body.truncated = true;
     return body;
   }
-  const text = decodeText(parsed.data, type);
+  const text = decodeText(parsed.data, type, reply);
   if (!text) return null;
   const limit = 8000;
   if (text.length <= limit) return { text, truncated: false };
@@ -102,7 +122,7 @@ function relatedRoot(parts: unknown[], type: string) {
   if (roots.length === 1) return roots[0];
 }
 
-function decodeText({ mimeType, body }: z.infer<typeof part>, type: string) {
+function decodeText({ mimeType, body }: z.infer<typeof part>, type: string, reply: boolean) {
   if (!body?.data || body.attachmentId || (mimeType !== "text/plain" && mimeType !== "text/html")) return "";
   if (body.data.length > 2_000_000 || !/^[\w-]+={0,2}$/.test(body.data)) return "";
   if (body.data.replace(/=+$/, "").length % 4 === 1) return "";
@@ -116,11 +136,16 @@ function decodeText({ mimeType, body }: z.infer<typeof part>, type: string) {
   } catch {
     return "";
   }
-  return (mimeType === "text/html" ? htmlText(value) : value)
+  return (mimeType === "text/html" ? htmlText(value, reply) : value)
     .replace(/\r\n?/g, "\n").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/[^\S\n]+/g, " ")
     .replace(/[^\P{Cc}\n]/gu, "").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-export function gmailText(payload: unknown) {
-  return readPart(payload);
+export function gmailText(payload: unknown, reply = false) {
+  const body = readPart(payload, reply);
+  if (reply && body) {
+    // Only strip a trailing quoted block. Keep interleaved answers.
+    body.text = body.text.replace(/(?:^|\n)On [^\n]{1,500} wrote:\n+(?:>[^\n]*\n+)*>[^\n]*$/, "").trimEnd();
+  }
+  return body;
 }

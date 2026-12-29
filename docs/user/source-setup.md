@@ -226,6 +226,8 @@ In **Keyword** or **Semantic** search, choose **Show context** under a Discord m
 
 ### Follow a Discord or Google Messages conversation in T3 Code
 
+For email, see [Gmail](#gmail).
+
 In **Messages**, open a Google Messages conversation or a synced Discord server channel or thread, then **Info → T3 Code → Follow**. Choose a project and an existing chat, check both, then select **Start following**. The chat doesn't need Timeline MCP, and its access stays unchanged.
 
 This uses the [local T3 Code connection](mcp.md#personal-chat-workspaces-on-the-mac). You can connect without adding any projects. Timeline queues each batch as a new turn in the selected chat, even when the chat is busy. If the connection expires or you disconnect, direct delivery pauses. Reconnecting to the same T3 environment resumes pending deliveries unless T3 never confirmed the last send. In that case, check the chat, then stop and restart following. This skips the uncertain batch and any posts received during the pause.
@@ -349,7 +351,11 @@ Each refresh checks up to 30 threads with sent mail in the last 30 UTC days. Gma
 
 The preview and credentials live in local app state. They stay outside the main archive, global search, AI summaries, MCP and Timeline’s database backups. System backups may still copy them. A failed refresh keeps the previous preview. Older messages disappear from view when they age out and leave storage on the next successful refresh. **Disconnect and clear preview** stops syncing and removes the local preview and credentials. To revoke the grant at Google, also remove it from [your Google account](https://myaccount.google.com/connections).
 
-For an agent to find older mail, see [One-time Gmail search](mcp.md#one-time-gmail-search).
+After [sharing search results with T3 Code](mcp.md#one-time-gmail-search), you can follow a Gmail thread. Timeline checks it about every five minutes, independently of the hourly preview. Only messages newer than the search results go to that chat, including replies you sent before choosing **Follow**. A reply that starts another Gmail thread stays out.
+
+Updates include the sender, subject, UTC time and up to 8,000 characters of cleaned text per message. Timeline marks your own replies and partial text, removes recognizable quoted copies and excludes attachments, remote images, drafts, spam and trash. Some quoted text may remain. Each update starts an AI turn and may use credits.
+
+Open **Sync → Gmail → Overview** to see the chat, project, last delivery and problems, or choose **Stop**. An update already in flight may still arrive. A hidden participant blocks delivery. Disconnecting Gmail pauses updates until you reconnect the same account. Follow settings, the subject and delivery IDs stay in local app state outside stripped backups. Timeline fetches new message text for delivery without saving it there.
 
 ## Google Health Setup
 

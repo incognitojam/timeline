@@ -1,4 +1,6 @@
-import { GMAIL_SEARCH_LIMIT, type GmailBody, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
+import { IconCheck } from "../../../ui/icons";
+import { rowAction } from "../../../components/ConversationSubscription";
+import { GMAIL_SEARCH_LIMIT, type GmailOption, type GmailBody, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import { t3ChatUrl } from "@shared/t3-integration";
 import { useLocation } from "@solidjs/router";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
@@ -13,8 +15,47 @@ function isUnconfirmed(error: unknown): boolean {
   return error instanceof TypeError || (error instanceof ApiError && !error.explained);
 }
 
+function FollowChoice(props: { item: GmailOption; request: string }) {
+  const [state, setState] = createSignal<"ready" | "busy" | "following" | "failed">("ready");
+  const [error, setError] = createSignal("");
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  async function follow() {
+    setState("busy");
+    try {
+      await reviewGmailSearch(props.request, "follow", controller.signal, [props.item.id]);
+      setState("following");
+    } catch (e) {
+      setState("failed");
+      setError(isUnconfirmed(e) ? "Check Sync → Gmail to see if this conversation is followed." :
+        e instanceof Error ? e.message : "Couldn’t follow this conversation.");
+    }
+  }
+  return (
+    <li class="py-4 text-sm">
+      <div class="flex items-center justify-between gap-3">
+        <div class="min-w-0 wrap-anywhere">
+          <bdi class="font-medium">{props.item.subject || "(No subject)"}</bdi>
+          <bdi class="mt-1 block text-xs text-muted-foreground">{props.item.from}</bdi>
+        </div>
+        <Show when={state() !== "failed"}>
+          <Show when={state() === "following"} fallback={
+            <button type="button" class={rowAction} disabled={state() === "busy"} onClick={follow}>
+              {state() === "busy" ? "Starting…" : "Follow"}
+            </button>
+          }>
+            <span role="status" class="flex shrink-0 items-center gap-1.5 font-medium"><IconCheck class="size-4 text-primary" />Following</span>
+          </Show>
+        </Show>
+      </div>
+      <Show when={error()}><p class="mt-2 text-destructive" role="alert">{error()}</p></Show>
+    </li>
+  );
+}
+
 function Request(props: { id: string }) {
   const [review, setReview] = createSignal<GmailReview>();
+  const [sent, setSent] = createSignal<{ request: Pick<GmailReview, "id" | "target">; choices: GmailOption[] }>();
   const [waiting, setWaiting] = createSignal(false);
   const [actionInProgress, setActionInProgress] = createSignal<GmailReviewAction>();
   const busy = () => !!actionInProgress();
@@ -30,6 +71,7 @@ function Request(props: { id: string }) {
   function finish(message: string) {
     controller.abort();
     window.clearTimeout(timer);
+    setSent(undefined);
     setSelected([]);
     setPreview(undefined);
     setReview(undefined);
@@ -59,6 +101,15 @@ function Request(props: { id: string }) {
     timer = window.setTimeout(() => finish("This request expired. Ask the chat to start again."), request.expires - Date.now());
   }
 
+  function showSent(choices?: GmailOption[]) {
+    const request = review();
+    finish("Sent to T3 Code. The agent will continue in the selected chat.");
+    if (request?.target && choices?.length) {
+      setSent({ request: { id: request.id, target: request.target }, choices });
+      timer = window.setTimeout(() => finish("Sent to T3 Code. The time to choose conversations has expired. Check Sync → Gmail for active follows."), request.expires - Date.now());
+    }
+  }
+
   async function act(action: GmailReviewAction, ids?: string[]) {
     if (busy()) return;
     const sending = ["share", "sendOnce"].includes(action) && !!review()?.target;
@@ -74,7 +125,7 @@ function Request(props: { id: string }) {
       }
       if ("done" in result) {
         if (action === "decline") finish(waiting() ? "Selection withdrawn." : "Request closed. Nothing shared.");
-        else finish("Sent to T3 Code. The agent will continue in the selected chat.");
+        else showSent(result.choices);
         return;
       }
       if ("waiting" in result) {
@@ -111,7 +162,29 @@ function Request(props: { id: string }) {
   return (
     <Show when={review()} fallback={
       <>
-        <p role="status" class="mt-5 text-muted-foreground">{status()}</p>
+        <Show when={sent()} fallback={<p role="status" class="mt-5 text-muted-foreground">{status()}</p>}>{data => (
+          <section class="pb-8">
+            <div class="mb-6 flex items-center gap-2 border-b border-border pb-4 font-medium">
+              <SourceIcon source="gmail" class="size-5 text-red-400" /> Gmail
+              <span role="status" class="ml-auto flex items-center gap-1.5 text-sm"><IconCheck class="size-4 text-primary" />Sent to T3 Code</span>
+            </div>
+            <Show when={data().request.target}>{target => (
+              <div class="mb-6 wrap-anywhere">
+                <div class="text-xs text-muted-foreground">T3 Code / <bdi>{target().project.title}</bdi></div>
+                <a class="font-medium text-primary hover:underline" rel="external" href={t3ChatUrl(target().environmentId, target().chat.id)}>
+                  <bdi>{target().chat.title}</bdi> ↗
+                </a>
+              </div>
+            )}</Show>
+            <h1 class="font-display text-2xl font-medium">Keep this chat updated?</h1>
+            <p class="mt-2 text-sm leading-relaxed">Follow a conversation to send new emails to this chat, including your replies since the search. Timeline checks about every five minutes.</p>
+            <p class="mt-2 text-sm text-muted-foreground">Updates include the sender, subject, time and text. No attachments. Each update starts an AI turn and may use credits.</p>
+            <ul class="my-5 divide-y divide-border border-y border-border">
+              <For each={data().choices}>{item => <FollowChoice request={data().request.id} item={item} />}</For>
+            </ul>
+            <p class="text-sm text-muted-foreground">Only conversations you choose are followed. Stop anytime in <a class="text-primary hover:underline" href="/sync/gmail">Sync → Gmail</a>.</p>
+          </section>
+        )}</Show>
         <Show when={waiting()}>
           <button type="button" class="mt-4 text-sm text-primary" disabled={busy()} onClick={() => act("decline")}>Withdraw selection</button>
         </Show>

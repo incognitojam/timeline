@@ -95,6 +95,10 @@ export async function resolveChat(address: ChatAddress, signal: AbortSignal) {
   });
 }
 
+export function t3Session(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
 // Ongoing follows stay pinned by ID across renames. A one-off approval also pins the displayed names.
 export async function checkChat(target: T3Target, signal?: AbortSignal, batch?: {
   environmentId: string;
@@ -114,7 +118,7 @@ export async function checkChat(target: T3Target, signal?: AbortSignal, batch?: 
     if (batch && environmentId !== batch.environmentId) return { error: "Reconnect the original T3 environment to resume." };
     if (batch) {
       // T3 deduplicates clientRequestId within one OAuth session.
-      const data = await batch.prepare(createHash("sha256").update(connection.token).digest("hex"));
+      const data = await batch.prepare(t3Session(connection.token));
       if ("error" in data) return data;
       if (getT3Connection()?.token !== connection.token) return { error: "The T3 connection changed. Check Settings." };
       z.object({ threadId: z.literal(chat.id), delivery: z.enum(["started", "queued"]) }).parse(

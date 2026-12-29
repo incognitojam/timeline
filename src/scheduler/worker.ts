@@ -38,8 +38,9 @@ import { googleMessagesSyncSource } from "../platforms/google-messages/sync";
 import type { Job, JobKind } from "../jobs/types";
 import { syncJobResult } from "./job-result";
 import { startSyncAlerts } from "./sync-alerts";
+import { GMAIL_CHECK_MS } from "../platforms/google/gmail/subscription";
 import { minuteCheck } from "./minute-check";
-import { deliverSubscriptions } from "../workspaces/subscriptions";
+import { deliverGmailSubscriptions, deliverSubscriptions } from "../workspaces/subscriptions";
 import { backupHistorySyncSource } from "../sync/sources/backup-history";
 import { attachmentDescriptionsSyncSource } from "../sync/sources/attachment-descriptions";
 import { discordDmsSyncSource } from "../platforms/discord/dm-pass";
@@ -67,6 +68,7 @@ interface WorkerMessage {
 let workspaces: ReturnType<typeof startWorkspaces> | undefined;
 let stopSyncAlerts: ReturnType<typeof startSyncAlerts>;
 let stopSubscriptions: ReturnType<typeof minuteCheck> | undefined;
+let stopGmailSubscriptions: ReturnType<typeof minuteCheck> | undefined;
 let scheduler: Scheduler | null = null;
 let watcher: InboxWatcher | null = null;
 let runner: JobRunner | null = null;
@@ -192,6 +194,7 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
         const alertConfig = async () => ({ ...await loadConfig(), scheduler: config.scheduler });
         stopSyncAlerts = startSyncAlerts(getAppStateDb(), alertConfig, process.env.TIMELINE_SYNC_ALERT_WEBHOOK);
         stopSubscriptions = minuteCheck(deliverSubscriptions, "[Worker] Could not check T3 subscriptions");
+        stopGmailSubscriptions = minuteCheck(deliverGmailSubscriptions, "[Worker] Could not check Gmail subscriptions", GMAIL_CHECK_MS);
         // Its pushes are sync work, and its catch-up passes are sync jobs.
         googleMessagesLive = new GoogleMessagesLive({
           localWork,
@@ -243,6 +246,7 @@ async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boo
   await Promise.all([
     stopSyncAlerts?.(),
     stopSubscriptions?.(),
+    stopGmailSubscriptions?.(),
     runner?.stop(stopTimeoutMs).catch((error) => {
       console.error("[Worker] Job runner stop error:", error);
     }),
@@ -253,6 +257,7 @@ async function stopComponents(stopTimeoutMs: number): Promise<{ schedulerOk: boo
   runner = null;
   stopSyncAlerts = undefined;
   stopSubscriptions = undefined;
+  stopGmailSubscriptions = undefined;
   googleMessagesLive = null;
 
   let schedulerOk = true;
