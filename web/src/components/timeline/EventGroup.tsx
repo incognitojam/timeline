@@ -220,7 +220,7 @@ export default function EventGroup(props: Props) {
   };
 
   const isSpotifySession = () =>
-    (props.group.source === "spotify" || props.group.source === "spotify-friends") &&
+    props.group.source === "spotify" &&
     props.group.type === "session";
 
   const sessionAlbumArts = () =>
@@ -308,19 +308,6 @@ export default function EventGroup(props: Props) {
               </span>
               <span class="text-xs text-muted-foreground">
                 {loneCall() ?? (props.group.type === "conversation" ? props.group.type : props.group.summary)}
-                {/* For friends sources, add clickable participant name */}
-                <Show when={props.group.source === "spotify-friends" && props.group.participants?.[0]}>
-                  {" "}&bull;{" "}
-                  <button
-                    class="cursor-pointer hover:text-primary hover:underline"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onPersonClick?.(props.group.participants?.[0] ?? "", props.group.source, e);
-                    }}
-                  >
-                    {getDisplayName(props.group.participants?.[0] ?? "")}
-                  </button>
-                </Show>
               </span>
             </div>
 
@@ -350,8 +337,7 @@ export default function EventGroup(props: Props) {
               </div>
             </Show>
 
-            {/* Hide participants for friends sources since it's in the header */}
-            <Show when={!callPeer() && participantNames().length > 0 && !participantsRepeatLabel() && props.group.source !== "spotify-friends"}>
+            <Show when={!callPeer() && participantNames().length > 0 && !participantsRepeatLabel()}>
               <p class="text-xs text-muted-foreground mt-1">
                 {participantNames().slice(0, 3).join(", ")}
                 <Show when={participantNames().length > 3}>
@@ -426,13 +412,10 @@ export default function EventGroup(props: Props) {
                           )}
                         </Show>
                         <div class="flex-1 min-w-0">
-                          {/* Don't show sender for friends sources - friend name is in header */}
-                          <Show when={props.group.source !== "spotify-friends"}>
-                            <Show when={getSenderLabel(event)}>
-                              {(senderName) => (
-                                <span class="text-xs text-muted-foreground">&lt;{senderName()}&gt; </span>
-                              )}
-                            </Show>
+                          <Show when={getSenderLabel(event)}>
+                            {(senderName) => (
+                              <span class="text-xs text-muted-foreground">&lt;{senderName()}&gt; </span>
+                            )}
                           </Show>
                           <span
                             class={`text-sm ${event.id === props.highlightEventId ? "bg-yellow-500/20 px-1 rounded" : ""}`}

@@ -1,4 +1,5 @@
 import { TIMELINE_UPLOAD_LIMIT } from "@platforms/google/location/meta";
+import { LEGACY_ONLY_SOURCES } from "@shared/sources";
 import { BROWSER_UPLOAD_LIMIT } from "@shared/inbox-upload";
 import { GMAIL_REVIEW_API, GMAIL_SUBSCRIPTIONS, type GmailOption, type GmailSubscription, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
@@ -1503,9 +1504,7 @@ export async function fetchSearch(
   const queryParams: Record<string, string | undefined> = {
     limit: String(options.limit ?? 50),
     cursor,
-    // An empty exclude_sources overrides the server's default noisy-source
-    // excludes; leaving it unset keeps them applied.
-    exclude_sources: options?.includeNoisySources ? "" : undefined,
+    exclude_sources: options.includeNoisySources ? LEGACY_ONLY_SOURCES.join(",") : undefined,
   };
 
   if (parsed.text) queryParams.q = parsed.text;
@@ -1742,8 +1741,7 @@ export async function fetchSemanticSearch(params: {
 }): Promise<{ events: SemanticSearchEvent[]; count: number }> {
   const searchParams = new URLSearchParams({ q: params.q });
   if (params.limit !== undefined) searchParams.set("limit", String(params.limit));
-  // An empty exclude_sources overrides the server's default noisy-source excludes.
-  if (params.includeNoisySources) searchParams.set("exclude_sources", "");
+  if (params.includeNoisySources) searchParams.set("exclude_sources", LEGACY_ONLY_SOURCES.join(","));
   const res = await apiFetch(`${API_BASE}/api/search/semantic?${searchParams}`, { signal: params.signal });
   const data = await parseApiJson<{ events?: SemanticSearchEvent[]; count?: number }>(res, "Semantic search failed");
   return { events: data.events ?? [], count: data.count ?? 0 };
@@ -3056,20 +3054,6 @@ export interface PlaylistDetail {
   observations: PlaylistObservationPoint[];
 }
 
-export interface SpotifyFriendLatestListen {
-  eventId: number;
-  person: string;
-  spotifyId: string;
-  contactId: number | null;
-  name: string;
-  avatarUrl: string | null;
-  timestamp: string;
-  trackName: string;
-  artistName: string | null;
-  albumName: string | null;
-  imageUrl: string | null;
-}
-
 export async function fetchTrackedPlaylists(signal: AbortSignal): Promise<{ playlists: TrackedPlaylist[] }> {
   const res = await apiFetch(`${API_BASE}/api/playlists`, { signal });
   return parseApiJson(res, "Failed to fetch playlists");
@@ -3119,11 +3103,6 @@ export async function setExcludePrivateSessions(excluded: boolean): Promise<void
 export async function fetchRecentMusicPlays(signal: AbortSignal): Promise<MusicRecentResponse> {
   const res = await apiFetch(`${API_BASE}/api/music/recent`, { signal });
   return parseApiJson(res, "Failed to fetch recent music plays");
-}
-
-export async function fetchLatestFriendListens(signal: AbortSignal): Promise<{ friends: SpotifyFriendLatestListen[] }> {
-  const res = await apiFetch(`${API_BASE}/api/music/friends/latest`, { signal });
-  return parseApiJson(res, "Failed to fetch latest friend listens");
 }
 
 export async function fetchPlaylistDetail(id: string, signal: AbortSignal): Promise<PlaylistDetail> {

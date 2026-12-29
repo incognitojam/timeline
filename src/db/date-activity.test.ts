@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { DEFAULT_HIDDEN_SOURCES } from "../shared/sources";
 import { Database } from "./sqlite";
 import {
   DATE_ACTIVITY_INDEX_SQL,
@@ -22,7 +23,7 @@ describe("date activity summaries", () => {
   test("range-scans the summary table instead of events", () => {
     const plan = db
       .prepare(`EXPLAIN QUERY PLAN ${DATE_ACTIVITY_SQL}`)
-      .all("2026-05-01", "2026-05-31") as { detail: string }[];
+      .all("2026-05-01", "2026-05-31", ...DEFAULT_HIDDEN_SOURCES) as { detail: string }[];
     const details = plan.map((row) => row.detail).join("\n");
 
     expect(details).toContain(
@@ -32,7 +33,7 @@ describe("date activity summaries", () => {
   });
 
   test("builds the complete lightweight index from the summary table", async () => {
-    const plan = db.prepare(`EXPLAIN QUERY PLAN ${DATE_ACTIVITY_INDEX_SQL}`).all() as {
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${DATE_ACTIVITY_INDEX_SQL}`).all(...DEFAULT_HIDDEN_SOURCES) as {
       detail: string;
     }[];
     const details = plan.map((row) => row.detail).join("\n");
@@ -54,15 +55,17 @@ describe("date activity summaries", () => {
     ]);
   });
 
-  test("excludes recall from counts, locations, sources, and active dates", async () => {
+  test("excludes default-hidden sources from counts, locations, sources, and active dates", async () => {
     const insert = db.prepare(`
       INSERT INTO events (
         source, source_id, source_account, type, timestamp, location_name, raw_data
       ) VALUES (?, ?, 'test', 'test:event', ?, ?, '{}')
     `);
     insert.run("alpha", "one", "2026-05-04T12:00:00Z", null);
-    insert.run("recall", "frame-one", "2026-05-04T13:00:00Z", "Example Place");
-    insert.run("recall", "frame-two", "2026-05-05T13:00:00Z", null);
+    for (const source of DEFAULT_HIDDEN_SOURCES) {
+      insert.run(source, "frame-one", "2026-05-04T13:00:00Z", "Example Place");
+      insert.run(source, "frame-two", "2026-05-05T13:00:00Z", null);
+    }
 
     const executor = wrapDatabase(db);
     expect(await listDateActivityIndex(executor)).toEqual([

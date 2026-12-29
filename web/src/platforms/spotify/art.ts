@@ -16,9 +16,6 @@ function parseSpotifyRawData(rawData: string): { artUrl: string | null; trackUri
         ?? images.find((img: { height: number }) => img.height === 64)?.url
         ?? images[0]?.url
         ?? null;
-    } else if (data?.track?.imageUrl) {
-      // Art URL: Spotify Friends format (track.imageUrl)
-      artUrl = data.track.imageUrl;
     }
 
     // Track URI: API format or file export format
@@ -33,9 +30,7 @@ function parseSpotifyRawData(rawData: string): { artUrl: string | null; trackUri
 /**
  * Extract album art URL from an event's raw_data.
  *
- * Handles three formats:
  * - Spotify API: raw_data.track.album.images[] (640/300/64px)
- * - Spotify Friends: raw_data.track.imageUrl (single URL)
  * - Spotify file exports: no images available
  */
 export function getAlbumArtUrl(rawData: string): string | null {
@@ -95,5 +90,5 @@ export function getSessionAlbumArts(
  * Check if an event is from a Spotify source that might have album art.
  */
 export function isSpotifyEvent(event: TimelineEvent): boolean {
-  return event.source === "spotify" || event.source === "spotify-friends";
+  return event.source === "spotify";
 }

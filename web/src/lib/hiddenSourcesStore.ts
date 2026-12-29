@@ -7,19 +7,22 @@ const STORAGE_KEY = "timeline:hiddenSources";
 // per user even if they already have a stored preference. Bump the version when
 // adding entries so existing users get the same default behaviour.
 const MIGRATION_KEY = "timeline:hiddenSources:defaultsApplied";
-const MIGRATION_VERSION = "1";
+const MIGRATION_VERSION = "2";
 
 // Apply default-hidden migration to existing preferences exactly once. Runs
 // before the signal is created so the on-disk value matches the in-memory one.
 function migrateExistingPreferences() {
   if (typeof window === "undefined") return;
   try {
-    if (localStorage.getItem(MIGRATION_KEY) === MIGRATION_VERSION) return;
+    const previous = localStorage.getItem(MIGRATION_KEY);
+    if (previous === MIGRATION_VERSION) return;
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw !== null) {
       const current = new Set<string>(JSON.parse(raw));
       let changed = false;
       for (const s of DEFAULT_HIDDEN_SOURCES) {
+        // Version 1 already offered Recall. Respect an explicit opt-in.
+        if (previous === "1" && s === "recall") continue;
         if (!current.has(s)) {
           current.add(s);
           changed = true;

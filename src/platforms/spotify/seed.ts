@@ -45,7 +45,7 @@ interface PlayContext {
   uri: string;
 }
 
-/** How much Alex likes each artist; anything unlisted is a friend's taste. */
+/** How much Alex likes each artist. */
 const AFFINITY: Readonly<Record<string, number>> = {
   "Fleetwood Mac": 6,
   "Tame Impala": 6,

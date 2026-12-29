@@ -11,24 +11,19 @@ import type {
 } from "@platforms/spotify/shared/music";
 import { A } from "@solidjs/router";
 import { createMemo, createSignal, For, type JSX, Match, Show, Switch } from "solid-js";
-import {
-  type SpotifyFriendLatestListen,
-  type TrackedPlaylist,
-} from "../../lib/api";
+import type { TrackedPlaylist } from "../../lib/api";
 import { formatDuration, formatShortDuration } from "../../lib/format";
 import { creationAnchor, pastYearSaves } from "./playlist-stats";
 import {
   useExcludeFromTopLists,
-  useMusicFriendListens,
   useMusicPlaylists,
   useMusicRankings,
   useMusicRecent,
 } from "../../lib/queries";
-import { buildContactsUrl, buildEventUrl, buildMusicPlaylistUrl, ROUTES } from "../../lib/routes";
+import { buildEventUrl, buildMusicPlaylistUrl, ROUTES } from "../../lib/routes";
 import { staleContentClass } from "../../lib/stale-content";
-import { IconBlock, IconFilterList, IconMoreHoriz, IconMusicNote } from "../../ui/icons";
+import { IconBlock, IconFilterList, IconMoreHoriz } from "../../ui/icons";
 import SegmentedControl, { type SegmentedControlOption } from "../../ui/SegmentedControl";
-import Avatar from "../../components/Avatar";
 import PlaylistArt from "./PlaylistArt";
 import { sharedElementName, sharedTextStyle, useSharedElementLink } from "../../lib/view-transition";
 import Sparkline from "../../components/Sparkline";
@@ -151,85 +146,6 @@ function formatListenTime(timestamp: string): string {
     hour: "numeric",
     minute: "2-digit",
   });
-}
-
-function FriendListenRow(props: { friend: SpotifyFriendLatestListen }) {
-  const friendName = () => (
-    <Show
-      when={props.friend.contactId}
-      fallback={<span class="font-medium truncate">{props.friend.name}</span>}
-    >
-      {(contactId) => (
-        <A
-          href={buildContactsUrl({ id: contactId() })}
-          class="font-medium truncate hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 rounded-sm"
-        >
-          {props.friend.name}
-        </A>
-      )}
-    </Show>
-  );
-
-  return (
-    <div class="flex gap-3 px-3 py-3">
-      <Avatar url={props.friend.avatarUrl} name={props.friend.name} size="md" class="mt-0.5" />
-      <div class="min-w-0 flex-1 space-y-1">
-        <div class="flex items-center gap-2 min-w-0">
-          {friendName()}
-          <span class="text-[11px] text-muted-foreground shrink-0 font-mono tabular-nums">
-            {formatListenTime(props.friend.timestamp)}
-          </span>
-        </div>
-        <A
-          href={buildEventUrl(props.friend.eventId)}
-          class="group flex items-center gap-2 min-w-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
-          title="Open timeline event"
-        >
-          <Show
-            when={props.friend.imageUrl}
-            fallback={
-              <div class="h-8 w-8 shrink-0 rounded bg-accent text-muted-foreground flex items-center justify-center text-xs">
-                <IconMusicNote class="h-4 w-4" aria-hidden />
-              </div>
-            }
-          >
-            {(imageUrl) => (
-              <img
-                src={imageUrl()}
-                alt=""
-                class="h-8 w-8 shrink-0 rounded object-cover"
-                loading="lazy"
-                referrerpolicy="no-referrer"
-              />
-            )}
-          </Show>
-          <div class="min-w-0">
-            <div class="text-sm truncate group-hover:underline">{props.friend.trackName}</div>
-            <div class="text-xs text-muted-foreground truncate">
-              <Show when={props.friend.artistName} fallback="Unknown artist">
-                {(artist) => artist()}
-              </Show>
-              <Show when={props.friend.albumName}>
-                <span> · {props.friend.albumName}</span>
-              </Show>
-            </div>
-          </div>
-        </A>
-      </div>
-    </div>
-  );
-}
-
-function FriendListenSkeleton() {
-  return (
-    <div class="flex gap-3 px-3 py-3">
-      <div class="h-8 w-8 rounded-full bg-accent animate-pulse" />
-      <div class="flex-1 space-y-2">
-        <div class="h-3.5 w-32 bg-accent rounded animate-pulse" />
-        <div class="h-8 w-full bg-accent rounded animate-pulse" />
-      </div>
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -747,11 +663,9 @@ export default function MusicOverview() {
   const recentQuery = useMusicRecent();
   const playlistsQuery = useMusicPlaylists();
   const sharedLink = useSharedElementLink();
-  const friendsQuery = useMusicFriendListens();
 
   const playlists = () =>
     playlistsQuery.isPending ? [] : playlistsQuery.data?.playlists ?? [];
-  const friends = () => friendsQuery.isPending ? [] : friendsQuery.data?.friends ?? [];
 
   const rankings = () => (rankingsQuery.isPending ? undefined : rankingsQuery.data);
 
@@ -1032,103 +946,61 @@ export default function MusicOverview() {
           </div>
         </section>
 
-        <div class="grid gap-6 lg:grid-cols-[minmax(0,1.45fr)_minmax(280px,0.9fr)]">
-          <section class="space-y-3 min-w-0">
-            <div class="flex items-center justify-between gap-3">
-              <h2 class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                Tracked playlists
-              </h2>
-              <span class="h-px flex-1 bg-border" />
-              <Show when={playlists().length > 0}>
-                <div class="text-xs text-muted-foreground">
-                  <span class="font-mono">{playlists().length.toLocaleString()}</span> tracked
-                </div>
-              </Show>
-            </div>
+        <section class="space-y-3 min-w-0">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
+              Tracked playlists
+            </h2>
+            <span class="h-px flex-1 bg-border" />
+            <Show when={playlists().length > 0}>
+              <div class="text-xs text-muted-foreground">
+                <span class="font-mono">{playlists().length.toLocaleString()}</span> tracked
+              </div>
+            </Show>
+          </div>
 
-            <Switch>
-              <Match when={playlistsQuery.isPending}>
-                <div class="rounded-xl bg-card divide-y divide-border overflow-hidden">
-                  <RowSkeleton />
-                  <RowSkeleton />
-                  <RowSkeleton />
-                </div>
-              </Match>
+          <Switch>
+            <Match when={playlistsQuery.isPending}>
+              <div class="rounded-xl bg-card divide-y divide-border overflow-hidden">
+                <RowSkeleton />
+                <RowSkeleton />
+                <RowSkeleton />
+              </div>
+            </Match>
 
-              <Match when={playlistsQuery.isLoadingError}>
-                <div class="p-4 rounded-lg bg-card text-sm text-red-500">
-                  Failed to load playlists.
-                </div>
-              </Match>
+            <Match when={playlistsQuery.isLoadingError}>
+              <div class="p-4 rounded-lg bg-card text-sm text-red-500">
+                Failed to load playlists.
+              </div>
+            </Match>
 
-              <Match when={playlists().length === 0}>
-                <div class="p-6 rounded-lg bg-card text-sm text-muted-foreground space-y-2">
-                  <p class="text-foreground font-medium">No playlists tracked yet.</p>
-                  <p>
-                    Add a{" "}
-                    <code class="px-1 py-0.5 rounded bg-accent text-xs">[sync.spotify-playlists]</code>{" "}
-                    section with a <code class="px-1 py-0.5 rounded bg-accent text-xs">playlists</code>{" "}
-                    list to your config, then let the sync run (or seed history with{" "}
-                    <code class="px-1 py-0.5 rounded bg-accent text-xs">seed-playlist-follows.ts</code>).
-                  </p>
-                  <p>
-                    <A href="/sync/spotify-playlists" class="text-primary hover:underline">
-                      View the sync source →
-                    </A>
-                  </p>
-                </div>
-              </Match>
+            <Match when={playlists().length === 0}>
+              <div class="p-6 rounded-lg bg-card text-sm text-muted-foreground space-y-2">
+                <p class="text-foreground font-medium">No playlists tracked yet.</p>
+                <p>
+                  Add a{" "}
+                  <code class="px-1 py-0.5 rounded bg-accent text-xs">[sync.spotify-playlists]</code>{" "}
+                  section with a <code class="px-1 py-0.5 rounded bg-accent text-xs">playlists</code>{" "}
+                  list to your config, then let the sync run (or seed history with{" "}
+                  <code class="px-1 py-0.5 rounded bg-accent text-xs">seed-playlist-follows.ts</code>).
+                </p>
+                <p>
+                  <A href="/sync/spotify-playlists" class="text-primary hover:underline">
+                    View the sync source →
+                  </A>
+                </p>
+              </div>
+            </Match>
 
-              <Match when={playlists().length > 0}>
-                <div class="rounded-xl bg-card divide-y divide-border overflow-y-auto max-h-[28rem]">
-                  <For each={playlists()}>
-                    {(playlist) => <PlaylistRow playlist={playlist} onNavigate={sharedLink(playlist.playlistId)} />}
-                  </For>
-                </div>
-              </Match>
-            </Switch>
-          </section>
-
-          <section class="space-y-3 min-w-0">
-            <div class="flex items-center gap-2">
-              <h2 class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-                Friends listening
-              </h2>
-              <span class="h-px flex-1 bg-border" />
-            </div>
-
-            <Switch>
-              <Match when={friendsQuery.isPending}>
-                <div class="rounded-xl bg-card divide-y divide-border overflow-hidden">
-                  <FriendListenSkeleton />
-                  <FriendListenSkeleton />
-                  <FriendListenSkeleton />
-                </div>
-              </Match>
-
-              <Match when={friendsQuery.isLoadingError}>
-                <div class="p-4 rounded-lg bg-card text-sm text-red-500">
-                  Failed to load friend listens.
-                </div>
-              </Match>
-
-              <Match when={friends().length === 0}>
-                <div class="p-6 rounded-lg bg-card text-sm text-muted-foreground space-y-2">
-                  <p class="text-foreground font-medium">No friend listens yet.</p>
-                  <p>Run the Spotify Friends sync to show what friends last listened to.</p>
-                </div>
-              </Match>
-
-              <Match when={friends().length > 0}>
-                <div class="rounded-xl bg-card divide-y divide-border overflow-y-auto max-h-[28rem]">
-                  <For each={friends()}>
-                    {(friend) => <FriendListenRow friend={friend} />}
-                  </For>
-                </div>
-              </Match>
-            </Switch>
-          </section>
-        </div>
+            <Match when={playlists().length > 0}>
+              <div class="rounded-xl bg-card divide-y divide-border overflow-y-auto max-h-[28rem]">
+                <For each={playlists()}>
+                  {(playlist) => <PlaylistRow playlist={playlist} onNavigate={sharedLink(playlist.playlistId)} />}
+                </For>
+              </div>
+            </Match>
+          </Switch>
+        </section>
       </div>
     </div>
   );

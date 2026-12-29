@@ -47,7 +47,7 @@ const exempt = {
   "/api/contacts/:id/conversations": "Contact-scoped conversation lookup is an explicit escape hatch.",
   "/api/contacts/:id/events": "Contact-scoped event lookup is an explicit escape hatch tested below.",
   "/api/contacts/:id/identities": "Direct contact identity lookup contains no event content.",
-  "/api/contacts/:id/spotify-summary": "Contact-scoped summary is an explicit escape hatch.",
+  "/api/contacts/:id/spotify-summary": "Personal Spotify plays only.",
   "/api/contacts/:id/suggestions": "Returns contact-link suggestions only.",
   "/api/contacts/count": "Returns a contact count only.",
   "/api/contacts/resolve": "Returns an explicitly resolved contact only.",
@@ -143,14 +143,6 @@ describe("hidden contacts", () => {
       INSERT INTO identities (platform, platform_id, display_name, contact_id)
       VALUES ('discord', 'visible-test-person', 'Visible Test Contact', ?)
     `).run(visibleContact);
-    db.prepare(`
-      INSERT INTO identities (platform, platform_id, display_name, contact_id)
-      VALUES ('spotify', 'hidden-test-spotify', 'Hidden Test Contact', ?)
-    `).run(hiddenContact);
-    db.prepare(`
-      INSERT INTO identities (platform, platform_id, display_name, contact_id)
-      VALUES ('spotify', 'visible-test-spotify', 'Visible Test Contact', ?)
-    `).run(visibleContact);
 
     const insertEvent = db.prepare(`
       INSERT INTO events (
@@ -195,8 +187,6 @@ describe("hidden contacts", () => {
       expect(body.events.map(event => event.title)).toEqual(titles);
       expect(body.count).toBe(titles.length);
     }
-    insertEvent.run("spotify-friends", "hidden-friend-listen", "listen:track:friend", `${DATE}T13:00:00Z`, `${MARKER} track`, null, JSON.stringify(["spotify:hidden-test-spotify"]), null, "{}");
-    insertEvent.run("spotify-friends", "visible-friend-listen", "listen:track:friend", `${DATE}T14:00:00Z`, "Visible control track", null, JSON.stringify(["spotify:visible-test-spotify"]), null, "{}");
     // Discord guild channel: hidden speaker + visible speaker. Populates
     // /api/discord/servers* so its top-participants filter can be asserted.
     const guildChannelRaw = JSON.stringify({
@@ -251,7 +241,6 @@ describe("hidden contacts", () => {
         "/api/day": `/api/day?date=${DATE}`,
         "/api/events": `/api/events?date=${DATE}&source=${SOURCE}`,
         "/api/map/day/:date": `/api/map/day/${DATE}`,
-        "/api/music/friends/latest": "/api/music/friends/latest",
         "/api/recordings": "/api/recordings",
         "/api/recent": `/api/recent?source=${SOURCE}`,
         "/api/search": `/api/search?q=${MARKER}&source=${SOURCE}&exclude_sources=`,
@@ -298,9 +287,6 @@ describe("hidden contacts", () => {
       const dayBody = await visibleDay.text();
       expect(dayBody).toContain("Visible control");
       expect(dayBody).not.toContain(MARKER);
-
-      const visibleFriends = await app.request("/api/music/friends/latest");
-      expect(await visibleFriends.text()).toContain("Visible control track");
 
       const contactEvents = await app.request(`/api/contacts/${hiddenContact}/events`);
       expect(contactEvents.status).toBe(200);
@@ -406,11 +392,9 @@ describe("hidden contacts", () => {
       const cleanup = getDb();
       cleanup.prepare("DELETE FROM events WHERE id IN (?, ?, ?)").run(workout.lastInsertRowid, drive.lastInsertRowid, project.lastInsertRowid);
       cleanup.prepare("DELETE FROM events WHERE source = ?").run(SOURCE);
-      cleanup.prepare("DELETE FROM events WHERE source = 'spotify-friends' AND source_id IN ('hidden-friend-listen', 'visible-friend-listen')").run();
       cleanup.prepare("DELETE FROM events WHERE source = 'discord' AND source_id IN ('guild-hidden-msg', 'guild-visible-msg')").run();
       cleanup.prepare("DELETE FROM discord_guild_emojis WHERE guild_id = ?").run(GUILD_ID);
       cleanup.prepare("DELETE FROM identities WHERE platform = 'discord' AND platform_id IN ('hidden-test-person', 'visible-test-person')").run();
-      cleanup.prepare("DELETE FROM identities WHERE platform = 'spotify' AND platform_id IN ('hidden-test-spotify', 'visible-test-spotify')").run();
       cleanup.prepare("DELETE FROM contacts WHERE id IN (?, ?)").run(hiddenContact, visibleContact);
       cleanup.close();
       invalidateHiddenClauseCaches();

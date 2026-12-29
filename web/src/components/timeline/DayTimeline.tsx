@@ -182,7 +182,7 @@ export default function DayTimeline(props: Props) {
       if (!dayData) return undefined;
       const uris = new Set<string>();
       for (const event of dayData.events) {
-        if (event.source !== "spotify" && event.source !== "spotify-friends") continue;
+        if (event.source !== "spotify") continue;
         if (getAlbumArtUrl(event.raw_data)) continue;
         const uri = getTrackUri(event.raw_data);
         if (uri) uris.add(uri);

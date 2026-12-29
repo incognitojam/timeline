@@ -611,7 +611,7 @@
     },
     {
       "database": "timeline",
-      "sql": "SELECT day AS date , SUM ( event_count ) AS eventCount FROM event_day_sources WHERE source <> 'recall' GROUP BY day ORDER BY day DESC",
+      "sql": "SELECT day AS date , SUM ( event_count ) AS eventCount FROM event_day_sources WHERE source NOT IN ( ? , ? , ? , ? ) GROUP BY day ORDER BY day DESC",
       "reason": "found by the first run; under review",
       "findings": [
         "event_day_sources:table-scan"
@@ -1051,7 +1051,7 @@
     },
     {
       "database": "timeline",
-      "sql": "SELECT * FROM events e WHERE 1 = 1 AND e . source NOT IN ( ? , ? , ? , ? , ? , ? , ? ) ORDER BY e . timestamp DESC , e . id DESC LIMIT ?",
+      "sql": "SELECT * FROM events e WHERE 1 = 1 AND e . source NOT IN ( ? , ? , ? , ? , ? , ? , ? , ? , ? , ? ) ORDER BY e . timestamp DESC , e . id DESC LIMIT ?",
       "reason": "found by the first run; under review",
       "findings": [
         "events:index-scan"

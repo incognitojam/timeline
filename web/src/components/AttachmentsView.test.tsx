@@ -147,8 +147,8 @@ describe("AttachmentsView", () => {
     expect(within(mediaType).getByRole("radio", { name: "Images" })).not.toBeChecked();
     expect(view.getByRole("radiogroup", { name: "Description status" })).toBeInTheDocument();
 
-    // Recall is hidden by default, so the first list request excludes it
-    expect(latestExcludeSources(fetchMock)).toBe("recall");
+    // The first request excludes every default-hidden source.
+    expect(latestExcludeSources(fetchMock)).toBe("google-location-sharing,recall,spotify-friends,steam-friends");
 
     // The shared source picker is populated from stats.bySource, including the
     // hidden recall row so it can be restored
@@ -203,17 +203,16 @@ describe("AttachmentsView", () => {
 
     openSourceFilter(view);
 
-    // Un-hiding recall asks for every source explicitly
+    // Un-hiding Recall keeps the legacy exclusions.
     fireEvent.click(view.getByRole("menuitemcheckbox", { name: /Recall/ }));
-    await waitFor(() => expect(latestExcludeSources(fetchMock)).toBe(""));
+    await waitFor(() => expect(latestExcludeSources(fetchMock)).toBe("google-location-sharing,spotify-friends,steam-friends"));
 
-    // Hiding another source excludes only that source
     fireEvent.click(view.getByRole("menuitemcheckbox", { name: /Discord/ }));
-    await waitFor(() => expect(latestExcludeSources(fetchMock)).toBe("discord"));
+    await waitFor(() => expect(latestExcludeSources(fetchMock)).toBe("discord,google-location-sharing,spotify-friends,steam-friends"));
 
     // Re-hiding recall keeps the existing exclusion, sorted for a stable key
     fireEvent.click(view.getByRole("menuitemcheckbox", { name: /Recall/ }));
-    await waitFor(() => expect(latestExcludeSources(fetchMock)).toBe("discord,recall"));
+    await waitFor(() => expect(latestExcludeSources(fetchMock)).toBe("discord,google-location-sharing,recall,spotify-friends,steam-friends"));
   });
 
   it("clears every source exclusion from the picker", async () => {
@@ -221,7 +220,7 @@ describe("AttachmentsView", () => {
 
     const view = renderView(newClient());
     expect(await view.findByText("May 2026")).toBeInTheDocument();
-    expect(latestExcludeSources(fetchMock)).toBe("recall");
+    expect(latestExcludeSources(fetchMock)).toBe("google-location-sharing,recall,spotify-friends,steam-friends");
 
     openSourceFilter(view);
     fireEvent.click(view.getByRole("menuitem", { name: "Clear all filters" }));

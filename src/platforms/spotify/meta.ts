@@ -18,9 +18,8 @@ export const spotifyMeta = {
     {
       id: "spotify-friends",
       label: "Spotify Friends",
-      // groupEvents groups these per person.
-      traits: { session: { gapMinutes: 15 } },
-      eventTypes: ["listen:track:friend"],
+      traits: { defaultHidden: true },
+      legacyEventTypes: ["listen:track:friend"],
     },
     {
       id: "spotify-playlists",

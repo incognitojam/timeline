@@ -64,7 +64,6 @@ const membershipQueryKeys = [
   queryKeys.suggestedContactsForIdentity("discord:alice"),
   queryKeys.linkSuggestions(),
   queryKeys.unlinkedIdentities(),
-  queryKeys.musicFriendListens(),
 ];
 
 function seedMembershipQueries() {
@@ -201,22 +200,6 @@ describe("contact membership mutations", () => {
     } }));
     await pending;
     expect(getAvatarUrl("discord:alice")).toBeNull();
-  });
-
-  it.each([
-    ["rename", () => mutations.updateContact.mutateAsync({
-      id: 1,
-      updates: { displayName: "Alice Example" },
-    })],
-    ["delete", () => mutations.deleteContact.mutateAsync({ id: 1 })],
-  ])("invalidates cached friend display names after a contact %s", async (_name, mutate) => {
-    const queryKey = queryKeys.musicFriendListens();
-    queryClient.setQueryData(queryKey, { friends: [] });
-
-    await mutate();
-
-    const query = queryClient.getQueryCache().find({ queryKey, exact: true });
-    expect(query?.state.isInvalidated).toBe(true);
   });
 
   it("optimistically moves the self flag across all cached contacts", async () => {

@@ -1,5 +1,6 @@
 import { formatInterval } from "../config/types";
 import type { Database } from "../db/sqlite";
+import { LEGACY_ONLY_SOURCES } from "../shared/sources";
 import { PLATFORMS } from "../platforms";
 import { describeLiveStatus } from "../shared/live-status";
 import { getDefaultSyncInterval, parseSyncSourceSettings } from "../sync/config";
@@ -12,7 +13,7 @@ export function sourceFeed(source: string) {
   const jobs = platform?.syncSources?.filter(job => source === "discord" || job.name === source) ?? [];
   if (jobs.length) return { jobs, kind: "sync" } as const;
   const meta = platform?.meta.sources.find(s => s.id === source);
-  if (meta?.legacyEventTypes?.length && !meta.eventTypes?.length) return { jobs, kind: "retired" } as const;
+  if (LEGACY_ONLY_SOURCES.includes(source)) return { jobs, kind: "retired" } as const;
   return { jobs, kind: meta?.eventTypes?.length ? "import" : null } as const;
 }
 

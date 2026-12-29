@@ -438,7 +438,6 @@ Generated from each platform's `meta.ts` by `bun run docs:sources`; a test fails
 | reddit | `reddit` | `post`, `comment`, `message`, `vote:up`, `vote:down`, `save` |
 | skype | `skype` | `message:dm`, `message:dm:attachment`, `message:group`, `message:group:attachment`, `message:call`, `call:log` |
 | spotify | `spotify` | `listen:track`, `listen:podcast`, `listen:audiobook`, `listen:unknown` |
-| spotify | `spotify-friends` | `listen:track:friend` |
 | steam | `steam` | `steam:achievement`, `steam:game:added`, `steam:session` |
 | swarm | `swarm` | `location:visit` |
 | t3code | `t3code` | `t3code:message:user`, `t3code:message:assistant` |

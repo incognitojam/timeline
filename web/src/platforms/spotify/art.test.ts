@@ -74,15 +74,6 @@ describe("getAlbumArtUrl", () => {
     expect(getAlbumArtUrl(rawData)).toBe("https://i.scdn.co/image/only");
   });
 
-  it("extracts imageUrl from Spotify Friends format", () => {
-    const rawData = JSON.stringify({
-      track: {
-        imageUrl: "https://i.scdn.co/image/friends-art",
-      },
-    });
-    expect(getAlbumArtUrl(rawData)).toBe("https://i.scdn.co/image/friends-art");
-  });
-
   it("returns null for file export format (no images)", () => {
     const rawData = JSON.stringify({
       ts: "2024-01-01T00:00:00Z",
@@ -128,7 +119,7 @@ describe("getEventAlbumArt", () => {
   it("prefers raw_data URL over imageMap", () => {
     const event = makeEvent({
       raw_data: JSON.stringify({
-        track: { uri: "spotify:track:1", imageUrl: "https://i.scdn.co/from-raw" },
+        track: { uri: "spotify:track:1", album: { images: [{ url: "https://i.scdn.co/from-raw" }] } },
       }),
     });
     const imageMap = new Map([["spotify:track:1", "https://i.scdn.co/from-cache"]]);
@@ -160,16 +151,16 @@ describe("getEventAlbumArt", () => {
 describe("getSessionAlbumArts", () => {
   it("deduplicates URLs from the same album", () => {
     const events = [
-      makeEvent({ id: 1, raw_data: JSON.stringify({ track: { imageUrl: "https://art/same" } }) }),
-      makeEvent({ id: 2, raw_data: JSON.stringify({ track: { imageUrl: "https://art/same" } }) }),
-      makeEvent({ id: 3, raw_data: JSON.stringify({ track: { imageUrl: "https://art/different" } }) }),
+      makeEvent({ id: 1, raw_data: JSON.stringify({ track: { album: { images: [{ url: "https://art/same" }] } } }) }),
+      makeEvent({ id: 2, raw_data: JSON.stringify({ track: { album: { images: [{ url: "https://art/same" }] } } }) }),
+      makeEvent({ id: 3, raw_data: JSON.stringify({ track: { album: { images: [{ url: "https://art/different" }] } } }) }),
     ];
     expect(getSessionAlbumArts(events)).toEqual(["https://art/same", "https://art/different"]);
   });
 
   it("respects maxCount limit", () => {
     const events = Array.from({ length: 10 }, (_, i) =>
-      makeEvent({ id: i, raw_data: JSON.stringify({ track: { imageUrl: `https://art/${i}` } }) })
+      makeEvent({ id: i, raw_data: JSON.stringify({ track: { album: { images: [{ url: `https://art/${i}` }] } } }) })
     );
     expect(getSessionAlbumArts(events, 2)).toHaveLength(2);
   });
@@ -198,10 +189,6 @@ describe("getSessionAlbumArts", () => {
 describe("isSpotifyEvent", () => {
   it("returns true for spotify source", () => {
     expect(isSpotifyEvent(makeEvent({ source: "spotify" }))).toBe(true);
-  });
-
-  it("returns true for spotify-friends source", () => {
-    expect(isSpotifyEvent(makeEvent({ source: "spotify-friends" }))).toBe(true);
   });
 
   it("returns false for other sources", () => {

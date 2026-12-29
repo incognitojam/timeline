@@ -695,7 +695,6 @@ export interface ContactSpotifySummary {
 
 /**
  * Get Spotify listening summary for a contact.
- * Aggregates both own Spotify events and Spotify Friends events.
  * Returns null if the contact has no Spotify identities.
  */
 export async function getContactSpotifySummary(
@@ -716,7 +715,7 @@ export async function getContactSpotifySummary(
       WHERE person IN (${persons.map(() => "?").join(",")})
       ORDER BY event_id LIMIT -1
     ) ep CROSS JOIN events e ON e.id = ep.event_id`;
-  const sourceFilter = `e.source IN ('spotify', 'spotify-friends') AND e.type LIKE 'listen:track%'`;
+  const sourceFilter = `e.source = 'spotify' AND e.type = 'listen:track'`;
 
   // Stats: total listens, date range
   const stats = await db.get<{ totalListens: number; firstListen: string | null; lastListen: string | null }>(`

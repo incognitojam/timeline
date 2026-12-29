@@ -15,6 +15,7 @@ export const locationSources = [
   {
     id: "google-location-sharing",
     label: "Google Location Sharing",
+    traits: { defaultHidden: true },
     legacyEventTypes: ["location:shared"],
   },
 ] as const satisfies readonly PlatformSource[];

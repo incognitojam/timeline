@@ -29,7 +29,6 @@ import type {
   MusicRankingsOverview,
   MusicRecentResponse,
   SearchResult,
-  SpotifyFriendLatestListen,
   StatsData,
   TrackedPlaylist,
 } from "../src/lib/api";
@@ -77,10 +76,10 @@ const ART = {
 // ---------------------------------------------------------------------------
 
 const PEOPLE = {
-  me: { id: "discord:1000", spotify: "spotify:alex-demo", name: "Alex" },
-  rowan: { id: "discord:1001", spotify: "spotify:rowan-demo", name: "Rowan" },
-  priya: { id: "discord:1002", spotify: "spotify:priya-demo", name: "Priya" },
-  sam: { id: "discord:1003", spotify: "spotify:sam-demo", name: "Sam" },
+  me: { id: "discord:1000", name: "Alex" },
+  rowan: { id: "discord:1001", name: "Rowan" },
+  priya: { id: "discord:1002", name: "Priya" },
+  sam: { id: "discord:1003", name: "Sam" },
 };
 
 // Contact ids follow PEOPLE order; Alex is the self contact.
@@ -90,14 +89,11 @@ const CAST = Object.values(PEOPLE).map((person, i) => ({
   isSelf: person === PEOPLE.me,
 }));
 
-// Each contact has a Discord and a Spotify identity.
 const RESOLVED_IDENTITIES: Record<string, ResolvedIdentity> = Object.fromEntries(
-  CAST.flatMap((p) =>
-    [p.id, p.spotify].map((identifier) => [
-      identifier,
-      { name: p.name, username: p.name.toLowerCase(), contactId: p.contactId, avatarUrl: null, isSelf: p.isSelf },
-    ]),
-  ),
+  CAST.map((p) => [
+    p.id,
+    { name: p.name, username: p.name.toLowerCase(), contactId: p.contactId, avatarUrl: null, isSelf: p.isSelf },
+  ]),
 );
 
 // ---------------------------------------------------------------------------
@@ -738,31 +734,6 @@ function buildMusic() {
     series: p.series,
   }));
 
-  const [, rowan, priya, sam] = CAST;
-  const friendListen = (
-    person: (typeof CAST)[number],
-    eventId: number,
-    timestamp: string,
-    { track, artist, album, art }: Track,
-  ): SpotifyFriendLatestListen => ({
-    eventId,
-    person: person.spotify,
-    spotifyId: person.spotify.replace("spotify:", ""),
-    contactId: person.contactId,
-    name: person.name,
-    avatarUrl: null,
-    timestamp,
-    trackName: track,
-    artistName: artist,
-    albumName: album,
-    imageUrl: art,
-  });
-  const friends = [
-    friendListen(rowan, 9001, "2025-03-07T21:12:00.000Z", TRACKS.birdsOfAFeather),
-    friendListen(priya, 9002, "2025-03-07T20:48:00.000Z", TRACKS.goodLuckBabe),
-    friendListen(sam, 9003, "2025-03-07T18:03:00.000Z", TRACKS.goYourOwnWay),
-  ];
-
   // Four weeks of listening ending on the showcase day.
   const catalogue = [
     { ...TRACKS.birdsOfAFeather, plays: 34 },
@@ -865,7 +836,6 @@ function buildMusic() {
 
   return {
     playlists: { playlists },
-    friends: { friends },
     rankings,
     recent: { recent },
   };
@@ -947,7 +917,6 @@ function baseResponses(): Record<string, unknown> {
     "/api/health/stats": buildHealthStats(),
     "/api/health/biomarkers": { biomarkers: [] as BiomarkerData[] },
     "/api/playlists": music.playlists,
-    "/api/music/friends/latest": music.friends,
     "/api/music/rankings": music.rankings,
     "/api/music/recent": music.recent,
     "/api/search": buildSearchResults(),
@@ -1149,7 +1118,6 @@ test("music", async ({ page }) => {
   await expect(page.getByRole("link", { name: /sunday reset/ })).toBeVisible();
   await expect(page.getByText("487", { exact: true })).toBeVisible(); // rankings
   await expect(page.getByText("Good Days", { exact: true })).toBeVisible(); // recent plays
-  await expect(page.getByText("Rowan", { exact: true })).toBeVisible(); // friends
   await settle(page, problems);
 
   await capture(page, problems, "music.png");

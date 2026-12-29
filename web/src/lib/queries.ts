@@ -107,7 +107,6 @@ import {
   fetchInboxSources,
   saveInboxSource,
   fetchJournalState,
-  fetchLatestFriendListens,
   fetchLinkSuggestions,
   fetchMapEventsForDay,
   excludeFromTopLists,
@@ -263,7 +262,6 @@ export const queryKeys = {
   musicRankings: (period: MusicPeriod) => ["music", "rankings", period] as const,
   musicExclusions: () => ["music", "exclusions"] as const,
   musicRecent: () => ["music", "recent"] as const,
-  musicFriendListens: () => ["music", "friends", "latest"] as const,
   musicPlaylist: (playlistId: string) => ["music", "playlist", playlistId] as const,
   healthStats: (window: HealthWindow) => ["health", "stats", window] as const,
   healthBiomarkers: () => ["health", "biomarkers"] as const,
@@ -643,13 +641,6 @@ export const queryOptions = {
       retry: false,
     }),
 
-  musicFriendListens: () =>
-    defineQueryOptions({
-      queryKey: queryKeys.musicFriendListens(),
-      queryFn: ({ signal }) => fetchLatestFriendListens(signal),
-      retry: false,
-    }),
-
   musicPlaylist: (playlistId: string | undefined) =>
     defineQueryOptions({
       queryKey: queryKeys.musicPlaylist(playlistId ?? ""),
@@ -926,7 +917,6 @@ const contactMembershipQueryRoots = [
   queryKeys.suggestedContactsForIdentityRoot(),
   queryKeys.linkSuggestions(),
   queryKeys.unlinkedIdentitiesRoot(),
-  queryKeys.musicFriendListens(),
 ] as const;
 
 function clearParticipantCache(queryClient: ReturnType<typeof useQueryClient>) {
@@ -1455,10 +1445,6 @@ export function useMusicRecent() {
   return createQuery(() => queryOptions.musicRecent());
 }
 
-export function useMusicFriendListens() {
-  return createQuery(() => queryOptions.musicFriendListens());
-}
-
 /**
  * One playlist's history. While it loads, the tracked-playlists list in the
  * cache stands in as placeholder data, so the header (name, artwork, creation
@@ -1898,7 +1884,6 @@ export function useUpdateContact() {
       if (updates.displayName !== undefined) {
         invalidateCache([recordingPerson(id)]);
         invalidateTimelineEventQueries(queryClient);
-        queryClient.invalidateQueries({ queryKey: queryKeys.musicFriendListens() });
       }
       if (updates.hidden !== undefined) {
         // Hiding changes what every timeline surface returns; refetch everything.
@@ -1924,7 +1909,6 @@ export function useDeleteContact() {
       queryClient.invalidateQueries({ queryKey: queryKeys.memoryRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.unlinkedIdentitiesRoot() });
       queryClient.invalidateQueries({ queryKey: queryKeys.contactSuggestionsRoot() });
-      queryClient.invalidateQueries({ queryKey: queryKeys.musicFriendListens() });
     },
   }));
 }

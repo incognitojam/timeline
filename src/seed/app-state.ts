@@ -26,7 +26,6 @@ const MAINTENANCE_SOURCES = ["thumbhash", "render-sweep", "backup-app-state", "b
 const INTERVALS: Readonly<Record<string, string>> = {
   discord: "15m",
   "google-messages": "15m",
-  "spotify-friends": "15m",
   spotify: "30m",
   "claude-code": "30m",
   codex: "30m",
@@ -238,7 +237,7 @@ function seedDaySummaries(ctx: SeedContext, db: Database): void {
       rows.filter(predicate).reduce((acc, row) => acc + row.n, 0);
     const isCoding = (row: DayRollup) => /:message:(user|assistant)$|^code:session$/.test(row.type);
     const messages = sum((row) => /message|^sms|^mms|^rcs/.test(row.type) && !isCoding(row));
-    const listens = sum((row) => row.type.startsWith("listen:") && !row.type.endsWith(":friend"));
+    const listens = sum((row) => row.type.startsWith("listen:"));
     const coding = sum(isCoding);
     const visits = sum((row) => row.type.endsWith("visit"));
     const title = (source: string) => (topTitle.get(source, from, to) as { title: string } | null)?.title;

@@ -22,7 +22,6 @@ import {
   setSyncState,
 } from "../db/app-state";
 import { delayAttachmentDescription } from "../db/attachment-descriptions";
-import { upsertIdentity } from "../db/identities";
 import {
   recordPlaylistCreatedAt,
   recordPlaylistObservation,
@@ -531,6 +530,7 @@ describe("API Smoke Tests", () => {
         INSERT INTO events (source, source_id, source_account, type, timestamp, title, content, raw_data, conversation_id)
         VALUES (?, ?, 'alice', ?, ?, ?, 'zebraexclude probe', '{}', ?)
       `);
+      insert.run("spotify-friends", "exclude-test-legacy", "listen:track:friend", "2099-12-29T00:00:00Z", "zebraexclude track", null);
       insert.run("conductor", "exclude-test-agent", "conductor:message:assistant", "2099-12-31T00:00:00Z", "zebraexclude agent transcript", "exclude-test-agent-thread");
       insert.run("discord", "exclude-test-chat", "message:dm", "2099-12-30T00:00:00Z", "zebraexclude chat message", "exclude-test-chat-thread");
       db.close();
@@ -543,6 +543,7 @@ describe("API Smoke Tests", () => {
       const sources = json.events.map((e: { source: string }) => e.source);
       expect(sources).toContain("discord");
       expect(sources).not.toContain("conductor");
+      expect(sources).not.toContain("spotify-friends");
     });
 
     test("GET /api/search with empty exclude_sources includes everything", async () => {
@@ -560,6 +561,11 @@ describe("API Smoke Tests", () => {
       const json = await res.json();
       const sources = json.events.map((e: { source: string }) => e.source);
       expect(sources).toContain("conductor");
+    });
+
+    test("an explicit search can still find legacy events", async () => {
+      const res = await app.request("/api/search?q=zebraexclude&source=spotify-friends");
+      expect((await res.json()).events).toMatchObject([{ source: "spotify-friends" }]);
     });
 
     test("GET /api/search stops before dispatch for an aborted request", async () => {
@@ -1244,106 +1250,6 @@ describe("API Smoke Tests", () => {
       expect(json.name).toBeNull();
       expect(json.imageUrl).toBeNull();
       expect(json.createdDate).toBeNull();
-    });
-
-    test("GET /api/music/friends/latest returns latest listen per resolved friend", async () => {
-      const db = getDb();
-      const contact = db.prepare("INSERT INTO contacts (display_name) VALUES (?) RETURNING id").get(
-        "Alice Friend",
-      ) as { id: number };
-      upsertIdentity(db, {
-        platform: "spotify",
-        platformId: "alice_spotify",
-        displayName: "Alice Spotify",
-        avatarUrl: "https://i.scdn.co/image/abc123",
-      });
-      db.prepare("UPDATE identities SET contact_id = ? WHERE platform = 'spotify' AND platform_id = ?").run(
-        contact.id,
-        "alice_spotify",
-      );
-      upsertIdentity(db, {
-        platform: "spotify",
-        platformId: "bob_spotify",
-        displayName: "Bob Spotify",
-      });
-
-      const insert = db.prepare(`
-        INSERT INTO events (
-          source, source_id, source_account, type, timestamp,
-          title, content, people, tags, raw_data
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      insert.run(
-        "spotify-friends",
-        "sf-alice-old",
-        "alice_spotify",
-        "listen:track:friend",
-        "2024-03-01T10:00:00.000Z",
-        "Old Song",
-        "Old Song by Test Artist",
-        JSON.stringify(["spotify:alice_spotify"]),
-        JSON.stringify(["artist:Test Artist"]),
-        JSON.stringify({
-          user: { name: "Alice Raw" },
-          track: { album: { name: "Old Album" }, imageUrl: "https://example.com/old.jpg" },
-        }),
-      );
-      insert.run(
-        "spotify-friends",
-        "sf-alice-new",
-        "alice_spotify",
-        "listen:track:friend",
-        "2024-03-02T10:00:00.000Z",
-        "New Song",
-        "New Song by New Artist",
-        JSON.stringify(["spotify:alice_spotify"]),
-        JSON.stringify(["artist:New Artist"]),
-        JSON.stringify({
-          user: { name: "Alice Raw" },
-          track: { album: { name: "New Album" }, imageUrl: "https://example.com/new.jpg" },
-        }),
-      );
-      insert.run(
-        "spotify-friends",
-        "sf-bob-new",
-        "bob_spotify",
-        "listen:track:friend",
-        "2024-03-03T10:00:00.000Z",
-        "Bob Song",
-        "Bob Song by Bob Artist",
-        JSON.stringify(["spotify:bob_spotify"]),
-        JSON.stringify(["artist:Bob Artist"]),
-        JSON.stringify({
-          user: { name: "Bob Raw" },
-          track: { album: { name: "Bob Album" }, imageUrl: "https://example.com/bob.jpg" },
-        }),
-      );
-      db.close();
-
-      const res = await app.request("/api/music/friends/latest");
-      expect(res.status).toBe(200);
-      const json = await res.json();
-      const alice = json.friends.find(
-        (friend: { person: string }) => friend.person === "spotify:alice_spotify",
-      );
-      const bob = json.friends.find(
-        (friend: { person: string }) => friend.person === "spotify:bob_spotify",
-      );
-      expect(alice).toMatchObject({
-        contactId: contact.id,
-        name: "Alice Friend",
-        avatarUrl: `/api/contacts/${contact.id}/photo`,
-        trackName: "New Song",
-        artistName: "New Artist",
-        albumName: "New Album",
-        imageUrl: "https://example.com/new.jpg",
-      });
-      expect(bob).toMatchObject({
-        contactId: null,
-        name: "Bob Spotify",
-        trackName: "Bob Song",
-        artistName: "Bob Artist",
-      });
     });
 
     test("GET /api/music/recent returns recent plays with cached artwork", async () => {
