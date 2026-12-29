@@ -98,3 +98,30 @@ it("keeps a manual view across late journeys, pin refreshes, resizes and style c
   fireEvent.click(view.getByRole("button", { name: "All day" }));
   expect(fit.mock.lastCall?.[0]).toEqual([0, 0, 5, 4]);
 });
+
+it("says when the day's pins failed to load, and keeps loaded pins when a later refresh fails", async () => {
+  const pin = {
+    id: 3, source: "google-location", type: "location:visit", title: "Park", location_name: null,
+    timestamp: "2026-01-01T09:00:00Z", latitude: 4, longitude: 5,
+  };
+  const outage = () => Response.json({ error: "Synthetic outage" }, { status: 503 });
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(outage())
+    .mockResolvedValueOnce(Response.json({ events: [pin], count: 1 }))
+    .mockResolvedValueOnce(outage()));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(() => (
+    <QueryClientProvider client={client}>
+      <MapPane date="2026-01-01" journeys={[]} onShowAll={() => {}} onClose={() => {}} />
+    </QueryClientProvider>
+  ));
+  expect(await view.findByRole("alert")).toHaveTextContent("Couldn’t load map pins.");
+  expect(view.queryByText("0 pins")).toBeNull();
+
+  fireEvent.click(view.getByRole("button", { name: "Try again" }));
+  expect(await view.findByText("1 pin")).toBeVisible();
+  await client.refetchQueries({ queryKey: queryKeys.mapEventsRoot() });
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(view.getByText("1 pin")).toBeVisible();
+  expect(view.queryByRole("alert")).toBeNull();
+});

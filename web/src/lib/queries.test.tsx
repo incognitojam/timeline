@@ -122,7 +122,7 @@ describe("contact membership mutations", () => {
       if (init?.method === "DELETE" && /\/api\/contacts\/\d+$/.test(String(url))) {
         return Promise.resolve(Response.json({ success: true }));
       }
-      return Promise.resolve(new Response(null, { status: 200 }));
+      return Promise.resolve(Response.json({ success: true }));
     }));
     render(() => (
       <QueryClientProvider client={queryClient}>
@@ -157,6 +157,29 @@ describe("contact membership mutations", () => {
     expect(getAvatarUrl("phone:alice")).toBeNull();
     expect(avatarSrc(url)).not.toBe(original);
     expect(avatarSrc("/api/contacts/2/photo")).toBe("/api/contacts/2/photo");
+  });
+
+  it("puts back everyone that overlapping batches could not link, and nobody they did", async () => {
+    const people = ["alice", "alicia", "bob", "bobby"].map((id) => ({ identifier: `discord:${id}` }));
+    queryClient.setQueryData(queryKeys.unlinkedIdentities(), people);
+    queryClient.setQueryData(queryKeys.linkSuggestions(), { suggestions: people.map((identity) => ({ identity })) });
+    const replies = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()] as const;
+    vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(replies[0].promise).mockReturnValueOnce(replies[1].promise));
+    const refuse = (identifier: string) => Response.json({ success: false, linked: 1, errors: [{ identifier, error: "Identity not found" }] });
+
+    const first = mutations.batchLink.mutateAsync(people.slice(0, 2).map((person) => ({ ...person, contactId: 1 })));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    const second = mutations.batchLink.mutateAsync(people.slice(2).map((person) => ({ ...person, contactId: 2 })));
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(queryClient.getQueryData(queryKeys.unlinkedIdentities())).toEqual([]);
+    replies[0].resolve(refuse("discord:alicia"));
+    await first;
+    replies[1].resolve(refuse("discord:bobby"));
+    await second;
+
+    const left = [people[1], people[3]];
+    expect(queryClient.getQueryData(queryKeys.unlinkedIdentities())).toEqual(left);
+    expect(queryClient.getQueryData(queryKeys.linkSuggestions())).toEqual({ suggestions: left.map((identity) => ({ identity })) });
   });
 
   it("drops a participant's cached photo when hiding the contact", async () => {

@@ -33,6 +33,7 @@ import {
   IconSync,
   IconTimeline,
 } from "../ui/icons";
+import LoadError from "../ui/LoadError";
 
 type NavigationIconComponent = Component<{ class?: string; "aria-hidden"?: boolean }>;
 
@@ -57,6 +58,8 @@ const NAVIGATION_ICONS: Record<NavigationIcon, NavigationIconComponent> = {
 
 interface NavigationProps {
   statsSummary: string;
+  statsFailed: boolean;
+  onRetryStats: () => unknown;
   authEnabled: boolean;
   onLogout: () => void;
 }
@@ -197,6 +200,13 @@ function DesktopNavigation(props: NavigationProps) {
       class="hidden h-full w-[5.5rem] shrink-0 document-scroll:sticky document-scroll:top-0 document-scroll:h-dvh flex-col border-r border-border bg-card min-[600px]:flex 2xl:w-60"
     >
       <TimelineBrand statsSummary={props.statsSummary} />
+      <Show when={props.statsFailed}>
+        <LoadError
+          what="totals"
+          class="px-2 pb-2 text-center text-[0.625rem] 2xl:px-5 2xl:text-left"
+          onRetry={() => props.onRetryStats()}
+        />
+      </Show>
 
       <nav aria-label="Primary" class="scrollbar-hide flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 pb-2">
         <span class="hidden px-4 pb-1 pt-2 font-mono text-[0.625rem] uppercase tracking-[0.16em] text-muted-foreground 2xl:block">

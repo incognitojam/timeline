@@ -25,6 +25,7 @@ import { buildEventUrl, ROUTES } from "../lib/routes";
 import { getSourceColorStyle } from "../lib/source-styles";
 import { IconClose, IconSearch } from "../ui/icons";
 import SegmentedControl from "../ui/SegmentedControl";
+import LoadError from "../ui/LoadError";
 
 type PaneMode = "semantic" | "keyword";
 
@@ -251,7 +252,17 @@ export default function EvalView() {
           </form>
 
           <div class="space-y-1">
-            <For each={cases()} fallback={<p class="text-sm text-muted-foreground px-1">No eval cases yet.</p>}>
+            <Show when={casesQuery.isLoadingError}>
+              <LoadError what="eval cases" class="px-1 text-sm" onRetry={() => casesQuery.refetch()} />
+            </Show>
+            <For
+              each={cases()}
+              fallback={
+                <Show when={!casesQuery.isLoadingError}>
+                  <p class="text-sm text-muted-foreground px-1">No eval cases yet.</p>
+                </Show>
+              }
+            >
               {(evalCase) => (
                 <button
                   class={`w-full rounded-lg p-2.5 text-left transition-colors ${
@@ -275,7 +286,9 @@ export default function EvalView() {
           when={detail()}
           fallback={
             <div class="rounded-lg bg-card p-8 text-center text-muted-foreground">
-              Select a case, or create one to start labelling.
+              <Show when={caseQuery.isLoadingError} fallback="Select a case, or create one to start labelling.">
+                <LoadError what="this case" onRetry={() => caseQuery.refetch()} />
+              </Show>
             </div>
           }
         >

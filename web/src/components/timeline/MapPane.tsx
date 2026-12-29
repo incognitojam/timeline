@@ -17,6 +17,7 @@ import type { Journey } from "../map/RouteOutline";
 import MapCanvas from "../map/Map";
 import { getMapStyle, HAS_MAP_TILES } from "../map/mapStyles";
 import SourceIcon from "../SourceIcon";
+import LoadError from "../../ui/LoadError";
 
 interface Props {
   date: string;
@@ -185,9 +186,11 @@ export default function MapPane(props: Props) {
           <div class="flex items-center gap-2">
             <h2 class="font-medium text-foreground text-sm">Map</h2>
             <span class="text-xs text-muted-foreground">
-              <span class={staleContentClass(mapEventsAreStale())} aria-busy={mapEventsAreStale()}>
-                {events().length} {events().length === 1 ? "pin" : "pins"}
-              </span>
+              <Show when={!eventsQuery.isLoadingError} fallback="Pins unavailable">
+                <span class={staleContentClass(mapEventsAreStale())} aria-busy={mapEventsAreStale()}>
+                  {events().length} {events().length === 1 ? "pin" : "pins"}
+                </span>
+              </Show>
               <Show when={journeys().length}>
                 {" · "}{journeys().length} {journeys().length === 1 ? "journey" : "journeys"}
               </Show>
@@ -221,6 +224,9 @@ export default function MapPane(props: Props) {
             )}
           </For>
         </div>
+        <Show when={eventsQuery.isLoadingError}>
+          <LoadError what="map pins" class="mt-2 text-xs" onRetry={() => eventsQuery.refetch()} />
+        </Show>
       </div>
 
       {/* Map container */}

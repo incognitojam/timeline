@@ -146,6 +146,17 @@ describe("AttachmentDetailModal", () => {
     expect(await screen.findByRole("button", { name: /^Generate$/ })).toBeInTheDocument();
   });
 
+  it("does not claim that no models are configured when they fail to load", async () => {
+    const fetchMock = stubFetch(IMAGE_DETAIL);
+    const respond = fetchMock.getMockImplementation() as typeof fetch;
+    fetchMock.mockImplementation((input, init) => String(input).includes("/api/summary/models")
+      ? Promise.resolve(Response.json({ error: "Synthetic outage" }, { status: 503 }))
+      : respond(input, init));
+    renderModal(IMAGE_DETAIL);
+    expect(await screen.findByText("Couldn’t load AI models.", { exact: false })).toBeVisible();
+    expect(screen.queryByText("No vision models are configured.")).toBeNull();
+  });
+
   it("hides the generate section for non-describable attachments", async () => {
     const video: AttachmentDetail = {
       ...IMAGE_DETAIL,

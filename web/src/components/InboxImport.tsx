@@ -1,6 +1,6 @@
 import { canImportClaudeBatch, canonicalPart, completeParts } from "@platforms/claude/shared/parts";
 import { createSignal, For, onCleanup, Show } from "solid-js";
-import { type InboxSourceInfo, type InboxUpload, type UploadInboxResponse, waitForJob } from "../lib/api";
+import { ApiError, type InboxSourceInfo, type InboxUpload, type UploadInboxResponse, waitForJob } from "../lib/api";
 import { summarizeInboxJob } from "../lib/sync-jobs";
 import { formatFileSize, formatRelativeTime } from "../lib/format";
 import { useUploadInboxFile } from "../lib/queries";
@@ -100,8 +100,8 @@ export default function InboxImport(props: {
     let result: Awaited<ReturnType<typeof uploadInboxFileMutation.mutateAsync>>;
     try {
       result = await uploadInboxFileMutation.mutateAsync({ file, source });
-    } catch {
-      setUploadMessage({ message: "Upload failed", success: false });
+    } catch (error) {
+      setUploadMessage({ message: error instanceof ApiError ? error.message : "Upload failed", success: false });
       return;
     }
 

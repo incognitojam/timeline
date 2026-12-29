@@ -1,5 +1,5 @@
 import { createSignal, onCleanup } from "solid-js";
-import { checkClaudeDownload } from "../../lib/api";
+import { ApiError, checkClaudeDownload } from "../../lib/api";
 
 export default function ClaudeDownloadCheck() {
   const [busy, setBusy] = createSignal(false);
@@ -13,8 +13,8 @@ export default function ClaudeDownloadCheck() {
     setMessage("Waiting for the test ZIP on the Mac…");
     try {
       setMessage(await checkClaudeDownload(controller.signal));
-    } catch {
-      setMessage("The download check was interrupted. You can still select ZIPs manually.");
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.message : "The download check was interrupted. You can still select ZIPs manually.");
     } finally {
       setBusy(false);
     }

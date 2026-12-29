@@ -1,3 +1,4 @@
+import LoadError from "../ui/LoadError";
 import { DEFAULT_HIDDEN_SOURCES } from "@shared/sources";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { AttachmentListItem } from "../lib/api";
@@ -125,10 +126,13 @@ export default function AttachmentsView() {
             hiddenSources={hiddenSources()}
             onToggleSource={toggleHiddenSource}
             onClearSources={() => setHiddenSources(new Set<string>())}
-            emptyMessage="No sources with attachments yet."
+            emptyMessage={statsQuery.isLoadingError ? "Sources unavailable." : "No sources with attachments yet."}
             align="left"
             compact
           />
+          <Show when={statsQuery.isLoadingError}>
+            <LoadError what="sources" class="text-sm" onRetry={() => statsQuery.refetch()} />
+          </Show>
         </div>
 
         {/* Loading state */}

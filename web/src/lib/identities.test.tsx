@@ -8,6 +8,7 @@ import {
   getSenderLabel,
   invalidateCache,
   isResolved,
+  navigateToIdentity,
   populateCache,
   populateCacheFromParticipants,
   resolveIdentifiers,
@@ -155,7 +156,21 @@ describe("identities", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(getDisplayName(alice)).toBe("Alice");
-    expect(error).toHaveBeenCalledWith("Failed to resolve identities:", 500);
+    expect(error).toHaveBeenCalledWith("Error resolving identities:", expect.objectContaining({
+      message: "Failed to resolve identities",
+      status: 500,
+    }));
+  });
+
+  it("reports a failed contact lookup instead of opening the unlinked page", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "Synthetic outage" }, { status: 503 })));
+    vi.stubGlobal("alert", vi.fn());
+    const navigate = vi.fn();
+
+    await navigateToIdentity(navigate, alice);
+
+    expect(alert).toHaveBeenCalledWith("Couldn’t open this person. Try again.");
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it("seeds readers from conversation participants", () => {

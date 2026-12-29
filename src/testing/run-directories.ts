@@ -1,5 +1,6 @@
 /**
- * Finds test run directories left behind by runs killed before their cleanup.
+ * Creates test run directories, and finds those left behind by runs killed before
+ * their cleanup.
  *
  * A pid only identifies a process within one PID namespace, and sandboxes can
  * share a temporary directory while having their own namespace. So a directory's
@@ -9,7 +10,7 @@
  * old namespace has exited, so a matching id never hides a live owner elsewhere.
  */
 
-import { readdirSync, readlinkSync, rmSync, statSync } from "fs";
+import { mkdtempSync, readdirSync, readlinkSync, rmSync, statSync } from "fs";
 import { join } from "path";
 
 const PREFIX = "timeline-test-run-";
@@ -32,9 +33,14 @@ export function currentPidNamespace(): string | null {
   }
 }
 
-/** The mkdtemp prefix for this run's directory. */
-export function runDirectoryPrefix(): string {
-  return `${PREFIX}${currentPidNamespace() ?? "unknown"}-${process.pid}-`;
+/** The mkdtemp prefix for a run directory whose owner removes it before exiting. */
+export function runDirectoryPrefix(ownerPid = process.pid): string {
+  return `${PREFIX}${currentPidNamespace() ?? "unknown"}-${ownerPid}-`;
+}
+
+export function createRunDirectory(parent: string, ownerPid = process.pid): string {
+  removeStaleRunDirectories(parent);
+  return mkdtempSync(join(parent, runDirectoryPrefix(ownerPid)));
 }
 
 export function removeStaleRunDirectories(parent: string, namespace = currentPidNamespace()): void {
@@ -64,4 +70,11 @@ function isAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
+}
+
+// test.sh creates its own run directory, owned by the shell that removes it.
+if (import.meta.main) {
+  const [parent, ownerPid] = process.argv.slice(2);
+  if (!parent || !/^\d+$/.test(ownerPid ?? "")) throw new Error("Usage: run-directories.ts <parent> <owner-pid>");
+  console.log(createRunDirectory(parent, Number(ownerPid)));
 }

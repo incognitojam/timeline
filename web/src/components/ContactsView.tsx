@@ -1,6 +1,6 @@
 import { A, useLocation, useNavigate, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Match, Show, Switch } from "solid-js";
 import { avatarSrc } from "../lib/contact-photos";
 import { clearCache, formatIdentifier, getAvatarUrl, getDisplayName, invalidateCache, isQualifiedIdentifier, resolveIdentifiers } from "../lib/identities";
 import {
@@ -41,6 +41,7 @@ import ContactPhotoHistory from "./ContactPhotoHistory";
 import ContactSpotifySummary from "../platforms/spotify/ContactSpotifySummary";
 import Dialog from "../ui/Dialog";
 import { IconBolt, IconCheck, IconChevronLeft, IconChevronRight, IconClose, IconEdit, IconForum, IconProgress, IconRefresh } from "../ui/icons";
+import LoadError from "../ui/LoadError";
 
 // Virtual scrolling constants for suggestions list
 const SUGGESTION_ROW_HEIGHT = 100; // Approximate height per identity item
@@ -185,6 +186,7 @@ export default function ContactsView() {
   const [showCreateForm, setShowCreateForm] = createSignal(false);
   const [newContactName, setNewContactName] = createSignal("");
   const [newContactNotes, setNewContactNotes] = createSignal("");
+  const [createError, setCreateError] = createSignal<string | null>(null);
   const [showLinkModal, setShowLinkModal] = createSignal(false);
   const [selectedIdentity, setSelectedIdentity] = createSignal<UnlinkedIdentity | null>(null);
   const [linkSearch, setLinkSearch] = createSignal("");
@@ -192,6 +194,19 @@ export default function ContactsView() {
   const [suggestionsSource, setSuggestionsSource] = createSignal<string>("");
   const [batchLinkingContact, setBatchLinkingContact] = createSignal<number | null>(null);
   const [contactUpdateError, setContactUpdateError] = createSignal<string | null>(null);
+  const [listError, setListError] = createSignal<string | null>(null);
+
+  /** Runs a change, reporting a failure through `report`. Resolves to whether it worked. */
+  async function attempt(report: (message: string | null) => void, change: () => Promise<unknown>): Promise<boolean> {
+    report(null);
+    try {
+      await change();
+      return true;
+    } catch (error) {
+      report(error instanceof Error ? error.message : "Something went wrong");
+      return false;
+    }
+  }
 
 
   // Virtual scrolling state for suggestions list
@@ -321,6 +336,7 @@ export default function ContactsView() {
   // Helper to select a contact (writes to URL)
   function selectContact(id: number | null) {
     setContactUpdateError(null);
+    setListError(null);
     setSearchParams({
       id: id ?? undefined,
       unlinked: undefined,
@@ -408,6 +424,7 @@ export default function ContactsView() {
   // Helper to change view mode (syncs to URL via setViewMode)
   function changeViewMode(mode: "contacts" | "unlinked" | "skipped") {
     setViewMode(mode);
+    setListError(null);
     setSuggestionsScrollTop(0); // Reset scroll when view changes
   }
 
@@ -418,32 +435,27 @@ export default function ContactsView() {
   }
 
   async function handleRefresh() {
-    await refreshCacheMutation.mutateAsync();
+    await attempt(setListError, () => refreshCacheMutation.mutateAsync());
   }
 
   async function handleCreateContact() {
-    if (!newContactName().trim()) return;
-    const contact = await createContactMutation.mutateAsync({
-      displayName: newContactName().trim(),
-      notes: newContactNotes().trim() || undefined,
+    if (!newContactName().trim() || createContactMutation.isPending) return;
+    await attempt(setCreateError, async () => {
+      const contact = await createContactMutation.mutateAsync({
+        displayName: newContactName().trim(),
+        notes: newContactNotes().trim() || undefined,
+      });
+      setNewContactName("");
+      setNewContactNotes("");
+      setShowCreateForm(false);
+      selectContact(contact.id);
     });
-    setNewContactName("");
-    setNewContactNotes("");
-    setShowCreateForm(false);
-    selectContact(contact.id);
   }
 
   async function handleUpdateContact(id: number, updates: {
     displayName?: string; notes?: string; hidden?: boolean; dateOfBirth?: string | null; isSelf?: boolean;
   }): Promise<boolean> {
-    setContactUpdateError(null);
-    try {
-      await updateContactMutation.mutateAsync({ id, updates });
-      return true;
-    } catch (error) {
-      setContactUpdateError(error instanceof Error ? error.message : "Failed to update contact");
-      return false;
-    }
+    return attempt(setContactUpdateError, () => updateContactMutation.mutateAsync({ id, updates }));
   }
 
   async function handleSaveEdit() {
@@ -514,18 +526,21 @@ export default function ContactsView() {
     const selected = selectedContact();
     if (selected) {
       const identifier = formatIdentifier(identity.platform, identity.platform_id);
-      await unlinkIdentityMutation.mutateAsync({ identifier, contactId: selected.contact.id });
+      await attempt(setContactUpdateError, () =>
+        unlinkIdentityMutation.mutateAsync({ identifier, contactId: selected.contact.id }));
     }
   }
 
   async function handleSkipIdentity(identity: UnlinkedIdentity) {
-    await skipIdentityMutation.mutateAsync({ identifier: identity.identifier, platform: identity.platform });
-    invalidateIdentityCacheForIdentifier(identity.identifier);
+    const skipped = await attempt(setListError, () =>
+      skipIdentityMutation.mutateAsync({ identifier: identity.identifier, platform: identity.platform }));
+    if (skipped) invalidateIdentityCacheForIdentifier(identity.identifier);
   }
 
   async function handleUnskipIdentity(identity: { identifier: string; platform: string }) {
-    await unskipIdentityMutation.mutateAsync({ identifier: identity.identifier, platform: identity.platform });
-    invalidateIdentityCacheForIdentifier(identity.identifier);
+    const restored = await attempt(setListError, () =>
+      unskipIdentityMutation.mutateAsync({ identifier: identity.identifier, platform: identity.platform }));
+    if (restored) invalidateIdentityCacheForIdentifier(identity.identifier);
   }
 
   // Filtered identities computed
@@ -652,19 +667,26 @@ export default function ContactsView() {
   });
 
   async function handleCreateAndLink(identity: UnlinkedIdentity) {
+    // A second click would create a second contact.
+    if (createContactMutation.isPending || linkIdentityMutation.isPending) return;
     if (!assertQualifiedIdentity(identity.identifier)) return;
     // Create contact and add identity (mutations handle cache invalidation)
-    const contact = await createContactMutation.mutateAsync({
-      displayName: identity.displayName || getDisplayName(identity.identifier),
+    let created: Contact | undefined;
+    await attempt(setListError, async () => {
+      created = await createContactMutation.mutateAsync({
+        displayName: identity.displayName || getDisplayName(identity.identifier),
+      });
     });
-    await linkIdentityMutation.mutateAsync({
-      contactId: contact.id,
+    if (!created) return;
+    const contactId = created.id;
+    await attempt(setContactUpdateError, () => linkIdentityMutation.mutateAsync({
+      contactId,
       identifier: identity.identifier,
-    });
+    }));
 
-    // Navigate to the new contact
+    // Navigate to the new contact, even unlinked: creating it again would make a duplicate.
     setSearchParams({
-      id: contact.id,
+      id: contactId,
       view: undefined, // contacts is default
       unlinked: undefined,
       source: undefined,
@@ -677,20 +699,21 @@ export default function ContactsView() {
     setSelectedIdentity(null);
 
     // Add identity (mutation handles cache invalidation and optimistic update)
-    await linkIdentityMutation.mutateAsync({
+    await attempt(setListError, () => linkIdentityMutation.mutateAsync({
       contactId,
       identifier: identity.identifier,
-    });
+    }));
   }
 
   async function handleBatchLinkToContact(contactId: number, identifiers: string[]) {
     setBatchLinkingContact(contactId);
-    try {
-      const links = identifiers.map((identifier) => ({ identifier, contactId }));
-      await batchLinkMutation.mutateAsync(links);
-    } finally {
-      setBatchLinkingContact(null);
-    }
+    const links = identifiers.map((identifier) => ({ identifier, contactId }));
+    await attempt(setListError, async () => {
+      // The server links what it can and lists the rest.
+      const { errors } = await batchLinkMutation.mutateAsync(links);
+      if (errors.length > 0) throw new Error(`Couldn’t link ${errors.length} of ${links.length} people: ${errors[0]?.error}`);
+    });
+    setBatchLinkingContact(null);
   }
 
   function formatTimestamp(ts: string | Date | null): string {
@@ -785,7 +808,7 @@ export default function ContactsView() {
               </label>
               <button
                 class="px-2 py-1 text-sm bg-primary text-primary-foreground rounded hover:bg-primary/90"
-                onClick={() => setShowCreateForm(true)}
+                onClick={() => { setCreateError(null); setShowCreateForm(true); }}
               >
                 + New
               </button>
@@ -832,6 +855,10 @@ export default function ContactsView() {
           </Show>
         </div>
 
+        <Show when={listError()}>
+          {(error) => <p role="alert" class="border-b border-border px-4 py-3 text-sm text-destructive">{error()}</p>}
+        </Show>
+
         <div class="flex-1 overflow-auto relative">
             {/* Contacts List */}
             <Show when={viewMode() === "contacts"}>
@@ -841,7 +868,7 @@ export default function ContactsView() {
               >
                 <Show
                   when={!contactsQuery.isLoadingError}
-                  fallback={<div class="p-4 text-destructive">Failed to load contacts.</div>}
+                  fallback={<LoadError what="contacts" class="p-4 text-sm" onRetry={() => contactsQuery.refetch()} />}
                 >
                   <For each={filteredContacts()} fallback={<div class="p-4 text-muted-foreground">No contacts found</div>}>
                     {(contact) => (
@@ -921,8 +948,18 @@ export default function ContactsView() {
                   </button>
                 </Show>
 
+                <Show when={linkSuggestionsQuery.isLoadingError}>
+                  <LoadError what="link suggestions" class="p-4 text-sm" onRetry={() => linkSuggestionsQuery.refetch()} />
+                </Show>
+                <Show when={unlinkedQuery.isLoadingError}>
+                  <LoadError what="unlinked people" class="p-4 text-sm" onRetry={() => unlinkedQuery.refetch()} />
+                </Show>
+                <Show when={unlinkedQuery.isPending}>
+                  <div class="p-4 text-muted-foreground">Loading people...</div>
+                </Show>
+
                 {/* Empty state */}
-                <Show when={filteredIdentities().length === 0 && linkSuggestions().length === 0}>
+                <Show when={!unlinkedQuery.isPending && !unlinkedQuery.isLoadingError && !linkSuggestionsQuery.isLoadingError && filteredIdentities().length === 0 && linkSuggestions().length === 0}>
                   <div class="flex-1 flex items-center justify-center p-4 text-muted-foreground">
                     All people have been linked!
                   </div>
@@ -1030,7 +1067,14 @@ export default function ContactsView() {
             {/* Skipped Identities List */}
             <Show when={viewMode() === "skipped"}>
               <Show when={filteredSkippedIdentities().length === 0}>
-                <div class="p-4 text-muted-foreground">No skipped identities</div>
+                <Show when={!skippedQuery.isPending} fallback={<div class="p-4 text-muted-foreground">Loading people...</div>}>
+                  <Show
+                    when={skippedQuery.isLoadingError}
+                    fallback={<div class="p-4 text-muted-foreground">No skipped identities</div>}
+                  >
+                    <LoadError what="skipped people" class="p-4 text-sm" onRetry={() => skippedQuery.refetch()} />
+                  </Show>
+                </Show>
               </Show>
               <Show when={filteredSkippedIdentities().length > 0}>
                 <div class="absolute inset-0 overflow-auto pb-10">
@@ -1096,6 +1140,10 @@ export default function ContactsView() {
           >
             <IconChevronLeft class="h-4 w-4" aria-hidden /> People
           </A>
+          {/* The list, with its own copy, is not on screen here. */}
+          <Show when={listError()}>
+            {(error) => <p role="alert" class="px-4 pb-2 text-sm text-destructive md:hidden">{error()}</p>}
+          </Show>
         </Show>
         {/* Unlinked Identity Detail */}
         <Show when={selectedUnlinked()}>
@@ -1208,6 +1256,11 @@ export default function ContactsView() {
                     </button>
                   </div>
                   <div class="space-y-2">
+                    <Show when={!identityEventsQuery.isPending} fallback={<RecentEventsSkeleton />}>
+                    <Show
+                      when={!identityEventsQuery.isLoadingError}
+                      fallback={<LoadError what="recent events" onRetry={() => identityEventsQuery.refetch()} />}
+                    >
                     <For each={identityEvents()} fallback={<div class="text-muted-foreground">No events found</div>}>
                       {(event) => (
                         <button
@@ -1227,8 +1280,8 @@ export default function ContactsView() {
                               <span class="font-mono">{formatTimestamp(event.timestamp)}</span>
                             </span>
                           </div>
-                          <Show when={event.title}>
-                            <div class="font-medium truncate">{event.title}</div>
+                          <Show when={event.conversation_title || event.title}>
+                            <div class="font-medium truncate">{event.conversation_title || event.title}</div>
                           </Show>
                           <Show when={event.content && event.content !== event.title}>
                             <div class="text-sm text-muted-foreground truncate">{event.content}</div>
@@ -1236,6 +1289,8 @@ export default function ContactsView() {
                         </button>
                       )}
                     </For>
+                    </Show>
+                    </Show>
                   </div>
                 </div>
               </div>
@@ -1244,6 +1299,16 @@ export default function ContactsView() {
         </Show>
 
         {/* Contact Detail */}
+        <Show when={!selectedUnlinked() && selectedContactId() !== undefined && !selectedContact()}>
+          <div class="p-4 pt-2 md:p-6 max-w-3xl mx-auto">
+            <Switch fallback={<p class="text-muted-foreground">Contact not found</p>}>
+              <Match when={selectedContactQuery.isPending}><ContactDetailSkeleton /></Match>
+              <Match when={selectedContactQuery.isLoadingError}>
+                <LoadError what="this contact" onRetry={() => selectedContactQuery.refetch()} />
+              </Match>
+            </Switch>
+          </div>
+        </Show>
         <Show when={!selectedUnlinked() && selectedContactId() !== undefined && selectedContact()}>
           {(selected) => (
             <div
@@ -1399,12 +1464,17 @@ export default function ContactsView() {
               />
 
               {/* AI Memories */}
-              <ContactMemories
-                memories={selected().memories ?? []}
-                contactId={selected().contact.id}
-                onAdd={(content) => createMemoryMutation.mutateAsync({ contactId: selected().contact.id, content })}
-                onDelete={(memoryId) => deleteMemoryMutation.mutateAsync({ contactId: selected().contact.id, memoryId })}
-              />
+              {/* Keyed, so a draft or an error never carries over to another contact. */}
+              <Show when={selected().contact.id} keyed>
+                {(contactId) => (
+                  <ContactMemories
+                    memories={selected().memories ?? []}
+                    contactId={contactId}
+                    onAdd={(content) => createMemoryMutation.mutateAsync({ contactId, content })}
+                    onDelete={(memoryId) => deleteMemoryMutation.mutateAsync({ contactId, memoryId })}
+                  />
+                )}
+              </Show>
 
               {/* Identities */}
               <div class="mb-6">
@@ -1445,6 +1515,9 @@ export default function ContactsView() {
               </div>
 
               {/* Suggested Identities */}
+              <Show when={contactSuggestionsQuery.isLoadingError}>
+                <LoadError what="suggested identities" class="mb-6 text-sm" onRetry={() => contactSuggestionsQuery.refetch()} />
+              </Show>
               <Show when={contactSuggestions().length > 0}>
                 <div class="mb-6">
                   <h2 class="text-lg font-semibold mb-3">
@@ -1474,12 +1547,10 @@ export default function ContactsView() {
                           </span>
                           <button
                             class="px-2 py-1 text-xs bg-primary text-primary-foreground rounded hover:bg-primary/90"
-                            onClick={async () => {
-                              await linkIdentityMutation.mutateAsync({
-                                contactId: selected().contact.id,
-                                identifier: suggestion.alias,
-                              });
-                            }}
+                            onClick={() => void attempt(setContactUpdateError, () => linkIdentityMutation.mutateAsync({
+                              contactId: selected().contact.id,
+                              identifier: suggestion.alias,
+                            }))}
                           >
                             Link
                           </button>
@@ -1487,11 +1558,11 @@ export default function ContactsView() {
                             class="px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
                             onClick={async () => {
                               const parts = suggestion.alias.split(":");
-                              await skipIdentityMutation.mutateAsync({
+                              const skipped = await attempt(setContactUpdateError, () => skipIdentityMutation.mutateAsync({
                                 identifier: suggestion.alias,
                                 platform: parts[0],
-                              });
-                              invalidateIdentityCacheForIdentifier(suggestion.alias);
+                              }));
+                              if (skipped) invalidateIdentityCacheForIdentifier(suggestion.alias);
                             }}
                           >
                             Skip
@@ -1527,6 +1598,10 @@ export default function ContactsView() {
                 </div>
                 <div class="space-y-2">
                   <Show when={!contactEventsLoading()} fallback={<RecentEventsSkeleton />}>
+                  <Show
+                    when={!contactEventsQuery.isLoadingError}
+                    fallback={<LoadError what="recent events" onRetry={() => contactEventsQuery.refetch()} />}
+                  >
                   <For each={recentEvents()} fallback={<div class="text-muted-foreground">No events found</div>}>
                     {(event) => (
                       <button
@@ -1546,8 +1621,8 @@ export default function ContactsView() {
                             <span class="font-mono">{formatTimestamp(event.timestamp)}</span>
                           </span>
                         </div>
-                        <Show when={event.title}>
-                          <div class="font-medium truncate">{event.title}</div>
+                        <Show when={event.conversation_title || event.title}>
+                          <div class="font-medium truncate">{event.conversation_title || event.title}</div>
                         </Show>
                         <Show when={event.content && event.content !== event.title}>
                           <div class="text-sm text-muted-foreground truncate">{event.content}</div>
@@ -1555,6 +1630,7 @@ export default function ContactsView() {
                       </button>
                     )}
                   </For>
+                  </Show>
                   </Show>
                 </div>
               </div>
@@ -1719,6 +1795,10 @@ export default function ContactsView() {
             </Show>
             <Show when={viewMode() === "unlinked"}>
               <div class="text-center max-w-md px-4">
+                {/* On a phone the suggestions are this screen, and the list with its own copy is hidden. */}
+                <Show when={showsSuggestions() && linkSuggestionsQuery.isLoadingError}>
+                  <LoadError what="link suggestions" class="mb-4 text-sm md:hidden" onRetry={() => linkSuggestionsQuery.refetch()} />
+                </Show>
                 <p class="text-lg mb-2">Link people to contacts</p>
                 <p class="text-sm">
                   Use "Create Contact" to create a new contact from an unlinked person,
@@ -1778,6 +1858,9 @@ export default function ContactsView() {
                   onInput={(e) => setNewContactNotes(e.currentTarget.value)}
                 />
               </div>
+              <Show when={createError()}>
+                {(error) => <p role="alert" class="text-sm text-destructive">{error()}</p>}
+              </Show>
               <div class="flex justify-end gap-2">
                 <button
                   class="px-4 py-2 text-sm border border-border rounded hover:bg-accent"
@@ -1881,7 +1964,13 @@ export default function ContactsView() {
                 </For>
               </Show>
 
-              <Show when={filteredContactsForLink().suggested.length === 0 && filteredContactsForLink().others.length === 0}>
+              <Show when={suggestedContactsQuery.isLoadingError}>
+                <LoadError what="suggested contacts" class="p-2 text-sm" onRetry={() => suggestedContactsQuery.refetch()} />
+              </Show>
+              <Show when={contactsQuery.isLoadingError}>
+                <LoadError what="contacts" class="p-2 text-sm" onRetry={() => contactsQuery.refetch()} />
+              </Show>
+              <Show when={!contactsQuery.isPending && !contactsQuery.isLoadingError && filteredContactsForLink().suggested.length === 0 && filteredContactsForLink().others.length === 0}>
                 <div class="text-muted-foreground p-2">No contacts found</div>
               </Show>
             </div>
@@ -2257,13 +2346,26 @@ function ContactMemories(props: {
 }) {
   const [adding, setAdding] = createSignal(false);
   const [draft, setDraft] = createSignal("");
+  const [error, setError] = createSignal<string | null>(null);
+  const reportError = (cause: unknown) => setError(cause instanceof Error ? cause.message : "Something went wrong");
 
   const handleAdd = async () => {
     const content = draft().trim();
     if (!content) return;
-    await props.onAdd(content);
+    setError(null);
+    try {
+      await props.onAdd(content);
+    } catch (cause) {
+      reportError(cause);
+      return;
+    }
     setDraft("");
     setAdding(false);
+  };
+
+  const handleDelete = (memoryId: number) => {
+    setError(null);
+    props.onDelete(memoryId).catch(reportError);
   };
 
   return (
@@ -2315,6 +2417,10 @@ function ContactMemories(props: {
         </div>
       </Show>
 
+      <Show when={error()}>
+        {(message) => <p role="alert" class="mb-3 text-sm text-destructive">{message()}</p>}
+      </Show>
+
       <div class="space-y-2">
         <For each={props.memories} fallback={
           <Show when={!adding()}>
@@ -2331,7 +2437,7 @@ function ContactMemories(props: {
               </div>
               <button
                 class="text-xs text-muted-foreground hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                onClick={() => props.onDelete(memory.id)}
+                onClick={() => handleDelete(memory.id)}
               >
                 Delete
               </button>

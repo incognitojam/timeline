@@ -16,7 +16,9 @@ failure cannot prevent the original `close()` call; it is reported by the final
 check instead of being thrown into application code.
 
 The preload's final `afterAll` sends the deduplicated recording to a fresh process
-so suite mocks and old-schema fixtures cannot change the check's schemas. Replay
+so suite mocks and old-schema fixtures cannot change the check's schemas. In a
+parallel run that hook fires for every test file, so each file saves its recording
+and `./test.sh` checks them all together at the end. Replay
 only prepares EXPLAIN QUERY PLAN; it never executes recorded SQL. DDL, PRAGMA,
 transaction control and EXPLAIN statements are skipped. Batches are split outside
 strings, comments and trigger bodies.

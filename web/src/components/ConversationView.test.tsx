@@ -313,8 +313,10 @@ describe("ConversationView", () => {
     await waitFor(() => expect(view.history.get()).toBe("/contacts?id=42"));
   });
 
-  it("uses the focused message response to title a day pane opened from a WhatsApp event link", async () => {
-    const jid = "120363000000000001@g.us";
+  it.each([
+    { jid: "120363000000000001@g.us", loading: "WhatsApp" },
+    { jid: "+447700900001", loading: "+447700900001" },
+  ])("titles a day pane opened from an event link of $jid from the focused message response", async ({ jid, loading }) => {
     const pane = {
       id: "pane", conversationSource: "whatsapp", conversationId: jid, conversationTitle: jid,
       conversationSourceAccount: "owner", focusEventId: 42,
@@ -330,7 +332,7 @@ describe("ConversationView", () => {
         </MemoryRouter>
       </QueryClientProvider>
     ));
-    expect(view.getByRole("heading")).toHaveTextContent(/^WhatsApp$/);
+    expect(view.getByRole("heading").textContent).toBe(loading);
     response.resolve(Response.json({
       title: "Alice", targetIndex: 0, hasBefore: false, hasAfter: false,
       events: [{

@@ -18,6 +18,8 @@ function renderNavigation(path = "/") {
         component={() => (
           <Navigation
             statsSummary="24 events · 3 sources"
+            statsFailed={false}
+            onRetryStats={vi.fn()}
             authEnabled
             onLogout={onLogout}
           />

@@ -1,7 +1,7 @@
 import { canonicalPart, type ClaudePart, completeParts, isDownloadLink, linkLifetimeMs } from "@platforms/claude/shared/parts";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 
-import { collectClaudeExport, type UploadInboxResponse } from "../../lib/api";
+import { ApiError, collectClaudeExport, type UploadInboxResponse } from "../../lib/api";
 
 class ManifestError extends Error {}
 
@@ -85,9 +85,10 @@ export default function ClaudeManifest(props: {
         if (part) setOpened(previous => new Set(previous).add(part.filename));
       });
       if (!disposed) props.finish(result);
-    } catch {
+    } catch (cause) {
       if (!disposed) setError(controller.signal.aborted
         ? "Stopped. A download already open on the Mac may still finish. Select the ZIPs from Downloads."
+        : cause instanceof ApiError ? cause.message
         : "Download interrupted. Check the Mac’s Downloads folder before opening any link again.");
     } finally {
       controller.abort();

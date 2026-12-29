@@ -41,3 +41,15 @@ export interface T3Target {
   project: T3Choice;
   chat: T3Choice;
 }
+
+export type FollowSource = "discord" | "google-messages";
+export const DISCORD_SUBSCRIPTION = "/api/discord/subscription";
+export const GOOGLE_MESSAGES_SUBSCRIPTION = "/api/google-messages/subscription";
+
+export function subscriptionPath(source: FollowSource) {
+  return source === "discord" ? DISCORD_SUBSCRIPTION : GOOGLE_MESSAGES_SUBSCRIPTION;
+}
+
+export type ConversationSubscription =
+  | { active: false; direct?: boolean; manual?: boolean; unavailable?: string }
+  | { active: true; target?: T3Target; id: string; lastAccepted: string | null; problem: string | null };

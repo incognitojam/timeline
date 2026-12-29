@@ -18,6 +18,7 @@ import Dialog from "../ui/Dialog";
 import { IconChevronLeft, IconChevronRight } from "../ui/icons";
 import ContactSelector from "./ContactSelector";
 import { Markdown } from "./Markdown";
+import LoadError from "../ui/LoadError";
 
 const BUTTON = "rounded-sm border border-border px-3 py-1.5 text-sm text-foreground transition-colors enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 const PRIMARY_BUTTON = "rounded-sm bg-primary px-3.5 py-1.5 text-sm font-medium text-primary-foreground transition-colors enabled:hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
@@ -355,6 +356,9 @@ function NotePage(props: { project: string; name: string }) {
 
               {/* Versions arrive after the note; they must not hold its page back. */}
               <Suspense>
+                <Show when={versions.isLoadingError}>
+                  <LoadError what="previous versions" class="mt-10 px-1 text-sm" onRetry={() => versions.refetch()} />
+                </Show>
                 <Show when={(versions.data ?? []).length > 0}>
                   <section class="mt-10">
                     <h2 class={`${HEADING} mb-2 px-1`}>Previous versions</h2>

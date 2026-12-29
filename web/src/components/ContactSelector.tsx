@@ -2,6 +2,7 @@ import { createSignal, createUniqueId, For, onMount, Show } from "solid-js";
 import { useContacts } from "../lib/queries";
 import type { ContactWithStats } from "../lib/types";
 import { IconClose } from "../ui/icons";
+import LoadError from "../ui/LoadError";
 
 interface Props {
   selectedContactIds: number[];
@@ -191,7 +192,10 @@ export default function ContactSelector(props: Props) {
       </Show>
 
       {/* No results message */}
-      <Show when={isOpen() && search() && filteredContacts().length === 0 && !contactsQuery.isLoading}>
+      <Show when={contactsQuery.isLoadingError}>
+        <LoadError what="contacts" class="mt-1 text-sm" onRetry={() => contactsQuery.refetch()} />
+      </Show>
+      <Show when={isOpen() && search() && filteredContacts().length === 0 && !contactsQuery.isLoading && !contactsQuery.isLoadingError}>
         <div class="absolute z-50 w-full mt-1 px-3 py-2 rounded border border-border bg-background shadow-lg text-sm text-muted-foreground">
           No contacts found
         </div>

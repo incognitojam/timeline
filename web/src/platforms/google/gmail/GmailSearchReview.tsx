@@ -3,10 +3,15 @@ import { t3ChatUrl } from "@shared/t3-integration";
 import { useLocation } from "@solidjs/router";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import SourceIcon from "../../../components/SourceIcon";
-import { reviewGmailSearch } from "../../../lib/api";
+import { ApiError, reviewGmailSearch } from "../../../lib/api";
 
 const primary = "rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground enabled:hover:bg-primary/90 disabled:opacity-40";
 const date = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+
+/** No reply, or one that does not say what happened: what was asked for may have been done. */
+function isUnconfirmed(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof ApiError && !error.explained);
+}
 
 function Request(props: { id: string }) {
   const [review, setReview] = createSignal<GmailReview>();
@@ -84,7 +89,7 @@ function Request(props: { id: string }) {
       scheduleExpiry(result);
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (sending && (error instanceof TypeError || error instanceof SyntaxError)) {
+      if (sending && isUnconfirmed(error)) {
         finish("Delivery unconfirmed. Check the chat before trying again.");
       } else finish(error instanceof Error ? error.message : "Couldn’t finish this request.");
     } finally {

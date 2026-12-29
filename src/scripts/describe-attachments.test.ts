@@ -543,8 +543,8 @@ describe("describeAttachments", () => {
       baseURL: "http://example.test/v1",
       fetch: fetchImpl,
     });
+    const timeout = spyOn(AbortSignal, "timeout");
     try {
-      const started = Date.now();
       const stats = await describeAttachments({
         db,
         mediaStore: {
@@ -566,8 +566,10 @@ describe("describeAttachments", () => {
         stoppedReason: "time-budget",
         failureSamples: [],
       });
-      expect(Date.now() - started).toBeLessThan(500);
+      expect(timeout).toHaveBeenCalledTimes(1);
+      expect(timeout.mock.calls[0]?.[0]).toBeLessThanOrEqual(25);
     } finally {
+      timeout.mockRestore();
       db.close();
     }
   });

@@ -2,6 +2,7 @@ import { createResource, Show } from "solid-js";
 import { useNavigate, useParams, A } from "@solidjs/router";
 import { fetchEvent } from "../lib/api";
 import { buildTimelineUrl } from "../lib/routes";
+import LoadError from "../ui/LoadError";
 
 /**
  * Stable deep-link target for individual events. Agents (and humans) can hand
@@ -13,6 +14,7 @@ import { buildTimelineUrl } from "../lib/routes";
  *   2. Redirect to /?date=<YYYY-MM-DD>#event-<id> using `replace`
  *      so this URL doesn't pollute history.
  *   3. On 404, render a friendly "not found" with a link back to the timeline.
+ *   4. On any other failure, say so and offer to try again.
  */
 export default function EventRedirect() {
   const params = useParams<{ id: string }>();
@@ -20,7 +22,7 @@ export default function EventRedirect() {
 
   const id = () => parseInt(params.id, 10);
 
-  const [event] = createResource(id, async (eventId) => {
+  const [event, { refetch }] = createResource(id, async (eventId) => {
     if (!Number.isFinite(eventId) || eventId <= 0) return null;
     const ev = await fetchEvent(eventId);
     if (ev) {
@@ -39,13 +41,18 @@ export default function EventRedirect() {
         fallback={<span>Loading event #{params.id}…</span>}
       >
         <Show
-          when={event() === null}
-          fallback={<span>Redirecting…</span>}
+          when={event.error === undefined}
+          fallback={<LoadError what={`event #${params.id}`} onRetry={refetch} />}
         >
-          <div class="text-center">
-            <p class="mb-2">Event #{params.id} not found.</p>
-            <A href={buildTimelineUrl()} class="text-primary underline">Back to timeline</A>
-          </div>
+          <Show
+            when={event() === null}
+            fallback={<span>Redirecting…</span>}
+          >
+            <div class="text-center">
+              <p class="mb-2">Event #{params.id} not found.</p>
+              <A href={buildTimelineUrl()} class="text-primary underline">Back to timeline</A>
+            </div>
+          </Show>
         </Show>
       </Show>
     </div>

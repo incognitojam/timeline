@@ -8,6 +8,7 @@ import {
   type LastSyncRun,
   type SchedulerSourceStatus,
   type SyncSourceInfo,
+  ApiError,
   waitForJob,
 } from "../lib/api";
 import { formatDuration, formatIntervalMs, formatRelativeTime } from "../lib/format";
@@ -234,7 +235,7 @@ export default function SyncSourceDetailView() {
   // Compact status badge shown next to the title.
   const statusBadge = createMemo((): { label: string; tone: string; pulse: boolean } => {
     if (!isSourceEnabled()) return { label: "Disabled", tone: "text-muted-foreground", pulse: false };
-    if (statusQuery.isError) return { label: "Status unavailable", tone: "text-muted-foreground", pulse: false };
+    if (statusQuery.isLoadingError) return { label: "Status unavailable", tone: "text-muted-foreground", pulse: false };
     const lastRun = sourceStatus()?.lastRun;
     if (lastRun?.isRunning) return { label: "Running", tone: "text-yellow-400", pulse: true };
     if (lastRun) {
@@ -356,9 +357,9 @@ export default function SyncSourceDetailView() {
         setSyncMessage({ message: "Lost track of job — refresh to see result", success: false });
       }
       if (!controller.signal.aborted) refresh();
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return;
-      setSyncMessage({ message: "Failed to trigger sync", success: false });
+      setSyncMessage({ message: error instanceof ApiError ? error.message : "Failed to trigger sync", success: false });
     } finally {
       activeSyncPolls.delete(controller);
       // Aborted handlers (e.g. due to source navigation) leave the syncing
@@ -429,7 +430,7 @@ export default function SyncSourceDetailView() {
                 <div class="text-sm text-muted-foreground mt-1">{desc()}</div>
               )}
             </Show>
-            <Show when={isSourceEnabled() && !statusQuery.isError && sourceStatus()?.lastRun?.skipReason}>
+            <Show when={isSourceEnabled() && !statusQuery.isLoadingError && sourceStatus()?.lastRun?.skipReason}>
               {reason => <p class="mt-1 text-sm break-words">Last run deferred: {reason()}</p>}
             </Show>
             <Show when={sourceName() === "t3code"}>
@@ -448,7 +449,7 @@ export default function SyncSourceDetailView() {
         </div>
 
         <Show
-          when={!syncSourcesQuery.isError}
+          when={!syncSourcesQuery.isLoadingError}
           fallback={
             <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
               Failed to load sync source details.
@@ -512,7 +513,8 @@ export default function SyncSourceDetailView() {
                   <LiveStatusLine status={sourceStatus()?.live} class="mt-1" />
                 </div>
 
-                {/* Aggregate stats */}
+                {/* Aggregate stats, from the history */}
+                <Show when={!historyQuery.isLoadingError}>
                 <div class="mb-6">
                   <h3 class="flex items-center gap-2 mb-3">
                     <span class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
@@ -565,6 +567,7 @@ export default function SyncSourceDetailView() {
                     />
                   </div>
                 </div>
+                </Show>
 
                 <Show when={queueDepthSummary()}>
                   {(summary) => (
@@ -611,7 +614,7 @@ export default function SyncSourceDetailView() {
                 <div>
                   <h3 class="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-3">Run history</h3>
                   <Show
-                    when={!historyQuery.isError}
+                    when={!historyQuery.isLoadingError}
                     fallback={
                       <div class="rounded-lg bg-card p-6 text-muted-foreground text-center">
                         Failed to load run history.

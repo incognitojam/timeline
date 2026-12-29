@@ -19,7 +19,7 @@ import {
   getConversationAround,
   getConversationMetadata,
   getConversationStats,
-  withDayConversationTitles,
+  withConversationTitles,
   exportConversationRange,
 } from "./conversations";
 import { createContact, getContactConversations, updateContact } from "./contacts";
@@ -206,7 +206,7 @@ describe("conversation linking by conversation_id", () => {
     expect((await getConversationMetadata(reader, { source, conversationId })).title).toBe("Carol");
     expect((await getContactConversations(reader, contact)).find(row => row.conversationId === conversationId)?.title).toBe("Alice, Bob");
     expect((await getConversationStats(reader, key)).titles).toEqual([]);
-    expect((await getConversationMetadata(reader, { ...key, conversationId: "+447700900001" })).title).toBe("+447700900001");
+    expect((await getConversationMetadata(reader, { ...key, conversationId: "+447700900001" })).title).toBe("Alice");
 
     updateContact(db, hidden, { hidden: true });
     updateContact(db, contact, { displayName: "Ally" });
@@ -216,7 +216,8 @@ describe("conversation linking by conversation_id", () => {
     expect(groups.map(row => [row.sourceAccount, row.title])).toEqual([[other, "Carol"], [sourceAccount, "Ally"]]);
     expect((await list("Bob")).total).toBe(0);
     expect((await list("Group messages from")).total).toBe(0);
-    expect((await list("Ally")).conversations).toEqual([groups[1]]);
+    // Alice's own chat in each account is found by the new name too.
+    expect((await list("Ally")).conversations.map(row => row.conversationId)).toEqual(["+447700900001", "+447700900001", conversationId]);
     const events = await getConversation(reader, key);
     expect(events.every(event => event.title === conversationId)).toBe(true);
     expect((await getConversationAround(reader, { ...key, sourceAccount: other, eventId: events[0].id })).events).toEqual([]);
@@ -224,7 +225,7 @@ describe("conversation linking by conversation_id", () => {
     const otherEvents = await getConversation(reader, { ...key, sourceAccount: other });
     const dayReader = createRecordingExecutor(db);
     // Only the two self messages are in this slice of the first account's history.
-    const day = await withDayConversationTitles(dayReader, [...events.slice(-2), ...otherEvents]);
+    const day = await withConversationTitles(dayReader, [...events.slice(-2), ...otherEvents]);
     expect(dayReader.queries).toHaveLength(1);
     const lookup = dayReader.queries[0];
     expect(JSON.parse(String(lookup.params[0]))).toHaveLength(2);
@@ -237,8 +238,85 @@ describe("conversation linking by conversation_id", () => {
     const subject = "Group messages from Book club";
     db.prepare("UPDATE events SET title = ? WHERE id = ?").run(subject, events[events.length - 1].id);
     expect((await getConversationMetadata(reader, key)).title).toBe(subject);
-    expect((await withDayConversationTitles(reader, events))[0].conversation_title).toBe(subject);
+    expect((await withConversationTitles(reader, events))[0].conversation_title).toBe(subject);
     expect((await list("Group messages from")).conversations[0].title).toBe(subject);
+  });
+
+  test("one-to-one chats titled with their own ID take the person's current name", async () => {
+    const sourceAccount = "+447700900000";
+    const numbers = ["+447700900001", "+447700900002", "+447700900003", "+447700900004", "+447700900005"];
+    const [linked, profile, handle, unknown, hidden] = numbers;
+    const lid = "100000000000006@lid";
+    const jids = [...numbers.map(number => `${number.slice(1)}@s.whatsapp.net`), lid];
+    const store = buildMsgstore({
+      chats: jids.map(jid => ({ jid })),
+      messages: jids.map((jid, index) => ({
+        chat: jid, fromMe: false, keyId: String(index), text: "Hello", timestamp: Date.UTC(2026, 0, 1, index),
+      })),
+    });
+    try {
+      importMsgstore(db, store, { sourceAccount, importBatch: "fixture" });
+    } finally {
+      store.close();
+    }
+    const alice = createContact(db, "Alice");
+    linkIdentityToContact(db, "phone", linked, alice);
+    upsertIdentity(db, { platform: "phone", platformId: linked, displayName: "Ignored" });
+    upsertIdentity(db, { platform: "phone", platformId: profile, displayName: "Bob B" });
+    upsertIdentity(db, { platform: "phone", platformId: handle, username: "carol_c" });
+    const dan = createContact(db, "Dan");
+    linkIdentityToContact(db, "phone", hidden, dan);
+    upsertIdentity(db, { platform: "phone", platformId: hidden, displayName: "Dan D" });
+    updateContact(db, dan, { hidden: true });
+    linkIdentityToContact(db, "whatsapp", "lid:100000000000006", createContact(db, "Erin"));
+
+    const reader = wrapDatabase(db);
+    const key = (conversationId: string) => ({ source: "whatsapp", sourceAccount, conversationId });
+    const titles = async () => Promise.all(
+      [...numbers, lid].map(async id => (await getConversationMetadata(reader, key(id))).title),
+    );
+    expect(await titles()).toEqual(["Alice", "Bob B", "carol_c", unknown, hidden, "Erin"]);
+    updateContact(db, alice, { displayName: "Ally" });
+    expect(await titles()).toEqual(["Ally", "Bob B", "carol_c", unknown, hidden, "Erin"]);
+
+    const list = (search?: string) => listConversations(reader, { scope: "messages", search });
+    expect((await list()).conversations.map(row => row.title)).toEqual(["Erin", hidden, unknown, "carol_c", "Bob B", "Ally"]);
+    expect((await list("Ally")).conversations.map(row => row.conversationId)).toEqual([linked]);
+    expect((await list("Ally")).total).toBe(1);
+    expect((await list("Dan")).total).toBe(0);
+    expect((await getContactConversations(reader, alice)).map(row => row.title)).toEqual(["Ally"]);
+    expect((await getConversationStats(reader, key(linked))).titles).toEqual([]);
+
+    const events = await getConversation(reader, key(linked));
+    const range = { startEventId: events[0].id, endEventId: events[0].id };
+    expect((await exportConversationRange(reader, range)).range.title).toBe("Ally");
+    const anonymised = await exportConversationRange(reader, { ...range, format: { anonymiseNames: true } });
+    expect(anonymised.range.title).toBe(linked);
+    expect(anonymised.text).not.toContain("Ally");
+    const day = await withConversationTitles(reader, events);
+    expect(groupEvents(day, { dayTimeline: true }).map(group => group.label)).toEqual(["Ally"]);
+    expect(events[0].title).toBe(linked);
+  });
+
+  test("phone and Google Messages chats titled with their number are named, without undoing a later retitle", async () => {
+    const number = "+447700900001";
+    upsertIdentity(db, { platform: "phone", platformId: number });
+    upsertIdentity(db, { platform: "phone", platformId: number });
+    linkIdentityToContact(db, "phone", number, createContact(db, "Alice"));
+    const insert = db.prepare(`
+      INSERT INTO events (source, source_id, source_account, type, timestamp, title, conversation_id, raw_data)
+      VALUES (?, ?, 'owner', 'sms:received', ?, ?, ?, '{}')
+    `);
+    insert.run("phone", "1", "2026-01-01T10:00:00Z", number, number);
+    insert.run("google-messages", "2", "2026-01-01T10:00:00Z", number, number);
+    const reader = wrapDatabase(db);
+    const list = async () => (await listConversations(reader, { scope: "messages" })).conversations;
+    expect((await list()).map(row => row.title)).toEqual(["Alice", "Alice"]);
+
+    insert.run("phone", "3", "2026-01-02T10:00:00Z", "Ali from the phone", number);
+    const events = await getConversation(reader, { source: "phone", conversationId: number });
+    expect((await list()).map(row => row.title)).toEqual(["Ali from the phone", "Alice"]);
+    expect((await withConversationTitles(reader, events)).map(event => event.conversation_title)).toEqual([undefined, undefined]);
   });
 
   test("getConversationMetadata returns Discord server breadcrumb metadata", async () => {

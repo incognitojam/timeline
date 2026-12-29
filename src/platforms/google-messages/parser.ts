@@ -329,6 +329,9 @@ function requireConversation(ctx: ImportContext, id: string, forWhat: string): G
 }
 
 function handleConversation(ctx: ImportContext, record: GmConversation): void {
+  ctx.db.query(`INSERT INTO google_messages_folders (source_account, native_id, folder) VALUES (?, ?, ?)
+    ON CONFLICT(source_account, native_id) DO UPDATE SET folder = excluded.folder
+    WHERE folder <> excluded.folder`).run(ctx.options.sourceAccount, record.id, record.folder);
   ctx.conversations.set(record.id, record);
   ctx.stats.conversations++;
   for (const participant of counterparties(record)) rememberIdentity(ctx, identityFor(participant));

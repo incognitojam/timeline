@@ -308,6 +308,25 @@ describe("API Smoke Tests", () => {
       }
     });
 
+    test("search titles a one-to-one chat with the person's name", async () => {
+      using db = getDb();
+      const number = "+447700900877";
+      try {
+        db.prepare(`
+          INSERT INTO events (source, source_account, conversation_id, type, timestamp, title, content, people, raw_data, import_batch)
+          VALUES ('whatsapp', 'owner', $number, 'message:dm', '2099-02-06T10:00:00Z', $number, 'quokkasearch', json_array('phone:' || $number), '{}', 'search-names')
+        `).run({ $number: number });
+        db.prepare("INSERT INTO identities (platform, platform_id, display_name) VALUES ('phone', ?, 'Alice Example')").run(number);
+        for (const path of ["/api/search?q=quokkasearch", "/api/recent?source=whatsapp", `/api/identities/events?identifier=phone:${encodeURIComponent(number)}`]) {
+          const { events } = await (await app.request(path)).json();
+          expect(events[0]).toMatchObject({ title: number, conversation_title: "Alice Example" });
+        }
+      } finally {
+        db.run("DELETE FROM events WHERE import_batch = 'search-names'");
+        db.run("DELETE FROM identities WHERE platform_id = '+447700900877'");
+      }
+    });
+
     test("the timeline day view skips only coding agents' raw payloads", async () => {
       using db = getDb();
       const path = "/api/day?date=2099-02-04";

@@ -202,8 +202,9 @@ export default function DayTimeline(props: Props) {
       return uris.size > 0 ? [...uris] : undefined;
     },
     async (uris) => {
-      const images = await fetchTrackImages(uris);
-      return new Map(Object.entries(images));
+      // Only decoration, and reading a failed resource would take the whole day down with it.
+      const images = await fetchTrackImages(uris).catch(() => ({}));
+      return new Map<string, string>(Object.entries(images));
     }
   );
 
