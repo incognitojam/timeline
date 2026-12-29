@@ -48,7 +48,7 @@ export interface StatementReading {
   transactions: ReadRow[];
   /** Rows left out because an earlier file already had them. */
   repeated: number;
-  /** Rows that may repeat an earlier file's under another description. */
+  /** Rows that may repeat an earlier file's, by `countLookalikes`. */
   lookalikes: number;
   pending: number;
   declined: number;

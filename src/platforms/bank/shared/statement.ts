@@ -132,7 +132,7 @@ export interface StatementPreview {
   corrected: number;
   /** Stored transactions the changed columns can't read, which stay as they are. */
   unreadable: number;
-  /** New transactions that may repeat others under a different description; 0 unless there are enough to suspect it. */
+  /** New transactions that may repeat others with the same day and amount. */
   lookalikes: number;
   /** Another account that already has most of this file. */
   otherAccount: string | null;

@@ -43,7 +43,7 @@ export interface ImportPlan {
   alreadyImported: number;
   /** Stored rows the layout can't read, or now reads as unfinished, left as they are. */
   unreadable: number;
-  /** New transactions that may be stored ones under another description; 0 unless there are enough to suspect it. */
+  /** New transactions that may be stored ones, by `countLookalikes`. */
   lookalikes: number;
 }
 

@@ -48,7 +48,7 @@ function unsettled(reading: StatementReading): string | null {
 function doubts(reading: StatementReading, plan: ImportPlan, others: readonly StoredRow[]): string | null {
   if (reading.balance.status === "wrong") return `The balance doesn't add up in ${count(reading.balance.breaks, "place", "places")}.`;
   if (reading.gaps.length > 0) return "Transactions seem to be missing from this file.";
-  if (plan.lookalikes > 0) return `${count(plan.lookalikes, "row", "rows")} may already be imported under another description.`;
+  if (plan.lookalikes > 0) return `${count(plan.lookalikes, "row", "rows")} may already be imported.`;
   if (otherAccount(others, null, reading.transactions) !== null) return "Another account already has most of these transactions.";
   return null;
 }
