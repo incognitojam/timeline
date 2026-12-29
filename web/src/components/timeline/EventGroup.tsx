@@ -1,3 +1,4 @@
+import TransactionCard from "./TransactionCard";
 import { pixelRecorderMeta } from "@platforms/pixel-recorder/meta";
 import { Show, For, Match, Switch, createSignal, createEffect, createMemo } from "solid-js";
 import type { Attachment } from "../../lib/api";
@@ -121,6 +122,9 @@ function SingleEventCard(props: Props & { event: TimelineEvent }) {
           />
         }
       >
+        <Match when={["bank", "monzo", "amex"].includes(props.event.source)}>
+          <TransactionCard event={props.event} isHighlighted={isHighlighted()} onPersonClick={props.onPersonClick} />
+        </Match>
         <Match when={props.event.source === "comma" && props.event.type === "drive"}>
           <DriveCard event={props.event} isHighlighted={isHighlighted()} />
         </Match>

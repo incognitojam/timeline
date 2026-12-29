@@ -1,3 +1,4 @@
+import { isDateOnlyTransaction } from "@shared/transaction";
 import { type EventGroupData, isConversationEventType } from "@shared/grouping";
 import { groupAIProjects } from "./aiProjectGroups";
 import { activityView, includeAIEvent, showsProjects } from "./aiActivity";
@@ -89,34 +90,21 @@ function hideDiscordConversation(
   return !!owner && /^\d+$/.test(owner) && !group.participants?.includes(`discord:${owner}`);
 }
 
-// Group events by time-of-day period
-function groupByPeriod(groups: EventGroupData<TimelineEvent>[]): {
-  morning: EventGroupData<TimelineEvent>[];
-  afternoon: EventGroupData<TimelineEvent>[];
-  evening: EventGroupData<TimelineEvent>[];
-  night: EventGroupData<TimelineEvent>[];
-} {
-  const periods = {
-    morning: [] as EventGroupData<TimelineEvent>[],
-    afternoon: [] as EventGroupData<TimelineEvent>[],
-    evening: [] as EventGroupData<TimelineEvent>[],
-    night: [] as EventGroupData<TimelineEvent>[],
+const periods = ["Time unknown", "Night", "Morning", "Afternoon", "Evening"] as const;
+
+function groupByPeriod(groups: EventGroupData<TimelineEvent>[]) {
+  const sections: Record<typeof periods[number], EventGroupData<TimelineEvent>[]> = {
+    "Time unknown": [], Night: [], Morning: [], Afternoon: [], Evening: [],
   };
 
   for (const group of groups) {
     const hour = getHour(group.timeRange.start);
-    if (hour >= 6 && hour < 12) {
-      periods.morning.push(group);
-    } else if (hour >= 12 && hour < 18) {
-      periods.afternoon.push(group);
-    } else if (hour >= 18 && hour < 24) {
-      periods.evening.push(group);
-    } else {
-      periods.night.push(group);
-    }
+    const period = isDateOnlyTransaction(group.events[0]) ? "Time unknown"
+      : hour >= 6 && hour < 12 ? "Morning" : hour >= 12 && hour < 18 ? "Afternoon"
+      : hour >= 18 && hour < 24 ? "Evening" : "Night";
+    sections[period].push(group);
   }
-
-  return periods;
+  return sections;
 }
 
 // Format date for header
@@ -515,7 +503,7 @@ export default function DayTimeline(props: Props) {
             // remount the other cards (including playing recordings).
             const p = createMemo(() => ({
               ...day(),
-              ...groupByPeriod(showHiddenDiscord() ? day().groups : day().filtered),
+              sections: groupByPeriod(showHiddenDiscord() ? day().groups : day().filtered),
             }));
             return <DayMapContext.Provider value={dayMap}>
             <Suspense fallback={null}>
@@ -535,11 +523,10 @@ export default function DayTimeline(props: Props) {
                   </div>
                 )}
               </Show>
-              {/* Night Section (12am-6am) */}
-              <Show when={p().night.length > 0}>
-                <TimeSection label="Night">
-                  <For each={p().night}>
-                    {(group) => (
+              <For each={periods}>{period => (
+                <Show when={p().sections[period].length}>
+                  <TimeSection label={period}>
+                    <For each={p().sections[period]}>{group => (
                       <EventGroup
                         group={group}
                         highlightEventId={props.highlightEventId}
@@ -557,99 +544,15 @@ export default function DayTimeline(props: Props) {
                         onDeleteEvent={props.onDeleteEvent}
                         onToggleJournal={props.onToggleJournal}
                       />
-                    )}
-                  </For>
-                </TimeSection>
-              </Show>
-
-              {/* Morning Section (6am-12pm) */}
-              <Show when={p().morning.length > 0}>
-                <TimeSection label="Morning">
-                  <For each={p().morning}>
-                    {(group) => (
-                      <EventGroup
-                        group={group}
-                        highlightEventId={props.highlightEventId}
-                        defaultExpanded={expandedGroups().has(group.id)}
-                        trackImageMap={trackImageMap()}
-                        attachmentsByEvent={data()?.attachments}
-                        recordings={p().recordings?.[group.events[0].id]}
-                        linkedCalls={p().standaloneLinks(group.events[0].id)}
-                        onOpenConversation={props.onOpenConversation}
-                        onOpenInWorkspace={props.onOpenInWorkspace}
-                        onPersonClick={handlePersonClick}
-                        onExpandedChange={handleExpandedChange}
-                        setEventRef={setEventRef}
-                        onEditEvent={props.onEditEvent}
-                        onDeleteEvent={props.onDeleteEvent}
-                        onToggleJournal={props.onToggleJournal}
-                      />
-                    )}
-                  </For>
-                </TimeSection>
-              </Show>
-
-              {/* Afternoon Section (12pm-6pm) */}
-              <Show when={p().afternoon.length > 0}>
-                <TimeSection label="Afternoon">
-                  <For each={p().afternoon}>
-                    {(group) => (
-                      <EventGroup
-                        group={group}
-                        highlightEventId={props.highlightEventId}
-                        defaultExpanded={expandedGroups().has(group.id)}
-                        trackImageMap={trackImageMap()}
-                        attachmentsByEvent={data()?.attachments}
-                        recordings={p().recordings?.[group.events[0].id]}
-                        linkedCalls={p().standaloneLinks(group.events[0].id)}
-                        onOpenConversation={props.onOpenConversation}
-                        onOpenInWorkspace={props.onOpenInWorkspace}
-                        onPersonClick={handlePersonClick}
-                        onExpandedChange={handleExpandedChange}
-                        setEventRef={setEventRef}
-                        onEditEvent={props.onEditEvent}
-                        onDeleteEvent={props.onDeleteEvent}
-                        onToggleJournal={props.onToggleJournal}
-                      />
-                    )}
-                  </For>
-                </TimeSection>
-              </Show>
-
-              {/* Evening Section (6pm-12am) */}
-              <Show when={p().evening.length > 0}>
-                <TimeSection label="Evening">
-                  <For each={p().evening}>
-                    {(group) => (
-                      <EventGroup
-                        group={group}
-                        highlightEventId={props.highlightEventId}
-                        defaultExpanded={expandedGroups().has(group.id)}
-                        trackImageMap={trackImageMap()}
-                        attachmentsByEvent={data()?.attachments}
-                        recordings={p().recordings?.[group.events[0].id]}
-                        linkedCalls={p().standaloneLinks(group.events[0].id)}
-                        onOpenConversation={props.onOpenConversation}
-                        onOpenInWorkspace={props.onOpenInWorkspace}
-                        onPersonClick={handlePersonClick}
-                        onExpandedChange={handleExpandedChange}
-                        setEventRef={setEventRef}
-                        onEditEvent={props.onEditEvent}
-                        onDeleteEvent={props.onDeleteEvent}
-                        onToggleJournal={props.onToggleJournal}
-                      />
-                    )}
-                  </For>
-                </TimeSection>
-              </Show>
+                    )}</For>
+                  </TimeSection>
+                </Show>
+              )}</For>
 
               {/* Empty state */}
               <Show when={
                 !showingGmail() && !p().filteredLink &&
-                p().morning.length === 0 &&
-                p().afternoon.length === 0 &&
-                p().evening.length === 0 &&
-                p().night.length === 0
+                periods.every(period => !p().sections[period].length)
               }>
                 <div class="text-center py-8 text-muted-foreground">
                   <Show when={hiddenChats()} fallback="No events for this day">

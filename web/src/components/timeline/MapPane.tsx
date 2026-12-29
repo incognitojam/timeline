@@ -1,3 +1,4 @@
+import { transactionLabel } from "@shared/transaction";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import * as maplibregl from "maplibre-gl";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
@@ -152,7 +153,7 @@ export default function MapPane(props: Props) {
               <span class="source-badge inline-flex items-center gap-1 rounded px-1" style={getSourceColorStyle(item.source)}>
                 <SourceIcon source={item.source} class="size-3" />{sourceLabel(item.source)}
               </span>
-              {item.type}
+              {transactionLabel(item.type)}
             </div>
             <p class="text-sm font-medium wrap-anywhere">{item.title}</p>
             <Show when={item.location_name}><p class="text-xs text-muted-foreground">@ {item.location_name}</p></Show>

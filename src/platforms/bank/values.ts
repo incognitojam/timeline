@@ -1,5 +1,6 @@
 /** Reads the dates and amounts banks write, or returns null rather than guess. */
 
+import { UNITS } from "./shared/event";
 import { zonedInstant } from "../call-recordings/filename";
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -130,9 +131,6 @@ export const HIDDEN_DESCRIPTION = "Description hidden by the bank";
 export const NO_DESCRIPTION = "Unknown";
 
 export const isHidden = (text: string) => /^\*[*\s]*$/.test(text);
-
-/** Amounts are whole ten-thousandths, so sums and comparisons are exact. */
-export const UNITS = 10_000;
 
 const SYMBOLS: Readonly<Record<string, string>> = { "£": "GBP", "€": "EUR", "₹": "INR" };
 /** Symbols several currencies share, with the one to suggest. */

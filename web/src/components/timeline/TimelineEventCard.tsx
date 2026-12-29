@@ -3,7 +3,6 @@ import { useNavigate } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import type { TimelineEvent } from "../../lib/types";
 import { getSourceColorStyle } from "../../lib/source-styles";
-import BankAccountName from "../../platforms/bank/BankAccountName";
 import SourceIcon from "../SourceIcon";
 import { getResolvedIdentity, getSenderFromEvent, getSenderIdentifier, getSenderLabel, getPeopleFromEvent } from "../../lib/identities";
 import { getEventAlbumArt, isSpotifyEvent } from "../../platforms/spotify/art";
@@ -13,7 +12,6 @@ import { viewerTimeZone } from "../../platforms/discord/timestamps";
 import { buildCodingProjectUrl } from "../../lib/routes";
 import { describeTraktSource } from "../../platforms/trakt/source";
 import { narrowPlayLayout, PlayThumbnail, PlayTitle } from "../../platforms/jellyfin/JellyfinPlays";
-import { isDateOnly } from "@platforms/bank/shared/event";
 import { isJellyfin } from "@platforms/jellyfin/shared/plays";
 import { IconDelete, IconEdit } from "../../ui/icons";
 
@@ -34,18 +32,6 @@ function parseWakaTimeRawData(raw: string): WakaTimeRawData | null {
 function extractWakaTimeProjectName(title: string | null): string | null {
   if (!title) return null;
   return title.match(/^(.+?)\s*\(/)?.[1] || title;
-}
-
-const MONZO_ACCOUNT_LABELS: Record<string, string> = {
-  uk_retail: "Personal",
-  uk_business: "Business",
-  uk_monzo_flex: "Flex",
-  uk_rewards: "Rewards",
-};
-
-function getMonzoAccountLabel(account: string | null): string | null {
-  if (!account) return null;
-  return MONZO_ACCOUNT_LABELS[account] ?? account;
 }
 
 const discordUserResolver = (id: string) => getResolvedIdentity(`discord:${id}`)?.name ?? null;
@@ -177,14 +163,12 @@ export default function TimelineEventCard(props: Props) {
           }}
         >
           {/* Time */}
-          <Show when={!isDateOnly(props.event)}>
-            <span class="text-xs text-muted-foreground shrink-0 font-mono pt-0.5">
-              {formatTime(props.event.timestamp)}
-              <Show when={props.event.end_timestamp}>
-                {(endTs) => <>{" – "}{formatTime(endTs())}</>}
-              </Show>
-            </span>
-          </Show>
+          <span class="text-xs text-muted-foreground shrink-0 font-mono pt-0.5">
+            {formatTime(props.event.timestamp)}
+            <Show when={props.event.end_timestamp}>
+              {(endTs) => <>{" – "}{formatTime(endTs())}</>}
+            </Show>
+          </span>
 
           {/* Album art thumbnail */}
           <Show when={albumArt()}>
@@ -209,12 +193,6 @@ export default function TimelineEventCard(props: Props) {
                   {(props.event.source === "spotify" || props.event.source === "spotify-friends") ? "1 track" : props.event.type}
                   <Show when={traktDescriptor()}>
                     {(desc) => <>{" "}&bull; {desc()}</>}
-                  </Show>
-                  <Show when={props.event.source === "monzo" && getMonzoAccountLabel(props.event.source_account)}>
-                    {(label) => <>{" "}&bull; {label()}</>}
-                  </Show>
-                  <Show when={props.event.source === "bank" && props.event.source_account}>
-                    {(account) => <BankAccountName account={account()} />}
                   </Show>
                   <Show when={props.event.duration_ms}>
                     {(dur) => <>{" "}&bull; {formatDuration(dur())}</>}
