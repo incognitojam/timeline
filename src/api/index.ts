@@ -3118,12 +3118,38 @@ app.get("/status.md", async (c) => {
 });
 
 
-// Add static file serving if web/dist exists
+// Vite copies public/ unchanged into the built frontend. Unlike hashed
+// assets, install metadata keeps its URLs across releases.
+// Tests can run concurrently with a Vite build replacing web/dist.
+const publicPath = process.env.NODE_ENV === "test" || !webDistPath
+  ? join(import.meta.dir, "../../web/public")
+  : webDistPath;
+for (const name of [
+  "manifest.webmanifest",
+  "icon-192.png",
+  "icon-512.png",
+  "maskable.png",
+  "favicon.png",
+  "apple-touch-icon.png",
+]) {
+  app.get(`/${name}`, async (c) => {
+    const file = Bun.file(join(publicPath, name));
+    if (!(await file.exists())) return c.notFound();
+    return c.body(file, 200, {
+      "Content-Type": file.type,
+      "Cache-Control": "public, max-age=300",
+    });
+  });
+}
+
 if (webDistPath) {
   const indexHtmlPath = join(webDistPath, "index.html");
   // Read fresh each time to pick up deploys without restart.
   const serveIndexHtml = (c: Context) =>
-    c.html(readFileSync(indexHtmlPath, "utf-8"), 200, { "Content-Security-Policy": CONTENT_SECURITY_POLICY });
+    c.html(readFileSync(indexHtmlPath, "utf-8"), 200, {
+      "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+      "Cache-Control": "no-cache",
+    });
 
   app.get("/", serveIndexHtml);
 

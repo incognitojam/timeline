@@ -282,6 +282,23 @@ describe("Auth - Enabled Mode", () => {
   });
 
   describe("Public Routes", () => {
+    test("the install manifest and icons load before login", async () => {
+      const response = await app.request("/manifest.webmanifest");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Type")).toBe("application/manifest+json");
+      expect(response.headers.get("Cache-Control")).toBe("public, max-age=300");
+      const manifest = await response.json();
+      expect(manifest.display).toBe("standalone");
+      const icons = manifest.icons.map((icon: { src: string }) => icon.src);
+      for (const path of [...icons, "/favicon.png", "/apple-touch-icon.png"]) {
+        const icon = await app.request(path);
+        expect(icon.status).toBe(200);
+        expect(icon.headers.get("Content-Type")).toBe("image/png");
+        expect(icon.headers.get("Cache-Control")).toBe("public, max-age=300");
+        expect(Buffer.from(await icon.arrayBuffer()).toString("ascii", 1, 4)).toBe("PNG");
+      }
+    });
+
     test("GET /api/health returns 200 without auth", async () => {
       const res = await app.request("/api/health");
       expect(res.status).toBe(200);

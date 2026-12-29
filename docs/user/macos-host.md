@@ -349,6 +349,11 @@ that shows the node's DNS name. The app never re-runs
 login on its own (that would regenerate the node key and orphan a pending
 authorization); login is always a button click.
 
+On Android, connect to your tailnet and open the copied HTTPS URL in Chrome.
+Choose **⋮ → Add to Home screen → Install**. Timeline still needs a connection
+to your Mac. After a service update, swipe Timeline away in Recents and reopen
+it from its icon to load the new version.
+
 - **State directory:** `~/.local/share/timeline/tailscale/` — daemon state,
   socket (`tailscaled.sock`). **Login and serve config persist here**, so a
   daemon restart needs no re-login; the agent just keeps `tailscaled` alive
