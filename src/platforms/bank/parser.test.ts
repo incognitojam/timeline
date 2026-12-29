@@ -263,6 +263,7 @@ describe("transaction IDs", () => {
     const file = (...rows: string[]) => ["Transaction reference,Date,Description,Amount", ...rows].join("\n");
     await reviewed(file("RENT-1,2026-01-03,Rent,-500.00", "SHOP-1,2026-01-04,Shop,-9.00"));
     expect(await reviewed(file("RENT-1,2026-02-03,Rent,-500.00"))).toMatchObject({ added: 1 });
+    expect(await reviewed(file("RENT-1,2026-01-03,Rent,-500.00", "SHOP-1,2026-01-04,Shop,-9.00"))).toMatchObject({ added: 0 });
     db.run("DELETE FROM events");
     const fares = (month: string) => ["ID,Date,Description,Amount", `1,2026-${month}-05,Bus,-3.00`, `2,2026-${month}-06,Bus,-3.00`].join("\n");
     await reviewed(fares("01"));

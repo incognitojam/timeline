@@ -163,7 +163,7 @@ export function matchTransactions(incoming: readonly StatementTransaction[], sto
   }
 
   const allowed = (transaction: StatementTransaction, item: Stored) =>
-    !(idsTrusted && transaction.id && item.transaction.id) && canBeSame(transaction, item.transaction);
+    !(idsTrusted && transaction.id && item.transaction.id && transaction.id !== item.transaction.id) && canBeSame(transaction, item.transaction);
   const free = stored.filter((item) => !used.has(item.eventId));
   // Rows that give more can match less, so they choose first.
   const given = ({ time, balance }: StatementTransaction) => Number(time !== null) + Number(balance !== null);

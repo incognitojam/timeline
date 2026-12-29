@@ -106,6 +106,14 @@ describe("layouts", () => {
     expect(() => read('Date,Details,Amount\n2026-01-15,Shop,-5.00\n2026-01-16,"Cafe,-1.00\n2026-01-17,Shop,-5.00')).toThrow("starts on line 3");
   });
 
+  test("a Reference column of codes used once each is the bank's ID, and one of words people typed is notes", () => {
+    const rolesOf = (...references: string[]) => read(["Date,Description,Amount,Reference", ...references.map((reference, index) => `2026-01-1${index},Shop,-5.00,${reference}`)].join("\n")).layout.roles;
+    expect(rolesOf("TXN260110001", "TXN260110002", "TXN260110003")).toMatchObject({ id: "Reference" });
+    const typedIn = [["RENT 01 2026", "RENT 02 2026", "RENT 03 2026"], ["INV-0042-2026", "", "INV-0043-2026"], ["TXN260110001", "TXN260110001", "TXN260110002"], ["1001", "1002", "1003"],
+      ["Birthday", "Holidays", "Weddings"], ["INVOICE-9", "INVOICE-10", "INVOICE-11"], ["TXN260110001", "TXN260110002"]];
+    for (const typed of typedIn) expect(rolesOf(...typed)).toMatchObject({ notes: "Reference" });
+  });
+
   test("a reference that repeats isn't used as an ID", () => {
     const reading = read("Date,Description,Transaction ID,Amount\n2026-01-15,Shop,7,-5.00\n2026-01-16,Shop,7,-6.00");
     expect(reading.layout.roles.id).toBeUndefined();
