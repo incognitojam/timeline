@@ -34,7 +34,7 @@ afterAll(() => {
 function send(action: "preview" | "import", text: string | Record<string, string>, fields: Record<string, string> = {}) {
   const body = new FormData();
   for (const [name, content] of Object.entries(typeof text === "string" ? { "example-bank-statement.csv": text } : text)) body.append("files", new File([content], name));
-  for (const [name, value] of Object.entries({ added: "2", corrected: "0", ...fields })) body.set(name, value);
+  for (const [name, value] of Object.entries({ account: "Everyday account", added: "2", corrected: "0", ...fields })) body.set(name, value);
   return app.request(`/api/inbox/bank/${action}`, { method: "POST", body, headers: { "Sec-Fetch-Site": "same-origin" } });
 }
 
@@ -171,7 +171,7 @@ test("a dropped file saves what it settles, an edit made meanwhile keeps it, and
     const other = "Date,Description,Amount\n2026-01-17,Shop,-1.00";
     const preview = await (await send("preview", other, { source: name })).json() as StatementPreview;
     expect(preview).toMatchObject({ columnsChanged: true, corrected: 0 });
-    expect((await send("import", other, { source: name, layout: JSON.stringify(preview.layout), added: "1" })).status).toBe(200);
+    expect((await send("import", other, { source: name, account: "Joint account", layout: JSON.stringify(preview.layout), added: "1" })).status).toBe(200);
     expect(saved()).toMatchObject({ layout: { roles: { amount: "Amount" } }, others: [{ moneyOutNegative: true }], corrects: 0 });
     expect(await (await send("preview", `${PAID}\n2026-01-18,Pay,,2.00`, { source: name })).json()).toMatchObject({ columnsChanged: false, corrected: 0, layout: { moneyOutNegative: true } });
   } finally {
@@ -186,6 +186,9 @@ test("a dropped file saves what it settles, an edit made meanwhile keeps it, and
 test("refuses an import that still needs an answer", async () => {
   expect((await send("import", CLEAN)).status).toBe(400);
   expect((await send("import", CLEAN, { source: "nowhere" })).status).toBe(404);
+  const renamed = await send("import", CLEAN, { source: SOURCE, account: "Old name" });
+  expect(renamed.status).toBe(409);
+  expect((await renamed.json()).error).toContain('now called "Everyday account"');
   expect((await send("import", CLEAN.replaceAll("2026-01-1", "2026-13-1"), { source: SOURCE })).status).toBe(400);
   expect((await send("import", "Date,Description,Amount\n01/02/2026,Shop,-5.00", { source: SOURCE })).status).toBe(409);
   const gap = await send("import", GAP, { source: SOURCE });

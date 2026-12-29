@@ -228,6 +228,52 @@ describe("editing an inbox source", () => {
     expect(view.getByText(/Locked: this source has imported files/)).toBeInTheDocument();
   });
 
+  it("shows a bank account by its name and lets it be renamed after imports", async () => {
+    const bank = source({ parser: "bank", account: "Everyday account" });
+    setInboxData({ ...inbox({ sources: [bank] }), parsers: [{ name: "bank", label: "Bank statement CSV", account: "required", accountFormat: false, defaultPatterns: ["*.csv"], tokenEligible: true }] });
+    const view = render(() => <InboxSourceView />);
+    expect(view.getByRole("heading", { name: "Everyday account" })).toBeInTheDocument();
+    input(view.getByLabelText, "Account name", "Joint account");
+    fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(testState.save).toHaveBeenLastCalledWith(expect.objectContaining({ fields: expect.objectContaining({ account: "Joint account" }) })));
+  });
+
+  it("drops a refusal once its field changes, and keeps it while other fields do", async () => {
+    setInboxData(inbox({ sources: [source({ account: "Everyday account" })] }));
+    testState.save.mockRejectedValueOnce(new InboxSourceSaveError('You already have an account called "Savings"', "account", null));
+    const view = render(() => <InboxSourceView />);
+    input(view.getByLabelText, "Account", "Savings");
+    fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+    expect(await view.findByText(/already have an account/)).toBeInTheDocument();
+    input(view.getByLabelText, "Folder", "elsewhere");
+    expect(view.getByText(/already have an account/)).toBeInTheDocument();
+    input(view.getByLabelText, "Account", "Savings 2");
+    expect(view.queryByText(/already have an account/)).not.toBeInTheDocument();
+  });
+
+  it("doesn't bring back a corrected refusal when its field is hidden", async () => {
+    setInboxData(inbox({ sources: [source({ type: "rclone", remote: "gdrive:SMS" })] }));
+    testState.save.mockRejectedValueOnce(new InboxSourceSaveError("Write the remote as name:path", "remote", null));
+    const view = render(() => <InboxSourceView />);
+    input(view.getByLabelText, "Remote", "gdrive");
+    fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+    expect(await view.findByText(/Write the remote/)).toBeInTheDocument();
+    input(view.getByLabelText, "Remote", "gdrive:Texts");
+    fireEvent.click(view.getByRole("radio", { name: "In the folder" }));
+    expect(view.queryByText(/Write the remote/)).not.toBeInTheDocument();
+  });
+
+  it("keeps Advanced open while a refused pattern is corrected", async () => {
+    setInboxData(inbox({ sources: [source()] }));
+    testState.save.mockRejectedValueOnce(new InboxSourceSaveError("A pattern can't start with /", "patterns", null));
+    const view = render(() => <InboxSourceView />);
+    input(view.getByLabelText, "File patterns", "/x");
+    fireEvent.click(view.getByRole("button", { name: "Save changes" }));
+    expect(await view.findByText(/can't start with/)).toBeInTheDocument();
+    input(view.getByLabelText, "File patterns", "x");
+    expect(view.getByText("Advanced").closest("details")).toHaveAttribute("open");
+  });
+
   it("can't be edited while the sources are still read from config.toml", () => {
     setInboxData(inbox({ imported: false, sources: [source({ updatedAt: null })] }));
     const view = render(() => <InboxSourceView />);

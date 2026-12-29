@@ -90,7 +90,7 @@ function accountDescription(parser: InboxParserInfo | undefined): string {
   if (parser.name === "whatsapp-backup") {
     return "Your own number as + and digits, like +447700900000. Your messages land under your phone: identity.";
   }
-  if (parser.name === "bank") return "What you call the account, such as Everyday account. Shown on each transaction. Required.";
+  if (parser.name === "bank") return "What you call the account, such as Everyday account. Changing it renames the account on every transaction, old and new.";
   return "The label its events are stored under, such as your username. Required.";
 }
 
@@ -104,7 +104,7 @@ function SourceFields(props: {
   draft: Draft;
   setDraft: SetStoreFunction<Draft>;
   changed: (key: keyof Draft) => boolean;
-  fieldError: (field: string) => string | null;
+  fieldError: (field: keyof Draft) => string | null;
   isNew: boolean;
   name: string;
   parsers: InboxParserInfo[];
@@ -117,6 +117,11 @@ function SourceFields(props: {
   carriedFolder: string | null;
   onParserChange: (parser: string) => void;
 }) {
+  const [advanced, setAdvanced] = createSignal(false);
+  // A refused pattern opens the section; correcting it must not close the section on the way.
+  createEffect(() => {
+    if (props.fieldError("patterns") !== null) setAdvanced(true);
+  });
   return (
     <>
     <ConfigurationRow changed={false} source={ROW_SOURCE}>
@@ -168,7 +173,7 @@ function SourceFields(props: {
     <Show when={props.parser?.account !== "unused"}>
       <ConfigurationRow changed={props.changed("account")} source={ROW_SOURCE}>
         <SettingRowLabel
-          label="Account"
+          label={props.parser?.name === "bank" ? "Account name" : "Account"}
           for="inbox-account"
           description={props.accountLocked
             ? "Locked: this source has imported files, and later ones must land under the same account. Add a new source for another account."
@@ -262,7 +267,7 @@ function SourceFields(props: {
       </div>
     </ConfigurationRow>
 
-    <details class="group" open={props.fieldError("patterns") !== null || undefined}>
+    <details class="group" open={advanced()} onToggle={(event) => setAdvanced(event.currentTarget.open)}>
       <summary class="cursor-pointer px-4 py-3 text-sm text-muted-foreground hover:text-foreground">Advanced</summary>
       <ConfigurationRow changed={props.changed("patterns")} source={ROW_SOURCE}>
         <SettingRowLabel
@@ -301,7 +306,8 @@ export default function InboxSourceView() {
 
   const [draft, setDraft] = createStore<Draft>(draftFrom(null, []));
   const [seeded, setSeeded] = createSignal<Draft | null>(null);
-  const [error, setError] = createSignal<{ message: string; field: string | null } | null>(null);
+  /** `refused` is the field's value at the time, since the message no longer applies once it changes. */
+  const [error, setError] = createSignal<{ message: string; field: string | null; refused?: Draft[keyof Draft] } | null>(null);
   const [applied, setApplied] = createSignal(false);
   const [confirmation, setConfirmation] = createSignal<Confirmation | null>(null);
 
@@ -369,6 +375,7 @@ export default function InboxSourceView() {
       setError({
         message: caught instanceof Error ? caught.message : String(caught),
         field: caught instanceof InboxSourceSaveError ? caught.field : null,
+        refused: caught instanceof InboxSourceSaveError ? draft[caught.field as keyof Draft] : undefined,
       });
     }
   }
@@ -383,7 +390,10 @@ export default function InboxSourceView() {
     const current = source();
     return current ? { text: (current.patterns ?? []).join(", "), patterns: current.patterns ?? [], local: current.local } : null;
   };
-  const fieldError = (field: string) => (error()?.field === field ? error()?.message ?? null : null);
+  const fieldError = (field: keyof Draft) => {
+    const current = error();
+    return current?.field === field && current.refused === draft[field] ? current.message : null;
+  };
   // A refusal is shown beside its field when that field is on screen, and in the save bar otherwise.
   const shownFields = () => [
     ...(isNew() ? ["name"] : []),
@@ -396,9 +406,11 @@ export default function InboxSourceView() {
   ];
   const formError = () => {
     const current = error();
-    return current && !shownFields().includes(current.field ?? "") ? current.message : null;
+    if (!current || shownFields().includes(current.field ?? "")) return null;
+    const changed = current.field !== null && current.field in draft && current.refused !== draft[current.field as keyof Draft];
+    return changed ? null : current.message;
   };
-  const title = () => (isNew() ? "Add inbox source" : routeName());
+  const title = () => (isNew() ? "Add inbox source" : source()?.parser === "bank" ? source()?.account ?? routeName() : routeName());
 
   return (
     <div class="h-full overflow-auto">
