@@ -1,3 +1,4 @@
+import { BROWSER_UPLOAD_LIMIT } from "@shared/inbox-upload";
 import { A, useBeforeLeave } from "@solidjs/router";
 import { useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
@@ -129,7 +130,7 @@ function ImportForm(props: { item: Choice; back: () => void; onActive: (active: 
       setError(`Choose one non-empty ${props.item.format} file.`);
     } else if (first.name.startsWith(".") || first.name.includes("..")) {
       setError("Rename the file to remove leading or repeated dots.");
-    } else if (first.size >= 128 * 1024 * 1024) {
+    } else if (first.size >= BROWSER_UPLOAD_LIMIT) {
       setError("For files of 128 MiB or more, set up a watched folder in Sync.");
     } else {
       setError("");

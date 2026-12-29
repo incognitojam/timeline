@@ -282,6 +282,19 @@ describe("Auth - Enabled Mode", () => {
   });
 
   describe("Public Routes", () => {
+    test("share worker loads before login and missing workers never import a POST", async () => {
+      const worker = await app.request("/share/worker.js");
+      expect(worker.status).toBe(200);
+      expect(worker.headers.get("Content-Type")).toContain("javascript");
+      for (const method of ["GET", "POST"]) {
+        const response = await app.request("/share/", { method });
+        expect(response.status).toBe(303);
+        expect(response.headers.get("Location")).toBe("/sync?tab=share");
+      }
+      const refused = await app.request("/share/", { method: "POST", headers: { Origin: "https://other.example.com" } });
+      expect(refused.status).toBe(403);
+    });
+
     test("the install manifest and icons load before login", async () => {
       const response = await app.request("/manifest.webmanifest");
       expect(response.status).toBe(200);

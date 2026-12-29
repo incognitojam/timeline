@@ -1,3 +1,6 @@
+import { uploadName } from "@platforms/bank/shared/statement";
+import { matchesInboxPattern } from "@shared/inbox-upload";
+import { takeShare } from "../lib/share";
 import InboxImport from "./InboxImport";
 import { A, useSearchParams } from "@solidjs/router";
 import {
@@ -7,7 +10,7 @@ import {
   type SourceFreshness,
 } from "@shared/source-freshness";
 import { getSourceDefinition, sourceLabel } from "@shared/sources";
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
+import { createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import {
   type InboxSourcesResponse,
   type InboxSourceInfo,
@@ -24,7 +27,7 @@ import { getSourceColorValue } from "../lib/source-styles";
 import { syncAuthStatusBadge, syncStatusBadgeClass } from "../lib/sync-auth-status";
 import { historyStatusLabel, QUIET_TONE } from "../lib/sync-history";
 import { summarizeSyncJob } from "../lib/sync-jobs";
-import BankImport from "../platforms/bank/BankImport";
+import BankImport, { STATEMENT_EXTENSIONS } from "../platforms/bank/BankImport";
 import { IconAdd, IconChevronLeft, IconChevronRight, IconCloudUpload, IconSearch, IconWarning } from "../ui/icons";
 import LiveStatusLine from "./LiveStatusLine";
 import SourceIcon from "./SourceIcon";
@@ -489,10 +492,150 @@ export default function SyncView() {
     );
   }
 
+  function importScreen(source: InboxSourceInfo, takeFiles?: () => File[]) {
+    return source.parser === "bank" ? (
+      <BankImport takeSharedFiles={takeFiles} source={source} sources={inboxSources()?.sources ?? []} back={() => go()} refresh={refresh} />
+    ) : (
+      <InboxImport takeSharedFiles={takeFiles} source={source} icon={inboxIcon(source.parser)} label={inboxLabel(source)} automatic={!!inboxSources()?.claudeDownloads}
+        lastImport={lastImport(source.name)} back={() => go()} activity={() => go("activity")} refresh={refresh} />
+    );
+  }
+
+  function SharedImport() {
+    let active = true;
+    let selection: File[] = [];
+    function takeFiles() {
+      const files = selection;
+      selection = [];
+      const source = selected();
+      if (!source || source === "new-bank" || source.parser === "bank") return files;
+      return files.map(file => {
+        const name = uploadFilename(file.name, source);
+        return name === file.name ? file : new File([file], name, { type: file.type });
+      });
+    }
+    // The inbox scanner uses case-sensitive globs. Preserve exact matches.
+    function uploadFilename(name: string, source: InboxSourceInfo) {
+      if (source.patterns?.some(pattern => matchesInboxPattern(name, pattern, true))) return name;
+      return name.replace(/\.[^.]+$/, ext => ext.toLowerCase());
+    }
+    // Keep the initial matches stable when an upload refetches the source list.
+    const [received, { mutate }] = createResource(async () => {
+      const [files, result] = await Promise.all([takeShare(), inboxSourcesQuery.refetch({ cancelRefetch: false })]);
+      if (!active || !files || files === "oversize") return files === "oversize" ? "oversize" : null;
+      selection = files;
+      return { files: files.map(({ name, size }) => ({ name, size })), inbox: result.data };
+    });
+    const clear = () => {
+      active = false;
+      selection = [];
+      mutate(null);
+    };
+    window.addEventListener("pagehide", clear);
+    onCleanup(() => {
+      active = false;
+      selection = [];
+      window.removeEventListener("pagehide", clear);
+    });
+    type Destination = InboxSourceInfo | "new-bank";
+    const [picked, setPicked] = createSignal<Destination>();
+    const share = () => {
+      const data = received();
+      return data === "oversize" ? null : data;
+    };
+    const files = () => share()?.files ?? [];
+    const total = () => files().reduce((sum, file) => sum + file.size, 0);
+    const matches = createMemo(() => {
+      const inbox = share()?.inbox;
+      if (!inbox || !files().length) return [];
+      const choices: Destination[] = inbox.sources.filter(source => {
+        if (!source.enabled || (files().length > 1 && source.parser !== "bank")) return false;
+        const parser = inbox.parsers.find(item => item.name === source.parser);
+        const defaults = parser?.defaultPatterns ?? [];
+        const patterns = source.patterns ?? defaults;
+        if (source.parser === "bank") {
+          // The bank importer archives a generated filename, never the original.
+          return patterns.some(pattern => matchesInboxPattern(uploadName("00000000"), pattern, true)) &&
+            files().every(file => patterns.some(pattern => matchesInboxPattern(file.name, pattern)));
+        }
+        return files().every(({ name }) => !name.startsWith(".") && !name.includes("..") &&
+          patterns.some(pattern => matchesInboxPattern(uploadFilename(name, source), pattern, true)) &&
+          (!defaults.length || defaults.some(pattern => matchesInboxPattern(name, pattern))));
+      });
+      if (files().every(file => STATEMENT_EXTENSIONS.some(ext => file.name.toLowerCase().endsWith(ext)))) {
+        choices.push("new-bank");
+      }
+      return choices;
+    });
+    const selected = () => picked() ?? (matches().length === 1 ? matches()[0] : undefined);
+    const problem = () => {
+      if (received() === "oversize") return "This upload is too large. Share less than 128 MiB at a time.";
+      if (!files().length) return "No shared files are available. Share them again from the other app.";
+      if (!share()?.inbox) return "Couldn’t load import sources. Share the files again.";
+      const source = selected();
+      if (source && source !== "new-bank" && inboxSources() &&
+          !inboxSources()?.sources.some(item => item.name === source.name && item.enabled && item.parser === source.parser)) {
+        return "This source is no longer available. Share the files again.";
+      }
+    };
+    return (
+      <Show when={!received.loading} fallback={<p>Opening shared files…</p>}>
+        <Switch>
+          <Match when={problem()}>{message => (
+            <section class="mx-auto max-w-2xl">
+              <h2 class="font-display text-2xl mb-3">Shared files</h2>
+              <p role="alert">{message()}</p>
+              <button class="mt-4 text-primary" type="button" onClick={() => go()}>Back to sources</button>
+            </section>
+          )}</Match>
+          <Match when={selected()} keyed>{source => source === "new-bank" ? (
+            <BankImport takeSharedFiles={takeFiles} sources={inboxSources()?.sources ?? []} back={() => go()} refresh={refresh} />
+          ) : importScreen(source, takeFiles)}</Match>
+          <Match when={true}>
+            <section class="mx-auto max-w-2xl">
+              <button type="button" class="flex items-center gap-1 py-2 mb-3 text-primary" onClick={() => go()}><IconChevronLeft /> Sources</button>
+              <h2 class="font-display text-2xl mb-2">{matches().length ? "Choose a source" : "No matching source"}</h2>
+              <p class="break-all text-muted-foreground">{files().length === 1 ? files()[0].name : `${files().length} files`} · {formatFileSize(total())}</p>
+              <Show when={matches().length} fallback={
+                <div class="mt-6">
+                  <p>No enabled source accepts {files().length === 1 ? "this file. Add a source, then share again." : "these files together. Try sharing one at a time."}</p>
+                  <A class="mt-5 inline-flex items-center gap-2 rounded-full bg-primary px-5 py-3 font-medium text-primary-foreground" href="/sync?tab=add"><IconAdd /> Add source</A>
+                </div>
+              }>
+                <p class="mt-6 mb-3">Which source should receive {files().length === 1 ? "this file" : "these files"}?</p>
+                <div class="rounded-2xl border border-border bg-card divide-y divide-border">
+                  <For each={matches()}>{source => {
+                    const icon = source === "new-bank" ? "bank" : inboxIcon(source.parser);
+                    const kind = source === "new-bank" || source.parser === "bank" ? "Bank statements" : inboxLabel(source);
+                    const title = source === "new-bank" ? "New bank account" : source.account || kind;
+                    return (
+                      <button type="button" class="flex w-full items-center gap-3 p-4 text-left hover:bg-accent" onClick={() => setPicked(source)}>
+                        <Show when={source !== "new-bank"} fallback={<IconAdd class="size-6 text-primary" />}>
+                          <SourceIcon source={icon} class="size-6 shrink-0" style={{ color: getSourceColorValue(icon) }} />
+                        </Show>
+                        <span class="flex-1 min-w-0 break-words">
+                          <span class="block font-medium">{title}</span>
+                          <Show when={title !== kind}><span class="text-xs text-muted-foreground">{kind}</span></Show>
+                        </span>
+                        <IconChevronRight class="size-5 text-muted-foreground" />
+                      </button>
+                    );
+                  }}</For>
+                </div>
+                <p class="mt-4 text-xs text-muted-foreground">Nothing uploads until you confirm.</p>
+              </Show>
+            </section>
+          </Match>
+        </Switch>
+      </Show>
+    );
+  }
+
   return (
     <div class="h-full overflow-auto">
       <div class="max-w-4xl mx-auto px-4 py-6 text-sm">
         <Switch>
+          <Match when={params.tab === "share"}><SharedImport /></Match>
           <Match when={params.import}>
             <Show when={target()} keyed fallback={
               <>
@@ -501,12 +644,7 @@ export default function SyncView() {
                   <p>{inboxSourcesQuery.isPending ? "Loading…" : "This import source is unavailable."}</p>
                 </Show>
               </>
-            }>{source => source.parser === "bank" ? (
-              <BankImport source={source} sources={inboxSources()?.sources ?? []} back={() => go()} refresh={refresh} />
-            ) : (
-              <InboxImport source={source} icon={inboxIcon(source.parser)} label={inboxLabel(source)} automatic={!!inboxSources()?.claudeDownloads}
-                lastImport={lastImport(source.name)} back={() => go()} activity={() => go("activity")} refresh={refresh} />
-            )}</Show>
+            }>{source => importScreen(source)}</Show>
           </Match>
           <Match when={tab() === "bank"}>
             <BankImport sources={inboxSources()?.sources ?? []} back={() => go()} refresh={refresh} />

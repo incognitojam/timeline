@@ -13,10 +13,10 @@ import { getAppStateDb } from "../../db/app-state";
 import { onImportComplete } from "../../db/import-hooks";
 import type { Database } from "../../db/sqlite";
 import { getInboxSourceRow, saveSettledLayout } from "../../inbox/sources-store";
-import { MAX_STATEMENT_BYTES, splitFiles } from "./files";
+import { splitFiles } from "./files";
 import { type ImportPlan, otherAccount, planImport, STORED_ROWS_SQL, type StoredRow } from "./plan";
 import { combineTables, readTable, sameColumns, type StatementReading } from "./read";
-import type { StatementLayout, StatementSettings } from "./shared/statement";
+import { MAX_STATEMENT_BYTES, type StatementLayout, type StatementSettings } from "./shared/statement";
 import { findTable, StatementError } from "./table";
 
 const REVIEW = "Import this file from Sync to check it.";

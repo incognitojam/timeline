@@ -10,6 +10,7 @@ import { IconCheck } from "../ui/icons";
 import ImportScreen, { FileChooser } from "./ImportScreen";
 
 export default function InboxImport(props: {
+  takeSharedFiles?: () => File[];
   source: InboxSourceInfo;
   label: string;
   icon: string;
@@ -69,7 +70,7 @@ export default function InboxImport(props: {
     setManifest(undefined);
   }
 
-  function select(files: FileList) {
+  function select(files: FileList | File[]) {
     if (!files.length || uploadBusy()) return;
     resetUpload();
     const first = files[0];
@@ -89,6 +90,8 @@ export default function InboxImport(props: {
     setSelection({ files: parts, expected });
   }
 
+  if (props.takeSharedFiles) select(props.takeSharedFiles());
+
   async function handleUpload(file: InboxUpload | undefined) {
     const source = props.source.name;
     if (!file || uploadBusy()) return;
@@ -98,7 +101,7 @@ export default function InboxImport(props: {
 
     let result: Awaited<ReturnType<typeof uploadInboxFileMutation.mutateAsync>>;
     try {
-      result = await uploadInboxFileMutation.mutateAsync({ file, source });
+      result = await uploadInboxFileMutation.mutateAsync({ file, source, expectedUpdatedAt: props.takeSharedFiles ? props.source.updatedAt ?? undefined : undefined });
     } catch (error) {
       setUploadMessage({ message: error instanceof ApiError ? error.message : "Upload failed", success: false });
       return;
@@ -134,7 +137,7 @@ export default function InboxImport(props: {
 
   return (
     <ImportScreen icon={props.icon} title={complete() ? "Import complete" : title()} busy={uploadBusy()} back={props.back}
-      subtitle={`${props.source.name}${props.source.account ? ` · ${props.source.account}` : ""}`}
+      subtitle={props.takeSharedFiles ? props.source.account ?? undefined : `${props.source.name}${props.source.account ? ` · ${props.source.account}` : ""}`}
       onDrop={files => {
         if (!uploadBusy() && !complete()) (selectParts ?? select)(files);
       }}>

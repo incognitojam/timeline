@@ -17,7 +17,9 @@ import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "./app.css";
 import App from "./App";
+import { startSharing } from "./lib/share";
 
+startSharing();
 setWorkerUrl(mapWorkerUrl);
 
 const root = document.getElementById("app");

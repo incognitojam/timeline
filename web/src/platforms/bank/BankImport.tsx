@@ -1,4 +1,4 @@
-import { assignColumn, COLUMN_ROLE_LABELS, COLUMN_ROLES, type ColumnRole, type StatementLayout, type StatementPreview } from "@platforms/bank/shared/statement";
+import { assignColumn, MAX_STATEMENT_BYTES, COLUMN_ROLE_LABELS, COLUMN_ROLES, type ColumnRole, type StatementLayout, type StatementPreview } from "@platforms/bank/shared/statement";
 import { createQuery, useQueryClient } from "@tanstack/solid-query";
 import { createMemo, createSignal, For, type JSX, onCleanup, Show } from "solid-js";
 import ImportScreen, { FileChooser } from "../../components/ImportScreen";
@@ -33,6 +33,7 @@ interface Outcome {
 }
 
 /** The account choice that asks for a new name; an inbox source's name can't hold a space. */
+export const STATEMENT_EXTENSIONS = [".csv", ".tsv", ".txt"];
 const NEW_ACCOUNT = "new account";
 
 function Warning(props: { children: JSX.Element }) {
@@ -252,6 +253,7 @@ function Reading(props: { preview: StatementPreview; account: string; firstImpor
 }
 
 export default function BankImport(props: {
+  takeSharedFiles?: () => File[];
   /** The account to import into, or undefined to name one here. */
   source?: InboxSourceInfo;
   /** Every inbox source, bank accounts or not. */
@@ -263,8 +265,9 @@ export default function BankImport(props: {
   const save = useSaveInboxSource();
   const controller = new AbortController();
   onCleanup(() => controller.abort());
+  const [shared, setShared] = createSignal(props.takeSharedFiles?.());
   const [chosen, setChosen] = createSignal<{ files: File[]; id: string }>();
-  const [choice, setChoice] = createSignal("");
+  const [choice, setChoice] = createSignal(props.takeSharedFiles && !props.source ? NEW_ACCOUNT : "");
   const [name, setName] = createSignal("");
   const [chosenLayout, setChosenLayout] = createSignal<{ layout: StatementLayout; source: string | null }>();
   const [editing, setEditing] = createSignal(false);
@@ -301,7 +304,7 @@ export default function BankImport(props: {
   });
   const preview = () => (chosen() && !query.isError ? query.data : undefined);
   const chosenFile = () => {
-    const files = chosen()?.files;
+    const files = shared() ?? chosen()?.files;
     if (!files) return undefined;
     return files.length === 1 ? files[0] : { name: `${files.length} files selected`, size: files.reduce((total, file) => total + file.size, 0) };
   };
@@ -328,11 +331,16 @@ export default function BankImport(props: {
     setOutcome(undefined);
   }
 
-  function select(files: FileList) {
+  function select(files: FileList | File[]) {
     if (busy() || outcome() || !files.length) return;
+    if (Array.from(files).reduce((total, file) => total + file.size, 0) > MAX_STATEMENT_BYTES) {
+      setError("Choose files smaller than 10 MB in total.");
+      return;
+    }
     setError("");
     setChosenLayout(undefined);
     setEditing(false);
+    setShared(undefined);
     setChosen({ files: Array.from(files), id: crypto.randomUUID() });
   }
 
@@ -404,9 +412,13 @@ export default function BankImport(props: {
       busy={busy()} back={props.back} onDrop={select}>
       <Show when={outcome()} fallback={
         <form onSubmit={event => { event.preventDefault(); void submit(); }}>
-          <FileChooser chosen={chosenFile()} disabled={busy()} onSelect={select} label="Statements to import" accept=".csv,.tsv,.txt" multiple
+          <FileChooser chosen={chosenFile()} disabled={busy()} onSelect={select} label="Statements to import" accept={STATEMENT_EXTENSIONS.join(",")} multiple
             prompt="Drop one account’s statements here" button="Choose files"
             hint="CSVs from any bank Timeline doesn’t already sync. Overlapping dates are fine. You’ll check them before anything is saved." />
+          <Show when={shared()}>{files => (
+            <button type="button" class="mt-4 rounded-full bg-primary px-5 py-3 font-medium text-primary-foreground"
+              onClick={() => select(files())}>Preview statements</button>
+          )}</Show>
           <Show when={chosen() && query.isError}>
             <p role="alert" class="mt-4 text-destructive">{query.error instanceof ApiError ? query.error.message : "Couldn’t read these files."}</p>
           </Show>

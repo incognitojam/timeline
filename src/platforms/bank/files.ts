@@ -19,9 +19,6 @@ export interface StatementSet {
   reading: StatementReading | null;
 }
 
-/** More than anyone's history needs. The shortest rows take about a second a megabyte to read, and the API waits meanwhile. */
-export const MAX_STATEMENT_BYTES = 10 * 1024 * 1024;
-
 /** ASCII's own character for this. A file that contains it is refused. */
 const FILE_SEPARATOR = "\u001c";
 
