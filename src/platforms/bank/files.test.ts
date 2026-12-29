@@ -34,6 +34,16 @@ test("finds the dates no file covers, from balances that each add up", () => {
   expect(readFiles([april, january, february, file("march.csv", `${HEADINGS}\n2026-03-10,Rent,-28.00,62.00`)], null, null).reading?.gaps).toEqual([]);
 });
 
+test("a balance given once a day is no gap", () => {
+  const daily = file("daily.csv", `${HEADINGS}\n2026-01-15,Shop,-5.00,\n2026-01-15,Cafe,-3.00,92.00\n2026-01-16,Bus,-2.00,\n2026-01-16,Shop,-1.00,89.00\n2026-01-17,Bus,-2.00,\n2026-01-17,Cafe,-4.00,83.00`);
+  expect(readFiles([daily], null, null).reading).toMatchObject({ balance: { status: "ok" }, gaps: [] });
+  expect(readFiles([daily, april], null, null).reading?.gaps).toEqual([{ after: "2026-01-17", before: "2026-04-02" }]);
+  // One file's only balance can't say which way it is listed, but the other file can.
+  const newest = file("newest.csv", `${HEADINGS}\n2026-01-17,Cafe,-4.00,83.00\n2026-01-17,Bus,-2.00,\n2026-01-16,Shop,-1.00,89.00\n2026-01-16,Bus,-2.00,`);
+  const day = file("day.csv", `${HEADINGS}\n2026-01-18,Shop,-3.00,78.00\n2026-01-18,Bus,-2.00,`);
+  expect(readFiles([newest, day], null, null).reading).toMatchObject({ balance: { status: "ok" }, gaps: [] });
+});
+
 test("says which file a balance goes wrong in, without calling it a gap between files", () => {
   const broken = file("broken.csv", `${HEADINGS}\n2026-03-01,A,-1.00,89.00\n2026-03-02,B,-1.00,88.00\n2026-03-03,C,-1.00,70.00\n2026-03-04,D,-1.00,69.00`);
   expect(readFiles([january, february, broken], null, null).reading).toMatchObject({ balance: { status: "wrong", breaks: 1, first: { file: 2, line: 4 } }, gaps: [] });

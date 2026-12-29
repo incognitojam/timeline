@@ -75,14 +75,19 @@ function unpaired<Row>(chain: readonly Step<Row>[]): number[] {
   return starts.sort((a, b) => a - b);
 }
 
-/** The steps in the order they happened: files list newest or oldest first, and only the balance can tell within a day. */
-function oldestFirst<Row extends BalanceRow>(rows: readonly Row[], direction: 1 | -1): Step<Row>[] {
+/** Whether rows are listed newest first, going by the balance alone, since it also tells within a day. Null when it fits both ways. */
+function newestFirst<Row extends BalanceRow>(rows: readonly Row[], direction: 1 | -1): boolean | null {
   const asListed = steps(rows, direction);
   const reversed = steps([...rows].reverse(), direction);
   const broken = unpaired(asListed).length - unpaired(reversed).length;
   const joined = (chain: readonly Step<Row>[]) => chain.filter((step, index) => index > 0 && chain[index - 1]?.after === step.before).length;
-  return broken < 0 || (broken === 0 && joined(asListed) >= joined(reversed)) ? asListed : reversed;
+  const difference = broken || joined(reversed) - joined(asListed);
+  return difference === 0 ? null : difference > 0;
 }
+
+/** The rows in the order they happened. */
+const oldestFirst = <Row extends BalanceRow>(rows: readonly Row[], direction: 1 | -1, usual = false): readonly Row[] =>
+  newestFirst(rows, direction) ?? usual ? [...rows].reverse() : rows;
 
 function byCurrency<Row extends BalanceRow>(rows: readonly Row[]): Row[][] {
   return [...new Set(rows.map((row) => row.currency))].map((currency) => rows.filter((row) => row.currency === currency));
@@ -92,7 +97,8 @@ function byCurrency<Row extends BalanceRow>(rows: readonly Row[]): Row[][] {
 export function checkBalance<Row extends BalanceRow>(rows: readonly Row[], owed: boolean): BalanceResult<Row> {
   const total: BalanceResult<Row> = { checked: 0, breaks: 0, first: null };
   for (const own of byCurrency(rows)) {
-    const chain = oldestFirst(own, owed ? -1 : 1);
+    const direction = owed ? -1 : 1;
+    const chain = steps(oldestFirst(own, direction), direction);
     const apart = unpaired(chain);
     total.checked += chain.length;
     total.breaks += Math.max(0, apart.length - 1);
@@ -113,8 +119,11 @@ export function findGaps<Row extends BalanceRow & { day: string }>(files: readon
   const gaps: { after: string; before: string }[] = [];
   const direction = owed ? -1 : 1;
   for (const currency of new Set(files.flat().map((row) => row.currency))) {
-    const ordered = files
-      .map((rows) => oldestFirst(rows.filter((row) => row.currency === currency), direction).map((step) => step.row))
+    const own = files.map((rows) => rows.filter((row) => row.currency === currency));
+    // A file with one balance fits both ways, so it is taken to be listed as the others are.
+    const usual = own.map((rows) => newestFirst(rows, direction)).find((way) => way !== null) ?? false;
+    const ordered = own
+      .map((rows) => oldestFirst(rows, direction, usual))
       .filter((rows) => rows.length > 0)
       .sort(([a], [b]) => (a?.day ?? "").localeCompare(b?.day ?? ""))
       .flat()
