@@ -163,6 +163,8 @@ const changes: Record<string, unknown[]> = {
   checkClaudeDownload: [signal],
   collectClaudeExport: [{ source: "claude", account: "personal", parts: [], expires: 0 }, signal, () => {}],
   uploadInboxFile: [new File(["x"], "export.zip"), "claude"],
+  previewBankStatement: [{ files: [new File(["x"], "statement.csv")], source: null, layout: null }, signal],
+  importBankStatement: [{ files: [new File(["x"], "statement.csv")], source: "bank", layout: null }, { added: 1, corrected: 0, balance: { status: "none" } }],
   createMcpToken: [{ label: "Example", read_only: true, tailnet_only: true }],
   revokeMcpToken: [1],
   deleteMcpCheckpoint: ["example"],

@@ -43,11 +43,12 @@ export function renderSchemaOverview(sources: SourceStats[], latest: Map<string,
     })
     .join(", ");
   return [
-    "SQLite. Timestamps are UTC ISO 8601 text; daily records (health, card transactions) sit at T00:00:00Z; a few keep a local offset (google-health sleep: ...-08:00). For a UTC day across sources, bound timestamp a day wide either side, then test date(timestamp) = '2026-10-05'.",
+    "SQLite. Timestamps are UTC ISO 8601 text; daily records (health, card and bank transactions with no time) sit at T00:00:00Z; a few keep a local offset (google-health sleep: ...-08:00). For a UTC day across sources, bound timestamp a day wide either side, then test date(timestamp) = '2026-10-05'.",
     "",
     "events: id, source, source_account, type, timestamp, end_timestamp, duration_ms, title, content, people, tags, location_name, latitude, longitude, conversation_id, raw_data (large JSON: json_extract; get_schema(source) lists types and paths)",
     `- A chat event: ${conversationTypeClause()}. Add type NOT LIKE 'call:%' for messages only; it also matches AI-assistant sessions (claude-code:message:user), so filter source too.`,
     "- (source, source_account, conversation_id) is one chat; conversation_id is set only on chat events, and title usually names the chat (for a DM, the other person).",
+    "- A bank transaction's source_account is an id; get_schema(source=\"bank\") gives each account's name.",
     "- people: JSON array of \"platform:id\"; a message lists its sender first. tags: JSON array; Spotify adds \"artist:<name>\" and \"album:<name>\".",
     "- Full text on title, content, location_name: events_fts (words as written, \"phrases\", prefix*) and events_fts_stemmed (English stems, single words; what query_events uses).",
     "",

@@ -13,6 +13,7 @@ import {
   markFileProcessed,
   getSourceStats,
 } from "./tracker";
+import { isUploadName } from "../platforms/bank/shared/statement";
 import { onImportComplete } from "../db/import-hooks";
 import { hiddenEventExclusionClause } from "../db/events";
 import { getDb, initDb } from "../db/schema";
@@ -40,6 +41,7 @@ export interface ProcessResult {
   filesWaiting: number;
   callsAdded: number;
   eventsAdded: number;
+  eventsUpdated: number;
   errors: string[];
 }
 
@@ -49,6 +51,8 @@ export interface ProcessResult {
 export interface ParserContext {
   /** rclone remote name for sources that use rclone (e.g., "gdrive") */
   rcloneRemote?: string;
+  /** The inbox source the file belongs to. */
+  sourceName?: string;
   signal?: AbortSignal;
 }
 
@@ -93,6 +97,10 @@ interface ParserDefinition {
   account: InboxAccountRule;
   /** Normalises a valid account or throws an error explaining the format. */
   validateAccount?: (account: string) => Promise<string>;
+  /** Stores events under the source's own name, so the account can be called anything. See `InboxSourceConfig.accountName`. */
+  namesAccounts?: true;
+  /** Whether a file's name may say something private, and so stays out of messages and logs. */
+  privateFileName?: (name: string) => boolean;
   /** The event source whose `source_account` values the form suggests. */
   eventSource?: string;
   /** Patterns a new source starts with. */
@@ -203,6 +211,18 @@ const PARSERS: Record<string, ParserDefinition> = {
       };
     },
   },
+  "bank": {
+    label: "Bank statement CSV",
+    account: "required",
+    namesAccounts: true,
+    validateAccount: async (account) => (await import("../platforms/bank/parser")).normaliseAccountName(account),
+    // Uploads get a name that says nothing.
+    privateFileName: (name) => !isUploadName(name),
+    eventSource: "bank",
+    defaultPatterns: ["*.csv"],
+    tokenEligible: true,
+    load: async () => (await import("../platforms/bank/parser")).processStatementFile,
+  },
   "pixel-recorder": {
     label: "Pixel Recorder",
     uploadExtension: ".m4a",
@@ -270,8 +290,19 @@ export function listInboxParsers(): InboxParserInfo[] {
   }));
 }
 
-export function inboxParser(name: string): Pick<ParserDefinition, "tokenEligible" | "account" | "validateAccount" | "eventSource" | "defaultPatterns" | "uploadExtension"> | null {
+export function inboxParser(name: string): Pick<ParserDefinition, "tokenEligible" | "account" | "namesAccounts" | "validateAccount" | "eventSource" | "defaultPatterns" | "uploadExtension"> | null {
   return Object.hasOwn(PARSERS, name) ? PARSERS[name] ?? null : null;
+}
+
+/** Whether a source using [parser] keeps its files' names out of messages and logs. */
+export function hidesFileNames(parser: string): boolean {
+  return Object.hasOwn(PARSERS, parser) && PARSERS[parser]?.privateFileName !== undefined;
+}
+
+/** A file's name or path as messages and logs may give it. */
+export function shownFile(parser: string, path: string): string {
+  const isPrivate = Object.hasOwn(PARSERS, parser) ? PARSERS[parser]?.privateFileName : undefined;
+  return isPrivate?.(basename(path)) ? "A file" : path;
 }
 
 /** The largest streamed token upload a source using [parser] takes. */
@@ -321,6 +352,7 @@ export async function processSource(
     filesWaiting: 0,
     callsAdded: 0,
     eventsAdded: 0,
+    eventsUpdated: 0,
     errors: [],
   };
 
@@ -360,9 +392,11 @@ export async function processSource(
   // Get tracker DB (app-state.db)
   const trackerDb = getTrackerDb();
 
+  const shown = (path: string) => shownFile(sourceConfig.parser, path);
+
   // Find unprocessed files
   const patterns = sourceConfig.patterns || ["*"];
-  const unprocessed = await findUnprocessedFiles(trackerDb, sourceName, sourcePath, patterns);
+  const unprocessed = await findUnprocessedFiles(trackerDb, sourceName, sourcePath, patterns, shown);
 
   if (options.verbose) {
     console.log(`  Found ${unprocessed.length} unprocessed file(s)`);
@@ -374,7 +408,7 @@ export async function processSource(
 
   if (options.dryRun) {
     for (const file of unprocessed) {
-      console.log(`  [DRY RUN] Would process: ${basename(file.path)}`);
+      console.log(`  [DRY RUN] Would process: ${shown(basename(file.path))}`);
     }
     result.filesSkipped = unprocessed.length;
     return result;
@@ -395,7 +429,7 @@ export async function processSource(
   const accountName = sourceConfig.account ?? null;
 
   // Build parser context with rclone remote info if available
-  const parserContext: ParserContext = {};
+  const parserContext: ParserContext = { sourceName };
   if (sourceConfig.type === "rclone" && sourceConfig.remote) {
     // Extract remote name from "remotename:path" format
     const colonIndex = sourceConfig.remote.indexOf(":");
@@ -427,7 +461,7 @@ export async function processSource(
 
     try {
       if (options.verbose) {
-        console.log(`  Processing: ${basename(file.path)}`);
+        console.log(`  Processing: ${shown(basename(file.path))}`);
       }
 
       const parserResult = await parser(timelineDb, file.path, accountName, parserContext);
@@ -437,7 +471,7 @@ export async function processSource(
         discardSyncLog(appStateDb, logId);
         result.filesWaiting++;
         if (options.verbose) {
-          console.log(`  Waiting: ${basename(file.path)}: ${parserResult.waiting}`);
+          console.log(`  Waiting: ${shown(basename(file.path))}: ${parserResult.waiting}`);
         }
         continue;
       }
@@ -449,6 +483,7 @@ export async function processSource(
 
       if (typeof parserResult !== "number") result.callsAdded += parserResult.callsAdded ?? 0;
       result.eventsAdded += eventsAdded;
+      result.eventsUpdated += eventsUpdated;
       result.filesProcessed++;
 
       // Mark as processed with detected type and events count
@@ -479,7 +514,7 @@ export async function processSource(
       if (archivePath) {
         if (options.signal?.aborted) {
           if (options.verbose) {
-            console.log(`  Inbox processing aborted before archiving ${basename(file.path)}`);
+            console.log(`  Inbox processing aborted before archiving ${shown(basename(file.path))}`);
           }
           break;
         }
@@ -487,7 +522,7 @@ export async function processSource(
         await mkdir(dirname(archivePath), { recursive: true });
         await rename(file.path, archivePath);
         if (options.verbose) {
-          console.log(`  Archived to: ${archivePath}`);
+          console.log(`  Archived to: ${shown(archivePath)}`);
         }
 
         // Delete from remote after successful archive (for rclone sources)
@@ -500,19 +535,21 @@ export async function processSource(
           );
           if (deleted) {
             if (options.verbose) {
-              console.log(`  Deleted from remote: ${remotePath}`);
+              console.log(`  Deleted from remote: ${shown(remotePath)}`);
             }
           } else {
             // Log warning but don't fail - file is safely archived
-            console.warn(`  Warning: Failed to delete from remote: ${remotePath}`);
+            console.warn(`  Warning: Failed to delete from remote: ${shown(remotePath)}`);
           }
         }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      result.errors.push(`${basename(file.path)}: ${message}`);
+      const name = basename(file.path);
+      // A failed move names both paths.
+      const message = (error instanceof Error ? error.message : String(error)).replaceAll(name, shown(name));
+      result.errors.push(`${shown(basename(file.path))}: ${message}`);
       if (options.verbose) {
-        console.error(`  Error processing ${basename(file.path)}:`, error);
+        console.error(`  Error processing ${shown(basename(file.path))}:`, shown(name) === name ? error : message);
       }
 
       completeSyncLog(appStateDb, logId, {

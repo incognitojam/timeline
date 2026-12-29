@@ -66,6 +66,7 @@ function inboxSource(overrides?: Partial<InboxSourceInfo>): InboxSourceInfo {
     enabled: true,
     folder: "/tmp/inbox/takeout",
     updatedAt: "2026-12-01T00:00:00.000Z",
+    sourceAccount: null,
     accountLocked: false,
     ...overrides,
   };

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "./db/sqlite";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { initAppStateDb } from "./db/app-state";
+import { getAppStateDb, initAppStateDb } from "./db/app-state";
 import { createCursor } from "./db/events";
 import { QUERY_TIMEOUT_MS, QueryTimeoutError, type QueryExecutor, wrapDatabase } from "./db/pool";
-import { initDb, type TimelineEvent } from "./db/schema";
+import { getDb, initDb, type TimelineEvent } from "./db/schema";
 import { formatEvents, REPLY_CHAR_BUDGET, registerTools, resolveContact, type RegisterToolsOptions } from "./mcp-tools";
 import { skipWithoutSqliteVec } from "./testing/sqlite-vec";
 
@@ -306,6 +306,32 @@ describe("formatEvents — Discord mention resolution", () => {
       "[phone] Alice",
       "08:00 #7 sms:failed Alice, on my way",
     ].join("\n"));
+  });
+});
+
+describe("bank accounts", () => {
+  const BANK = "bank-mcp-test";
+  const transaction = (time: string | null) => ({
+    source: "bank", source_account: BANK, type: "transaction", timestamp: "2026-01-15T00:00:00Z", title: "-£3.20 - Coffee",
+    raw_data: JSON.stringify({ row: {}, transaction: { time } }),
+  });
+
+  test("are named in replies and in the schema help, with a time only when the statement gave one", async () => {
+    const app = getAppStateDb();
+    const db = getDb();
+    initDb(db);
+    app.run("INSERT INTO inbox_sources (name, config) VALUES (?, ?)", [BANK, JSON.stringify({ type: "local", local: BANK, parser: "bank", account: BANK, accountName: "Savings" })]);
+    db.run("INSERT INTO events (source, source_id, source_account, type, timestamp, title, raw_data) VALUES ('bank', 'x', ?, 'transaction', '2026-01-15T00:00:00Z', 'Coffee', '{}')", [BANK]);
+    try {
+      const out = await formatEvents(wrapDatabase(db), [makeEvent(transaction(null)), makeEvent(transaction("00:00:00"))]);
+      expect(out.split("\n").slice(1)).toEqual(["## 2026-01-15", "[bank/transaction] Savings", "#0 -£3.20 - Coffee", "00:00 #0 -£3.20 - Coffee"]);
+      const schema = await captureHandlers(db, { appStateDb: app }).get("get_schema")!({ source: "bank" });
+      expect(schema.content[0]?.text).toContain(`Accounts (source_account = name): ${BANK} = Savings`);
+    } finally {
+      app.run("DELETE FROM inbox_sources WHERE name = ?", [BANK]);
+      db.run("DELETE FROM events WHERE source = 'bank'");
+      db.close();
+    }
   });
 });
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { initAppStateDb } from "../db/app-state";
+import { getAppStateDb, initAppStateDb } from "../db/app-state";
 import { invalidateHiddenClauseCaches } from "../db/events";
 import { wrapDatabase } from "../db/pool";
 import { initDb } from "../db/schema";
@@ -110,6 +110,25 @@ test("over the size cap, following cursors shows every conversation once, and on
     reply = await getUpdates(wrapDatabase(db), { cursor, now: NOW });
   }
   expect(seen.sort()).toEqual(Array.from({ length: 45 }, (_, c) => `chan-${c}`).sort());
+});
+
+test("bank accounts are told apart by name", async () => {
+  const app = getAppStateDb();
+  const marker = insert({ source: "bank", type: "transaction", timestamp: "2026-01-01T00:00:00Z", title: "Before" });
+  for (const [name, accountName] of [["bank-x", "Everyday account"], ["bank-y", "Savings"]] as const) {
+    app.run("INSERT INTO inbox_sources (name, config) VALUES (?, ?)", [name, JSON.stringify({ type: "local", local: name, parser: "bank", account: name, accountName })]);
+    const id = insert({ source: "bank", type: "transaction", timestamp: "2026-02-13T00:00:00Z", title: "-£5.00 - Shop" });
+    db.run("UPDATE events SET source_account = ?, raw_data = ? WHERE id = ?", [name, JSON.stringify({ row: {}, transaction: { time: null } }), id]);
+  }
+  try {
+    const text = await getUpdates(wrapDatabase(db), { since: `id:${marker}`, now: NOW, healthDays: 0, sources: ["bank"] });
+    for (const name of ["Everyday account", "Savings"]) {
+      expect(text).toContain(`## bank (${name}), not in a conversation`);
+      expect(text).toContain(`2026-02-13 [bank/transaction, ${name}]`);
+    }
+  } finally {
+    app.run("DELETE FROM inbox_sources WHERE name IN ('bank-x', 'bank-y')");
+  }
 });
 
 test("a cursor is refused once its catch-up has changed, so no conversation is skipped", async () => {

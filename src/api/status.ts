@@ -676,7 +676,7 @@ function validUploadName(filename: string) {
 }
 
 /** Checks an upload's source and name, and makes the source's directory; a refusal comes back as a response. */
-async function uploadTarget(c: Context, sourceName: string, filename: string, claudeBatch = false): Promise<UploadTarget | Response> {
+export async function uploadTarget(c: Context, sourceName: string, filename: string, claudeBatch = false): Promise<UploadTarget | Response> {
   if (!validUploadName(filename)) {
     return c.json({ success: false, message: "Invalid filename" }, 400);
   }
@@ -740,7 +740,7 @@ async function uploadTarget(c: Context, sourceName: string, filename: string, cl
  * An upload never replaces a different file of the same name in the source's folder, which may hold
  * the owner's other files, or its archive.
  */
-async function storeUpload(c: Context, target: UploadTarget, write: (path: string) => Promise<void>, signal?: AbortSignal) {
+export async function storeUpload(c: Context, target: UploadTarget, write: (path: string) => Promise<void>, signal?: AbortSignal) {
   const { scope, config, sourceName, filename, targetDir } = target;
   const targetPath = join(targetDir, filename);
   const tempPath = join(targetDir, `.upload-${crypto.randomUUID()}.tmp`);

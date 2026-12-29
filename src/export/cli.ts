@@ -2,6 +2,7 @@
 import { getAppStateDbPath, getTimelineDbPath } from "../db/paths";
 import { wrapDatabase } from "../db/pool";
 import { openReadonlyDbAtPath, openReadonlyTimelineDb } from "../db/readonly";
+import { accountNamer } from "../inbox/sources-store";
 import { getConfiguredAttachmentDescriptionModels } from "../sync/sources/attachment-descriptions";
 import {
   type ExportRenderOptions,
@@ -10,16 +11,17 @@ import {
   exportRange,
 } from "./export";
 
-function configuredAttachmentDescriptionModels(): readonly string[] | undefined {
+/** What rendering reads from app-state.db, or nothing when an export runs without one. */
+function appStateOptions(): Pick<ExportRenderOptions, "preferredDescriptionModels" | "accountName"> {
   try {
     const appStateDb = openReadonlyDbAtPath(getAppStateDbPath(getTimelineDbPath()));
     try {
-      return getConfiguredAttachmentDescriptionModels(appStateDb);
+      return { preferredDescriptionModels: getConfiguredAttachmentDescriptionModels(appStateDb), accountName: accountNamer(appStateDb) };
     } finally {
       appStateDb.close();
     }
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -194,7 +196,7 @@ function printRenderedResult(
 
 function getRenderOptions(
   args: ReturnType<typeof parseArgs>,
-  preferredDescriptionModels: readonly string[] | undefined,
+  appState: ReturnType<typeof appStateOptions>,
 ): ExportRenderOptions {
   return {
     source: args.source,
@@ -202,7 +204,7 @@ function getRenderOptions(
     compactAuthors: args.compactAuthors,
     noSummaries: args.noSummaries,
     fullTimestamps: args.fullTimestamps,
-    preferredDescriptionModels,
+    ...appState,
   };
 }
 
@@ -216,8 +218,7 @@ async function main() {
 
   const db = openReadonlyTimelineDb();
   const readDb = wrapDatabase(db);
-  const preferredDescriptionModels = configuredAttachmentDescriptionModels();
-  const renderOptions = getRenderOptions(args, preferredDescriptionModels);
+  const renderOptions = getRenderOptions(args, appStateOptions());
 
   switch (args.command) {
     case "contact": {

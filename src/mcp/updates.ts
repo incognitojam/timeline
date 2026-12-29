@@ -16,6 +16,7 @@ import { sourceFreshness } from "./freshness";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { getAppStateDb } from "../db/app-state";
 import { conversationAccounts } from "../db/conversation-accounts";
 import { conversationTypeClause } from "../db/conversation-types";
 import { hasHiddenContacts, hiddenEventExclusionClause } from "../db/events";
@@ -25,6 +26,7 @@ import type { Database } from "../db/sqlite";
 import type { TimelineEvent } from "../db/schema";
 import { renderExportText } from "../export/export";
 import { countTokens } from "../export/tokens";
+import { accountNamer } from "../inbox/sources-store";
 import { NOISY_MACHINE_SOURCES } from "../shared/noisy-sources";
 import { sourceIdsWithTraits } from "../shared/sources";
 
@@ -122,6 +124,8 @@ export class UpdatesInputError extends Error {}
 interface Group {
   source: string;
   source_account: string | null;
+  /** What the owner calls the account, when it has a name of its own. */
+  account?: string | null;
   conversation_id: string | null;
   title: string | null;
   count: number;
@@ -399,6 +403,8 @@ export async function getUpdates(db: QueryExecutor, params: UpdatesParams, store
   const skip = request.skip;
 
   const groups = await loadGroups(db, window, requested);
+  const accountName = accountNamer(getAppStateDb());
+  for (const group of groups) group.account = accountName(group);
   if (request.conversationId !== undefined && groups.length === 0) await requireConversation(db, request.conversationId);
   // Conversations that involve the owner first, then the newest.
   const shown = groups
@@ -651,7 +657,7 @@ function shortTitle(title: string | null): string {
 
 function groupLabel(group: Group): string {
   return group.conversation_id === null
-    ? `${group.source}, not in a conversation`
+    ? `${group.source}${group.account ? ` (${group.account})` : ""}, not in a conversation`
     : `${group.source}: ${shortTitle(group.title)} · conversation_id=${JSON.stringify(group.conversation_id)}`;
 }
 
@@ -686,7 +692,7 @@ async function renderGroup(
     // Events outside a conversation render as several titled groups, so they take full timestamps instead of date headers.
     const loose = group.conversation_id === null;
     const transcript = await renderExportText(db, events, {
-      compactAuthors: true, noSummaries: true, fullTimestamps: loose,
+      compactAuthors: true, noSummaries: true, fullTimestamps: loose, accountName: () => group.account ?? null,
     });
     const rest = loose
       ? transcript.split("\n").map((line) => line.replace(/^## [^:]*: /, "### "))

@@ -5,6 +5,8 @@
  * sync sources, and inbox processing.
  */
 
+import type { StatementSettings } from "../platforms/bank/shared/statement";
+
 export interface ServerConfig {
   /** Host to bind to (default: "127.0.0.1") */
   host: string;
@@ -52,10 +54,17 @@ export interface InboxSourceConfig {
   parser: string;
   /** Account name - required for most parsers, auto-detected for google-takeout */
   account?: string;
+  /**
+   * What the owner calls the account, for a parser that names accounts. Its
+   * events are stored under `account`, which is then the source's own name.
+   */
+  accountName?: string;
   /** File patterns to match (glob), defaults to all files */
   patterns?: string[];
   /** Whether this source is enabled (default: true) */
   enabled?: boolean;
+  /** How to read a bank account's statements; set by importing one from the web app */
+  statement?: StatementSettings;
 }
 
 export interface InboxConfig {

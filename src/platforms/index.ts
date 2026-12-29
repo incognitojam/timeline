@@ -1,5 +1,6 @@
 import { amexPlatform } from "./amex";
 import { ampPlatform } from "./amp";
+import { bankPlatform } from "./bank";
 import { callRecordingsPlatform } from "./call-recordings";
 import { chatgptPlatform } from "./chatgpt";
 import { claudePlatform } from "./claude";
@@ -64,6 +65,7 @@ export const PLATFORMS: readonly PlatformModule[] = [
   chatgptPlatform,
   minecraftPlatform,
   amexPlatform,
+  bankPlatform,
   recallPlatform,
   callRecordingsPlatform,
   whatsappPlatform,

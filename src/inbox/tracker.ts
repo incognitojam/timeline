@@ -138,7 +138,9 @@ export async function findUnprocessedFiles(
   db: Database,
   source: string,
   directory: string,
-  patterns: string[] = ["*"]
+  patterns: string[] = ["*"],
+  /** The path as a warning may give it. */
+  shown = (path: string) => path,
 ): Promise<Array<{ path: string; hash: string; size: number }>> {
   const { Glob } = await import("bun");
   const { basename } = await import("path");
@@ -164,7 +166,7 @@ export async function findUnprocessedFiles(
           });
         }
       } catch (error) {
-        console.warn(`Warning: Could not process ${file}:`, error);
+        console.warn(`Warning: Could not process ${shown(file)}:`, shown(file) === file ? error : (error as NodeJS.ErrnoException).code);
       }
     }
   }

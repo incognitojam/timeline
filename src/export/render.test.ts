@@ -34,6 +34,29 @@ function makeEvent(overrides: Partial<TimelineEvent>): TimelineEvent {
   };
 }
 
+describe("bank transactions", () => {
+  const bank = (time: string | null, overrides: Partial<TimelineEvent> = {}) => makeEvent({
+    source: "bank", source_account: "bank-2", type: "transaction", timestamp: "2026-01-15T00:00:00Z", title: "-£3.20 - Coffee", content: "-£3.20 - Coffee",
+    end_timestamp: null, people: null, conversation_id: null, raw_data: JSON.stringify({ row: {}, transaction: { time } }), ...overrides,
+  });
+  const accountName = ({ source, source_account }: { source: string; source_account: string | null }) => source === "bank" && source_account === "bank-2" ? "Savings" : null;
+
+  test("names the account, and gives a time only when the statement did", () => {
+    expect(renderEvent(bank(null), { accountName })).toBe("2026-01-15 [bank/transaction, Savings] -£3.20 - Coffee");
+    expect(renderEvent(bank("00:00:00"), { accountName })).toBe("2026-01-15 00:00 [bank/transaction, Savings] -£3.20 - Coffee");
+    expect(renderEvent(bank(null, { source_account: "bank-9" }), { accountName })).toBe("2026-01-15 [bank/transaction] -£3.20 - Coffee");
+    // A date alone is the same day wherever it is read.
+    expect(renderEvent(bank(null), { accountName, timeZone: "America/Los_Angeles" })).toStartWith("2026-01-15 [bank");
+  });
+
+  test("keeps the day in every export style without inventing a time", () => {
+    const options = { compactAuthors: true, noSummaries: true, accountName };
+    expect(renderEvents([bank(null)], { ...options, fullTimestamps: false })).toContain("\n2026-01-15 [bank/transaction, Savings]");
+    expect(renderEvents([bank(null)], { ...options, fullTimestamps: false, dateHeaders: true })).toContain("### 2026-01-15\n[bank/transaction, Savings]");
+    expect(renderEvents([bank(null)], { ...options, fullTimestamps: true })).not.toContain("00:00");
+  });
+});
+
 describe("renderEvents", () => {
   test("renders inline Discord timestamps in the export's timezone", () => {
     const event = makeEvent({

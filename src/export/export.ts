@@ -6,6 +6,7 @@ import type { QueryExecutor } from "../db/pool";
 import { getAliasesForContact, listContacts } from "../db/queries";
 import type { ContactAlias, TimelineEvent } from "../db/schema";
 import { loadAttachmentDescriptionsForEvents } from "./attachment-descriptions";
+import type { AccountNamer } from "../inbox/sources-store";
 import { resolveRenderIdentities } from "./display-names";
 import { renderEvents } from "./render";
 import { loadReplyQuotesForEvents } from "./reply-quotes";
@@ -18,6 +19,7 @@ export interface ExportRenderOptions {
   noSummaries: boolean;
   fullTimestamps: boolean;
   preferredDescriptionModels?: readonly string[];
+  accountName?: AccountNamer;
 }
 
 export interface ContactExportParams {
@@ -114,6 +116,7 @@ export async function renderExportText(
     dateHeaders: !options.fullTimestamps,
     attachmentDescriptions,
     replyQuotes,
+    accountName: options.accountName,
     ...renderIdentities,
   });
 }

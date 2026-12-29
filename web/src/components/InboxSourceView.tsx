@@ -90,6 +90,7 @@ function accountDescription(parser: InboxParserInfo | undefined): string {
   if (parser.name === "whatsapp-backup") {
     return "Your own number as + and digits, like +447700900000. Your messages land under your phone: identity.";
   }
+  if (parser.name === "bank") return "What you call the account, such as Everyday account. Shown on each transaction. Required.";
   return "The label its events are stored under, such as your username. Required.";
 }
 

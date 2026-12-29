@@ -1,13 +1,13 @@
 import { A, useBeforeLeave } from "@solidjs/router";
 import { useQueryClient } from "@tanstack/solid-query";
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
-import { isJobTerminal, listJobs, waitForJob } from "../../lib/api";
+import { waitForJob } from "../../lib/api";
 import { dateActivityQueryKey } from "../../lib/dateActivityQueries";
 import { formatFileSize } from "../../lib/format";
 import { invalidateTimelineEventQueries, useInboxAccounts, useInboxSources, useSaveInboxSource, useUploadInboxFile } from "../../lib/queries";
 import { buildTimelineUrl } from "../../lib/routes";
 import { getSourceColorStyle } from "../../lib/source-styles";
-import { summarizeInboxJob } from "../../lib/sync-jobs";
+import { importedDay, summarizeInboxJob, waitForScan } from "../../lib/sync-jobs";
 import { IconArrowForward, IconAttachFile, IconCheck, IconChevronLeft, IconChevronRight, IconCloudUpload, IconSync } from "../../ui/icons";
 import SourceIcon from "../SourceIcon";
 
@@ -83,29 +83,6 @@ export default function FirstImport(props: { onActive: (active: boolean) => void
       </Show>
     </section>
   );
-}
-
-// Wait for the worker to reload and finish the empty scan. Otherwise it
-// can pick up the upload before the job whose result we display.
-async function waitForScan(source: string, signal: AbortSignal) {
-  for (let attempt = 0; attempt < 60; attempt++) {
-    signal.throwIfAborted();
-    const { jobs } = await listJobs({ kind: "inbox-process", source, limit: 1 });
-    const scan = jobs[0];
-    if (scan) {
-      if (!isJobTerminal(scan)) await waitForJob(scan.id, { signal });
-      return;
-    }
-    await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  throw new Error("The folder isn’t ready yet. Check the source in Sync before retrying.");
-}
-
-function importedDay(event: unknown) {
-  if (event && typeof event === "object" && "date" in event && typeof event.date === "string" &&
-      "id" in event && typeof event.id === "number") {
-    return { date: event.date, eventId: event.id };
-  }
 }
 
 function ImportForm(props: { item: Choice; back: () => void; onActive: (active: boolean) => void }) {
