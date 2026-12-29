@@ -163,6 +163,45 @@ describe("conversation linking by conversation_id", () => {
     expect(sources).toEqual(["discord", "facebook"]);
   });
 
+  test("unnamed WhatsApp groups name three senders and count the rest, whoever wrote last", async () => {
+    const key = { source: "whatsapp", sourceAccount: "+447700900000", conversationId: "120363000000000001@g.us" };
+    const people = ["447700900001", "447700900002", "447700900003", "447700900004", "447700900005", "447700900006"];
+    const title = async (...senders: number[]) => {
+      db.run("DELETE FROM events");
+      const store = buildMsgstore({
+        chats: [{ jid: key.conversationId }],
+        messages: senders.map((n, index) => ({ chat: key.conversationId, fromMe: false, sender: `${people[n - 1]}@s.whatsapp.net`, keyId: String(index), text: "Hello", timestamp: Date.UTC(2026, 0, 1, 0, index) })),
+      });
+      try {
+        importMsgstore(db, store, { sourceAccount: key.sourceAccount, importBatch: "fixture" });
+      } finally {
+        store.close();
+      }
+      return (await getConversationMetadata(wrapDatabase(db), key)).title;
+    };
+    await title(1, 2, 3, 4, 5, 6);
+    const contacts = ["Dana", "bob", "Alice", "Carol", "Erin"].map((name, index) => {
+      const contact = createContact(db, name);
+      linkIdentityToContact(db, "phone", `+${people[index]}`, contact);
+      return contact;
+    });
+    expect(await title(1, 2, 3)).toBe("Alice, bob, Dana");
+    expect(await title(1, 2, 3, 4)).toBe("Alice, bob, Carol and 1 other");
+    expect(await title(5, 4, 3, 2, 1, 5)).toBe("Alice, bob, Carol and 2 others");
+    // The sixth has no name, so they are only counted.
+    expect(await title(6, 1, 2)).toBe("bob, Dana and 1 other");
+    expect(await title(6)).toBe("WhatsApp group");
+    updateContact(db, contacts[4], { hidden: true });
+    expect(await title(1, 2, 3, 4, 5, 6)).toBe("Alice, bob, Carol and 2 others");
+    // Two people can have one name, and one person two identities.
+    updateContact(db, contacts[4], { hidden: false, displayName: "Dana" });
+    expect(await title(1, 2, 3, 4, 5)).toBe("Alice, bob, Carol and 2 others");
+    linkIdentityToContact(db, "phone", `+${people[5]}`, contacts[2]);
+    expect(await title(3, 6)).toBe("Alice");
+    db.run("UPDATE contacts SET display_name = ' ' WHERE id = ?", [contacts[2]]);
+    expect(await title(2, 3, 6)).toBe("bob and 1 other");
+  });
+
   test("unnamed WhatsApp groups use visible senders from the selected account at read time", async () => {
     const conversationId = "120363000000000001@g.us";
     const sourceAccount = "+447700900000";
