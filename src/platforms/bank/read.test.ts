@@ -344,6 +344,7 @@ describe("asks rather than guesses", () => {
   });
 
   test("a status it doesn't know", () => {
+    expect(read("Date,Description,Amount,Status\n2026-01-15,Shop,-5.00,Constructor\n2026-01-16,Cafe,-3.00,Completed").questions).toMatchObject([{ id: "status:Constructor" }]);
     const text = "Date,Description,Amount,Status\n2026-01-15,Shop,-5.00,On hold\n2026-01-16,Cafe,-3.00,Completed";
     const reading = read(text);
     expect(reading.questions[0]?.text).toContain("On hold");

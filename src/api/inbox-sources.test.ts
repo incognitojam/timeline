@@ -136,7 +136,7 @@ describe("renaming a bank account", () => {
   async function rename(name: string, account: string, overrides: Record<string, unknown> = {}) {
     const current = row(name);
     if (!current) throw new Error(`No source ${name}`);
-    return patch(name, { ...bank(name.replace("ui-bank-", ""), account), name: undefined, patterns: ["*.csv"], expectedUpdatedAt: current.updatedAt, ...overrides });
+    return patch(name, { ...bank(name.replace("ui-bank-", ""), account), name: undefined, patterns: ["*.csv", "*.pdf"], expectedUpdatedAt: current.updatedAt, ...overrides });
   }
 
   afterEach(() => db.run("DELETE FROM events WHERE source = 'bank' OR title = 'Someone else''s'"));

@@ -34,6 +34,7 @@ test -f "$ARTIFACT/Resources/runtime/service.js"
 test -f "$ARTIFACT/Resources/runtime/scheduler/worker.js"
 test -f "$ARTIFACT/Resources/runtime/workspaces/t3-stdio.js"
 test -f "$ARTIFACT/Resources/runtime/db/pool-worker.js"
+test -f "$ARTIFACT/Resources/runtime/platforms/bank/pdf-worker.js"
 test -f "$ARTIFACT/Resources/runtime/db/sqlite.js"
 test -f "$ARTIFACT/Resources/runtime/platforms/monzo/parser.js"
 test -f "$ARTIFACT/Resources/runtime/platforms/claude/parser.js"
@@ -271,6 +272,22 @@ echo "Probing packaged Sharp runtime..."
     if (image.length === 0) throw new Error("Sharp produced an empty image");
   '
 )
+
+echo "Probing packaged PDF reader..."
+# Only the library itself can say this isn't a PDF, so its answer shows that it loaded.
+pdf_reply="$(
+  cd "$RUN_CWD"
+  "$ARTIFACT/bin/bun" --no-env-file -e '
+    const worker = new Worker(process.argv[1]);
+    worker.onmessage = ({ data }) => { console.log(JSON.stringify(data)); worker.terminate(); };
+    worker.postMessage(new TextEncoder().encode("not a PDF"));
+  ' "$ARTIFACT/Resources/runtime/platforms/bank/pdf-worker.js" 2>&1 || true
+)"
+if [[ "$pdf_reply" != '{"failed":"InvalidPDFException"}' ]]; then
+  echo "FAIL: packaged PDF reader did not run its library" >&2
+  echo "$pdf_reply" >&2
+  exit 1
+fi
 
 sqlite_library="${TIMELINE_SQLITE_LIBRARY_PATH:-}"
 if [ -z "$sqlite_library" ] && command -v brew >/dev/null 2>&1; then

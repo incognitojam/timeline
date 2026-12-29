@@ -46,6 +46,8 @@ export interface StatementReading {
   datesNeedOrder: boolean;
   /** Each transaction once, however many of the files hold it. */
   transactions: ReadRow[];
+  /** Every finished transaction, before repeats are left out. */
+  settled: ReadRow[];
   /** Rows left out because an earlier file already had them. */
   repeated: number;
   /** Rows that may repeat an earlier file's, by `countLookalikes`. */
@@ -69,7 +71,9 @@ const STATUS_WORDS: [RowStatus, RegExp][] = [
 function statusOf(raw: string, layout: StatementLayout): RowStatus | null {
   const text = tidy(raw).toLowerCase();
   if (!text) return "done";
-  return layout.statuses[text] ?? STATUS_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
+  // The file's own word, which could be one that every object has.
+  const known = Object.hasOwn(layout.statuses, text) ? layout.statuses[text] : undefined;
+  return known ?? STATUS_WORDS.find(([, words]) => words.test(text))?.[0] ?? null;
 }
 
 function cell(record: Record<string, string>, layout: StatementLayout, role: ColumnRole): string {
@@ -584,6 +588,7 @@ function readRows(reading: StatementReading): void {
       case "done": settled.push({ file, line, record, transaction: result.transaction }); break;
     }
   }
+  reading.settled = settled;
   mergeFiles(reading, settled);
   readBalances(reading, settled, unsettled);
 }
@@ -648,7 +653,7 @@ export function readTable(
   decideStatuses(table, layout, questions);
   const reading: StatementReading = {
     table, layout, missing, questions, datesNeedOrder, currencyInFile,
-    transactions: [], repeated: 0, lookalikes: 0, pending: 0, declined: 0, rejected: [], balance: { status: "none" }, gaps: [],
+    transactions: [], settled: [], repeated: 0, lookalikes: 0, pending: 0, declined: 0, rejected: [], balance: { status: "none" }, gaps: [],
   };
   if (missing.length === 0 && questions.length === 0) readRows(reading);
   return reading;

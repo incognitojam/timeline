@@ -33,7 +33,7 @@
 | Thriva | Blood test biomarkers | API sync |
 | Monzo | Transactions | API sync |
 | Amex | Transactions | CSV export |
-| Any other bank | Transactions | CSV export |
+| Any other bank | Transactions | CSV export or PDF statements |
 | GitHub | Issues, PRs, comments, reviews, stars, forks | API sync / export |
 | WakaTime | Coding sessions | API sync / export |
 | Claude, ChatGPT | Chat history | File export |
@@ -307,15 +307,16 @@ Monzo Flex accounts appear as `uk_monzo_flex` type but individual Flex backing l
 
 ## Bank statements
 
-Timeline imports transactions from any bank's CSV export, including midata files. Open **Sync → Add source → Import bank statements** and choose one account's files, several at once if the bank limits how long an export can be. Name the account, check the preview, then import. Files chosen together import all together or not at all, and dates that overlap are counted once.
+Timeline imports transactions from any bank's CSV export, including midata files, or from its PDF statements. Prefer the CSV when there is one: it says exactly what each value is, while a PDF has to be read from where things are printed. Open **Sync → Add source → Import bank statements** and choose one account's files, several at once if the bank limits how long an export can be. Name the account, check the preview, then import. Files chosen together import all together or not at all, and dates that overlap are counted once.
 
 The preview shows how Timeline read the columns, what is new, and the totals out and in. It asks when a file can be read two ways, such as `01/02/2026`, and warns when the running balance doesn't add up, when a period is missing between files, or when another account already has the same transactions. **Change columns** corrects a wrong guess. The columns are remembered, so the account's later files need no setup: select **Import** beside it in **Sync**.
 
 - **Check the account and the totals before importing.** An import can't be removed. If only the columns were wrong, import a file with the same columns again with the right ones, and every transaction read from those columns is corrected in place.
-- **Duplicates** are found by the bank's transaction ID on the same day, or by date, amount, currency and description. When a file words its transactions differently from the ones the account has, the balance after each is used instead of the description. Two identical purchases on one day are both kept when one file holds both, or when their times or balances differ. If two files each hold one and nothing tells them apart, only one is kept. The preview says when a new transaction may be one you already have.
+- **PDF statements** are checked against the totals and balances they print about themselves, and the preview says so when anything disagrees or when there is nothing to check against. A PDF with several accounts, such as one for each savings account, shows a tab for each. Import each into its own account, one after another from the same PDF. The account then remembers which tab is its own, and the preview asks before another is imported into it. When several PDFs each have accounts with the same name, choose one PDF at a time. Scanned statements and ones with a password can't be read.
+- **Duplicates** are found by the bank's transaction ID on the same day, or by date, amount, currency and description. When a file words its transactions differently from the ones the account has, as a PDF often does, the balance after each is used instead of the description. Two identical purchases on one day are both kept when one file holds both, or when their times or balances differ. If two files each hold one and nothing tells them apart, only one is kept. The preview says when a new transaction may be one you already have.
 - **To rename an account**, open it in **Sync** and change **Account name**. Its transactions, old and new, show the new name.
 - **Pending transactions** are left out until a later file shows them finished. Declined ones are never imported.
-- **Files put in the account's folder** import without a preview, so one that needs a question answered, has rows that can't be read, doesn't add up or belongs to another account stays in the folder and shows as failed under **Activity**. Import it from **Sync** instead.
+- **Files put in the account's folder** import without a preview, so one that needs a question answered, has rows that can't be read, doesn't add up or belongs to another account stays in the folder and shows as failed under **Activity**. So does a PDF whose own totals and balances don't show that it was read right, or with several tables when none has been chosen for the account or they share a name. Import it from **Sync** instead. An account added before PDFs were supported takes only CSVs from its folder until you add `*.pdf` to its file patterns under **Advanced**.
 
 Don't import statements from an account that Timeline already syncs: each transaction would appear twice.
 

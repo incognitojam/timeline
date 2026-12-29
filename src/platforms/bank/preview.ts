@@ -1,9 +1,12 @@
 /** What the import screen shows before anything is saved. */
 
-import type { StatementSet } from "./files";
+import type { StatementFile, StatementSet } from "./files";
+import { isByOrder, type OpenedFiles } from "./pdf";
+import { differentTitles } from "./pdf-titles";
 import { type ImportPlan, otherAccount, planImport, type StoredRow } from "./plan";
 import type { ReadRow, StatementReading } from "./read";
 import type { StatementPreview } from "./shared/statement";
+import { checkStated } from "./stated";
 import { formatAmount, formatBalance } from "./values";
 
 const SAMPLE_SIZE = 5;
@@ -29,8 +32,7 @@ function sample(reading: StatementReading, fresh: readonly ReadRow[]): Statement
     const start = inFile.findIndex(({ line }) => line === balance.first.line) - Math.floor(SAMPLE_SIZE / 2);
     rows = inFile.slice(Math.max(0, start), Math.max(0, start) + SAMPLE_SIZE);
   }
-  return rows.map(({ line, transaction }) => ({
-    line,
+  return rows.map(({ transaction }) => ({
     day: transaction.day,
     time: transaction.time?.slice(0, 5) ?? null,
     description: transaction.party ?? transaction.description,
@@ -38,17 +40,39 @@ function sample(reading: StatementReading, fresh: readonly ReadRow[]): Statement
   }));
 }
 
-function rejections(rejected: StatementReading["rejected"], names: readonly string[]): StatementPreview["rejected"] {
-  const byReason = new Map<string, string[]>();
-  for (const { file, line, reason } of rejected) {
-    const place = names.length > 1 ? `${names[file]} line ${line}` : `line ${line}`;
-    const places = byReason.get(reason);
-    if (places) places.push(place);
-    else byReason.set(reason, [place]);
+/** Where a row is in its file: a line, or a PDF's page. */
+function placeOf(files: readonly StatementFile[], { file, line }: { file: number; line: number }): string {
+  const page = files[file]?.pdf?.pages[line - 1];
+  const place = page === undefined ? `line ${line}` : `page ${page}`;
+  return files.length > 1 ? `${files[file]?.name} ${place}` : place;
+}
+
+function rejections(rejected: StatementReading["rejected"], files: readonly StatementFile[]): StatementPreview["rejected"] {
+  const reasons = new Map<string, { count: number; places: Set<string> }>();
+  for (const { reason, ...row } of rejected) {
+    const found = reasons.get(reason) ?? { count: 0, places: new Set() };
+    reasons.set(reason, found);
+    found.count++;
+    if (found.places.size < PLACES_SHOWN) found.places.add(placeOf(files, row));
   }
+  return { count: rejected.length, reasons: [...reasons].map(([reason, { count, places }]) => ({ reason, count, places: [...places] })) };
+}
+
+function describePdfs(files: readonly StatementFile[], reading: StatementReading, { table, tables }: Pick<OpenedFiles, "table" | "tables">, saved: string | undefined): StatementPreview["pdf"] {
+  const titles = files.flatMap(({ pdf }) => (pdf ? [pdf.title] : []));
+  const [title] = titles;
+  if (title === undefined) return null;
+  const checks = reading.questions.length > 0 ? [] : files.flatMap(({ name, pdf }, file) => pdf ? [{ name, ...checkStated(reading, file, pdf.stated) }] : []);
+  const currency = reading.settled[0]?.transaction.currency ?? reading.layout.currency ?? "GBP";
   return {
-    count: rejected.length,
-    reasons: [...byReason].map(([reason, places]) => ({ reason, count: places.length, places: places.slice(0, PLACES_SHOWN) })),
+    table,
+    tables,
+    differences: checks.flatMap(({ name, differences, balancesAgree }) => differences.map(({ figure, says, read }) =>
+      ({ file: files.length > 1 ? name : null, figure, says: formatBalance(says, currency), read: formatBalance(read, currency), balancesAgree }))),
+    unconfirmed: checks.filter(({ confirmed, differences }) => !confirmed && differences.length === 0).map(({ name }) => name),
+    unclearYear: files.flatMap(({ name, pdf }) => (pdf?.unclearYear ? [name] : [])),
+    differentTitles: differentTitles(titles),
+    otherTable: saved === undefined || (saved === table && !isByOrder(table)) ? null : { saved: tables.find(({ key }) => key === saved)?.title ?? saved, read: title },
   };
 }
 
@@ -62,15 +86,15 @@ function totals(transactions: readonly ReadRow[]): StatementPreview["totals"] {
   return [...sums].map(([currency, sum]) => ({ out: formatBalance(sum.out, currency), in: formatBalance(sum.in, currency) }));
 }
 
-/** `account` is the `source_account` its transactions are stored under. */
+/** `account` is the `source_account` its transactions are stored under, and `saved` the key of the PDF table it was last read from. */
 export function describeStatement(
-  set: StatementSet & { reading: StatementReading },
+  set: StatementSet & Pick<OpenedFiles, "table" | "tables"> & { reading: StatementReading },
   rows: readonly StoredRow[],
   account: string | null,
   timeZone: string,
+  saved?: string,
 ): Omit<StatementPreview, "columnsChanged" | "columnsMatch"> {
   const { reading } = set;
-  const names = set.used.map((file) => file.name);
   const plan: ImportPlan = planImport(rows.filter((row) => row.source_account === account), reading, timeZone);
   const days = reading.transactions.map(({ transaction }) => transaction.day).sort();
   const { balance } = reading;
@@ -93,15 +117,16 @@ export function describeStatement(
     from: days[0] ?? null,
     to: days.at(-1) ?? null,
     sample: sample(reading, plan.fresh),
-    balance: balance.status === "wrong" ? { ...balance, first: { ...balance.first, file: names.length > 1 ? names[balance.first.file] ?? null : null } } : { status: balance.status },
+    balance: balance.status === "wrong" ? { ...balance, first: { ...balance.first, place: placeOf(set.used, balance.first) } } : { status: balance.status },
     pending: reading.pending,
     declined: reading.declined,
-    rejected: rejections(reading.rejected, names),
+    rejected: rejections(reading.rejected, set.used),
     added: plan.add.length,
     alreadyImported: plan.alreadyImported,
     corrected: plan.correct.length,
     unreadable: plan.unreadable,
     lookalikes: plan.lookalikes + reading.lookalikes,
     otherAccount: otherAccount(rows, account, reading.transactions),
+    pdf: describePdfs(set.used, reading, set, saved),
   };
 }

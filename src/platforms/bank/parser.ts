@@ -1,7 +1,7 @@
 /**
- * Bank statement CSV importer
+ * Bank statement importer
  *
- * Reads any bank's CSV with the columns saved for the account (see
+ * Reads any bank's CSV, or a PDF's table turned into one, with the columns saved for the account (see
  * `StatementSettings`). A file its owner has previewed imports as previewed.
  * Any other file, such as one dropped in the inbox folder, imports only when
  * nothing about it needs a person: the refusal says what does, in counts and
@@ -12,14 +12,18 @@ import type { ParserContext, ParserResult } from "../../inbox/process";
 import { getAppStateDb } from "../../db/app-state";
 import { onImportComplete } from "../../db/import-hooks";
 import type { Database } from "../../db/sqlite";
-import { getInboxSourceRow, saveSettledLayout } from "../../inbox/sources-store";
-import { splitFiles } from "./files";
+import { getInboxSourceRow, saveSettledLayouts } from "../../inbox/sources-store";
+import { splitFiles, type StatementFile } from "./files";
+import { isByOrder, isPdf, openFiles } from "./pdf";
 import { type ImportPlan, otherAccount, planImport, STORED_ROWS_SQL, type StoredRow } from "./plan";
 import { combineTables, readTable, sameColumns, type StatementReading } from "./read";
-import { MAX_STATEMENT_BYTES, type StatementLayout, type StatementSettings } from "./shared/statement";
+import { MAX_PDF_BYTES, MAX_STATEMENT_BYTES, type StatementLayout, type StatementSettings } from "./shared/statement";
+import { checkStated, settleSign } from "./stated";
 import { findTable, StatementError } from "./table";
 
 const REVIEW = "Import this file from Sync to check it.";
+
+const TOO_LARGE = "This file is too large to be a statement.";
 
 const LONGEST_NAME = 60;
 
@@ -44,6 +48,24 @@ function unsettled(reading: StatementReading): string | null {
   return null;
 }
 
+/** Why a PDF's own figures don't show that it was read right. A PDF nobody has previewed needs some that do. */
+function unproven(reading: StatementReading, file: StatementFile | null): string | null {
+  if (!file?.pdf) return null;
+  if (file.pdf.unclearYear) return "This PDF's dates have no year, and could be in more than one.";
+  const { confirmed, differences } = checkStated(reading, 0, file.pdf.stated);
+  if (differences.length > 0) return "The transactions don't match the totals or balances this PDF gives.";
+  return confirmed ? null : "This PDF gives no totals or balances to check every transaction against.";
+}
+
+/** Only the account's own table is read. One known by its order alone could be another account's in the next statement. */
+async function openPdf(bytes: Uint8Array, table: string | undefined): Promise<StatementFile | null> {
+  const { files: [file], table: read, tables } = await openFiles([{ name: "", bytes }], table);
+  if (tables.length > 1 && table === undefined) throw new StatementError(`This PDF has several tables. ${REVIEW}`);
+  if (isByOrder(read)) throw new StatementError(`This PDF has several tables with the same name. ${REVIEW}`);
+  if (file?.refused !== undefined) throw new StatementError(`${file.refused} ${REVIEW}`);
+  return file ?? null;
+}
+
 /** What the preview would warn about before adding these transactions. */
 function doubts(reading: StatementReading, plan: ImportPlan, others: readonly StoredRow[]): string | null {
   if (reading.balance.status === "wrong") return `The balance doesn't add up in ${count(reading.balance.breaks, "place", "places")}.`;
@@ -58,6 +80,23 @@ export interface StatementResult {
   corrected: number;
 }
 
+/** Opens a file with the account's columns, those of its last files or of any before them. Null when it has no transactions. */
+async function readStatementFile(bytes: Uint8Array, settings: StatementSettings | undefined): Promise<{ reading: StatementReading; pdf: StatementFile | null } | null> {
+  const pdf = isPdf(bytes) ? await openPdf(bytes, settings?.table) : null;
+  if (!pdf && bytes.length > MAX_STATEMENT_BYTES) throw new StatementError(TOO_LARGE);
+  const texts = splitFiles(pdf?.bytes ?? bytes);
+  const tablesWith = (columns: readonly string[] | null) => texts.map((text) => findTable(text, columns)).filter((table) => table.rows.length > 0);
+  const known = settings && [settings.layout, ...(settings.others ?? [])].find((layout) => tablesWith(layout.columns).every((table) => sameColumns(layout, table)));
+  const [first, ...others] = tablesWith((known ?? settings?.layout)?.columns ?? null);
+  // A period without transactions has nothing to import, whatever its columns.
+  if (!first) return null;
+  if (!settings) throw new StatementError(`This account has no columns saved yet. ${REVIEW}`);
+  if (!known) throw new StatementError(`This file's columns are different from this account's earlier files. ${REVIEW}`);
+  const table = combineTables([first, ...others]);
+  const readWith = (layout: StatementLayout) => readTable(table, layout);
+  return { reading: settleSign(readWith(known), [pdf?.pdf?.stated], readWith), pdf };
+}
+
 export async function importStatement(
   db: Database,
   filePath: string,
@@ -68,19 +107,13 @@ export async function importStatement(
   saveLayout: (layout: StatementLayout) => void = () => {},
 ): Promise<StatementResult> {
   const file = Bun.file(filePath);
-  if (file.size > MAX_STATEMENT_BYTES) throw new StatementError("This file is too large to be a statement.");
+  if (file.size > MAX_PDF_BYTES) throw new StatementError(TOO_LARGE);
   const bytes = await file.bytes();
-  const [first, ...others] = splitFiles(bytes)
-    .map((text) => findTable(text, settings?.layout.columns ?? null))
-    .filter((table) => table.rows.length > 0);
-  // A period without transactions has nothing to import, whatever its columns.
-  if (!first) return { added: 0, corrected: 0 };
-  if (!settings) throw new StatementError(`This account has no columns saved yet. ${REVIEW}`);
-  if (![first, ...others].every((table) => sameColumns(settings.layout, table))) {
-    throw new StatementError(`This file's columns are different from this account's earlier files. ${REVIEW}`);
-  }
-  const reading = readTable(combineTables([first, ...others]), settings.layout);
-  const reviewed = settings.reviewedFile === statementHash(bytes);
+  const opened = await readStatementFile(bytes, settings);
+  if (!opened || !settings) return { added: 0, corrected: 0 };
+  const { reading, pdf } = opened;
+  // A PDF chosen on the import screen was kept as the CSV read from it.
+  const reviewed = settings.reviewedFile === statementHash(pdf?.bytes ?? bytes);
   const problem = unsettled(reading);
   if (problem && !reviewed) throw new StatementError(`${problem} ${REVIEW}`);
   if (reading.missing.length > 0 || reading.questions.length > 0) throw new Error("A reviewed statement still has open questions");
@@ -95,7 +128,7 @@ export async function importStatement(
     const rows = db.query<StoredRow, []>(STORED_ROWS_SQL).all();
     const plan = planImport(rows.filter((row) => row.source_account === account), reading, timeZone);
     if (!reviewed) {
-      const doubt = plan.add.length > 0 ? doubts(reading, plan, rows.filter((row) => row.source_account !== account)) : null;
+      const doubt = plan.add.length > 0 ? unproven(reading, pdf) ?? doubts(reading, plan, rows.filter((row) => row.source_account !== account)) : null;
       if (doubt) throw new StatementError(`${doubt} ${REVIEW}`);
     }
     // Only someone who has seen what would change may change what is already imported.
@@ -130,7 +163,8 @@ export async function processStatementFile(
   const { sourceName } = context;
   const settings = getInboxSourceRow(getAppStateDb(), sourceName)?.config.statement;
   const result = await importStatement(db, filePath, account, settings, undefined, (layout) => {
-    if (settings && !saveSettledLayout(getAppStateDb(), sourceName, settings.layout, layout)) {
+    const settled = (saved: StatementLayout) => (sameColumns(saved, layout) ? layout : saved);
+    if (settings && !saveSettledLayouts(getAppStateDb(), sourceName, settings, { ...settings, layout: settled(settings.layout), others: settings.others?.map(settled) })) {
       throw new StatementError(`This account's columns were changed while this file was read. ${REVIEW}`);
     }
   });

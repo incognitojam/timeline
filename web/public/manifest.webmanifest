@@ -10,7 +10,7 @@
     "method": "POST",
     "enctype": "multipart/form-data",
     "params": {
-      "files": [{ "name": "files", "accept": [".csv", "text/csv", "text/comma-separated-values", "application/csv", "application/vnd.ms-excel", ".json", "application/json"] }]
+      "files": [{ "name": "files", "accept": [".csv", "text/csv", "text/comma-separated-values", "application/csv", "application/vnd.ms-excel", ".pdf", "application/pdf", ".json", "application/json"] }]
     }
   },
   "icons": [

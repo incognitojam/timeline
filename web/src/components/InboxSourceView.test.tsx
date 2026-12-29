@@ -230,7 +230,7 @@ describe("editing an inbox source", () => {
 
   it("shows a bank account by its name and lets it be renamed after imports", async () => {
     const bank = source({ parser: "bank", account: "Everyday account" });
-    setInboxData({ ...inbox({ sources: [bank] }), parsers: [{ name: "bank", label: "Bank statement CSV", account: "required", accountFormat: false, defaultPatterns: ["*.csv"], tokenEligible: true }] });
+    setInboxData({ ...inbox({ sources: [bank] }), parsers: [{ name: "bank", label: "Bank statements", account: "required", accountFormat: false, defaultPatterns: ["*.csv"], tokenEligible: true }] });
     const view = render(() => <InboxSourceView />);
     expect(view.getByRole("heading", { name: "Everyday account" })).toBeInTheDocument();
     input(view.getByLabelText, "Account name", "Joint account");
