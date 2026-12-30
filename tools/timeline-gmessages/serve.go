@@ -56,9 +56,10 @@ type passRecordT struct {
 }
 
 type passEndT struct {
-	Pass  string `json:"pass"`
-	Done  bool   `json:"done,omitempty"`
-	Error string `json:"error,omitempty"`
+	Pass              string `json:"pass"`
+	Done              bool   `json:"done,omitempty"`
+	Error             string `json:"error,omitempty"`
+	PhoneUnresponsive bool   `json:"phone_unresponsive,omitempty"`
 }
 
 type pushRecordT struct {
@@ -260,7 +261,7 @@ func (l *commandLoop) handle(ctx context.Context, line []byte) error {
 		end := passEndT{Pass: cmd.ID, Done: true}
 		if err != nil {
 			l.log.Warn().Err(err).Str("pass", cmd.ID).Msg("Pass failed")
-			end = passEndT{Pass: cmd.ID, Error: err.Error()}
+			end = passEndT{Pass: cmd.ID, Error: err.Error(), PhoneUnresponsive: errors.Is(err, libgm.ErrPhoneNotResponding)}
 		}
 		_ = l.out.write(end)
 	}()

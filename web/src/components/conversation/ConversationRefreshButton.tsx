@@ -1,3 +1,4 @@
+import { skipReason } from "@shared/sync-outcome";
 import { sourceLabel } from "@shared/sources";
 import { createSignal, onCleanup, Show } from "solid-js";
 import { type Job, refreshConversation, waitForJob } from "../../lib/api";
@@ -32,6 +33,7 @@ function outcome(job: Job): { message: string; success: boolean } {
   if (job.status === "failed") return { message: `Refresh failed: ${job.error ?? "unknown error"}`, success: false };
   if (job.status === "cancelled") return { message: "Refresh was cancelled", success: false };
   const result = job.result ?? {};
+  if (result.skipped === true) return { message: skipReason(result) ?? "Refresh deferred", success: false };
   const metadata = (result.metadata ?? {}) as { cancelled?: boolean; moreRemaining?: boolean };
   if (metadata.cancelled) return { message: "Refresh was cancelled", success: false };
   const added = typeof result.eventsAdded === "number" ? result.eventsAdded : 0;

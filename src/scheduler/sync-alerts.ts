@@ -1,3 +1,5 @@
+import { PHONE_SKIP_REASON } from "../shared/live-status";
+import { googleMessagesMeta } from "../platforms/google-messages/meta";
 import { minuteCheck } from "./minute-check";
 import type { Database } from "bun:sqlite";
 import { getBackupStatus, SET_UP_SQL } from "../api/backup-status";
@@ -21,7 +23,7 @@ const overdueKey = (source: string) => `${source}:overdue`;
  * skipped while the network comes back. Wait for two runs since the last success, the latest started past the
  * deadline and under the current settings.
  */
-function findOverdueRun(db: Database, config: ServiceConfig) {
+function findOverdueBackup(db: Database, config: ServiceConfig) {
   const backups = new Map<string, BackupJobStatus>(getBackupStatus(db, config, true).jobs.map(job => [job.source, job]));
   const runs = db.query<{ id: number }, [string, string, string, string | null]>(`
     SELECT id FROM (
@@ -37,9 +39,26 @@ function findOverdueRun(db: Database, config: ServiceConfig) {
   };
 }
 
+function overduePhone(db: Database) {
+  return db.query<{ id: number }, [string, string]>(`
+    WITH runs AS NOT MATERIALIZED (
+      SELECT id, started_at, finished_at, success, skipped, metadata FROM sync_log
+      WHERE source = ? AND ${CONCLUSIVE_SQL}
+        AND EXISTS (SELECT 1 FROM jobs WHERE id = sync_log.job_id AND kind = 'sync' AND status <> 'cancelled')
+    ), last_success AS (
+      SELECT id, started_at, finished_at FROM runs WHERE success = 1 AND skipped = 0 ORDER BY started_at DESC, id DESC LIMIT 1
+    )
+    SELECT max(id) AS id FROM runs
+    WHERE started_at >= COALESCE((SELECT started_at FROM last_success), '')
+      AND id > COALESCE((SELECT id FROM last_success), 0) AND skipped = 1
+      AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.skipReason') END = ?
+    HAVING max(id) IS NOT NULL AND datetime(COALESCE((SELECT finished_at FROM last_success), min(started_at))) <= datetime('now', '-24 hours')
+  `).get(googleMessagesMeta.id, PHONE_SKIP_REASON);
+}
+
 async function checkSyncAlerts(db: Database, loadConfig: () => Promise<ServiceConfig>, webhook: URL, signal: AbortSignal) {
   const config = await loadConfig();
-  // Keep the newest run we notified about until a later success closes it. A backup's overdue alert has its own key.
+  // Keep the newest run we notified about until a later success closes it. An overdue alert has its own key.
   const open = getSyncState<Record<string, number>>(db, ALERT_STATE) ?? {};
   const changes: Change[] = [];
   const scheduled = db.query<{ source: string; updatedAt: string | null }, []>(`
@@ -55,7 +74,7 @@ async function checkSyncAlerts(db: Database, loadConfig: () => Promise<ServiceCo
       AND EXISTS (SELECT 1 FROM jobs WHERE id = sync_log.job_id AND kind = 'sync' AND status <> 'cancelled')
     ORDER BY started_at DESC, id DESC
   `);
-  const overdueRun = findOverdueRun(db, config);
+  const overdueBackup = findOverdueBackup(db, config);
   for (const { source, updatedAt } of scheduled) {
     if (!SYNC_SOURCES.some((s) => s.enabled && s.name === source)) continue;
     const alerted = Math.max(open[source] ?? 0, open[overdueKey(source)] ?? 0);
@@ -75,7 +94,7 @@ async function checkSyncAlerts(db: Database, loadConfig: () => Promise<ServiceCo
       failures++;
     }
     if (open[overdueKey(source)]) continue;
-    const run = overdueRun(source, updatedAt);
+    const run = source === googleMessagesMeta.id ? overduePhone(db) : overdueBackup(source, updatedAt);
     if (run) {
       changes.push({ source, state: "overdue", failures });
       open[overdueKey(source)] = run.id;

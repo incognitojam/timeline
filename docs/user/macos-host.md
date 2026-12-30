@@ -156,6 +156,12 @@ progress at startup, and one when that source succeeds again. A request that
 finds nothing new counts as a success. Deferred and cancelled runs do not break
 the streak. A source that stops running entirely needs a separate host check.
 
+When [Google Messages](source-setup.md#google-messages-setup) is waiting for
+the phone, Timeline sends one overdue alert 24 hours after the last successful
+sync. If no sync has succeeded yet, the clock starts at the first phone
+deferral. A successful full sync clears the alert. Refreshing one conversation
+doesn’t count.
+
 An enabled database backup also alerts once when it is [overdue](#secrets), even
 if every run since the last success was skipped. The alert waits for at least two
 finished or skipped runs since then, the latest started after the deadline and
@@ -170,7 +176,7 @@ Timeline leaves out error messages, skip reasons and account details.
 {"event":"timeline.sync_health","changes":[{"source":"spotify","state":"failing","failures":3}]}
 ```
 
-For an overdue backup, `state` is `overdue` and `failures` counts its failures
+For an overdue source, `state` is `overdue` and `failures` counts its failures
 since the last success or alert, which can be zero. On recovery, `state` is `recovered` and
 `failures` is zero.
 

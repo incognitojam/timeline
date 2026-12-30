@@ -29,6 +29,7 @@ export function resolveGoogleMessagesConfig(config: Record<string, unknown> | un
 
 /** Exit code of a sidecar whose pairing is gone (tools/timeline-gmessages/serve.go). */
 export const EXIT_REPAIR_NEEDED = 3;
+export const EXIT_PHONE_UNRESPONSIVE = 4;
 
 /** One pass: every conversation that moved, or one native conversation. */
 export interface SidecarRequest {
@@ -43,6 +44,7 @@ export interface SidecarRequest {
 export interface SidecarRun<T> {
   /** Why the pass did not complete, or null. */
   failure: string | null;
+  phoneUnresponsive?: boolean;
   result: T;
 }
 
@@ -95,6 +97,7 @@ export async function runDump<T>(config: ResolvedConfig, request: SidecarRequest
     const result = await consume(createInterface({ input: proc.stdout, crlfDelay: Number.POSITIVE_INFINITY }));
     const exitCode = await closed;
     if (spawnError) throw spawnError;
+    if (exitCode === EXIT_PHONE_UNRESPONSIVE) return { phoneUnresponsive: true, failure: null, result };
     return { failure: exitCode === 0 ? null : `timeline-gmessages exited with code ${exitCode}: ${stderrTail.trim()}`, result };
   } catch (error) {
     proc.kill();

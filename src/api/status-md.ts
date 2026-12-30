@@ -98,7 +98,13 @@ function formatRelative(isoDate: string): string {
 
 /** A line per source holding a live connection, after a blank line. */
 function liveSourceLines(sources: SchedulerSourceStatus[]): string[] {
-  const lines = sources.flatMap((s) => (s.live ? [`- **${s.source}** live updates: ${describeLiveStatus(s.live, formatRelative)}`] : []));
+  const lines = sources.flatMap(({ source, live }) => {
+    if (!live) return [];
+    const description = live.state === "phone_not_responding"
+      ? describeLiveStatus(live, formatDateTime)
+      : `live updates: ${describeLiveStatus(live, formatRelative)}`;
+    return [`- **${source}** ${description}`];
+  });
   return lines.length > 0 ? ["", ...lines] : [];
 }
 

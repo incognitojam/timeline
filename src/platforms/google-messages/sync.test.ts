@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { wrapDatabase } from "../../db/pool";
 import { getDb, initDb } from "../../db/schema";
+import { Scheduler } from "../../scheduler";
+import { loadConfig } from "../../config";
+import { sourceFreshness } from "../../mcp/freshness";
 import { runSourceOnce } from "../../sync/once";
 import { runSyncSource } from "../../sync/run";
 import { claimNextJob, enqueueJob } from "../../jobs/store";
@@ -48,8 +51,8 @@ const MMS_WITH_PHOTO = {
   media: [{ media_id: "m1", name: "photo.jpg", mime_type: "image/jpeg", width: 4, height: 3, size: 10, status: "stored", path: "__MEDIA__/m1-photo.jpg" }],
 };
 
-/** Conversation 1 completes; conversation 2 is either completed, failed, or followed by a broken line. */
-function fixture(second: "done" | "error" | "corrupt"): string {
+/** Conversation 1 completes. The second can stop before its completion record. */
+function fixture(second: "done" | "error" | "corrupt" | "partial"): string {
   const records: unknown[] = [CONVERSATION("1"), MESSAGE("100", "1"), MMS_WITH_PHOTO, { kind: "conversation_done", id: "1", messages: 2 }, CONVERSATION("2"), MESSAGE("200", "2")];
   if (second === "done") records.push({ kind: "conversation_done", id: "2", messages: 1 });
   if (second === "error") records.push({ kind: "conversation_error", id: "2", error: "connection reset by peer" });
@@ -87,6 +90,7 @@ describe("google-messages sync source", () => {
         `MEDIA=""; while [ $# -gt 0 ]; do if [ "$1" = "-media" ]; then MEDIA="$2"; fi; if [ "$1" = "-existing-media" ]; then cp "$2" "${dir}/manifest.json"; fi; shift; done`,
         'printf "jpeg bytes" > "$MEDIA/m1-photo.jpg"',
         `sed "s#__MEDIA__#$MEDIA#g" "${join(dir, "fixture.jsonl")}"`,
+        'if [ -f quiet ]; then exit 4; fi',
         'if [ "$GMESSAGES_FAKE_LINGER" = "1" ]; then trap \'kill $!; exit 143\' TERM; sleep 20 & wait $!; fi',
         "",
       ].join("\n"),
@@ -234,6 +238,43 @@ describe("google-messages sync source", () => {
     expect(JSON.parse(row.people)).toEqual(["phone:+447700900001", "phone:+447700900000"]);
     expect(attachment).toEqual([{ status: "stored", storage_path: "google-messages/+447700900001/m1-photo.jpg", mime_type: "image/jpeg", width: 4 }]);
     expect(existsSync(join(dir, "media-root", "google-messages/+447700900001/m1-photo.jpg"))).toBe(true);
+  });
+
+  it("probes a quiet phone without live updates and resumes only completed threads", async () => {
+    const db = getAppStateDb();
+    writeFileSync(join(dir, "session.json"), "{}");
+    writeFileSync(join(dir, "quiet"), "");
+    writeFileSync(join(dir, "fixture.jsonl"), fixture("partial"));
+    db.run("INSERT OR REPLACE INTO sync_sources(source, enabled, settings) VALUES (?, 1, ?)", [EVENT_SOURCE, JSON.stringify(config())]);
+    const scheduler = new Scheduler(await loadConfig(), { syncSources: [googleMessagesSyncSource] });
+    const run = () => scheduler.runNow(EVENT_SOURCE, null, undefined, "scheduler");
+    try {
+      expect(await run()).toMatchObject({ success: true, skipped: true, eventsAdded: 3, metadata: { skipReason: "Phone not responding" } });
+      expect(state()?.listedThrough).toBeUndefined();
+      expect(Object.keys(state()?.conversations ?? {})).toEqual(["1"]);
+      expect(db.query("SELECT skipped, events_added FROM sync_log WHERE source = ? ORDER BY id DESC LIMIT 1").get(EVENT_SOURCE))
+        .toEqual({ skipped: 1, events_added: 3 });
+      expect(sourceFreshness(db, EVENT_SOURCE)).toContain("waiting for phone since");
+      writeFileSync(join(dir, "fixture.jsonl"), fixture("error"));
+      expect(await run()).toMatchObject({ success: false, error: expect.stringContaining("could not be fully paged") });
+      writeFileSync(join(dir, "fixture.jsonl"), fixture("corrupt"));
+      expect(await run()).toMatchObject({ success: false, error: expect.stringContaining("Invalid Google Messages") });
+      process.env.GMESSAGES_FAKE_FAIL = "1";
+      expect(await run()).toMatchObject({ success: false, error: expect.stringContaining("boom") });
+      delete process.env.GMESSAGES_FAKE_FAIL;
+      rmSync(join(dir, "quiet"));
+      writeFileSync(join(dir, "fixture.jsonl"), fixture("done"));
+      expect(await run()).toMatchObject({ success: true, eventsAdded: 0 });
+      expect(Object.keys(sentCursors())).toEqual(["1"]);
+      expect(state()?.listedThrough).toBeDefined();
+      expect(sourceFreshness(db, EVENT_SOURCE)).not.toContain("waiting for phone");
+      chmodSync(binary, 0o644);
+      expect(await run()).toMatchObject({ success: false, error: expect.stringContaining("not executable") });
+    } finally {
+      scheduler.stop();
+      db.run("DELETE FROM sync_sources WHERE source = ?", [EVENT_SOURCE]);
+      deleteSyncState(db, LIVE_STATE_KEY);
+    }
   });
 
   it("sweeps a staging directory an earlier run left behind", async () => {

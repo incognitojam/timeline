@@ -310,3 +310,32 @@ test("a failure alert saved by an earlier version doesn't hide an overdue backup
   await check();
   expect(changes().slice(1)).toEqual([{ source: backup, state: "recovered", failures: 0 }]);
 });
+
+test("phone skips neither mask failures nor recover alerts, and alert once after a day", async () => {
+  using post = spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  const name = "google-messages";
+  schedule(name);
+  const quiet = () => log({ source: name, skipped: true, metadata: { skipReason: "Phone not responding" } });
+  const states = () => post.mock.calls.map(call => JSON.parse(String(call[1]?.body)).changes[0].state);
+  log({ source: name });
+  quiet();
+  await check();
+  expect(states()).toEqual([]);
+  db.run("UPDATE sync_log SET started_at = datetime('now','-24 hours'), finished_at = datetime('now','-24 hours') WHERE source = ? AND skipped = 0", [name]);
+  await check();
+  quiet();
+  await check();
+  expect(states()).toEqual(["overdue"]);
+  log({ source: name });
+  await check();
+  fail(name, 2);
+  quiet();
+  fail(name, 1);
+  await check();
+  quiet();
+  await check();
+  expect(states()).toEqual(["overdue", "recovered", "failing"]);
+  log({ source: name });
+  await check();
+  expect(states()).toEqual(["overdue", "recovered", "failing", "recovered"]);
+});

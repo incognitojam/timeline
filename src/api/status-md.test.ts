@@ -249,6 +249,27 @@ describe("/status.md live sources", () => {
     }
   });
 
+  it("shows the wait and last complete sync without a listener", async () => {
+    setServiceComponents({ schedulerEnabled: true });
+    const db = getAppStateDb();
+    const name = "google-messages";
+    upsertSyncSourcePatch(name, { enabled: true, settings: { account: "Owner", live: false } }, db);
+    setSyncState(db, "google-messages:live", { phoneUnresponsiveSince: Date.parse("2026-01-02T03:00:00Z") });
+    db.run(`INSERT INTO sync_log(source, started_at, finished_at, success, skipped)
+      VALUES (?, '2026-01-02 02:20:00', '2026-01-02 02:21:00', 1, 0),
+             (?, '2026-01-02 03:00:00', '2026-01-02 03:01:00', 1, 1)`, [name, name]);
+    try {
+      expect(await (await app.request("/status.md")).text()).toContain(
+        "Waiting for phone since 2026-01-02 03:00 UTC · last successful sync 2026-01-02 02:21 UTC",
+      );
+      const freshness = sourceFreshness(db, name);
+      expect(freshness).toStartWith("google-messages: 2026-01-02 02:21:00");
+      expect(freshness).toContain("waiting for phone since 2026-01-02 03:00:00");
+    } finally {
+      db.run("DELETE FROM sync_log WHERE source = ?", [name]);
+    }
+  });
+
   it("says how a live source's connection is doing, and nothing once it is gone", async () => {
     setServiceComponents({ schedulerEnabled: true });
     const appDb = getAppStateDb();

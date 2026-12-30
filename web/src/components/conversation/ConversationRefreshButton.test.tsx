@@ -90,6 +90,16 @@ describe("ConversationRefreshButton", () => {
     expect(view.getByRole("button", { name: "Refresh" })).not.toBeDisabled();
   });
 
+  it("shows the phone deferral instead of claiming the conversation is up to date", async () => {
+    testState.waitForJob.mockResolvedValue(job({
+      status: "succeeded", result: { skipped: true, metadata: { skipReason: "Phone not responding" } },
+    }));
+    const { view, onRefreshed } = renderButton();
+    fireEvent.click(view.getByRole("button", { name: "Refresh" }));
+    expect(await view.findByText("Phone not responding")).toBeInTheDocument();
+    expect(onRefreshed).not.toHaveBeenCalled();
+  });
+
   it("says when more messages remain", async () => {
     testState.waitForJob.mockResolvedValue(job({ status: "succeeded", result: { eventsAdded: 500, metadata: { moreRemaining: true } } }));
     const { view } = renderButton();

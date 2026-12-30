@@ -1,3 +1,4 @@
+import { PHONE_SKIP_REASON } from "@shared/live-status";
 import { uploadName } from "@platforms/bank/shared/statement";
 import { matchesInboxPattern } from "@shared/inbox-upload";
 import { takeShare } from "../lib/share";
@@ -474,7 +475,8 @@ export default function SyncView() {
             <Show when={authBadge()}>{badge => <span class={`${syncStatusBadgeClass} ${badge().tone}`}>{badge().label}</span>}</Show>
             <Show when={entry().lastRun}>{run => (
               <Show when={!run().interrupted} fallback={<p class={QUIET_TONE}>Interrupted</p>}>
-                <Show when={!run().isRunning && (run().skipped || !run().success || run().error)}>
+                <Show when={!run().isRunning && (run().skipped || !run().success || run().error)
+                  && !(run().skipReason === PHONE_SKIP_REASON && entry().live?.state === "phone_not_responding")}>
                   <p class={run().skipped ? QUIET_TONE : "text-destructive"}>{run().skipped ? "Deferred" : "Failed"}
                     <Show when={run().skipReason ?? run().error}>{reason => <>: {reason()}</>}</Show>
                   </p>

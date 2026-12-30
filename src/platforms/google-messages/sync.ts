@@ -8,6 +8,7 @@
  */
 import { accessSync, constants, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PHONE_SKIP_REASON } from "../../shared/live-status";
 import { getGoogleMessagesBinaryPath } from "../../runtime-paths";
 import { getAppStateDb, getSyncState, setSyncState } from "../../db/app-state";
 import { conversationTypeClause } from "../../db/conversation-types";
@@ -137,10 +138,11 @@ export const googleMessagesSyncSource: SyncSource = {
       eventsAdded: 0,
       eventsUpdated: 0,
       durationMs: 0,
-      metadata: { ...metadata, skipReason: "Phone not responding" },
+      metadata: { ...metadata, skipReason: PHONE_SKIP_REASON },
     };
   },
 
+  failOnUnavailable: true,
   async canSync(config?: Record<string, unknown>): Promise<string | null> {
     const resolved = resolveGoogleMessagesConfig(config);
     if (typeof resolved === "string") return resolved;
@@ -232,6 +234,13 @@ async function syncMessages(options: SyncOptions, target?: { nativeId: string; c
         `${stats.conversationsFailed.length} conversation(s) could not be fully paged (will retry next run): ${stats.conversationsFailed.join(", ")}`,
         stats,
       );
+    }
+    if (run.phoneUnresponsive) {
+      return {
+        source: EVENT_SOURCE, success: true, skipped: true,
+        eventsAdded: stats.imported, eventsUpdated: stats.reactionsUpdated, durationMs: Date.now() - startTime,
+        metadata: { ...liveSyncMetadata(options.jobId, appState), ...metadataFor(stats), skipReason: PHONE_SKIP_REASON },
+      };
     }
     if (nativeId) {
       if (stats.conversationsDone !== 1) return fail("Missing conversation completion", stats);

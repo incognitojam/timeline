@@ -22,7 +22,7 @@ export interface SyncResult {
   /**
    * True when a guard or the source deferred the run (e.g. on a blocked
    * network), or the source ran and found nothing new; it says why in
-   * `metadata.skipReason`, and its sync_log row folds hourly (see
+   * `metadata.skipReason`, and scheduled skips without changes fold hourly (see
    * recordSkippedSync). A run that found nothing new also records its
    * `metadata.requests`, which tells the two apart (see foundNothingNew).
    * `success` stays true — neither is a failure — so this is a distinct
@@ -125,6 +125,9 @@ export interface SyncSource {
    * @param config - Optional source config from config.toml
    */
   canSync(config?: Record<string, unknown>): Promise<string | null>;
+
+  /** Treat a failed preflight as a sync failure instead of a deferral. */
+  failOnUnavailable?: boolean;
 
   /** Defer a queued job whose trigger no longer applies, preserving the regular schedule. */
   jobGuard?: (jobId: number, appDb: import("bun:sqlite").Database) => SyncResult | null;
