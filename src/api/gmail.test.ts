@@ -737,17 +737,18 @@ async function followMailbox(listing?: () => HeadersInit) {
   await connect();
   const t3 = { environment: crypto.randomUUID(), project: "garden", thread: "spring" };
   const state = { fail: false, status: 200, reads: 0, beforeSend: () => {}, duringSend: () => {} };
-  const host = fakeT3(({ name }) => {
+  const host = fakeT3(({ name, arguments: args }) => {
     if (name === "t3_project_read") return { id: t3.project, workspaceRoot: "/garden", title: "Club", deletedAt: null };
     if (name === "t3_thread_list") {
       state.beforeSend();
       return { projectId: t3.project, nextCursor: null, threads: [
         { title: "Spring", threadId: t3.thread, link: `t3-thread://v2/${t3.environment}/spring` },
+        { title: "Autumn", threadId: "autumn", link: `t3-thread://v2/${t3.environment}/autumn` },
       ] };
     }
     if (name === "t3_thread_send") {
       state.duringSend();
-      if (!state.fail) return { threadId: "spring", delivery: "queued" };
+      if (!state.fail) return { threadId: args.threadId, delivery: "queued" };
     }
     return new Error("sensitive provider error");
   });
@@ -772,8 +773,8 @@ async function followMailbox(listing?: () => HeadersInit) {
     return Response.json(item);
   }) as typeof fetch;
   globalThis.fetch = fake;
-  async function share(automatic = true) {
-    const { id } = await (await post(reviewPath, { action: "open", query: "garden", purpose: "Check plans", t3 })).json();
+  async function share(automatic = true, thread = t3.thread) {
+    const { id } = await (await post(reviewPath, { action: "open", query: "garden", purpose: "Check plans", t3: { ...t3, thread } })).json();
     const chosen = automatic ? undefined : (await (await review(id, "search")).json()).results.items[0].id;
     const response = automatic ? await review(id, "sendOnce") : await review(id, "share", [chosen]);
     const data = await response.json();
@@ -1003,4 +1004,24 @@ test("same-account reconnect clears Gmail backoff and restores a message never a
   item.labelIds = ["INBOX"];
   await tickMail();
   expect(mail.updates()).toHaveLength(1);
+});
+
+test("two chats need separate Gmail approvals and stopping the first keeps the second", async () => {
+  using mail = await followMailbox();
+  expect((await (await mail.share()).follow()).status).toBe(200);
+  const second = await mail.share(true, "autumn");
+  expect(await listMail()).toHaveLength(1);
+  expect((await second.follow()).status).toBe(200);
+  const time = Date.now() + 1000;
+  setSystemTime(new Date(time + 1));
+  mail.items.push(mailItem("both", time, "Saturday"));
+  await tickMail();
+  expect(mail.updates().map(update => update.threadId).sort()).toEqual(["autumn", "spring"]);
+  const [first] = await listMail();
+  expect(await (await stopMail(first.id)).json()).toHaveLength(1);
+  setSystemTime(new Date(time + 2000));
+  mail.items.push(mailItem("one", time + 1000, "Sunday"));
+  await tickMail();
+  expect(mail.updates().map(update => update.threadId)).toHaveLength(3);
+  expect(mail.updates()[2].threadId).toBe("autumn");
 });

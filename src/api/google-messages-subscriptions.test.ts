@@ -101,7 +101,7 @@ test("a chat can follow paired Google Messages and stop from Info without exposi
   expect(sends[0]?.message).toContain("Info → T3 Code → Stop");
   expect(sends[0]?.message).toContain("new arrival");
   expect(sends[0]?.message).not.toContain("already stored");
-  const status = await (await api.request(url(group), { headers })).json();
+  const status = (await (await api.request(url(group), { headers })).json()).rows[0];
   expect(status.agent).toBe(true);
   expect((await api.request(url(group), { method: "DELETE", headers, body: JSON.stringify({ stop: status.id }) })).status).toBe(200);
   expect(await follow(address, "list", signal)).toEqual({ text: "[]" });
@@ -112,10 +112,10 @@ test("only the chosen Google Messages group reaches the chat, with no number met
   expect((await api.request(url(group))).status).toBe(401);
   expect((await start(group, { webhook: "https://example.com" })).status).toBe(400);
   expect(await (await api.request(url(group), { headers })).json()).toMatchObject({ direct: true });
-  const { id } = await (await start(group)).json();
+  const { id } = (await (await start(group)).json()).rows[0];
   expect(id).toBeString();
   expect(Buffer.from(withoutOAuthTokens(state.serialize())).includes(group)).toBe(false);
-  expect(await (await api.request(url(group, DISCORD_SUBSCRIPTION), { headers })).json()).toMatchObject({ active: false });
+  expect(await (await api.request(url(group, DISCORD_SUBSCRIPTION), { headers })).json()).toMatchObject({ rows: [] });
   expect((await api.request(url(group, DISCORD_SUBSCRIPTION), { headers, method: "DELETE", body: JSON.stringify({ stop: id }) })).status).toBe(409);
   message(group, "backfill", { time: "2020-01-01T00:00:00Z" });
   message(group, "duplicate", { source: "phone" });
@@ -126,7 +126,7 @@ test("only the chosen Google Messages group reaches the chat, with no number met
   expect(sends).toHaveLength(1);
   expect(sends[0]?.clientRequestId).toMatch(/^[a-f0-9-]{36}:\d+$/);
   expect(JSON.stringify(sends)).not.toContain(number);
-  expect(sends[0]?.message).toMatch(/\[Stop following\]\(https:\/\/localhost\/event\/\d+\?panel=t3\)/);
+  expect(sends[0]?.message).toMatch(/\[Stop following\]\(https:\/\/localhost\/event\/\d+\?panel=t3&follow=[\w-]+\)/);
   const [, boundary, payload] = /<(google-messages-[\w-]{36})>(.*)<\/\1>$/.exec(String(sends[0]?.message)) ?? [];
   expect(boundary).toBeTruthy();
   expect(JSON.parse(payload ?? "")).toEqual({ conversation: "Google Messages conversation", messages: [
@@ -193,7 +193,7 @@ test("follow covers all phone threads but checks each message and its current fo
     kind: "conversation", id: "older", folder: "SPAM_BLOCKED", participants: [],
   })], { sourceAccount: "test-phone", importBatch: "google-messages-test" });
   await tick();
-  expect((await (await api.request(url(group), { headers })).json()).problem).toContain("Delivery paused");
+  expect((await (await api.request(url(group), { headers })).json()).rows[0].problem).toContain("Delivery paused");
   message(group, "blocked at receipt", { nativeId: "current", folder: "SPAM_BLOCKED" });
   message(group, "still blocked", { nativeId: "older" });
   message(group, "allowed", { nativeId: "current", folder: "ARCHIVE" });

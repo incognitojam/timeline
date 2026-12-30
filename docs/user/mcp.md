@@ -76,7 +76,7 @@ In a T3 chat, ask “Follow new posts in the Study Group thread here.” Deliver
 
 Use these tools only when the user asks and only for the current chat. Pass `t3: { environment, project, thread }` with the IDs from T3. Timeline verifies that the named project and writable top-level chat exist in that environment. **Timeline cannot prove which chat is calling.** A client with a writable token can name another accessible chat. Give writable access only to clients you trust. The MCP call log omits these tools’ arguments and replies.
 
-- `follow_conversation` also takes an `event_id` from `query_events` for a visible Discord server post or Google Messages text. It follows that conversation, starting with new messages. If two chats ask, the first keeps the follow and the second sees its destination.
+- `follow_conversation` also takes an `event_id` from `query_events` for a visible Discord server post or Google Messages text. It follows that conversation, starting with new messages. Each chat follows independently. Asking again in the same chat preserves its progress.
 - `list_follows` shows the named chat’s Discord and Google Messages follows, including ones started in Timeline.
 - `stop_following` also takes a `follow_id` from the list. The follow must still belong to that environment, project and chat. An old ID cannot stop a replacement.
 
