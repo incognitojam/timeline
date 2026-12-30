@@ -37,10 +37,8 @@ async function chats(call: T3Call, projectId: string, findId?: string, environme
   }
 }
 
-const projectDetails = project.extend({ projectIcon: z.unknown().optional() });
-
 async function activeProject(call: T3Call, projectId: string, environmentId?: string) {
-  const row = projectDetails.parse(await call("t3_project_read", { projectId, environmentId }));
+  const row = project.parse(await call("t3_project_read", { projectId, environmentId }));
   if (row.archivedAt || row.id !== projectId) throw new T3ConnectionError("unavailable");
   return row;
 }
@@ -63,7 +61,7 @@ export async function destinations(projectId: string | undefined, signal: AbortS
       return [...(await chats(call, projectId)).values()].map(({ id, title }) => ({ id, title }));
     }
     return [...await listT3Projects(call)].filter(row => !row.archivedAt && row.title.trim())
-      .map(({ id, title }) => ({ id, title })).sort((a, b) => a.title.localeCompare(b.title));
+      .map(({ id, title, projectIcon }) => ({ id, title, icon: parseT3ProjectIcon(projectIcon) })).sort((a, b) => a.title.localeCompare(b.title));
   });
 }
 

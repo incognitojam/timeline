@@ -1,7 +1,7 @@
 import { A, Navigate, useSearchParams } from "@solidjs/router";
 import { CHAT_ASSISTANT_SOURCES, CODING_AGENT_SOURCES } from "@shared/grouping";
 import { sourceLabel } from "@shared/sources";
-import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { ConversationListItem } from "../lib/api";
 import { formatRelativeDate } from "../lib/format";
 import {
@@ -22,6 +22,8 @@ import {
 import { getSourceColorStyle } from "../lib/source-styles";
 import { staleContentClass } from "../lib/stale-content";
 import { revealSharedElement, sharedElementName, sharedTextStyle, useSharedElementLink } from "../lib/view-transition";
+import { CodingProjectIcon } from "../platforms/t3code/T3ProjectIcon";
+import ProjectPicker from "./ProjectPicker";
 import { IconChevronLeft, IconStorage } from "../ui/icons";
 
 const DEBOUNCE_MS = 300;
@@ -55,11 +57,6 @@ const SEARCH_PLACEHOLDERS: Record<ConversationListScope, string> = {
   coding: "Search coding agent sessions...",
   assistants: "Search AI chats...",
 };
-
-// Project <select> values. A prefix keeps a project literally named
-// "unassigned" distinct from the no-project bucket.
-const UNASSIGNED_OPTION = "unassigned";
-const PROJECT_OPTION_PREFIX = "project:";
 
 function rowProject(conversation: ConversationListItem): string | null {
   return "project" in conversation && typeof conversation.project === "string"
@@ -169,26 +166,21 @@ function ConversationListView(props: { scope: ConversationListScope }) {
 
   const projectFilters = () =>
     !filtersQuery || filtersQuery.isPending || filtersQuery.isLoadingError ? null : filtersQuery.data ?? null;
-  const projectValue = () =>
-    unassigned() ? UNASSIGNED_OPTION : project() ? `${PROJECT_OPTION_PREFIX}${project()}` : "";
-  // Options are keyed by name (strings), so the selected <option> survives the
-  // filter counts loading and the <select> keeps its value.
-  const projectCounts = () =>
-    new Map((projectFilters()?.projects ?? []).map((p) => [p.name, p.count]));
-  const projectCountLabel = (name: string) => {
-    const count = projectCounts().get(name);
-    return count === undefined ? "" : ` (${count.toLocaleString()})`;
-  };
-  const projectOptions = () => {
-    const loaded = [...projectCounts().keys()];
+  const projectOptions = createMemo(() => {
+    const filters = projectFilters();
+    const names = (filters?.projects ?? []).map(({ name, count }) => ({
+      id: `project:${name}`, title: `${name} (${count.toLocaleString()})`, name,
+    }));
     const selected = project();
-    return selected && !loaded.includes(selected) ? [selected, ...loaded] : loaded;
-  };
-  const selectProject = (value: string) => {
-    setUnassigned(value === UNASSIGNED_OPTION);
-    setProject(value.startsWith(PROJECT_OPTION_PREFIX) ? value.slice(PROJECT_OPTION_PREFIX.length) : "");
-    setPage(0);
-  };
+    if (selected && !names.some(item => item.name === selected)) {
+      names.unshift({ id: `project:${selected}`, title: selected, name: selected });
+    }
+    return [
+      { id: "all", title: filtersQuery?.isPending ? "Loading projects..." : filtersQuery?.isLoadingError ? "Projects unavailable" : "All projects", name: "" },
+      { id: "unassigned", title: filters ? `No project (${filters.unassigned.toLocaleString()})` : "No project", name: "" },
+      ...names,
+    ];
+  });
 
   // Query data is a Solid resource accessor. Reading it while the first request
   // is pending activates the route's Suspense boundary, so only expose it once
@@ -241,12 +233,13 @@ function ConversationListView(props: { scope: ConversationListScope }) {
   return (
     <div class="flex flex-col h-full">
       {/* Header */}
-      <div class="flex items-center gap-3 px-4 py-3 border-b border-border">
+      <div class="flex items-center gap-3 px-4 py-3 border-b border-border" classList={{ "max-md:flex-wrap": props.scope === "coding" }}>
         <input
           type="text"
           placeholder={SEARCH_PLACEHOLDERS[props.scope]}
           value={search()}
           onInput={(e) => setSearch(e.currentTarget.value)}
+          classList={{ "max-md:basis-full": props.scope === "coding" }}
           class="flex-1 px-3 py-2 rounded-sm border border-border bg-background text-sm focus:outline-none focus:ring-1 focus:ring-primary"
         />
         <select
@@ -267,30 +260,15 @@ function ConversationListView(props: { scope: ConversationListScope }) {
           </For>
         </select>
         <Show when={props.scope === "coding"}>
-          <select
-            value={projectValue()}
-            onChange={(e) => selectProject(e.currentTarget.value)}
-            aria-label="Coding project"
-            class="px-3 py-2 rounded-sm border border-border bg-background text-sm focus:outline-none focus:ring-1 focus:ring-primary max-w-56"
-          >
-            <option value="">
-              {filtersQuery?.isPending
-                ? "Loading projects..."
-                : filtersQuery?.isLoadingError
-                  ? "Projects unavailable"
-                  : "All projects"}
-            </option>
-            <option value={UNASSIGNED_OPTION}>
-              No project{projectFilters() ? ` (${projectFilters()?.unassigned.toLocaleString()})` : ""}
-            </option>
-            <For each={projectOptions()}>
-              {(name) => (
-                <option value={`${PROJECT_OPTION_PREFIX}${name}`}>
-                  {name}{projectCountLabel(name)}
-                </option>
-              )}
-            </For>
-          </select>
+          <ProjectPicker compact label="Coding project" options={projectOptions()}
+            value={projectOptions().find(item => unassigned() ? item.id === "unassigned" : item.name === project())}
+            icon={item => item.name && <CodingProjectIcon project={item.name} />}
+            onChoose={item => {
+              setUnassigned(item.id === "unassigned");
+              setProject(item.name);
+              setPage(0);
+            }}
+          />
         </Show>
         <Show when={props.scope === "messages"}>
           <A

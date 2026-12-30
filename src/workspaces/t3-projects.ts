@@ -8,7 +8,7 @@ type Adapter = { command: string; args: string[]; beforeWrite?: (id: string) => 
 type Workspace = { id: string; title: string; path: string };
 
 export const project = z.object({
-  title: z.string(),
+  title: z.string(), projectIcon: z.unknown().optional(),
   id: z.string().min(1), workspaceRoot: z.string().min(1), archivedAt: z.string().nullish(), deletedAt: z.null(),
 });
 const page = z.object({ projects: z.array(project), nextCursor: z.int().nonnegative().nullable() });

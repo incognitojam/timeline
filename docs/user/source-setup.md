@@ -231,7 +231,7 @@ Ask the [agent in the receiving T3 chat](mcp.md#conversation-follows) to follow 
 
 Timeline needs authenticated web access, an enabled scheduler and a [local T3 Code connection](mcp.md#personal-chat-workspaces-on-the-mac). You can connect without adding any projects. For a chat on another machine, enable linked environments and link that machine from T3 on the Timeline host. The link must allow sending to the chat. Renew expired links there. Timeline retries temporary outages and keeps the destination fixed across renames. Archiving or moving the chat prevents delivery to the original destination.
 
-In **Messages**, open a Google Messages conversation or a synced Discord server channel or thread, then **Info → T3 Code → Follow**. Choose a project and an existing chat, check both, then select **Start following**. The chat doesn't need Timeline MCP, and its access stays unchanged.
+In **Messages**, open a Google Messages conversation or a synced Discord server channel or thread, then **Info → T3 Code → Follow**. Choose a project by its name and icon, then choose an existing chat. In either list, type the start of a name to jump to it. Check both selections before choosing **Start following**. The chat doesn't need Timeline MCP, and its access stays unchanged.
 
 Timeline queues each batch as a new turn, even when the chat is busy. If you disconnect T3, delivery pauses. Reconnecting to the same environment resumes pending deliveries unless T3 never confirmed the last send. In that case, check the chat, then stop and restart following. This skips the uncertain batch and any messages received during the pause. T3 recognizes retries within the same connection and machine link. Check the chat for duplicates if you replace a link during a send.
 

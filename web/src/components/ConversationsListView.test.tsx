@@ -1,5 +1,5 @@
 import { createMemoryHistory, MemoryRouter, Route, useLocation } from "@solidjs/router";
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { Suspense } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +20,7 @@ vi.mock("../lib/api", async (importOriginal) => {
   return {
     ...actual,
     fetchConversations: apiMocks.fetchConversations,
+    fetchCodingProjectIcons: async () => ({ icons: {} }),
     fetchConversationSources: apiMocks.fetchConversationSources,
     fetchCodingAgentConversations: apiMocks.fetchCodingAgentConversations,
     fetchCodingAgentConversationFilters: apiMocks.fetchCodingAgentConversationFilters,
@@ -214,7 +215,7 @@ describe("ConversationsListView", () => {
     expect(apiMocks.fetchConversations).toHaveBeenCalledWith(expect.objectContaining({ scope: "assistants" }));
     expect(apiMocks.fetchConversationSources).toHaveBeenCalledWith("assistants", expect.anything());
     expect(view.getByPlaceholderText("Search AI chats...")).toBeInTheDocument();
-    expect(view.queryByRole("combobox", { name: "Coding project" })).not.toBeInTheDocument();
+    expect(view.queryByRole("button", { name: /^Coding project/ })).not.toBeInTheDocument();
     expect(view.queryByRole("link", { name: "Servers" })).not.toBeInTheDocument();
   });
 
@@ -232,11 +233,12 @@ describe("ConversationsListView", () => {
     // Project shows on the row.
     expect(view.getByText("example-app")).toBeInTheDocument();
 
-    const projectSelect = view.getByRole("combobox", { name: "Coding project" });
-    await view.findByRole("option", { name: "example-app (3)" });
-    expect(view.getByRole("option", { name: "No project (2)" })).toBeInTheDocument();
+    const projectSelect = view.getByRole("button", { name: /^Coding project/ });
+    fireEvent.keyDown(projectSelect, { key: "ArrowDown" });
+    await screen.findByRole("option", { name: "example-app (3)" });
+    expect(screen.getByRole("option", { name: "No project (2)" })).toBeInTheDocument();
 
-    fireEvent.change(projectSelect, { target: { value: "project:example-app" } });
+    fireEvent.keyDown(screen.getByRole("option", { name: "example-app (3)" }), { key: "Enter" });
     await vi.waitFor(() => {
       expect(apiMocks.fetchCodingAgentConversations).toHaveBeenLastCalledWith(expect.objectContaining({
         project: "example-app",
@@ -246,7 +248,8 @@ describe("ConversationsListView", () => {
     });
     expect(view.getByTestId("location")).toHaveTextContent("project=example-app");
 
-    fireEvent.change(projectSelect, { target: { value: "unassigned" } });
+    fireEvent.keyDown(projectSelect, { key: "ArrowUp" });
+    fireEvent.keyDown(screen.getByRole("option", { name: "No project (2)" }), { key: "Enter" });
     await vi.waitFor(() => {
       expect(apiMocks.fetchCodingAgentConversations).toHaveBeenLastCalledWith(expect.objectContaining({
         project: undefined,
@@ -263,12 +266,13 @@ describe("ConversationsListView", () => {
     });
     const client = createTestClient();
     const view = renderRoutes(client, "/coding/conversations");
-    await view.findByRole("option", { name: "example-app (1)" });
+    fireEvent.keyDown(await view.findByRole("button", { name: /Coding project All projects/ }), { key: "ArrowDown" });
+    fireEvent.keyDown(await screen.findByRole("option", { name: "example-app (1)" }), { key: "Enter" });
 
     client.setQueryData(queryKeys.codingAgentConversationFilters(), {
       sources: ["codex"], projects: [{ name: "example-app", count: 3 }], unassigned: 0,
     });
-    expect(await view.findByRole("option", { name: "example-app (3)" })).toBeInTheDocument();
+    expect(await view.findByRole("button", { name: "Coding project example-app (3)" })).toBeInTheDocument();
   });
 
   it("restores the project filter from the URL and keeps it once filters load", async () => {
@@ -279,13 +283,12 @@ describe("ConversationsListView", () => {
     }));
 
     const view = renderRoutes(createTestClient(), "/coding/conversations?project=example-app&source=codex");
-    const projectSelect = view.getByRole("combobox", { name: "Coding project" });
+    const projectSelect = view.getByRole("button", { name: /^Coding project/ });
 
-    expect(projectSelect).toHaveValue("project:example-app");
+    expect(projectSelect).toHaveTextContent("example-app");
     if (!resolveFilters) throw new Error("Filter query did not start");
     resolveFilters({ sources: ["codex"], projects: [{ name: "other-app", count: 4 }, { name: "example-app", count: 3 }], unassigned: 0 });
-    await view.findByRole("option", { name: "example-app (3)" });
-    expect(projectSelect).toHaveValue("project:example-app");
+    await vi.waitFor(() => expect(projectSelect).toHaveTextContent("example-app (3)"));
     await vi.waitFor(() => {
       expect(apiMocks.fetchCodingAgentConversations).toHaveBeenCalledWith(expect.objectContaining({
         project: "example-app",
