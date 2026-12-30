@@ -94,7 +94,8 @@ import { sourceFreshness } from "./mcp/freshness";
 import { GET_UPDATES_DESCRIPTION, GET_UPDATES_SCHEMA, runGetUpdates } from "./mcp/updates";
 import { gmailInput, type GmailSearchInput } from "./mcp/gmail";
 import { GMAIL_SEARCH_TOOL } from "./platforms/google/gmail/shared/search";
-import { DISCORD_FOLLOW_TOOL } from "./platforms/discord/shared/subscription";
+import type { conversationFollows } from "./mcp/follows";
+import { chatAddress } from "./workspaces/t3-chats";
 import { getDiscordComponentsText } from "./platforms/discord/shared/components";
 import { isConversationEventType } from "./shared/grouping";
 import { discordMentionsToPlainText, extractUserMentionIds } from "./platforms/discord/shared/mentions";
@@ -832,8 +833,7 @@ function splitSources(value: string | undefined): string[] | undefined {
 export interface RegisterToolsOptions {
   /** Only the HTTP service can hold a request until the owner approves in the web app. */
   gmailSearch?: (input: GmailSearchInput) => { text: string } | { error: string };
-  prepareDiscordFollow?: (input: { event_id: number; chat_title?: string; webhook_url?: string }) =>
-    Promise<{ text: string } | { error: string }>;
+  follows?: ReturnType<typeof conversationFollows>;
   /** Optional recorder used by transports to persist MCP tool call metadata. */
   recordToolCall?: (rec: ToolCallRecord) => void;
   /** Optional app-state database for MCP session history tools. Resolved lazily when omitted. */
@@ -991,26 +991,29 @@ export function registerTools(
     }),
   );
 
-  const prepare = options.prepareDiscordFollow;
-  if (prepare) tool(
-    DISCORD_FOLLOW_TOOL,
-    "Request new Discord channel or thread posts in this T3 chat. First call with only a query_events event_id for eligibility and setup instructions. Pass webhook_url only by private tool-to-tool handoff. The owner approves in Timeline.",
-    {
-      event_id: z.number().int().positive(),
-      chat_title: z.string().max(160).optional(),
-      webhook_url: z.string().max(2048).optional(),
-    },
-    { title: "Prepare a Discord subscription", readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-    async (params, extra) => instrumentToolCall(DISCORD_FOLLOW_TOOL, undefined, extra, async () => {
-      const result = await prepare(params).catch(() => {
-        console.error("[Discord] Could not prepare a follow request");
-        return { error: "Could not prepare delivery. Check Discord sync." };
+  const follows = options.follows;
+  if (follows && !options.readOnly) {
+    // Keep the UUID and ID regexes out of three copies of the advertised schema.
+    const t3 = z.object({ environment: z.string(), project: z.string(), thread: z.string() }).strict().pipe(chatAddress);
+    const run = (name: string, extra: ToolCallExtra, address: Parameters<typeof follows>[0], action: Parameters<typeof follows>[1]) =>
+      instrumentToolCall(name, undefined, extra, async () => {
+        const result = await follows(address, action, extra.signal).catch(() => ({ error: "Check Timeline sync and the T3 connection in Settings." }));
+        return "error" in result
+          ? { isError: true, content: [{ type: "text", text: result.error }] }
+          : { content: [{ type: "text", text: result.text }] };
       });
-      return "error" in result
-        ? { isError: true, content: [{ type: "text", text: result.error }] }
-        : { content: [{ type: "text", text: result.text }] };
-    }),
-  );
+    tool("follow_conversation", "Follow new messages from a Discord channel, Discord thread or Google Messages conversation using a query_events event_id. Only when the user asks and only for this T3 chat. Each batch starts an AI turn. t3 holds this chat’s IDs from t3_thread_list; environment is the UUID in its link.",
+      { event_id: z.int().positive(), t3 },
+      { title: "Follow conversation", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      ({ t3, event_id }, extra) => run("follow_conversation", extra, t3, { event_id }));
+    tool("list_follows", "List Discord and Google Messages follows only when the user asks and only for this T3 chat.",
+      { t3 }, { ...reads("List follows"), openWorldHint: true },
+      ({ t3 }, extra) => run("list_follows", extra, t3, "list"));
+    tool("stop_following", "Stop a follow from list_follows only when the user asks and only for this T3 chat.",
+      { follow_id: z.string(), t3 },
+      { title: "Stop following", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      ({ t3, follow_id }, extra) => run("stop_following", extra, t3, { follow_id }));
+  }
 
   // ========================================================================
   // 1. search_mcp_tool_calls — cross-session MCP call search

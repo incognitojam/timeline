@@ -5,13 +5,8 @@ import { bodyLimit } from "hono/body-limit";
 import type { QueryExecutor } from "../db/pool";
 import { activeSubscription, gmailSubscriptions, stopGmail, subscribe, subscriptionStatus, unsubscribe } from "../workspaces/subscriptions";
 import { destinations, readProjectIcon, targetSchema } from "../workspaces/t3-chats";
-import { cancelPairings, declinePairing, expired, pairing } from "./discord-pairing";
+import { ownOrigin } from "./request-guard";
 import { t3OwnerGuard } from "./t3-connection";
-
-function parseDestination(source: FollowSource, target: unknown, webhook: unknown) {
-  if (webhook === undefined) return targetSchema.safeParse(target).data;
-  if (source === "discord" && typeof webhook === "string" && target === undefined) return webhook;
-}
 
 async function followIcon(c: Context, source: FollowSource, conversationId: string, followId: string) {
   const follow = activeSubscription(conversationId, source);
@@ -49,7 +44,7 @@ function routes(db: QueryExecutor, scheduled: boolean, source: FollowSource) {
       if (iconFor !== undefined) return followIcon(c, source, id, iconFor);
       const status = await subscriptionStatus(db, id, source);
       if (!scheduled) {
-        if (c.req.query("follow") !== undefined || c.req.query("destinations") !== undefined) return c.json({ error: "The Timeline scheduler is off." }, 409);
+        if (c.req.query("destinations") !== undefined) return c.json({ error: "The Timeline scheduler is off." }, 409);
         const problem = "The Timeline scheduler is off.";
         return c.json(status.active ? { ...status, problem } : { active: false, unavailable: problem });
       }
@@ -61,36 +56,20 @@ function routes(db: QueryExecutor, scheduled: boolean, source: FollowSource) {
           return c.json({ error: "Couldn’t load T3 Code. Check the connection in Settings." }, 503);
         }
       }
-      const key = c.req.query("follow");
-      if (key !== undefined) {
-        const request = source === "discord" && pairing(key, id);
-        if (!request || status.active || status.unavailable) return c.json({ error: expired }, 409);
-        return c.json({ chat: request.chat, task: request.webhook.split("/").at(-2)?.slice(-8) });
-      }
       return c.json(status);
     })
     .post(path, async c => {
       if (!scheduled) return c.json({ error: "The Timeline scheduler is off." }, 409);
       const id = c.req.query("conversationId");
       const body = await c.req.json<Record<string, unknown>>().catch(() => null);
-      const key = body?.approve;
-      const request = source === "discord" && id && typeof key === "string" ? pairing(key, id) : undefined;
-      if (key !== undefined && !request) return c.json({ error: expired }, 409);
-      const webhook = request ? request.webhook : body?.webhook;
-      const destination = parseDestination(source, body?.target, webhook);
+      const destination = targetSchema.safeParse(body?.target).data;
       if (!id || !destination) return c.json({ error: "Choose a conversation and one destination." }, 400);
-      const result = await subscribe(db, id, source, destination, request && (account =>
-        account === request.account && typeof key === "string" && pairing(key, id) === request ? undefined : expired));
-      if (source === "discord" && !("error" in result)) cancelPairings(id);
-      return c.json(result, "error" in result ? 409 : 200);
+      const result = await subscribe(db, id, source, destination, ownOrigin(c.req.url, c.req.header("X-Forwarded-Proto")));
+      return "error" in result ? c.json({ error: result.error }, 409) : c.json(result);
     })
     .delete(path, async c => {
       const id = c.req.query("conversationId");
       const body = await c.req.json<Record<string, unknown>>().catch(() => null);
-      if (source === "discord" && id && typeof body?.decline === "string") {
-        if (!declinePairing(body.decline, id)) return c.json({ error: expired }, 409);
-        return c.json({ active: false });
-      }
       if (!id || typeof body?.stop !== "string" || !unsubscribe(id, source, body.stop)) {
         return c.json({ error: "Subscription changed. Check the current destination before stopping." }, 409);
       }

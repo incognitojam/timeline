@@ -1,5 +1,5 @@
 import type { FollowSource } from "@shared/t3-integration";
-import ConversationFollow, { DiscordFollowReview } from "./ConversationSubscription";
+import ConversationFollow from "./ConversationSubscription";
 import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
@@ -189,13 +189,7 @@ export default function ConversationView() {
     document.title = `${displayTitle()} · ${APP_NAME}`;
   });
 
-  const [search, setSearch] = useSearchParams();
-  const review = createMemo(() => {
-    const follow = search.follow;
-    const title = header()?.title;
-    return source() === "discord" && title && typeof follow === "string" && follow
-      ? { follow, title, conversationId: conversationId() } : undefined;
-  });
+  const [search] = useSearchParams();
 
   // Navigation helpers
 
@@ -439,7 +433,7 @@ export default function ConversationView() {
   });
   const follow = createMemo(() => {
     const platform = followSource();
-    return platform && !review() && { source: platform, conversationId: conversationId() };
+    return platform && { source: platform, conversationId: conversationId() };
   });
 
   const toolResultMap = createMemo(() =>
@@ -657,6 +651,13 @@ export default function ConversationView() {
     return getCodingProjectName(first);
   });
 
+  createEffect(on(() => search.panel === "t3" && follow(), selected => {
+    if (!selected) return;
+    setSidebarTab("info");
+    setSidebarOpen(true);
+    requestAnimationFrame(() => document.getElementById("conversation-follow")?.scrollIntoView({ block: "center" }));
+  }));
+
   // Default to the AI tab when the conversation source is AI, and reset to
   // the info tab otherwise. Runs per-navigation.
   createEffect(on(source, (src) => {
@@ -665,11 +666,6 @@ export default function ConversationView() {
 
   return (
     <div class="relative h-full flex">
-      <Show when={review()} keyed>
-        {(request) => <DiscordFollowReview {...request} onClose={() => {
-          if (review() === request) setSearch({ follow: undefined }, { replace: true });
-        }} />}
-      </Show>
       {/* Main content */}
       <div class="relative flex-1 flex flex-col min-w-0" inert={coversConversation()}>
         {/* Header */}

@@ -3180,12 +3180,6 @@ export async function setProjectUsesAccountMemory(project: string, useAccountMem
   await parseApiJson<{ ok: true }>(res, "Failed to change the project's memory setting");
 }
 
-export async function discordFollowRequest(conversationId: string, follow: string) {
-  const params = new URLSearchParams({ conversationId, follow });
-  const response = await apiFetch(`${API_BASE}${subscriptionPath("discord")}?${params}`);
-  return parseApiJson<{ chat: string; task: string }>(response, "Couldn’t check the follow request.");
-}
-
 export async function followDestinations(source: FollowSource, conversationId: string, projectId: string | undefined, signal: AbortSignal) {
   const params = new URLSearchParams({ conversationId, destinations: "1" });
   if (projectId) params.set("projectId", projectId);
@@ -3200,11 +3194,11 @@ export async function followIcon(source: FollowSource, conversationId: string, i
 }
 
 export async function conversationSubscription(
-  source: FollowSource, conversationId: string, change?: { target: T3Target } | { webhook: string } | { stop: string } | { approve: string } | { decline: string },
+  source: FollowSource, conversationId: string, change?: { target: T3Target } | { stop: string },
 ) {
   const url = `${API_BASE}${subscriptionPath(source)}?${new URLSearchParams({ conversationId })}`;
   const response = await apiFetch(url, change && {
-    method: "stop" in change || "decline" in change ? "DELETE" : "POST",
+    method: "stop" in change ? "DELETE" : "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(change),
   });

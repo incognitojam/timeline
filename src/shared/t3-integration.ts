@@ -51,5 +51,5 @@ export function subscriptionPath(source: FollowSource) {
 }
 
 export type ConversationSubscription =
-  | { active: false; direct?: boolean; manual?: boolean; unavailable?: string }
-  | { active: true; target?: T3Target; id: string; lastAccepted: string | null; problem: string | null };
+  | { active: false; direct?: boolean; unavailable?: string }
+  | { active: true; agent?: boolean; target?: T3Target; id: string; lastAccepted: string | null; problem: string | null };

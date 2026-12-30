@@ -46,16 +46,24 @@ interface Message {
   text: string;
 }
 
+async function hiddenParticipant(db: QueryExecutor, conversationId: string) {
+  // Incoming group events list only the sender and owner. The title can name everyone.
+  return db.get(`SELECT 1 FROM identities i JOIN contacts c ON c.id = i.contact_id
+    WHERE i.platform = 'phone' AND i.platform_id IN (SELECT value FROM json_each(?)) AND c.hidden = 1 LIMIT 1`,
+    JSON.stringify(conversationId.split("~")));
+}
+
+export async function googleMessagesLabel(db: QueryExecutor, conversationId: string, title: string | null) {
+  return conversationName(await hiddenParticipant(db, conversationId) ? null : title);
+}
+
 export async function googleMessagesBatch(db: QueryExecutor, row: {
   account: string; conversationId: string; since: string; pending: number[]; cursor: number;
 }) {
   const { account, conversationId, since, pending, cursor } = row;
   const check = await googleMessagesSource(db, conversationId, false);
   if (check.account !== account) return;
-  // Incoming group events list only the sender and owner. The title can name everyone.
-  const hidden = await db.get(`SELECT 1 FROM identities i JOIN contacts c ON c.id = i.contact_id
-    WHERE i.platform = 'phone' AND i.platform_id IN (SELECT value FROM json_each(?)) AND c.hidden = 1 LIMIT 1`,
-    JSON.stringify(conversationId.split("~")));
+  const hidden = await hiddenParticipant(db, conversationId);
   return db.query<Message>(`
     SELECT e.id, (${hiddenEventExclusionClause("e")}) AS visible, e.timestamp AS time, ${hidden ? "NULL" : conversationTitleSql("e")} AS title,
       coalesce(nullif(trim(c.display_name), ''), nullif(trim(i.display_name), '')) AS sender,
@@ -81,10 +89,14 @@ function name(value: string | null | undefined, fallback: string) {
   return (label.match(/\p{Nd}/gu)?.length ?? 0) >= 5 ? fallback : label;
 }
 
+function conversationName(title: string | null | undefined) {
+  return name(title, "Google Messages conversation");
+}
+
 export function googleMessagesPayload(batch: Message[]) {
   batch.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
   return {
-    conversation: name(batch.at(-1)?.title, "Google Messages conversation"),
+    conversation: conversationName(batch.at(-1)?.title),
     messages: batch.map(({ time, sender, address, identity, is_self, text }) => {
       // Phone normalization can collapse unrelated business addresses such as O2 and Shop2 to the same identity.
       const label = address && /\p{L}/u.test(address) && identity !== address ? address : sender ?? address;

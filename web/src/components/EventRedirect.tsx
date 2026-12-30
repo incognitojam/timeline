@@ -1,7 +1,7 @@
 import { createResource, Show } from "solid-js";
-import { useNavigate, useParams, A } from "@solidjs/router";
+import { useNavigate, useParams, useSearchParams, A } from "@solidjs/router";
 import { fetchEvent } from "../lib/api";
-import { buildTimelineUrl } from "../lib/routes";
+import { buildConversationUrl, buildTimelineUrl } from "../lib/routes";
 import LoadError from "../ui/LoadError";
 
 /**
@@ -11,14 +11,15 @@ import LoadError from "../ui/LoadError";
  *
  * Behaviour:
  *   1. Fetch the event by id.
- *   2. Redirect to /?date=<YYYY-MM-DD>#event-<id> using `replace`
- *      so this URL doesn't pollute history.
+ *   2. Replace this URL with the timeline at that event, or the conversation
+ *      Info panel for a T3 delivery link.
  *   3. On 404, render a friendly "not found" with a link back to the timeline.
  *   4. On any other failure, say so and offer to try again.
  */
 export default function EventRedirect() {
   const params = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [search] = useSearchParams();
 
   const id = () => parseInt(params.id, 10);
 
@@ -26,6 +27,10 @@ export default function EventRedirect() {
     if (!Number.isFinite(eventId) || eventId <= 0) return null;
     const ev = await fetchEvent(eventId);
     if (ev) {
+      if (search.panel === "t3" && ev.conversation_id && (ev.source === "discord" || ev.source === "google-messages")) {
+        navigate(buildConversationUrl(ev.source, ev.conversation_id) + "?panel=t3", { replace: true });
+        return ev;
+      }
       const ts = ev.timestamp;
       const iso = ts instanceof Date ? ts.toISOString() : ts;
       const date = iso ? iso.slice(0, 10) : undefined;

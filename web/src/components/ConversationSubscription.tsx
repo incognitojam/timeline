@@ -1,82 +1,16 @@
 import type { ConversationSubscription, FollowSource, T3Target, T3Choice } from "@shared/t3-integration";
-import { DISCORD_TASK_PROMPT, DISCORD_REPLAY_KEY } from "@platforms/discord/shared/subscription";
 import { createQuery } from "@tanstack/solid-query";
 import { createMemo, createSignal, createUniqueId, For, type JSX, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
 import { ROUTES } from "../lib/routes";
-import { followDestinations, followIcon, discordFollowRequest, conversationSubscription } from "../lib/api";
+import { followDestinations, followIcon, conversationSubscription } from "../lib/api";
 import Dialog from "../ui/Dialog";
 import { IconCheck, IconWarning } from "../ui/icons";
 import { DayProjectIcon as ProjectIcon } from "../platforms/t3code/T3ProjectIcon";
 
-const setup = `Create an enabled webhook task bound to this T3 chat for Discord updates from Timeline. Use replayKey "${DISCORD_REPLAY_KEY}" without coalescing or filters. Use this exact prompt: "${DISCORD_TASK_PROMPT}" Tell me where to copy the URL in Settings. Keep the secret URL out of chat.`;
 const shared = "server, channel and thread names, usernames, linked contact names (including which is you), times and text";
 const secondary = "text-sm rounded-md border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50";
 // Sized to sit in a row of the Info column; a full touch target on a phone.
 export const rowAction = "shrink-0 rounded-md border border-border px-2.5 py-0.5 text-sm hover:bg-accent disabled:opacity-50 max-md:min-h-11 max-md:px-4";
-
-export function DiscordFollowReview(props: {
-  conversationId: string; title: string; follow: string; onClose: () => void;
-}) {
-  const [request, setRequest] = createSignal<{ chat: string; task: string }>();
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
-  const [approved, setApproved] = createSignal(false);
-
-  onMount(async () => {
-    try {
-      setRequest(await discordFollowRequest(props.conversationId, props.follow));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn’t check this request.");
-    }
-  });
-
-  async function decide(approve: boolean) {
-    if (busy()) return;
-    setBusy(true);
-    try {
-      await conversationSubscription("discord", props.conversationId, approve ? { approve: props.follow } : { decline: props.follow });
-      if (approve) setApproved(true);
-      else props.onClose();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn’t save this decision.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog open onClose={() => { if (!busy()) props.onClose(); }}
-      title={approved() ? "Following in T3 Code" : "Follow in T3 Code?"} class="max-w-md">
-      <div class="space-y-4 text-sm">
-        <Show when={!error()} fallback={<p role="alert">{error()}</p>}>
-          <Show when={request()} fallback={<p>Checking request…</p>}>
-            {(details) => (
-              <>
-                <dl class="space-y-3 border-y border-border py-3 break-words">
-                  <div><dt class="text-xs text-muted-foreground">Discord conversation</dt>
-                    <dd class="font-medium">{props.title}</dd>
-                    <dd class="text-xs text-muted-foreground">ID {props.conversationId}</dd></div>
-                  <div><dt class="text-xs text-muted-foreground">T3 chat named by the agent</dt>
-                    <dd class="font-medium"><bdi>{details().chat}</bdi></dd>
-                    <dd class="text-xs text-muted-foreground">Task ending in {details().task}</dd></div>
-                </dl>
-                <Show when={!approved()} fallback={<p>New posts will arrive after sync. Stop following from the conversation’s Info panel.</p>}>
-                  <p>Only approve if you requested this in the receiving chat. Timeline can’t verify the chat name.</p>
-                  <p>New posts only. T3 Connect and the chat’s AI provider receive {shared}. No history or files. Each batch can use AI credits.</p>
-                  <div class="flex flex-wrap justify-end gap-2">
-                    <button class={secondary} disabled={busy()} onClick={() => void decide(false)}>Decline</button>
-                    <button class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50"
-                      disabled={busy()} onClick={() => void decide(true)}>Start following</button>
-                  </div>
-                </Show>
-              </>
-            )}
-          </Show>
-        </Show>
-      </div>
-    </Dialog>
-  );
-}
 
 function optionTitle(item: T3Choice) {
   return item.title.normalize().replace(/\s+/g, " ").trim();
@@ -198,8 +132,6 @@ export default function ConversationFollow(props: { source: FollowSource; conver
   const [status, setStatus] = createSignal<ConversationSubscription>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [manual, setManual] = createSignal(false);
-  const [copy, setCopy] = createSignal("Copy setup prompt");
   let state: HTMLParagraphElement | undefined;
 
   // Ignore a pending background read once a newer request starts.
@@ -217,7 +149,7 @@ export default function ConversationFollow(props: { source: FollowSource; conver
     }
   }
 
-  async function request(change?: { target: T3Target } | { webhook: string } | { stop: string }) {
+  async function request(change?: { target: T3Target } | { stop: string }) {
     if (busy()) return;
     ++revision;
     setBusy(true);
@@ -277,7 +209,7 @@ export default function ConversationFollow(props: { source: FollowSource; conver
   };
 
   return (
-    <section aria-labelledby={heading}>
+    <section id="conversation-follow" aria-labelledby={heading}>
       <h3 id={heading} class="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-2">T3 Code</h3>
       <div class="space-y-2 text-sm">
         <div class="flex items-center justify-between gap-3">
@@ -304,8 +236,6 @@ export default function ConversationFollow(props: { source: FollowSource; conver
             <Match when={available()}>{config =>
               <Show when={!config().unavailable}>
                 <button class={rowAction} aria-label="Follow in T3 Code" onClick={() => {
-                  setManual(false);
-                  setCopy("Copy setup prompt");
                   setOpen(true);
                   void request();
                 }}>Follow</button>
@@ -317,6 +247,7 @@ export default function ConversationFollow(props: { source: FollowSource; conver
         <Show when={current()}>{subscription => (
           <>
             <Show when={subscription().problem}>{problem => <p role="alert" class="break-words">{problem()}</p>}</Show>
+            <Show when={subscription().agent}><p>Started by an agent</p></Show>
             <dl class="space-y-2">
               <Show when={subscription().target} fallback={<Row label="Destination">Webhook</Row>}>{target => (
                 <>
@@ -346,53 +277,10 @@ export default function ConversationFollow(props: { source: FollowSource; conver
         description={props.title} class="max-w-md">
         <div class="space-y-4 text-sm">
           <Show when={available()}>{config => (
-            <>
-              <Show when={!config().direct || manual()} fallback={
-                <ChooseChat source={props.source} conversationId={props.conversationId} busy={busy()} cancel={close}
-                  approve={target => void request({ target })} />
-              }>
-                <Show when={!config().direct}><p><a href={ROUTES.T3_INTEGRATION} class="text-primary underline">Connect T3 Code</a> to choose a chat directly.</p></Show>
-                <Show when={config().manual !== false}>
-                  <form class="space-y-4" onSubmit={(e) => {
-                    e.preventDefault();
-                    const input = e.currentTarget.elements.namedItem("webhook");
-                    if (!(input instanceof HTMLInputElement) || !input.value.trim()) return;
-                    void request({ webhook: input.value.trim() });
-                    input.value = "";
-                  }}>
-                    <p>Send new posts from this conversation to one T3 chat after Discord syncs. No history, files or other threads.</p>
-                    <div class="space-y-2">
-                      <p class="font-medium">1. Paste the setup prompt into the receiving chat</p>
-                      <button type="button" class={secondary} onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(setup);
-                          setCopy("Copied");
-                        } catch {
-                          setError("Allow clipboard access and try again.");
-                        }
-                      }}>{copy()}</button>
-                    </div>
-                    <div class="space-y-2">
-                      <label for="discord-hook" class="block font-medium">2. Paste the webhook URL here</label>
-                      <p class="text-muted-foreground">Copy it from T3 Settings → Scheduled tasks. Check the destination chat before sharing.</p>
-                      <input id="discord-hook" name="webhook" class="w-full rounded-md border border-border bg-background px-3 py-2"
-                        type="password" autocomplete="off" required placeholder="T3 Connect webhook URL" />
-                    </div>
-                    <p class="text-xs leading-relaxed text-muted-foreground">Each batch starts an AI turn. T3 Connect and the chat’s AI provider receive {shared}.</p>
-                    <div class="flex justify-end gap-2">
-                      <button type="button" class={secondary} onClick={close}>Cancel</button>
-                      <button class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50" disabled={busy()}>Start following</button>
-                    </div>
-                  </form>
-                </Show>
-              </Show>
-              <Show when={config().direct && config().manual}>
-                <button class="text-xs text-muted-foreground underline hover:text-foreground" disabled={busy()}
-                  onClick={() => { setError(""); setManual(v => !v); }}>
-                  {manual() ? "Choose a chat instead" : "Use a webhook instead"}
-                </button>
-              </Show>
-            </>
+            <Show when={config().direct} fallback={<p><a href={ROUTES.T3_INTEGRATION} class="text-primary underline">Connect T3 Code</a> to choose a chat.</p>}>
+              <ChooseChat source={props.source} conversationId={props.conversationId} busy={busy()} cancel={close}
+                approve={target => void request({ target })} />
+            </Show>
           )}</Show>
           <Show when={error()}>{message => <p role="alert" class="text-destructive">{message()}</p>}</Show>
         </div>
