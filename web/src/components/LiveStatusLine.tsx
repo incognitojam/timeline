@@ -17,7 +17,9 @@ export default function LiveStatusLine(props: { status: LiveStatus | null | unde
     <Show when={props.status}>
       {(status) => (
         <div class={`text-xs ${TONE[status().state]} ${props.class ?? ""}`}>
-          Live updates: {describeLiveStatus(status(), formatRelativeTime)}
+          {status().state === "phone_not_responding"
+            ? describeLiveStatus(status(), iso => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))
+            : `Live updates: ${describeLiveStatus(status(), formatRelativeTime)}`}
         </div>
       )}
     </Show>

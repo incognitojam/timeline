@@ -88,7 +88,8 @@ if (mode === "dump") {
     passes.set(command.id, setTimeout(() => {
       passes.delete(command.id);
       for (const record of records(fake.passRecords ?? [], command.media)) write({ pass: command.id, record });
-      write({ pass: command.id, done: true });
+      if (Number(command.id) <= fake.quietPasses) write({ pass: command.id, error: "timeout", phone_unresponsive: true });
+      else write({ pass: command.id, done: true });
     }, fake.passDelayMs ?? 0));
   }).on("close", () => finish(0, "stdin closed"));
   fs.mkdirSync("inject", { recursive: true });
@@ -133,6 +134,7 @@ const message = (id: string, conversationId: string, extra: Record<string, unkno
 interface Fake {
   connect?: "ok" | "fail" | "repair";
   connectDelayMs?: number;
+  quietPasses?: number;
   passRecords?: unknown[];
   passDelayMs?: number;
   dumpDelayMs?: number;
@@ -326,6 +328,30 @@ describe("google-messages live listener", () => {
     expect(starts("dump")).toEqual([]);
   });
 
+  it("defers a live pass and refresh, then runs the queued recovery", async () => {
+    configure(true);
+    setFake({ quietPasses: 2 });
+    startLive({ requestCatchUp: undefined });
+    const claim = () => claimNextJob({ workerId: "test", leaseMs: 30_000, syncSource: EVENT_SOURCE });
+    await waitFor("initial catch-up", () => queued()[0]);
+    expect(claim()?.payload).toEqual({ catchUpReason: "connected" });
+    const deferred = { success: true, skipped: true, metadata: { skipReason: "Phone not responding" } };
+    expect(await googleMessagesSyncSource.sync(options())).toMatchObject(deferred);
+    const since = readLiveStatus()?.since;
+    expect(readLiveStatus()?.state).toBe("phone_not_responding");
+    expect(await googleMessagesRefresh.run({ account: "Owner", conversationId: "c1", nativeId: "c1" }, options())).toMatchObject(deferred);
+    expect(readLiveStatus()?.since).toBe(since);
+    inject({ status: "phone_responding" });
+    const recovery = await waitFor("recovery", claim);
+    expect(recovery.payload).toEqual({ catchUpReason: "phone_responding" });
+    expect(googleMessagesSyncSource.jobGuard?.(recovery.id, getAppStateDb())).toBeNull();
+    expect(await googleMessagesSyncSource.sync({ ...options(), jobId: recovery.id })).toMatchObject({
+      success: true, metadata: { catchUpReason: "phone_responding" },
+    });
+    expect(commands().map(c => c.op)).toEqual(["pass", "refresh", "pass"]);
+    expect(readLiveStatus()?.state).toBe("live");
+  });
+
   it("cancels a routed pass when its job is aborted", async () => {
     configure(true);
     setFake({ passDelayMs: 60_000 });
@@ -338,6 +364,18 @@ describe("google-messages live listener", () => {
     const result = await running;
     expect(result).toMatchObject({ success: false, error: "context canceled" });
     expect(commands().map((command) => command.op)).toEqual(["pass", "cancel"]);
+  });
+
+  it("does not repeat a timed-out session probe in dump", async () => {
+    configure(true);
+    setFake({ connectDelayMs: 60_000 });
+    const listener = startLive({ restartDelayMs: { initial: 60_000, max: 60_000 } });
+    await waitFor("serve to start", () => starts("serve").length === 1);
+    const result = listener.runPass({ account: "Owner", binary, stateDir: dir }, { cursors: {}, mediaDir: dir }, async () => null);
+    inject("EXIT 4");
+    expect(await result).toMatchObject({ phoneUnresponsive: true });
+    expect(readLiveStatus()?.state).toBe("phone_not_responding");
+    expect(starts("dump")).toEqual([]);
   });
 
   it("runs a pass as dump while serve is down", async () => {

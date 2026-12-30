@@ -114,8 +114,12 @@ Output is one JSON object per line, tagged by `kind`:
   consumer may advance its cursor); `conversation_error` — it could not be
   fully paged even after retries (the cursor must not advance)
 
-Conversation records always precede their messages, and each conversation
-ends with `conversation_done` or `conversation_error`. `-cursors` takes a JSON
+Conversation records always precede their messages. A phone timeout stops the
+pass immediately, so the last conversation may have no completion record.
+While connecting, `dump` and `serve` first re-set the active session and try once
+more. Both exit with code 4 on this timeout.
+
+`-cursors` takes a JSON
 object of per-conversation `since` values (`-` reads it from stdin), which is
 how Timeline resumes. `-list-until` stops listing a folder after a page entirely
 older than a Unix-ms timestamp, relying on the phone listing the most recently
@@ -168,7 +172,8 @@ Each line it prints is one JSON object:
   the importer to update a stored message but never to store it. Replays of
   events sent to an earlier connection, and deletions, are not printed.
 - `{"pass": id, "record": record}`: a pass's output, in dump's format, ended
-  by `{"pass": id, "done": true}` or `{"pass": id, "error": "…"}`.
+  by `{"pass": id, "done": true}` or `{"pass": id, "error": "…"}`. A phone
+  timeout adds `"phone_unresponsive": true` to the error.
 
 Commands go on stdin, one JSON object per line, each with an `id`:
 `{"op": "pass", "cursors", "list_until", "media", "existing_media"}` runs

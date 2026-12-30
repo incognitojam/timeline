@@ -44,9 +44,10 @@ import (
 )
 
 const (
-	sessionFile     = "session.json"
-	sessionLockFile = "session.lock"
-	cookiesFile     = "cookies.txt"
+	exitPhoneUnresponsive = 4
+	sessionFile           = "session.json"
+	sessionLockFile       = "session.lock"
+	cookiesFile           = "cookies.txt"
 )
 
 func main() {
@@ -81,6 +82,10 @@ func main() {
 	if err == nil {
 		err = run()
 		lock.Close()
+	}
+	if errors.Is(err, libgm.ErrPhoneNotResponding) {
+		log.Info().Msg("Phone not responding")
+		os.Exit(exitPhoneUnresponsive)
 	}
 	if errors.Is(err, errRepairNeeded) {
 		log.Error().Err(err).Msg("Command failed")
@@ -317,6 +322,9 @@ func runFolderPass(ctx context.Context, log zerolog.Logger, cli *libgm.Client, e
 	if contacts == nil {
 		var err error
 		if contacts, err = cli.ListContacts(ctx, ""); err != nil {
+			if errors.Is(err, libgm.ErrPhoneNotResponding) {
+				return err
+			}
 			log.Warn().Err(err).Msg("ListContacts failed")
 			contacts = nil
 		}
@@ -360,6 +368,9 @@ func runFolderPass(ctx context.Context, log zerolog.Logger, cli *libgm.Client, e
 			n, err := dumpMessages(ctx, log, cli, emit, convID, o.maxMessages, since, o.mediaDir, o.knownMedia)
 			totalMsgs += n
 			if err != nil {
+				if errors.Is(err, libgm.ErrPhoneNotResponding) {
+					return err
+				}
 				// The consumer must not advance this conversation's cursor:
 				// pages older than the failure were never fetched.
 				failedConvs++
@@ -467,7 +478,7 @@ func withRetries[T any](ctx context.Context, log zerolog.Logger, operation strin
 	var err error
 	for attempt := 1; attempt <= attempts; attempt++ {
 		resp, err = request()
-		if err == nil || ctx.Err() != nil {
+		if err == nil || ctx.Err() != nil || errors.Is(err, libgm.ErrPhoneNotResponding) {
 			return resp, err
 		}
 		if attempt < attempts {
@@ -773,6 +784,10 @@ func connectFromSession(ctx context.Context, log zerolog.Logger, hooks sessionHo
 		if contacts, probeErr = cli.ListContacts(ctx, ""); probeErr == nil {
 			log.Info().Int("attempt", attempt).Msg("Session probe succeeded")
 			return cli, sess, contacts, nil
+		}
+		// An inactive session times out like an offline phone, so re-set it once before giving up.
+		if attempt > 1 && errors.Is(probeErr, libgm.ErrPhoneNotResponding) {
+			break
 		}
 		log.Warn().Err(probeErr).Int("attempt", attempt).Msg("Session probe failed, re-setting active session")
 		if err := cli.SetActiveSession(ctx); err != nil {

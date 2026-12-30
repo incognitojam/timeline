@@ -64,7 +64,8 @@ export function sourceFreshness(db: Database, source: string, explicit = true): 
     if (explicit) parts.push(isRemoteAgentTarget(job.name) ? `local job ${schedule(db, job)}` : schedule(db, job));
     const live = job.liveStatus?.(db);
     // In sync_log's UTC "YYYY-MM-DD HH:MM:SS" form.
-    if (live) parts.push(`live updates: ${describeLiveStatus(live, (iso) => iso.slice(0, 19).replace("T", " "))}`);
+    if (live?.state === "phone_not_responding") parts.push(`waiting for phone since ${live.since.slice(0, 19).replace("T", " ")}`);
+    else if (live) parts.push(`live updates: ${describeLiveStatus(live, (iso) => iso.slice(0, 19).replace("T", " "))}`);
     return parts.join("; ");
   }).join(" · ");
 }

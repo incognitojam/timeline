@@ -43,14 +43,15 @@ export async function runSyncSource(input: SyncRunInput): Promise<SyncRunOutcome
   if (cannotSync) {
     const result: SyncResult = {
       source: source.name,
-      success: true,
-      skipped: true,
+      success: !source.failOnUnavailable,
+      skipped: !source.failOnUnavailable,
       eventsAdded: 0,
       eventsUpdated: 0,
       error: cannotSync,
       durationMs: 0,
     };
-    recordSkippedSync(appDb, jobId, result, input.scheduled);
+    if (source.failOnUnavailable) completeSyncLog(appDb, startSyncLog(appDb, source.name, jobId), result);
+    else recordSkippedSync(appDb, jobId, result, input.scheduled);
     report(result);
     return { result, ran: false };
   }
@@ -93,7 +94,7 @@ export async function runSyncSource(input: SyncRunInput): Promise<SyncRunOutcome
     // Some sources return partial progress on shutdown. Keep that progress
     // without folding a cancellation into a previous quiet run.
     completeSyncLog(appDb, logId, { ...result, metadata: { ...result.metadata, cancelled: true } });
-  } else if (result.skipped) {
+  } else if (result.skipped && !result.eventsAdded && !result.eventsUpdated) {
     // A run that found nothing to do records like a guard skip, so a source
     // polled every few minutes collapses into one row an hour.
     discardSyncLog(appDb, logId);

@@ -32,12 +32,14 @@ import type { LocalWorkGate } from "../../jobs/local-work";
 import { cancelJob, enqueueJob, getJob } from "../../jobs/store";
 import { backgroundCommand } from "../../lib/background-priority";
 import type { OAuthAuthStatus } from "../../lib/oauth-tokens";
+import { INTERRUPTED_SQL } from "../../shared/sync-outcome";
 import type { LiveStatus } from "../../shared/live-status";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
 import { EVENT_SOURCE, importGoogleMessages } from "./parser";
 import {
   type ConsumeRecords,
   EXIT_REPAIR_NEEDED,
+  EXIT_PHONE_UNRESPONSIVE,
   existingMediaPath,
   type ResolvedConfig,
   resolveGoogleMessagesConfig,
@@ -103,7 +105,11 @@ export function liveSyncMetadata(jobId?: number | null, appDb = getAppStateDb())
   };
 }
 
-/** The listener's state for the status pages, or null while it is not running. */
+function phoneTimedOut(appDb: Database): void {
+  updateLiveState(appDb, state => ({ ...state, phoneUnresponsiveSince: state.phoneUnresponsiveSince ?? Date.now() }));
+}
+
+/** A phone timeout can also come from a standalone dump with no listener. */
 export function readLiveStatus(appDb: Database = getAppStateDb(), now = Date.now()): LiveStatus | null {
   const state = liveState(appDb);
   const lastPushAt = state.lastPushAt === undefined ? null : new Date(state.lastPushAt).toISOString();
@@ -113,7 +119,19 @@ export function readLiveStatus(appDb: Database = getAppStateDb(), now = Date.now
     return { state: "repair_needed", since: new Date(state.repairNeededAt).toISOString(), lastPushAt };
   }
   const { connection, heartbeatAt } = state;
-  if (!connection || heartbeatAt === undefined || now - heartbeatAt > STALE_AFTER_MS) return null;
+  const listening = connection && heartbeatAt !== undefined && now - heartbeatAt <= STALE_AFTER_MS;
+  if (state.phoneUnresponsiveSince !== undefined && !(listening && connection.state === "reconnecting")) {
+    const last = appDb.query<{ finished_at: string }, [string]>(`
+      SELECT finished_at FROM sync_log WHERE source = ? AND success = 1 AND skipped = 0
+        AND finished_at IS NOT NULL AND NOT ${INTERRUPTED_SQL}
+      ORDER BY started_at DESC, id DESC LIMIT 1
+    `).get(EVENT_SOURCE);
+    return {
+      state: "phone_not_responding", since: new Date(state.phoneUnresponsiveSince).toISOString(), lastPushAt,
+      lastSuccessAt: last ? last.finished_at.replace(" ", "T") + "Z" : null,
+    };
+  }
+  if (!listening) return null;
   return { state: connection.state, since: new Date(connection.since).toISOString(), lastPushAt };
 }
 
@@ -188,7 +206,7 @@ class LineQueue implements AsyncIterable<string> {
 
 interface OpenPass {
   queue: LineQueue;
-  finish: (failure: string | null) => void;
+  finish: (failure: string | null, phoneUnresponsive?: boolean) => void;
 }
 
 interface ServeEvents {
@@ -329,7 +347,13 @@ class ServeProcess {
       } else if (value.done === true) {
         pass.finish(null);
       } else if (typeof value.error === "string") {
-        pass.finish(value.error);
+        // Apply the timeout in stream order. A recovery may arrive while the importer drains.
+        if (value.phone_unresponsive === true) {
+          this.events.status(this, "phone_not_responding", undefined, false);
+          pass.finish(null, true);
+        } else {
+          pass.finish(value.error);
+        }
       } else {
         this.protocolError("serve ended a pass without a result");
       }
@@ -344,13 +368,13 @@ class ServeProcess {
     if (this.hasExited) return { failure: "timeline-gmessages serve exited before the pass", result: await consume(new LineQueueEnded()) };
     const id = String(++this.nextPassId);
     const queue = new LineQueue();
-    const ended = new Promise<string | null>((resolve) => {
+    const ended = new Promise<Omit<SidecarRun<T>, "result">>((resolve) => {
       this.passes.set(id, {
         queue,
-        finish: (failure) => {
+        finish: (failure, phoneUnresponsive) => {
           this.passes.delete(id);
           queue.end();
-          resolve(failure);
+          resolve({ failure, phoneUnresponsive });
         },
       });
     });
@@ -367,7 +391,7 @@ class ServeProcess {
     request.signal?.addEventListener("abort", cancel, { once: true });
     try {
       const result = await consume(queue);
-      return { failure: await ended, result };
+      return { ...await ended, result };
     } catch (error) {
       cancel();
       throw error;
@@ -443,12 +467,18 @@ function enqueueCatchUp(appDb: Database, reason: string, notBefore: Date): boole
   }, appDb).deduped;
 }
 
+async function dump<T>(config: ResolvedConfig, request: SidecarRequest, consume: ConsumeRecords<T>): Promise<SidecarRun<T>> {
+  const run = await runDump(config, request, consume);
+  if (run.phoneUnresponsive) phoneTimedOut(getAppStateDb());
+  return run;
+}
+
 /**
  * Run a pass over the live connection when there is one, else as a one-shot
  * dump. This is the only place a pass chooses its process.
  */
 export function runPass<T>(config: ResolvedConfig, request: SidecarRequest, consume: ConsumeRecords<T>): Promise<SidecarRun<T>> {
-  return active ? active.runPass(config, request, consume) : runDump(config, request, consume);
+  return active ? active.runPass(config, request, consume) : dump(config, request, consume);
 }
 
 export class GoogleMessagesLive {
@@ -718,6 +748,10 @@ export class GoogleMessagesLive {
     if (proc.repairNeeded || code === EXIT_REPAIR_NEEDED) {
       this.setConnection("repair_needed");
       console.error("[google-messages live] the pairing was rejected; serve stays stopped until a sync succeeds");
+    } else if (code === EXIT_PHONE_UNRESPONSIVE) {
+      phoneTimedOut(this.appDb);
+      this.setConnection("restarting");
+      this.scheduleRestart();
     } else if (proc.stopRequested) {
       console.log("[google-messages live] serve stopped");
       this.setConnection(null);
@@ -817,14 +851,18 @@ export class GoogleMessagesLive {
         return proc.pass(request, consume);
       }
       // Starting failed or serve is stopping: wait until its lock is released.
-      if ((await Promise.race([proc.exited, aborted])) === "aborted") {
+      const exit = await Promise.race([proc.exited, aborted]);
+      if (exit === EXIT_PHONE_UNRESPONSIVE) {
+        return { phoneUnresponsive: true, failure: null, result: await consume(new LineQueueEnded()) };
+      }
+      if (exit === "aborted") {
         return { failure: "The pass was cancelled before serve stopped", result: await consume(new LineQueueEnded()) };
       }
     }
     // No await between the check above and this: serve cannot start in between.
     this.dumping++;
     try {
-      return await runDump(config, request, consume);
+      return await dump(config, request, consume);
     } finally {
       this.dumping--;
       void this.reconcile();

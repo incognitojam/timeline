@@ -5,12 +5,16 @@
  */
 export type LiveState = "live" | "connecting" | "reconnecting" | "phone_not_responding" | "restarting" | "repair_needed";
 
+export const PHONE_SKIP_REASON = "Phone not responding";
+
 export interface LiveStatus {
   state: LiveState;
   /** When the connection entered this state (ISO 8601). */
   since: string;
   /** When pushed messages were last stored (ISO 8601). */
   lastPushAt: string | null;
+  /** Last complete sync while waiting for a phone, including with live updates off. */
+  lastSuccessAt?: string | null;
 }
 
 /** One phrase for the status; `time` writes a moment, relative ("5m ago") or absolute. */
@@ -23,7 +27,7 @@ export function describeLiveStatus(status: LiveStatus, time: (iso: string) => st
     case "reconnecting":
       return `reconnecting, started ${time(status.since)}`;
     case "phone_not_responding":
-      return `phone not responding, noticed ${time(status.since)}`;
+      return `Waiting for phone since ${time(status.since)} · ${status.lastSuccessAt ? `last successful sync ${time(status.lastSuccessAt)}` : "no successful sync yet"}`;
     case "restarting":
       return `restarting, stopped ${time(status.since)}`;
     case "repair_needed":

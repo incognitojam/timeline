@@ -296,6 +296,16 @@ describe("SyncView source actions", () => {
     expect(getByRole("button", { name: "Queueing…" })).toBeDisabled();
   });
 
+  it("explains a manual phone deferral", async () => {
+    testState.triggerSync.mockResolvedValue({ success: true, jobId: 42, deduped: false, message: "Sync queued" });
+    testState.waitForJob.mockResolvedValue({
+      ...completedJob("google-messages", 42, 0), result: { skipped: true, metadata: { skipReason: "Phone not responding" } },
+    });
+    const { getByRole, findByText } = renderWith(source({ source: "google-messages" }));
+    fireEvent.click(getByRole("button", { name: "Sync now" }));
+    expect(await findByText("Phone not responding")).toBeInTheDocument();
+  });
+
   it("keeps completion messages for concurrent sources", async () => {
     testState.syncSources = [syncSource(), syncSource({ name: "archive" })];
     testState.triggerSync.mockImplementation(async (sourceName: string) => ({

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -144,7 +145,7 @@ func TestServePassErrorEndsThePass(t *testing.T) {
 	}
 	loop.done.Wait()
 	got := buf.lines(t)
-	if len(got) != 1 || got[0]["done"] != nil || !strings.Contains(got[0]["error"].(string), "phone did not respond") {
+	if len(got) != 1 || got[0]["done"] != nil || got[0]["phone_unresponsive"] != nil || !strings.Contains(got[0]["error"].(string), "phone did not respond") {
 		t.Fatalf("unexpected output: %v", got)
 	}
 }
@@ -628,4 +629,26 @@ func TestServeSavesTheSessionOnTokenRefresh(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestPhoneTimeoutStopsRetriesAndMarksPass(t *testing.T) {
+	saved := retryBaseDelay
+	retryBaseDelay = 0
+	defer func() { retryBaseDelay = saved }()
+	calls := 0
+	_, err := withRetries(context.Background(), zerolog.Nop(), "FetchMessages", func() (int, error) {
+		calls++
+		return 0, fmt.Errorf("fetch: %w", libgm.ErrPhoneNotResponding)
+	})
+	if calls != 1 {
+		t.Fatalf("made %d attempts", calls)
+	}
+	loop, buf := newTestLoop(&fakePasses{err: err})
+	if err := loop.handle(context.Background(), []byte(`{"id":"1","op":"pass"}`)); err != nil {
+		t.Fatal(err)
+	}
+	loop.done.Wait()
+	if got := buf.lines(t); len(got) != 1 || got[0]["phone_unresponsive"] != true {
+		t.Fatalf("unexpected output: %v", got)
+	}
 }

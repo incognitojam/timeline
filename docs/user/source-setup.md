@@ -629,7 +629,7 @@ sqlite3 ~/.local/share/timeline/app-state.db "DELETE FROM sync_state WHERE sourc
 
 **Live updates** is off by default. Turn it on to keep one connection open through the existing pairing and store messages as the phone sends them, usually within a second or two. Timeline checks for missed messages hourly while the connection is live and every 30 minutes otherwise, including when live updates are off. A custom interval overrides both defaults.
 
-After a gap, Timeline queues a catch-up as soon as the connection returns. If the phone stops responding, repeated reconnects wait for evidence that the phone is responding again. The regular checks and **Sync Now** still work. A completed catch-up resets the timer for the next scheduled check.
+After a gap, Timeline queues a catch-up as soon as the connection returns. If the phone stops responding, Timeline defers the sync after one phone timeout and keeps each completed conversation’s progress. The Sync page, service status and MCP freshness show when the wait began and when the last sync succeeded. [Sync alerts](macos-host.md#sync-alerts) cover extended waits. With live updates on, a response from the phone queues a catch-up. Regular checks and **Sync Now** still try the phone in either mode. A completed catch-up resets the timer for the next scheduled check.
 
 The Sync page, service status and MCP freshness show the connection state and last push. Open **Google Messages → Overview → Run history** and expand a run’s metadata to see recent connection changes and what triggered a catch-up. If the phone rejects the pairing, the connection stays closed and the source shows **Re-auth required** until a sync succeeds after you pair again.
 
