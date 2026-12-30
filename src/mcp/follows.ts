@@ -64,7 +64,6 @@ export function conversationFollows(db: QueryExecutor, origin: string, allowed: 
     if ("error" in result) {
       if (!("existing" in result)) return { error: result.error };
       const existing = result.existing;
-      if (!existing) return { error: "Webhook delivery ended. Press Stop in Timeline before following again." };
       return { text: `Already following. Unchanged. ${JSON.stringify({ ...label(event), destination: existing })}` };
     }
     return { text: `Following new messages in this chat. Each batch can use AI credits. ${JSON.stringify({ ...label(event), follow_id: result.id })}` };

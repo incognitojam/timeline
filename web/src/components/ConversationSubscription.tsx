@@ -1,6 +1,7 @@
 import type { ConversationSubscription, FollowSource, T3Target, T3Choice } from "@shared/t3-integration";
+import { useSearchParams } from "@solidjs/router";
 import { createQuery } from "@tanstack/solid-query";
-import { createMemo, createSignal, createUniqueId, type JSX, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
+import { createMemo, createSignal, createUniqueId, Index, type JSX, onCleanup, onMount, Show, Suspense } from "solid-js";
 import { ROUTES } from "../lib/routes";
 import { followDestinations, followIcon, conversationSubscription } from "../lib/api";
 import ProjectPicker from "./ProjectPicker";
@@ -126,6 +127,7 @@ export function deliveryTime(time: string) {
 }
 
 export default function ConversationFollow(props: { source: FollowSource; conversationId: string; title: string }) {
+  const [search] = useSearchParams();
   const heading = createUniqueId();
   const [open, setOpen] = createSignal(false);
   const [status, setStatus] = createSignal<ConversationSubscription>();
@@ -143,7 +145,7 @@ export default function ConversationFollow(props: { source: FollowSource; conver
     } catch (e) {
       // Another device may have replaced the follow. Read its status, never retry the DELETE.
       const result = await conversationSubscription(props.source, conversation);
-      if (result.active) setError(e instanceof Error ? e.message : "Couldn’t stop following.");
+      if (result.rows.length) setError(e instanceof Error ? e.message : "Couldn’t stop following.");
       return result;
     }
   }
@@ -157,7 +159,7 @@ export default function ConversationFollow(props: { source: FollowSource; conver
     try {
       const stopping = change && "stop" in change;
       const result = stopping ? await stop(change.stop) : await conversationSubscription(props.source, props.conversationId, change);
-      const closing = open() && (change || result.active || result.unavailable);
+      const closing = open() && (change || result.unavailable);
       const focusState = closing || (stopping && (document.activeElement === button || document.activeElement === document.body));
       if (closing) setOpen(false);
       setStatus(result);
@@ -198,14 +200,7 @@ export default function ConversationFollow(props: { source: FollowSource; conver
     setOpen(false);
     setError("");
   };
-  const available = () => {
-    const value = status();
-    return value && !value.active ? value : undefined;
-  };
-  const current = () => {
-    const value = status();
-    return value?.active ? value : undefined;
-  };
+  const rows = () => status()?.rows ?? [];
 
   return (
     <section id="conversation-follow" aria-labelledby={heading}>
@@ -213,38 +208,30 @@ export default function ConversationFollow(props: { source: FollowSource; conver
       <div class="space-y-2 text-sm">
         <div class="flex items-center justify-between gap-3">
           <p ref={state} tabindex="-1" class="flex min-w-0 items-center gap-1.5 rounded-sm outline-offset-4">
-            <Switch fallback={<span class="text-muted-foreground">{busy() ? "Checking…" : "Unavailable"}</span>}>
-              <Match when={current()?.problem}>
-                <IconWarning class="size-4 shrink-0 text-amber-500" aria-hidden="true" />
-                <span class="font-medium">Needs attention</span>
-              </Match>
-              <Match when={current()}>
-                <IconCheck class="size-4 shrink-0 text-primary" aria-hidden="true" />
-                <span class="font-medium">Following</span>
-              </Match>
-              <Match when={available()}>{config =>
-                <span class="text-muted-foreground">{config().unavailable ? "Unavailable" : "Not following"}</span>
-              }</Match>
-            </Switch>
+            {rows().length ? "Following" : status() ? status()?.unavailable ? "Unavailable" : "Not following" : busy() ? "Checking…" : "Unavailable"}
           </p>
-          <Switch>
-            <Match when={current()}>{subscription =>
+          <Show when={status() && !status()?.unavailable}>
+            <button class={rowAction} aria-label="Follow in T3 Code" onClick={() => {
+              setOpen(true);
+              void request();
+            }}>{rows().length ? "Add chat" : "Follow"}</button>
+          </Show>
+          <Show when={!status() && !busy()}><button class={rowAction} onClick={() => void request()}>Retry</button></Show>
+        </div>
+        <Index each={rows()}>{subscription => (
+          <div class="space-y-2 rounded-md border border-border p-3" classList={{ "ring-2 ring-primary": search.follow === subscription().id }}
+            ref={el => {
+              if (search.follow === subscription().id) requestAnimationFrame(() => el.scrollIntoView({ block: "center" }));
+            }}>
+            <div class="flex items-center justify-between gap-2">
+              <span class="flex items-center gap-1.5 font-medium">
+                <Show when={subscription().problem} fallback={<><IconCheck class="size-4 text-primary" />Active</>}>
+                  <IconWarning class="size-4 text-amber-500" />Needs attention
+                </Show>
+              </span>
               <button class={rowAction} aria-label="Stop following" disabled={busy()}
                 onClick={() => void request({ stop: subscription().id })}>Stop</button>
-            }</Match>
-            <Match when={available()}>{config =>
-              <Show when={!config().unavailable}>
-                <button class={rowAction} aria-label="Follow in T3 Code" onClick={() => {
-                  setOpen(true);
-                  void request();
-                }}>Follow</button>
-              </Show>
-            }</Match>
-            <Match when={!busy()}><button class={rowAction} onClick={() => void request()}>Retry</button></Match>
-          </Switch>
-        </div>
-        <Show when={current()}>{subscription => (
-          <>
+            </div>
             <Show when={subscription().problem}>{problem => <p role="alert" class="break-words">{problem()}</p>}</Show>
             <Show when={subscription().agent}><p>Started by an agent</p></Show>
             <dl class="space-y-2">
@@ -267,15 +254,15 @@ export default function ConversationFollow(props: { source: FollowSource; conver
                 </Row>
               )}</Show>
             </dl>
-          </>
-        )}</Show>
-        <Show when={available()?.unavailable}>{reason => <p class="text-xs text-muted-foreground">{reason()}</p>}</Show>
+          </div>
+        )}</Index>
+        <Show when={status()?.unavailable}>{reason => <p class="text-xs text-muted-foreground">{reason()}</p>}</Show>
         <Show when={!open() && error()}>{message => <p role="alert" class="break-words text-destructive">{message()}</p>}</Show>
       </div>
       <Dialog open={open()} onClose={close} title="Follow in T3 Code"
         description={props.title} class="max-w-md">
         <div class="space-y-4 text-sm">
-          <Show when={available()}>{config => (
+          <Show when={status()}>{config => (
             <Show when={config().direct} fallback={<p><a href={ROUTES.T3_INTEGRATION} class="text-primary underline">Connect T3 Code</a> to choose a chat.</p>}>
               <ChooseChat source={props.source} conversationId={props.conversationId} busy={busy()} cancel={close}
                 approve={target => void request({ target })} />

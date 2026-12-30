@@ -3520,7 +3520,7 @@ test("a delivery link shows the agent follow on a phone and waits for Stop", asy
       if (++stops === 1) return route.fulfill({ status: 500, json: { error: "Couldn’t stop following." } });
       active = false;
     }
-    await route.fulfill({ json: active ? { active, id: "test-id", ...delivered } : { active } });
+    await route.fulfill({ json: { rows: active ? [{ id: "test-id", ...delivered }] : [] } });
   });
   const section = page.getByRole("region", { name: "T3 Code" });
   // A statistics outage must not hide the control for stopping deliveries.
@@ -3567,8 +3567,8 @@ test("refreshes Discord delivery without stopping a replacement follow", async (
       await finish.promise;
       id = "";
     }
-    return route.fulfill({ json: id ? { active: true, id, lastAccepted: delivered, problem: null,
-      target: { project: { id: "study", title: "Study" }, chat: { id, title: id } } } : { active: false } });
+    return route.fulfill({ json: { rows: id ? [{ id, lastAccepted: delivered, problem: null,
+      target: { project: { id: "study", title: "Study" }, chat: { id, title: id } } }] : [] } });
   });
   await page.goto("/conversation/discord/study-group");
   const section = page.getByRole("region", { name: "T3 Code" });
@@ -3615,8 +3615,7 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
       return route.fulfill({ json: id ? (id === project.id ? [chat, { id: "second", title: "Exam  planning" }] : []) : [{ id: "other", title: "Other" }, { ...project, icon: { kind: "emoji", emoji: "📚" } }] });
     }
     if (request.method() !== "GET") changes.push(request.postDataJSON());
-    return route.fulfill({ json: changes.length === 1 ? { active: true, id: "follow", target, lastAccepted: null, problem: null }
-      : { active: false, direct: true } });
+    return route.fulfill({ json: { direct: true, rows: changes.length === 1 ? [{ id: "follow", target, lastAccepted: null, problem: null }] : [] } });
   });
   await page.goto("/conversation/discord/study-group");
   await page.getByRole("button", { name: "Follow in T3 Code" }).click();
@@ -3650,7 +3649,7 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   await start.click();
   await expect(dialog).toHaveCount(0);
   const section = page.getByRole("region", { name: "T3 Code" });
-  await expect(page.locator(":focus")).toHaveText("Following");
+  await expect(page.locator(":focus")).toHaveText("Add chat");
   await expect(section.getByText(chat.title, { exact: true })).toBeVisible();
   await expect(section.getByText(project.title, { exact: true })).toBeVisible();
   await expect(section.getByText("📚")).toBeVisible();
@@ -3840,4 +3839,39 @@ test("a foreign form cannot supply a Timeline share", async ({ page }) => {
   await page.locator("input").setInputFiles({ name: "history.json", mimeType: "application/json", buffer: Buffer.from("{}") });
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByText(/Share refused/)).toBeVisible();
+});
+
+test("a delivery highlights one of several follows and stops only that row", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  await page.route("**/api/events/123", route => route.fulfill({ json: {
+    event: { ...conversationEvents[0], id: 123, source: "discord", conversation_id: "study-group" },
+  } }));
+  await page.route("**/api/conversation?*", route => route.fulfill({ json: {
+    ...apiResponses["/api/conversation"],
+    events: conversationEvents.slice(0, 3).reverse().map(event => ({ ...event, type: "message:guild" })),
+  } }));
+  const rows = ["Exam planning", "Reading list"].map((title, i) => ({
+    id: String(i), target: { project: { id: String(i), title: i ? "Library" : "Evening classes" }, chat: { id: String(i), title } },
+    agent: !i, lastAccepted: "2025-01-15T09:30:00Z", problem: i ? "The T3 link expired." : null,
+  }));
+  await page.route("**/api/discord/subscription?*", async route => {
+    const icon = new URL(route.request().url()).searchParams.get("iconFor");
+    if (icon) return route.fulfill({ json: { icon: { kind: "emoji", emoji: icon === "0" ? "📚" : "📖" } } });
+    if (route.request().method() === "DELETE") {
+      expect(route.request().postDataJSON()).toEqual({ stop: "1" });
+      rows.pop();
+    }
+    await route.fulfill({ json: { rows, direct: true } });
+  });
+  await page.goto("/event/123?panel=t3&follow=1");
+  const section = page.getByRole("region", { name: "T3 Code" });
+  await expect(section).toContainText("📚");
+  await expect(section).toContainText("📖");
+  const highlight = section.locator(".ring-2");
+  await expect(highlight).toContainText("Reading list");
+  await highlight.getByRole("button", { name: "Stop following" }).click();
+  await expect(section).not.toContainText("Reading list");
+
+  await expect(section).toContainText("Exam planning");
+  expect(unexpected).toEqual([]);
 });

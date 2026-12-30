@@ -4,7 +4,7 @@ import { GMAIL_BATCH_SIZE, GmailError } from "../platforms/google/gmail/sync";
 import { GMAIL_CHECK_MS, gmailBatch, type GmailCursor, gmailProblem, gmailVisibility, unavailable as gmailUnavailable } from "../platforms/google/gmail/subscription";
 import type { GmailSubscription } from "../platforms/google/gmail/shared/search";
 import { googleMessagesBatch, googleMessagesPayload, googleMessagesSource } from "../platforms/google-messages/subscription";
-import type { ConversationSubscription, FollowSource, T3Target } from "../shared/t3-integration";
+import type { ConversationFollow, ConversationSubscription, FollowSource, T3Target } from "../shared/t3-integration";
 import { randomUUID } from "node:crypto";
 import { deleteSecret } from "../config/secrets";
 import { getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
@@ -73,30 +73,34 @@ async function eligibleConversation(db: QueryExecutor, conversationId: string, p
   return visible ? source : { unavailable: "Choose a visible Discord server channel or thread." };
 }
 
-function view(row: Follow): Extract<ConversationSubscription, { active: true }> {
+function view(row: Follow): ConversationFollow {
   const target = row.target && { project: row.target.project, chat: row.target.chat };
   const problem = target ? row.problem : "Webhook delivery ended. Press Stop, then follow again with a T3 chat.";
-  return { active: true, id: row.id, agent: row.agent, target, lastAccepted: row.lastAccepted, problem };
+  return { id: row.id, agent: row.agent, target, lastAccepted: row.lastAccepted, problem };
 }
 
 function matches(row: Subscription, source: FollowSource, conversationId: string) {
   return (row.source ?? "discord") === source && row.conversationId === conversationId;
 }
 
-export function activeSubscription(conversationId: string, source: FollowSource) {
-  return follows().find((item): item is Follow => matches(item, source, conversationId));
+export function conversationRows(conversationId: string, source: FollowSource) {
+  return follows().filter((item): item is Follow => matches(item, source, conversationId));
 }
 
-export async function subscriptionStatus(db: QueryExecutor, conversationId: string, source: FollowSource): Promise<ConversationSubscription> {
-  const row = activeSubscription(conversationId, source);
-  if (row) return view(row);
-  const { unavailable } = await eligibleConversation(db, conversationId, source);
+export async function subscriptionStatus(db: QueryExecutor, conversationId: string, source: FollowSource, scheduled: boolean): Promise<ConversationSubscription> {
+  const { unavailable } = scheduled ? await eligibleConversation(db, conversationId, source) : { unavailable: "The Timeline scheduler is off." };
+  const rows = conversationRows(conversationId, source).map(view);
+  if (!scheduled) for (const row of rows) row.problem = unavailable ?? null;
   try {
-    return { active: false, unavailable, direct: !!getT3Connection() };
+    return { rows, unavailable, direct: !!getT3Connection() };
   } catch {
     console.error("[T3] Invalid T3 Code connection. Reconnect in Settings.");
-    return { active: false, unavailable, direct: false };
+    return { rows, unavailable, direct: false };
   }
+}
+
+function sameChat(a: Follow["target"], b: GmailFollow["target"]) {
+  return a?.environmentId === b.environmentId && a.project.id === b.project.id && a.chat.id === b.chat.id;
 }
 
 const followLimit = 32;
@@ -122,13 +126,13 @@ export async function subscribe(db: QueryExecutor, conversationId: string, sourc
   };
   if (agent && !agent.authorized()) return { error: "Access changed. Check Timeline and T3 Code." };
   const created = change(rows => {
-    if (rows.some(other => matches(other, source, conversationId))) return false;
+    if (rows.some(other => matches(other, source, conversationId) && sameChat(other.target, target))) return false;
     if (rows.filter(other => other.source !== "gmail" && other.target).length >= followLimit) return false;
     rows.push(row);
     return true;
   });
   if (created) return view(row);
-  const existing = activeSubscription(conversationId, source);
+  const existing = conversationRows(conversationId, source).find(other => sameChat(other.target, target));
   if (existing) return { error: "Already following this conversation.", existing: existing.target };
   return { error: `Timeline can follow up to ${followLimit} conversations. Stop one first.` };
 }
@@ -269,7 +273,7 @@ async function prepareSend(db: QueryExecutor, row: Follow, publicUrl?: string) {
   // Google Messages conversation IDs can contain every participant’s phone number.
   const origin = publicUrl ? URL.parse(publicUrl)?.origin : row.origin;
   const stop = origin && /^https:\/\//.test(origin)
-    ? ` [Stop following](${origin}/event/${row.pending[0]}?panel=t3) opens Timeline. Press Stop there.`
+    ? ` [Stop following](${origin}/event/${row.pending[0]}?panel=t3&follow=${row.id}) opens Timeline. Press Stop there.`
     : " To stop following, open the conversation in Timeline and choose Info → T3 Code → Stop.";
   return { message: report(fresh.source, fresh.source === "discord" ? messages(fresh.posts) : googleMessagesPayload(fresh.posts), stop) };
 }
@@ -308,14 +312,14 @@ export async function deliverSubscriptions(signal: AbortSignal, publicUrl?: stri
   const connection = openReadonlyTimelineDb();
   try {
     const db = wrapDatabase(connection);
-    for (const row of rows) {
+    await Promise.all(rows.map(async row => {
       if (signal.aborted) return;
       const problem = await deliver(db, row, signal, publicUrl).catch(() => {
         console.error("[T3] Could not read or save subscription data");
         return "Couldn’t process the subscription. Check Timeline’s storage and permissions.";
       });
       if (!signal.aborted && row.problem !== problem) save({ ...row, problem });
-    }
+    }));
   } finally {
     connection.close();
   }
@@ -324,7 +328,7 @@ export async function deliverSubscriptions(signal: AbortSignal, publicUrl?: stri
 export function subscribeGmail(account: string, conversationId: string, subject: string, target: GmailFollow["target"], fetchedAt: number, listed: string[], visibility: string) {
   const id = randomUUID();
   const created = change(rows => {
-    if (rows.some(row => row.source === "gmail" && row.account === account && row.conversationId === conversationId)) return false;
+    if (rows.some(row => row.source === "gmail" && row.account === account && row.conversationId === conversationId && sameChat(row.target, target))) return false;
     rows.push({ id, source: "gmail", account, conversationId, subject, target, fetchedAt,
       visibility, retired: listed, pending: [], lastAccepted: null, problem: null });
     return true;
