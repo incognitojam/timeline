@@ -1,8 +1,9 @@
 import type { ConversationSubscription, FollowSource, T3Target, T3Choice } from "@shared/t3-integration";
 import { createQuery } from "@tanstack/solid-query";
-import { createMemo, createSignal, createUniqueId, For, type JSX, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
+import { createMemo, createSignal, createUniqueId, type JSX, Match, onCleanup, onMount, Show, Suspense, Switch } from "solid-js";
 import { ROUTES } from "../lib/routes";
 import { followDestinations, followIcon, conversationSubscription } from "../lib/api";
+import ProjectPicker from "./ProjectPicker";
 import Dialog from "../ui/Dialog";
 import { IconCheck, IconWarning } from "../ui/icons";
 import { DayProjectIcon as ProjectIcon } from "../platforms/t3code/T3ProjectIcon";
@@ -22,7 +23,7 @@ function Destination(props: {
   projectId?: string;
   onChoose: (item?: T3Choice) => void;
 }) {
-  const [options, setOptions] = createSignal<T3Choice[]>();
+  const [options, setOptions] = createSignal<Awaited<ReturnType<typeof followDestinations>>>();
   const [error, setError] = createSignal("");
   const label = props.projectId ? "Chat" : "Project";
   const duplicates = createMemo(() => {
@@ -44,17 +45,14 @@ function Destination(props: {
   });
   return (
     <Show when={!error()} fallback={<p role="alert">{error()} <a class="underline" href={ROUTES.T3_INTEGRATION}>Check connection</a></p>}>
-      <label class="block space-y-1.5">
-        <span class="font-medium">{label}</span>
-        <select class="block w-full min-w-0 truncate rounded-md border border-border bg-background px-3 py-2 disabled:opacity-60"
-          disabled={!options()?.length} required
-          onChange={e => props.onChoose(options()?.find(item => item.id === e.currentTarget.value))}>
-          <option value="">{!options() ? "Loading…" : !options()?.length ? `No available ${label.toLowerCase()}s` : `Choose a ${label.toLowerCase()}`}</option>
-          <For each={options()}>{item =>
-            <option value={item.id}>{item.title}{duplicates().has(optionTitle(item)) ? " · " + item.id.slice(-8) : ""}</option>
-          }</For>
-        </select>
-      </label>
+      <ProjectPicker
+        label={label}
+        placeholder={!options() ? "Loading…" : !options()?.length ? `No available ${label.toLowerCase()}s` : `Choose a ${label.toLowerCase()}`}
+        options={options() ?? []}
+        optionLabel={item => duplicates().has(optionTitle(item)) ? `${item.title} · ${item.id.slice(-8)}` : item.title}
+        icon={item => !props.projectId && <ProjectIcon project={item.title} icon={item.icon ?? undefined} />}
+        onChoose={({ id, title }) => props.onChoose({ id, title })}
+      />
     </Show>
   );
 }
@@ -79,8 +77,9 @@ function ChooseChat(props: {
         : "Send new messages to an existing T3 chat. Timeline can’t send texts back."} This gives the chat no additional access to Timeline.</p>
       <fieldset class="min-w-0 space-y-3" disabled={props.busy}>
         <Destination source={props.source} conversationId={props.conversationId} onChoose={value => { setChat(undefined); setProject(value); }} />
-        <Show when={project()} keyed fallback={<label class="block space-y-1.5"><span class="font-medium">Chat</span>
-          <select disabled class="block w-full rounded-md border border-border bg-background px-3 py-2 opacity-60"><option>Choose a project first</option></select></label>}>
+        <Show when={project()} keyed fallback={
+          <ProjectPicker label="Chat" options={[]} placeholder="Choose a project first" onChoose={setChat} />
+        }>
           {selected => <Destination source={props.source} conversationId={props.conversationId} projectId={selected.id} onChoose={setChat} />}
         </Show>
       </fieldset>

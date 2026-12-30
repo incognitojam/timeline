@@ -3612,7 +3612,7 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
     if (params.get("iconFor") === "follow") return route.fulfill({ json: { icon: { kind: "emoji", emoji: "📚" } } });
     if (params.has("destinations")) {
       const id = params.get("projectId");
-      return route.fulfill({ json: id ? (id === project.id ? [chat, { id: "second", title: "Exam  planning" }] : []) : [{ id: "other", title: "Other" }, project] });
+      return route.fulfill({ json: id ? (id === project.id ? [chat, { id: "second", title: "Exam  planning" }] : []) : [{ id: "other", title: "Other" }, { ...project, icon: { kind: "emoji", emoji: "📚" } }] });
     }
     if (request.method() !== "GET") changes.push(request.postDataJSON());
     return route.fulfill({ json: changes.length === 1 ? { active: true, id: "follow", target, lastAccepted: null, problem: null }
@@ -3622,20 +3622,30 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   await page.getByRole("button", { name: "Follow in T3 Code" }).click();
   const dialog = page.getByRole("dialog");
   const start = dialog.getByRole("button", { name: "Start following" });
-  const projects = dialog.getByRole("combobox", { name: "Project" });
-  const chats = dialog.getByRole("combobox", { name: "Chat" });
+  const projects = dialog.getByRole("button", { name: /^Project / });
+  const chats = dialog.getByRole("button", { name: /^Chat / });
   await expect(start).toBeDisabled();
-  await projects.selectOption(project.id);
-  await chats.selectOption(chat.id);
-  await expect(chats.locator("option:checked")).toHaveText("Exam planning · exam");
+  await projects.press("ArrowDown");
+  await expect(page.getByRole("option", { name: project.title })).toContainText("📚");
+  await expect(page.getByRole("option", { name: "Other" })).toBeFocused();
+  await expect(page.getByRole("option", { name: "Other" }).locator("svg text")).toHaveText("OR");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(projects).toContainText("📚");
+  await chats.click();
+  await page.getByRole("option", { name: "Exam planning · exam" }).click();
+  await expect(chats).toContainText("Exam planning · exam");
   await expect(dialog).toContainText("server, channel and thread names, usernames, linked contact names (including which is you), times and text");
   await expect(start).toBeEnabled();
-  await projects.selectOption("other");
+  await projects.click();
+  await page.getByRole("option", { name: "Other" }).click();
   await expect(start).toBeDisabled();
-  await expect(dialog.locator("option", { hasText: "No available chats" })).toHaveCount(1);
+  await expect(chats).toHaveText("No available chats");
   await page.setViewportSize({ width: 360, height: 720 });
-  await projects.selectOption(project.id);
-  await chats.selectOption(chat.id);
+  await projects.click();
+  await page.getByRole("option", { name: project.title }).click();
+  await chats.click();
+  await page.getByRole("option", { name: "Exam planning · exam" }).click();
   expect(changes).toEqual([]);
   await start.click();
   await expect(dialog).toHaveCount(0);

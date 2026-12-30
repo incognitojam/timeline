@@ -3184,7 +3184,7 @@ export async function followDestinations(source: FollowSource, conversationId: s
   const params = new URLSearchParams({ conversationId, destinations: "1" });
   if (projectId) params.set("projectId", projectId);
   const response = await apiFetch(`${API_BASE}${subscriptionPath(source)}?${params}`, { signal, cache: "no-store" });
-  return parseApiJson<T3Choice[]>(response, "Couldn’t load T3 destinations.");
+  return parseApiJson<(T3Choice & { icon?: T3ProjectIcon | null })[]>(response, "Couldn’t load T3 destinations.");
 }
 
 export async function followIcon(source: FollowSource, conversationId: string, iconFor: string, signal: AbortSignal) {

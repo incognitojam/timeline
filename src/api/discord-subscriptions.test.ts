@@ -521,7 +521,8 @@ test("the owner selects an unmanaged T3 chat and only new posts are queued there
   expect((await api.request(options)).status).toBe(401);
   expect((await api.request(path(dm) + "&destinations=1", { headers })).status).toBe(409);
   expect(t3.calls).toHaveLength(0);
-  expect(await (await api.request(options, { headers })).json()).toEqual([project]);
+  expect(await (await api.request(options, { headers })).json()).toEqual([{ ...project, icon }]);
+  expect(t3.calls.map(call => call.name)).toEqual(["t3_project_list"]);
   expect(await (await api.request(options + "&projectId=external", { headers })).json()).toEqual([chat]);
   expect((await choose({ target: { project, chat: { ...chat, title: "Renamed" } } })).status).toBe(409);
   moved = true;
