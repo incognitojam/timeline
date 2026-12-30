@@ -1,14 +1,15 @@
+import { describeFilter, type EventFilter } from "../workspaces/event-filters";
 import { conversationTitleSql } from "../db/conversations";
 import { conversationTypeClause } from "../db/conversation-types";
 import { hiddenEventExclusionClause } from "../db/events";
 import type { QueryExecutor } from "../db/pool";
 import { googleMessagesLabel } from "../platforms/google-messages/subscription";
 import type { FollowSource } from "../shared/t3-integration";
-import { chatFollows, subscribe, unsubscribe } from "../workspaces/subscriptions";
+import { chatFollows, stopFilter, subscribe, subscribeFilter, unsubscribe } from "../workspaces/subscriptions";
 import { type ChatAddress, chatProblem, resolveChat } from "../workspaces/t3-chats";
 import { getT3Connection } from "../workspaces/t3-client";
 
-type Action = { event_id: number } | { follow_id: string } | "list";
+type Action = { filter: EventFilter } | { event_id: number } | { follow_id: string } | "list";
 interface Conversation {
   source: FollowSource;
   account: string;
@@ -44,6 +45,7 @@ export function conversationFollows(db: QueryExecutor, origin: string, allowed: 
     if (!authorized()) return { error: "Access changed. Check Timeline and T3 Code." };
     if (action === "list") {
       const items = await Promise.all(chatFollows(address).map(async row => {
+        if (row.source === "filter") return { follow_id: row.id, description: await describeFilter(db, row.filter), filter: row.filter, problem: row.problem };
         const source = row.source ?? "discord";
         const event = await visibleMessage(db, { ...row, source });
         return { follow_id: row.id, ...(event ? label(event) : { source, title: "Unavailable" }), problem: row.problem };
@@ -52,10 +54,11 @@ export function conversationFollows(db: QueryExecutor, origin: string, allowed: 
     }
     if ("follow_id" in action) {
       const row = chatFollows(address).find(item => item.id === action.follow_id);
-      return row && unsubscribe(row.conversationId, row.source ?? "discord", row.id)
+      return row && (row.source === "filter" ? stopFilter(row.id) : unsubscribe(row.conversationId, row.source ?? "discord", row.id))
         ? { text: "Stopped following. An in-flight delivery may still arrive." }
         : { error: "No such follow in this chat. Check list_follows." };
     }
+    if ("filter" in action) return subscribeFilter(db, action.filter, target, origin, authorized);
     const event = await visibleMessage(db, action.event_id);
     if (!event?.conversationId) return { error: "Choose a visible Discord server or Google Messages message from query_events." };
     const result = await subscribe(db, event.conversationId, event.source, target, origin, {

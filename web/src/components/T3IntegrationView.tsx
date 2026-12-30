@@ -2,7 +2,7 @@ import { isLocalT3McpUrl, T3_AGENT_LABEL, T3_LOCAL_MCP_URL, type T3Workspace } f
 import { A, useSearchParams } from "@solidjs/router";
 import { createQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
-import { fetchT3Integration, type T3Action, updateT3Integration } from "../lib/api";
+import { filterFollow, fetchT3Integration, type T3Action, updateT3Integration } from "../lib/api";
 import { queryKeys } from "../lib/queries";
 import { ROUTES } from "../lib/routes";
 import { IconCheck, IconChevronLeft, IconT3Code } from "../ui/icons";
@@ -19,6 +19,39 @@ function outcome(value: unknown) {
     case "failed": return "Couldn’t verify T3 Code. Check the local MCP URL and try again.";
     case "cancelled": return "Sign-in cancelled. Your connection is unchanged.";
   }
+}
+
+function FilterDetails(props: { id: string }) {
+  const [stopping, setStopping] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  const client = useQueryClient();
+  const queryKey = ["filterFollow", props.id];
+  const info = createQuery(() => ({
+    queryKey, queryFn: ({ signal }) => filterFollow(props.id, "GET", signal), retry: false, gcTime: 0,
+  }));
+  async function stop() {
+    setStopping(true);
+    try {
+      client.setQueryData(queryKey, await filterFollow(props.id, "DELETE", controller.signal));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn’t stop following.");
+      setStopping(false);
+    }
+  }
+  return <section class="space-y-2 rounded-lg border border-border p-4">
+    <h2 class="font-medium">Event filter</h2>
+    <Show when={error() || info.error?.message}>{message => <p role="alert">{message()}</p>}</Show>
+    <Show keyed when={info.data}>{row => {
+      if ("stopped" in row) return <p role="status">Stopped following. An update already in flight may still arrive.</p>;
+      return <>
+        <p class="break-words text-base font-medium">{row.description}</p>
+        <p class="text-muted-foreground">{row.project} → {row.chat}</p>
+        <button type="button" class={secondary} disabled={stopping()} onClick={stop}>Stop</button>
+      </>;
+    }}</Show>
+  </section>;
 }
 
 export default function T3IntegrationView() {
@@ -93,6 +126,7 @@ export default function T3IntegrationView() {
           </div>
         </header>
 
+        <Show keyed when={typeof params.follow === "string" && params.follow}>{id => <FilterDetails id={id} />}</Show>
         <Show when={error() || query.error?.message || query.data?.error}>
           {message => <p role="alert" class="text-destructive">{message()}</p>}
         </Show>

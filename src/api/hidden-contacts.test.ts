@@ -249,6 +249,7 @@ describe("hidden contacts", () => {
       const coveredCustom = {
         "/api/gmail/preview": true, // gmail.test.ts hides and restores a thread participant.
         "/api/gmail/subscriptions": true, // gmail.test.ts covers hidden participants at setup and delivery.
+        "/api/integrations/t3/filter": true, // discord-subscriptions.test.ts hides the contact a filter names.
         "/api/call-recordings/:id/waveform": true, // call-waveform.test.ts checks hiding before and during analysis, and once saved.
         "/api/contacts/:id/photo": true,
         "/api/contacts/:id/photos": true,

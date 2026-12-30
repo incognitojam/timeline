@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { Hono } from "hono";
 import { withoutOAuthTokens } from "../backup/without-oauth-tokens";
 import { deleteSecret, setSecret } from "../config/secrets";
-import { deleteSyncState, getAppStateDb } from "../db/app-state";
+import { deleteSyncState, getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
 import { wrapDatabase } from "../db/pool";
 import { getDb, initDb } from "../db/schema";
 import { conversationFollows } from "../mcp/follows";
@@ -294,4 +294,44 @@ test("business addresses with the same digits do not borrow each other’s ident
   await tick();
   expect(sends[0]?.message).toContain('"sender":"O2"');
   expect(sends[0]?.message).not.toContain("Shop2");
+});
+
+test("a phone filter checks pairing, deletion and Spam & blocked again just before delivery", async () => {
+  const follow = conversationFollows(wrapDatabase(db), origin, () => true);
+  const signal = new AbortController().signal;
+  expect(await follow(address, { filter: { source: "google-messages" } }, signal)).toHaveProperty("text");
+  const rows = getSyncState<object[]>(state, DISCORD_SUBSCRIPTIONS_KEY)!;
+  setSyncState(state, DISCORD_SUBSCRIPTIONS_KEY, rows.map(row => ({ ...row, since: new Date(Date.now() - 60000).toISOString() })));
+  const time = new Date().toISOString();
+  message(group, "wrong account", { time, account: "other" });
+  message(group, "spam", { time, folder: "SPAM_BLOCKED" });
+  message(group, "moved", { time, nativeId: "blocked" });
+  const deleted = message(group, "deleted", { time });
+  message(group, "allowed", { time, title: group });
+  duringLookup = () => {
+    db.run("UPDATE events SET source_deleted_observed_at=? WHERE id=?", [time, deleted]);
+    db.run("INSERT INTO google_messages_folders(source_account,native_id,folder) VALUES ('test-phone','blocked','SPAM_BLOCKED')");
+  };
+  await tick();
+  expect(sends[0]?.message).toContain("allowed");
+  expect(sends[0]?.message).not.toMatch(/wrong account|spam|moved|deleted|1202555/);
+});
+
+test("a vanished batch clears quietly and the next text carries safe sender and conversation labels", async () => {
+  const follow = conversationFollows(wrapDatabase(db), origin, () => true);
+  const signal = new AbortController().signal;
+  await follow(address, { filter: { source: "google-messages" } }, signal);
+  const rows = getSyncState<object[]>(state, DISCORD_SUBSCRIPTIONS_KEY)!;
+  setSyncState(state, DISCORD_SUBSCRIPTIONS_KEY, rows.map(row => ({ ...row, since: new Date(Date.now() - 60000).toISOString() })));
+  const id = message(group, "removed", { time: new Date().toISOString() });
+  duringLookup = () => db.run("DELETE FROM events WHERE id=?", [id]);
+  await tick();
+  expect(sends).toHaveLength(0);
+  expect(await follow(address, "list", signal)).toEqual({ text: expect.stringContaining('"problem":null') });
+  message(group, "hello", { time: new Date().toISOString(), self: true });
+  await tick();
+  expect(sends[0]?.message).toContain('"conversation":"Study group"');
+  expect(sends[0]?.message).toContain('"sender":"You"');
+  expect(sends[0]?.message).toContain('"is_self":true');
+  expect(sends[0]?.message).not.toContain("1202555");
 });

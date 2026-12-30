@@ -176,7 +176,7 @@ export function recordMcpToolCall(
 ): void {
   // Never replay bearer URLs or pending review links, including SDK validation errors.
   const raw = stringifyArgs(input.toolName === "send_feedback" ? feedbackArgsShape(input.args) : input.args);
-  const privateCall = ["follow_conversation", "list_follows", "stop_following"].includes(input.toolName) || input.toolName.endsWith(GMAIL_SEARCH_TOOL) ||
+  const privateCall = ["follow_events", "list_follows", "stop_following"].includes(input.toolName) || input.toolName.endsWith(GMAIL_SEARCH_TOOL) ||
     (raw && /"(pickup|webhook_?url)":|\/v1\/hooks\//i.test(raw));
   const args = truncateBody(privateCall ? null : raw);
   const result = truncateBody(privateCall ? null : input.resultText);
