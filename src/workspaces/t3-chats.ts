@@ -17,11 +17,11 @@ const threadPage = z.object({
   })),
 });
 
-async function chats(call: T3Call, projectId: string, findId?: string) {
+async function chats(call: T3Call, projectId: string, findId?: string, environmentId?: string) {
   const rows = new Map<string, T3Choice & { link: string | null | undefined }>();
   for (let cursor = 0; ; ) {
     const page = threadPage.parse(await call("t3_thread_list", {
-      projectId, archived: false, includeSubagents: false, cursor, limit: 100,
+      projectId, environmentId, archived: false, includeSubagents: false, cursor, limit: 100,
     }));
     if (page.projectId !== projectId) throw new T3ConnectionError("unavailable");
     for (const thread of page.threads) {
@@ -71,9 +71,9 @@ const identifier = z.string().min(1).max(512).regex(/^[\w:.-]+$/);
 export const chatAddress = z.object({ environment: z.uuid(), project: identifier, thread: identifier }).strict();
 export type ChatAddress = z.infer<typeof chatAddress>;
 
-async function lookup(call: T3Call, projectId: string, threadId: string) {
-  const owner = await activeProject(call, projectId);
-  const chat = (await chats(call, owner.id, threadId)).get(threadId);
+async function lookup(call: T3Call, projectId: string, threadId: string, environment?: string) {
+  const owner = await activeProject(call, projectId, environment);
+  const chat = (await chats(call, owner.id, threadId, environment)).get(threadId);
   if (!chat) return { error: "The T3 destination changed. Reopen and choose a chat again." } as const;
   // The environment is in T3's thread link even when peer linking is disabled.
   const environmentId = /(?:^|\]\()<?(?:t3-thread:\/\/v2|https:\/\/[^/]+\/threads)\/([^/\s]+)\/\S+$/.exec(chat.link ?? "")?.[1];
@@ -85,11 +85,22 @@ async function lookup(call: T3Call, projectId: string, threadId: string) {
   };
 }
 
+export function chatProblem(error: unknown) {
+  if (error instanceof T3ConnectionError) {
+    if (error.reason === "unauthorized") return "Reconnect T3 Code in Timeline Settings.";
+    if (error.reason === "permission") return "Check T3 access and enable linked environments for a remote chat.";
+    if (error.reason === "unknown_link") return "This machine is not linked. Link it from Timeline’s T3 Code environment.";
+    if (error.reason === "expired") return "The T3 link expired. Link the machine again from Timeline’s T3 Code environment.";
+    if (error.reason === "unreachable") return "The linked machine is temporarily unreachable. Try again later. Existing deliveries will retry.";
+  }
+  return "Couldn’t reach the selected chat. Check the T3 environment, project and active chat IDs.";
+}
+
 export async function resolveChat(address: ChatAddress, signal: AbortSignal) {
   const connection = getT3Connection();
   if (!connection) throw new T3ConnectionError("unauthorized");
   return withT3(connection, signal, async call => {
-    const target = await lookup(call, address.project, address.thread);
+    const target = await lookup(call, address.project, address.thread, address.environment);
     if ("error" in target || !target.project.title.trim() || target.environmentId !== address.environment) throw new T3ConnectionError("unavailable");
     return target;
   });
@@ -109,7 +120,7 @@ export async function checkChat(target: T3Target, signal?: AbortSignal, batch?: 
   const connection = getT3Connection();
   if (!connection) return { error: "Reconnect T3 Code in Settings to use this chat." };
   return withT3(connection, signal, async call => {
-    const result = await lookup(call, target.project.id, target.chat.id);
+    const result = await lookup(call, target.project.id, target.chat.id, batch?.environmentId);
     if ("error" in result) return result;
     const { project: owner, chat, environmentId } = result;
     if ((!batch || batch.requireTitles) && (owner.title !== target.project.title || chat.title !== target.chat.title)) {
@@ -123,10 +134,10 @@ export async function checkChat(target: T3Target, signal?: AbortSignal, batch?: 
       if (getT3Connection()?.token !== connection.token) return { error: "The T3 connection changed. Check Settings." };
       z.object({ threadId: z.literal(chat.id), delivery: z.enum(["started", "queued"]) }).parse(
         await call("t3_thread_send", {
-          threadId: chat.id, mode: "queue", message: data.message, clientRequestId: batch.deliveryId,
+          threadId: chat.id, environmentId, mode: "queue", message: data.message, clientRequestId: batch.deliveryId,
         }),
       );
     }
     return { environmentId };
-  }).catch(() => ({ error: "Couldn’t reach the selected chat. Check T3 Code and its connection in Settings." }));
+  }).catch(error => ({ error: chatProblem(error) }));
 }

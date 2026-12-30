@@ -25,7 +25,7 @@ test("the packaged T3 bridge forwards Timeline tools, closes the session, and ca
   });
   const label = "T3 stdio test";
   const { id, token } = createMcpToken({ label, tailnetOnly: true, readOnly: false });
-  const saved = { AUTH_PASSWORD: process.env.AUTH_PASSWORD, TIMELINE_T3_WEBHOOK_BASE: process.env.TIMELINE_T3_WEBHOOK_BASE };
+  const saved = { AUTH_PASSWORD: process.env.AUTH_PASSWORD };
   let stderr = "";
   async function tools() {
     const transport = new StdioClientTransport({
@@ -48,11 +48,10 @@ test("the packaged T3 bridge forwards Timeline tools, closes the session, and ca
     await Bun.build({ entrypoints: [join(import.meta.dir, "t3-stdio.ts")], outdir: dir, target: "bun" });
     setSecret(T3_AGENT_KEY, JSON.stringify({ port: server.port, token }));
     process.env.AUTH_PASSWORD = "synthetic";
-    process.env.TIMELINE_T3_WEBHOOK_BASE = "https://relay.example.com/v1/hooks/0123456789abcdef";
     const names = await tools();
     expect(names).toContain("query_events");
     expect(names).toContain("save_memory_note");
-    expect(names).toContain("prepare_discord_follow");
+    expect(names).toContain("follow_conversation");
     expect(api.getMcpSessionCount()).toBe(0);
     expect(stderr).toBe("");
 

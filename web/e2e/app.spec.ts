@@ -3499,23 +3499,22 @@ test("Gmail groups daily mail, opens a thread and searches excerpts privately", 
   await expectAppReady(page, unexpected);
 });
 
-test("follows one Discord server conversation in T3", async ({ page, context }) => {
+test("a delivery link shows the agent follow on a phone and waits for Stop", async ({ page }) => {
   const unexpected = await mockApi(page);
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.route("**/api/events/123", route => route.fulfill({ json: {
+    event: { ...conversationEvents[0], id: 123, source: "discord", conversation_id: "study-group" },
+  } }));
   await page.route("**/api/conversation?*", route => route.fulfill({ json: {
     ...apiResponses["/api/conversation"],
     events: conversationEvents.slice(0, 3).reverse().map(event => ({ ...event, type: "message:guild" })),
   } }));
-  let active = false;
-  let delivered: { lastAccepted: string | null; problem: string | null } = { lastAccepted: null, problem: null };
+  let active = true;
+  const delivered = { agent: true, lastAccepted: "2025-01-15T09:30:00Z", problem: "The T3 link expired." };
   let stops = 0;
   await page.route("**/api/discord/subscription?*", async route => {
     const request = route.request();
     expect(new URL(request.url()).searchParams.get("conversationId")).toBe("study-group");
-    if (request.method() === "POST") {
-      expect(request.postDataJSON()).toEqual({ webhook: "synthetic-webhook" });
-      active = true;
-    }
     if (request.method() === "DELETE") {
       expect(request.postDataJSON()).toEqual({ stop: "test-id" });
       if (++stops === 1) return route.fulfill({ status: 500, json: { error: "Couldn’t stop following." } });
@@ -3523,33 +3522,15 @@ test("follows one Discord server conversation in T3", async ({ page, context }) 
     }
     await route.fulfill({ json: active ? { active, id: "test-id", ...delivered } : { active } });
   });
-  await page.goto("/conversation/discord/study-group");
   const section = page.getByRole("region", { name: "T3 Code" });
-  const follow = section.getByRole("button", { name: "Follow in T3 Code" });
-  await expect(section).toContainText("Not following");
-  await follow.click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Study Group")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Copy setup prompt" })).toBeVisible();
-  await expect(dialog).toContainText("server, channel and thread names, usernames, linked contact names (including which is you), times and text");
-  await dialog.getByRole("button", { name: "Copy setup prompt" }).click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("{{body.messages}}");
-  await dialog.getByLabel(/Paste the webhook/).fill("synthetic-webhook");
-  await dialog.getByRole("button", { name: "Start following" }).click();
-  await expect(dialog).toHaveCount(0);
-  // The new state takes focus, not the button that would undo it.
-  await expect(page.locator(":focus")).toHaveText("Following");
-  await expect(section).toContainText("DestinationWebhook");
-  await expect(section).not.toContainText("Last delivery");
-  await expectAppReady(page, unexpected);
-  await page.setViewportSize({ width: 360, height: 720 });
   // A statistics outage must not hide the control for stopping deliveries.
   await page.route("**/api/conversation/stats?*", route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
-  delivered = { lastAccepted: "2025-01-15T09:30:00Z", problem: "Delivery paused. Check the T3 webhook." };
-  await page.reload();
-  await page.getByRole("button", { name: "Show sidebar" }).click();
+  await page.goto("/event/123?panel=t3");
+  await expect(section).toContainText("Started by an agent");
+  await expect(section.getByRole("button", { name: "Stop following" })).toBeInViewport();
+  expect(stops).toBe(0);
   await expect(section).toContainText("Needs attention");
-  await expect(section).toContainText("Delivery paused. Check the T3 webhook.");
+  await expect(section).toContainText("The T3 link expired.");
   await expect(section.locator("time")).toHaveText("15 Jan 2025");
   await expect(section.locator("time")).toHaveAttribute("datetime", "2025-01-15T09:30:00Z");
   const stop = section.getByRole("button", { name: "Stop following" });
@@ -3558,12 +3539,7 @@ test("follows one Discord server conversation in T3", async ({ page, context }) 
   await stop.click();
   await expect(page.locator(":focus")).toHaveText("Not following");
   await expect(section.getByRole("alert")).toHaveCount(0);
-  await expect(dialog).toHaveCount(0);
-  await follow.click();
-  await expect(dialog.getByLabel(/Paste the webhook/)).toHaveValue("");
   expect(active).toBe(false);
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(follow).toBeVisible();
   expect(unexpected).toEqual([]);
 });
 
@@ -3620,56 +3596,6 @@ test("refreshes Discord delivery without stopping a replacement follow", async (
   expect(unexpected).toEqual([]);
 });
 
-test("reviews Discord delivery from a chat link before sharing, including on a phone", async ({ page }) => {
-  const unexpected = await mockApi(page);
-  await page.route("**/api/conversation?*", route => route.fulfill({ json: {
-    ...apiResponses["/api/conversation"],
-    events: conversationEvents.slice(0, 3).reverse().map(event => ({ ...event, type: "message:guild" })),
-  } }));
-  const decisions: unknown[] = [];
-  await page.route("**/api/discord/subscription?*", async route => {
-    const request = route.request();
-    const params = new URL(request.url()).searchParams;
-    expect(params.get("conversationId")).toBe("study-group");
-    if (request.method() === "GET" && params.has("follow")) {
-      if (params.get("follow") === "old") {
-        await route.fulfill({ status: 409, json: { error: "This request expired." } });
-      } else {
-        await route.fulfill({ json: { chat: "Exam planning", task: "a123b456" } });
-      }
-      return;
-    }
-    if (request.method() !== "GET") decisions.push(request.postDataJSON());
-    await route.fulfill({ json: { active: request.method() === "POST" } });
-  });
-  const url = "/conversation/discord/study-group?follow=";
-  const dialog = page.getByRole("dialog");
-  await page.goto(url + "first");
-  await expect(dialog).toContainText("Study Group");
-  await expect(dialog).toContainText("Exam planning");
-  await expect(dialog).toContainText("a123b456");
-  await expect(dialog).toContainText("ID study-group");
-  await expect(dialog).toContainText("server, channel and thread names, usernames, linked contact names (including which is you), times and text");
-  await expect(dialog.getByRole("textbox")).toHaveCount(0);
-  expect(decisions).toEqual([]);
-  await dialog.getByRole("button", { name: "Decline" }).click();
-  await expect(dialog).toHaveCount(0);
-  expect(decisions).toEqual([{ decline: "first" }]);
-  await page.setViewportSize({ width: 360, height: 720 });
-  await page.goto(url + "old");
-  await expect(dialog).toContainText("This request expired.");
-  await expect(dialog.getByRole("button", { name: "Start following" })).toHaveCount(0);
-  await page.goto(url + "second");
-  await expect(dialog).toContainText("Exam planning");
-  await dialog.getByRole("button", { name: "Start following" }).click();
-  await expect(dialog).toContainText("New posts will arrive after sync.");
-  expect(decisions).toEqual([{ decline: "first" }, { approve: "second" }]);
-  await dialog.getByRole("button", { name: "Close" }).click();
-  await expect(page).toHaveURL(/study-group$/);
-  await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
-  expect(unexpected).toEqual([]);
-});
-
 test("chooses an existing T3 chat for Discord without a webhook", async ({ page }) => {
   const unexpected = await mockApi(page);
   await page.route("**/api/conversation?*", route => route.fulfill({ json: {
@@ -3690,7 +3616,7 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
     }
     if (request.method() !== "GET") changes.push(request.postDataJSON());
     return route.fulfill({ json: changes.length === 1 ? { active: true, id: "follow", target, lastAccepted: null, problem: null }
-      : { active: false, direct: true, manual: true } });
+      : { active: false, direct: true } });
   });
   await page.goto("/conversation/discord/study-group");
   await page.getByRole("button", { name: "Follow in T3 Code" }).click();
@@ -3722,9 +3648,6 @@ test("chooses an existing T3 chat for Discord without a webhook", async ({ page 
   await expect(section).toContainText("Not following");
   await expect(section.getByText("📚")).toHaveCount(0);
   await expect(dialog).toHaveCount(0);
-  await page.getByRole("button", { name: "Follow in T3 Code" }).click();
-  await dialog.getByRole("button", { name: "Use a webhook instead" }).click();
-  await expect(dialog.getByLabel(/Paste the webhook/)).toHaveValue("");
   expect(changes).toEqual([{ target }, { stop: "follow" }]);
   expect(unexpected).toEqual([]);
 });

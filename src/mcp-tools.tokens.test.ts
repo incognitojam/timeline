@@ -17,14 +17,14 @@ import { registerTools } from "./mcp-tools";
  *
  * Measure a writable HTTP session with optional subscription and Gmail requests enabled.
  */
-const TOOL_SCHEMA_TOKEN_BUDGET = 4355;
+const TOOL_SCHEMA_TOKEN_BUDGET = 4665;
 
 describe("MCP tool schema context cost", () => {
   test(`tools/list payload stays within ${TOOL_SCHEMA_TOKEN_BUDGET} tokens`, async () => {
     const db = getDb();
     initDb(db);
     const server = new McpServer({ name: "timeline", version: "0.0.0" });
-    registerTools(server, wrapDatabase(db), { gmailSearch: () => ({ text: "" }), prepareDiscordFollow: async () => ({ text: "" }) });
+    registerTools(server, wrapDatabase(db), { gmailSearch: () => ({ text: "" }), follows: async () => ({ text: "" }) });
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);

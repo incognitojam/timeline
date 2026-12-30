@@ -193,7 +193,7 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
         // Backup jobs load R2 settings per run. The scheduler keeps its startup interval.
         const alertConfig = async () => ({ ...await loadConfig(), scheduler: config.scheduler });
         stopSyncAlerts = startSyncAlerts(getAppStateDb(), alertConfig, process.env.TIMELINE_SYNC_ALERT_WEBHOOK);
-        stopSubscriptions = minuteCheck(deliverSubscriptions, "[Worker] Could not check T3 subscriptions");
+        stopSubscriptions = minuteCheck(signal => deliverSubscriptions(signal, config.server.public_url), "[Worker] Could not check T3 subscriptions");
         stopGmailSubscriptions = minuteCheck(deliverGmailSubscriptions, "[Worker] Could not check Gmail subscriptions", GMAIL_CHECK_MS);
         // Its pushes are sync work, and its catch-up passes are sync jobs.
         googleMessagesLive = new GoogleMessagesLive({

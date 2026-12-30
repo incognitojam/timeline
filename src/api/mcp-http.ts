@@ -23,9 +23,8 @@ import {
 import { hiddenContactIds } from "../mcp/hidden-contacts";
 import { mcpInstructions, registerTools } from "../mcp-tools";
 import { PRODUCT_VERSION } from "../product-version";
-import { discordWebhookBase } from "../workspaces/subscriptions";
+import { conversationFollows } from "../mcp/follows";
 import { isAuthEnabled } from "./auth";
-import { prepareDiscordFollow } from "./discord-pairing";
 import type { createGmailReviews } from "./gmail-search";
 import { ownOrigin } from "./request-guard";
 import { isT3OwnerOrigin } from "./t3-connection";
@@ -214,14 +213,14 @@ export function createMcpHandler(
     }
 
     const reviewOrigin = options.publicUrl ? new URL(options.publicUrl).origin : origin;
-    const canReview = !access.readOnly && isAuthEnabled() && isT3OwnerOrigin(origin) && isT3OwnerOrigin(reviewOrigin);
-    const canPair = canReview && options.schedulerEnabled && discordWebhookBase();
-    const mail = canReview && !funnel ? options.gmailSession?.(access.hash, reviewOrigin) : undefined;
+    const canReview = !funnel && !access.readOnly && isAuthEnabled() && isT3OwnerOrigin(origin) && isT3OwnerOrigin(reviewOrigin);
+    const canFollow = canReview && options.schedulerEnabled;
+    const mail = canReview ? options.gmailSession?.(access.hash, reviewOrigin) : undefined;
     registerTools(server, readDb, {
       semanticSearch: options.semanticSearch,
       gmailSearch: mail?.call,
-      prepareDiscordFollow: canPair
-        ? input => prepareDiscordFollow(readDb, reviewOrigin, access.hash, input) : undefined,
+      follows: canFollow ? conversationFollows(readDb, reviewOrigin,
+        () => isAuthEnabled() && mcpAccessForHash(access.hash)?.readOnly === false) : undefined,
       recordToolCall: persistToolCall,
       readOnly: access.readOnly,
     });
@@ -236,7 +235,7 @@ export function createMcpHandler(
           createdAt: Date.now(),
           tokenHash: access.hash,
           closeMail: mail?.close,
-          reviewOrigin: canPair || mail ? origin : undefined,
+          reviewOrigin: canFollow || mail ? origin : undefined,
         });
       },
       onsessionclosed: (sessionId: string | undefined) => {
@@ -335,8 +334,8 @@ export function createMcpHandler(
 
       if (sessionId) {
         const session = sessions.get(sessionId);
-        if (session && session.tokenHash === access.hash && !(funnel && session.closeMail)
-          && (!session.reviewOrigin || session.reviewOrigin === origin)) {
+        if (session && session.tokenHash === access.hash
+          && (!session.reviewOrigin || (!funnel && isAuthEnabled() && !access.readOnly && session.reviewOrigin === origin))) {
           session.createdAt = Date.now();
           return session.transport.handleRequest(req);
         }

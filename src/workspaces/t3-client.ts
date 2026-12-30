@@ -6,7 +6,7 @@ import { PRODUCT_VERSION } from "../product-version";
 import { isLocalT3McpUrl } from "../shared/t3-integration";
 
 export class T3ConnectionError extends Error {
-  constructor(readonly reason: "unauthorized" | "permission" | "unavailable") {
+  constructor(readonly reason: "unauthorized" | "permission" | "unavailable" | "unknown_link" | "expired" | "unreachable") {
     super(reason);
   }
 }
@@ -65,6 +65,18 @@ export async function withT3<T>(
     // T3 sends declared tool failures as JSON text. Never propagate server messages or settings.
     const first = Array.isArray(result.content) ? result.content[0] : undefined;
     const value: unknown = result.structuredContent ?? (first?.type === "text" ? JSON.parse(first.text) : undefined);
+    // Project and thread tools use generic failure codes for peer errors.
+    // Diagnose only failed calls, without probing every linked machine on success.
+    if (result.isError && args.environmentId) {
+      const links = z.object({
+        environmentId: z.string(), links: z.array(z.object({ environmentId: z.string(), status: z.string() })),
+      }).safeParse(await call("t3_environment_links", {}).catch(() => null));
+      if (links.success && links.data.environmentId !== args.environmentId) {
+        const peer = links.data.links.find(link => link.environmentId === args.environmentId);
+        if (!peer) throw new T3ConnectionError("unknown_link");
+        if (peer.status === "expired" || peer.status === "unreachable") throw new T3ConnectionError(peer.status);
+      }
+    }
     if (typeof value === "object" && value && "code" in value && value.code === "capability_denied") {
       throw new T3ConnectionError("permission");
     }
