@@ -179,3 +179,18 @@ it("keeps the manual revocation instructions visible after a local disconnect", 
   expect(view.getByRole("alert")).toHaveTextContent("Revoke Timeline in T3 Code");
   expect(view.getByRole("link", { name: "Agent access" })).toHaveAttribute("href", ROUTES.AGENT_ACCESS);
 });
+
+it("opens the linked filter and only stops it when pressed", async () => {
+  const view = mount(connected);
+  await view.findByText("Reading list");
+  view.next({ project: "Garden", chat: "Plans", description: "Messages with Alice" });
+  view.history.set({ value: ROUTES.T3_INTEGRATION + "?follow=one", replace: true });
+  expect(await view.findByText("Garden → Plans")).toBeVisible();
+  expect(view.getByText("Messages with Alice")).toBeVisible();
+  const path = T3_API + "/filter?id=one";
+  expect(view.fetch).toHaveBeenLastCalledWith(path, expect.objectContaining({ method: "GET" }));
+  view.next({ stopped: true });
+  fireEvent.click(view.getByText("Stop"));
+  expect(await view.findByRole("status")).toHaveTextContent("Stopped following");
+  expect(view.fetch).toHaveBeenLastCalledWith(path, expect.objectContaining({ method: "DELETE" }));
+});

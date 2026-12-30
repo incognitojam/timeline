@@ -83,14 +83,20 @@ export async function googleMessagesBatch(db: QueryExecutor, row: {
 }
 
 // The same address can appear alone as a sender or inside a participant-built title.
-function name(value: string | null | undefined, fallback: string) {
+export function phoneLabel(value: string | null | undefined, fallback: string) {
   const label = value?.trim();
   if (!label || !/\p{L}/u.test(label) || /@|gm:|gm-participant-/i.test(label)) return fallback;
   return (label.match(/\p{Nd}/gu)?.length ?? 0) >= 5 ? fallback : label;
 }
 
 function conversationName(title: string | null | undefined) {
-  return name(title, "Google Messages conversation");
+  return phoneLabel(title, "Google Messages conversation");
+}
+
+export function phoneSender(sender: string | null, address: string | null, identity: string | null, self: number | null) {
+  // Phone normalization can collapse unrelated business addresses such as O2 and Shop2 to the same identity.
+  const label = address && /\p{L}/u.test(address) && identity !== address ? address : sender ?? address;
+  return phoneLabel(label, self ? "You" : "Unknown sender");
 }
 
 export function googleMessagesPayload(batch: Message[]) {
@@ -98,9 +104,7 @@ export function googleMessagesPayload(batch: Message[]) {
   return {
     conversation: conversationName(batch.at(-1)?.title),
     messages: batch.map(({ time, sender, address, identity, is_self, text }) => {
-      // Phone normalization can collapse unrelated business addresses such as O2 and Shop2 to the same identity.
-      const label = address && /\p{L}/u.test(address) && identity !== address ? address : sender ?? address;
-      return { time, sender: name(label, is_self ? "You" : "Unknown sender"), is_self: Boolean(is_self), text };
+      return { time, sender: phoneSender(sender, address, identity, is_self), is_self: Boolean(is_self), text };
     }),
   };
 }

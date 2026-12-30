@@ -1,9 +1,9 @@
 import { GMAIL_SUBSCRIPTIONS } from "../platforms/google/gmail/shared/search";
-import { subscriptionPath, type FollowSource } from "../shared/t3-integration";
+import { FILTER_FOLLOW, subscriptionPath, type FollowSource } from "../shared/t3-integration";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { QueryExecutor } from "../db/pool";
-import { conversationRows, gmailSubscriptions, stopGmail, subscribe, subscriptionStatus, unsubscribe } from "../workspaces/subscriptions";
+import { filterDetails, stopFilter, conversationRows, gmailSubscriptions, stopGmail, subscribe, subscriptionStatus, unsubscribe } from "../workspaces/subscriptions";
 import { destinations, readProjectIcon, targetSchema } from "../workspaces/t3-chats";
 import { ownOrigin } from "./request-guard";
 import { t3OwnerGuard } from "./t3-connection";
@@ -22,6 +22,13 @@ async function followIcon(c: Context, source: FollowSource, conversationId: stri
 
 export function subscriptionRoutes(db: QueryExecutor, scheduled: boolean) {
   return new Hono()
+    .use(FILTER_FOLLOW, t3OwnerGuard)
+    .get(FILTER_FOLLOW, async c => {
+      const details = await filterDetails(db, c.req.query("id") ?? "");
+      return details ? c.json(details) : c.json({ error: "This filter is no longer active." }, 404);
+    })
+    .delete(FILTER_FOLLOW, c => stopFilter(c.req.query("id") ?? "")
+      ? c.json({ stopped: true }) : c.json({ error: "This filter is no longer active." }, 404))
     .use(GMAIL_SUBSCRIPTIONS, t3OwnerGuard, bodyLimit({ maxSize: 4096 }))
     .get(GMAIL_SUBSCRIPTIONS, async c => c.json(await gmailSubscriptions(db, scheduled)))
     .delete(GMAIL_SUBSCRIPTIONS, async c => {

@@ -47,7 +47,7 @@ function addSourceExclusion(
 }
 
 /** Comma-separated sources, and types matched as prefixes. */
-function addSourceAndTypeFilters(
+export function addSourceAndTypeFilters(
   conditions: string[],
   params: (string | number)[],
   source: string | undefined,
@@ -306,6 +306,10 @@ function parseTextSearch(query: string): TextSearch {
     if (excluded && !isEmptyTextMatch(target)) search.exclude.push(target);
   }
   return search;
+}
+
+export function hasPositiveSearchTerm(query: string) {
+  return !isEmptyTextMatch(parseTextSearch(query).include);
 }
 
 function escapeLikePattern(value: string): string {

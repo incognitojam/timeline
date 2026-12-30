@@ -51,7 +51,7 @@ test("the packaged T3 bridge forwards Timeline tools, closes the session, and ca
     const names = await tools();
     expect(names).toContain("query_events");
     expect(names).toContain("save_memory_note");
-    expect(names).toContain("follow_conversation");
+    expect(names).toContain("follow_events");
     expect(api.getMcpSessionCount()).toBe(0);
     expect(stderr).toBe("");
 

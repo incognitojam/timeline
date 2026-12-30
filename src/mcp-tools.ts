@@ -1002,11 +1002,19 @@ export function registerTools(
           ? { isError: true, content: [{ type: "text", text: result.error }] }
           : { content: [{ type: "text", text: result.text }] };
       });
-    tool("follow_conversation", "Follow new messages from a Discord channel, Discord thread or Google Messages conversation using a query_events event_id. Only when the user asks and only for this T3 chat. Each batch starts an AI turn. t3 holds this chat’s IDs from t3_thread_list; environment is the UUID in its link.",
-      { event_id: z.int().positive(), t3 },
-      { title: "Follow conversation", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-      ({ t3, event_id }, extra) => run("follow_conversation", extra, t3, { event_id }));
-    tool("list_follows", "List Discord and Google Messages follows only when the user asks and only for this T3 chat.",
+    const field = z.string().trim().min(1).max(256).optional();
+    tool("follow_events", "Follow new events only when the user asks and only for this T3 chat. Give either a query_events event_id for a Discord channel, thread or Google Messages conversation, or a query_events filter (may include DMs). Each batch starts an AI turn. Use this chat’s IDs from t3_thread_list; environment is the UUID in its link.",
+      { event_id: z.int().positive().optional(), filter: z.object({ source: field, type: field, contact: field, query: field }).strict().optional(), t3 },
+      { title: "Follow events", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      async ({ t3, event_id, filter }, extra) => {
+        if (!!event_id === !!filter) return { isError: true, content: [{ type: "text", text: "Give either event_id or filter." }] };
+        if (event_id) return run("follow_events", extra, t3, { event_id });
+        const resolved = filter?.contact && await resolveContact(db, filter.contact);
+        if (resolved && resolved.error) return { isError: true, content: resolved.error };
+        if (resolved && resolved.contact.hidden) return { isError: true, content: [{ type: "text", text: "Choose a visible contact." }] };
+        return run("follow_events", extra, t3, { filter: { ...filter, contact: resolved ? resolved.contact.id : undefined } });
+      });
+    tool("list_follows", "List conversation and filter follows only when the user asks and only for this T3 chat.",
       { t3 }, { ...reads("List follows"), openWorldHint: true },
       ({ t3 }, extra) => run("list_follows", extra, t3, "list"));
     tool("stop_following", "Stop a follow from list_follows only when the user asks and only for this T3 chat.",

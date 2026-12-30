@@ -227,7 +227,7 @@ In **Keyword** or **Semantic** search, choose **Show context** under a Discord m
 
 ### Follow a Discord or Google Messages conversation in T3 Code
 
-Ask the [agent in the receiving T3 chat](mcp.md#conversation-follows) to follow a conversation, list its follows or stop one. For email, see [Gmail](#gmail).
+Ask the [agent in the receiving T3 chat](mcp.md#conversation-follows) to follow a conversation or [new events by filter](mcp.md#conversation-follows), list its follows or stop one. For email, see [Gmail](#gmail).
 
 Timeline needs authenticated web access, an enabled scheduler and a [local T3 Code connection](mcp.md#personal-chat-workspaces-on-the-mac). You can connect without adding any projects. For a chat on another machine, enable linked environments and link that machine from T3 on the Timeline host. The link must allow sending to the chat. Renew expired links there. Timeline retries temporary outages and keeps the destination fixed across renames. Archiving or moving the chat prevents delivery to the original destination.
 

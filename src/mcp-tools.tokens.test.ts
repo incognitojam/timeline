@@ -17,7 +17,7 @@ import { registerTools } from "./mcp-tools";
  *
  * Measure a writable HTTP session with optional subscription and Gmail requests enabled.
  */
-const TOOL_SCHEMA_TOKEN_BUDGET = 4665;
+const TOOL_SCHEMA_TOKEN_BUDGET = 4740;
 
 describe("MCP tool schema context cost", () => {
   test(`tools/list payload stays within ${TOOL_SCHEMA_TOKEN_BUDGET} tokens`, async () => {

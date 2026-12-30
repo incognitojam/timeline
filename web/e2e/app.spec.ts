@@ -3875,3 +3875,26 @@ test("a delivery highlights one of several follows and stops only that row", asy
   await expect(section).toContainText("Exam planning");
   expect(unexpected).toEqual([]);
 });
+
+test("the filter link opens T3 settings and waits for Stop", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  await page.route("**/api/integrations/t3", route => route.fulfill({ json: {
+    connection: { state: "connected", url: "http://127.0.0.1:3773/mcp" }, automatic: false,
+    workspaces: [{ id: "one", title: "Evening classes", folder: "evening-classes", status: "ready" }],
+  } }));
+  const methods: string[] = [];
+  await page.route("**/api/integrations/t3/filter?id=one", route => {
+    methods.push(route.request().method());
+    return route.fulfill({ json: route.request().method() === "GET"
+      ? { description: "Messages with Alice on Discord", project: "Evening classes", chat: "Exam planning" }
+      : { stopped: true } });
+  });
+  await page.goto("/settings/integrations/t3?follow=one");
+  await expect(page.getByText("Messages with Alice on Discord")).toBeVisible();
+  await expect(page.getByText("Evening classes → Exam planning")).toBeVisible();
+  expect(methods).toEqual(["GET"]);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByText(/Stopped following/)).toBeVisible();
+  expect(methods).toEqual(["GET", "DELETE"]);
+  expect(unexpected).toEqual([]);
+});

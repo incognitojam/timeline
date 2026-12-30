@@ -29,7 +29,7 @@ import type {
   MusicRankingsOverview,
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
-import { subscriptionPath, type ConversationSubscription, type FollowSource, T3_API, type T3Integration, type T3Target, type T3Choice } from "@shared/t3-integration";
+import { FILTER_FOLLOW, subscriptionPath, type ConversationSubscription, type FollowSource, T3_API, type T3Integration, type T3Target, type T3Choice } from "@shared/t3-integration";
 import type { IndexingStatus } from "@shared/indexing";
 import type { BackupStatus } from "@shared/backup-status";
 import type { NetworkSettings } from "@shared/network-settings";
@@ -2414,6 +2414,11 @@ export async function requestTranscription(
     body: JSON.stringify({ quote, keyterms, acceptPossibleCharge, preparation, engine, speakerLimit }),
   });
   return parseApiJson<RecordingTranscript>(res, "Failed to start transcribing");
+}
+
+export async function filterFollow(id: string, method: "GET" | "DELETE", signal: AbortSignal) {
+  const response = await apiFetch(`${API_BASE}${FILTER_FOLLOW}?id=${encodeURIComponent(id)}`, { method, signal, cache: "no-store" });
+  return parseApiJson<{ chat: string; project: string; description: string } | { stopped: true }>(response, "Couldn’t check the filter.");
 }
 
 export async function fetchT3Integration(signal: AbortSignal): Promise<T3Integration> {
