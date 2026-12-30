@@ -1,9 +1,8 @@
-import { GMAIL_SUBSCRIPTIONS } from "../platforms/google/gmail/shared/search";
-import { FILTER_FOLLOW, subscriptionPath, type FollowSource } from "../shared/t3-integration";
+import { T3_FOLLOWS, subscriptionPath, type FollowSource } from "../shared/t3-integration";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { QueryExecutor } from "../db/pool";
-import { filterDetails, stopFilter, conversationRows, gmailSubscriptions, stopGmail, subscribe, subscriptionStatus, unsubscribe } from "../workspaces/subscriptions";
+import { listFollows, stopFollow, conversationRows, subscribe, subscriptionStatus } from "../workspaces/subscriptions";
 import { destinations, readProjectIcon, targetSchema } from "../workspaces/t3-chats";
 import { ownOrigin } from "./request-guard";
 import { t3OwnerGuard } from "./t3-connection";
@@ -22,19 +21,11 @@ async function followIcon(c: Context, source: FollowSource, conversationId: stri
 
 export function subscriptionRoutes(db: QueryExecutor, scheduled: boolean) {
   return new Hono()
-    .use(FILTER_FOLLOW, t3OwnerGuard)
-    .get(FILTER_FOLLOW, async c => {
-      const details = await filterDetails(db, c.req.query("id") ?? "");
-      return details ? c.json(details) : c.json({ error: "This filter is no longer active." }, 404);
-    })
-    .delete(FILTER_FOLLOW, c => stopFilter(c.req.query("id") ?? "")
-      ? c.json({ stopped: true }) : c.json({ error: "This filter is no longer active." }, 404))
-    .use(GMAIL_SUBSCRIPTIONS, t3OwnerGuard, bodyLimit({ maxSize: 4096 }))
-    .get(GMAIL_SUBSCRIPTIONS, async c => c.json(await gmailSubscriptions(db, scheduled)))
-    .delete(GMAIL_SUBSCRIPTIONS, async c => {
-      const body = await c.req.json<{ stop?: unknown }>().catch(() => null);
-      if (typeof body?.stop !== "string" || !stopGmail(body.stop)) return c.json({ error: "Subscription changed. Refresh to check." }, 409);
-      return c.json(await gmailSubscriptions(db, scheduled));
+    .use(T3_FOLLOWS, t3OwnerGuard)
+    .get(T3_FOLLOWS, async c => c.json(await listFollows(db, scheduled)))
+    .delete(T3_FOLLOWS, async c => {
+      if (!stopFollow(c.req.query("id") ?? "")) return c.json({ error: "This follow has already stopped." }, 409);
+      return c.json(await listFollows(db, scheduled));
     })
     .route("/", routes(db, scheduled, "discord"))
     .route("/", routes(db, scheduled, "google-messages"));
@@ -72,7 +63,7 @@ function routes(db: QueryExecutor, scheduled: boolean, source: FollowSource) {
     .delete(path, async c => {
       const id = c.req.query("conversationId");
       const body = await c.req.json<Record<string, unknown>>().catch(() => null);
-      if (!id || typeof body?.stop !== "string" || !unsubscribe(id, source, body.stop)) {
+      if (!id || typeof body?.stop !== "string" || !stopFollow(body.stop, { source, id })) {
         return c.json({ error: "Subscription changed. Check the current destination before stopping." }, 409);
       }
       return c.json(await subscriptionStatus(db, id, source, scheduled));

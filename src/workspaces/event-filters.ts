@@ -36,7 +36,7 @@ export async function describeFilter(db: QueryExecutor, filter: EventFilter) {
   const name = filter.contact ? await db.get<{ display_name: string }>(
     "SELECT display_name FROM contacts WHERE id = ? AND hidden = 0", filter.contact) : null;
   const messages = filter.type === "message" || (!filter.type && filter.source === "google-messages");
-  const what = messages ? "Messages" : filter.type ? "Events of type " + filter.type : "Events";
+  const what = messages ? "Messages" : filter.type === "transaction" ? "Transactions" : filter.type ? "Events of type " + filter.type : "Events";
   const contact = phoneLabel(name?.display_name, name ? "a contact" : "an unavailable contact");
   const who = filter.contact ? (messages ? " with " : " involving ") + contact : "";
   const where = filter.source?.split(",").map(id => DECLARED_SOURCES.find(s => s.id === id)?.label ?? id).join(", ");

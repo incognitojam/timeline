@@ -1,8 +1,8 @@
 import { isLocalT3McpUrl, T3_AGENT_LABEL, T3_LOCAL_MCP_URL, type T3Workspace } from "@shared/t3-integration";
-import { A, useSearchParams } from "@solidjs/router";
+import { A, Navigate, useSearchParams } from "@solidjs/router";
 import { createQuery, useQueryClient } from "@tanstack/solid-query";
 import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
-import { filterFollow, fetchT3Integration, type T3Action, updateT3Integration } from "../lib/api";
+import { fetchT3Integration, type T3Action, updateT3Integration } from "../lib/api";
 import { queryKeys } from "../lib/queries";
 import { ROUTES } from "../lib/routes";
 import { IconCheck, IconChevronLeft, IconT3Code } from "../ui/icons";
@@ -21,40 +21,14 @@ function outcome(value: unknown) {
   }
 }
 
-function FilterDetails(props: { id: string }) {
-  const [stopping, setStopping] = createSignal(false);
-  const [error, setError] = createSignal<string>();
-  const controller = new AbortController();
-  onCleanup(() => controller.abort());
-  const client = useQueryClient();
-  const queryKey = ["filterFollow", props.id];
-  const info = createQuery(() => ({
-    queryKey, queryFn: ({ signal }) => filterFollow(props.id, "GET", signal), retry: false, gcTime: 0,
-  }));
-  async function stop() {
-    setStopping(true);
-    try {
-      client.setQueryData(queryKey, await filterFollow(props.id, "DELETE", controller.signal));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn’t stop following.");
-      setStopping(false);
-    }
-  }
-  return <section class="space-y-2 rounded-lg border border-border p-4">
-    <h2 class="font-medium">Event filter</h2>
-    <Show when={error() || info.error?.message}>{message => <p role="alert">{message()}</p>}</Show>
-    <Show keyed when={info.data}>{row => {
-      if ("stopped" in row) return <p role="status">Stopped following. An update already in flight may still arrive.</p>;
-      return <>
-        <p class="break-words text-base font-medium">{row.description}</p>
-        <p class="text-muted-foreground">{row.project} → {row.chat}</p>
-        <button type="button" class={secondary} disabled={stopping()} onClick={stop}>Stop</button>
-      </>;
-    }}</Show>
-  </section>;
+export default function T3IntegrationView() {
+  const [search] = useSearchParams();
+  return <Show when={typeof search.follow === "string" && search.follow} fallback={<Settings />}>
+    {id => <Navigate href={ROUTES.T3_FOLLOWING + "?follow=" + encodeURIComponent(id())} />}
+  </Show>;
 }
 
-export default function T3IntegrationView() {
+function Settings() {
   const [params, setParams] = useSearchParams();
   const [error, setError] = createSignal(outcome(params.connection));
   const [pending, setPending] = createSignal<T3Action["action"]>();
@@ -126,7 +100,7 @@ export default function T3IntegrationView() {
           </div>
         </header>
 
-        <Show keyed when={typeof params.follow === "string" && params.follow}>{id => <FilterDetails id={id} />}</Show>
+        <A href={ROUTES.T3_FOLLOWING} class="block font-medium text-primary hover:underline">Following in T3 Code</A>
         <Show when={error() || query.error?.message || query.data?.error}>
           {message => <p role="alert" class="text-destructive">{message()}</p>}
         </Show>

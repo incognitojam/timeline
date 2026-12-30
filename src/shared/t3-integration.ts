@@ -1,5 +1,20 @@
 export const T3_API = "/api/integrations/t3";
-export const FILTER_FOLLOW = T3_API + "/filter";
+export const T3_FOLLOWS = T3_API + "/follows";
+
+export interface T3Follow {
+  id: string;
+  target?: T3Target & { environmentId: string };
+  title: string;
+  source?: string;
+  server?: string;
+  filter?: boolean;
+  eventId?: number;
+  gmailThread?: string;
+  agent: boolean;
+  lastAccepted: string | null;
+  problem: string | null;
+  paused?: boolean;
+}
 export const T3_CALLBACK = "/oauth/t3/callback";
 export const T3_AGENT_LABEL = "T3 Code (managed)";
 export const T3_LOCAL_MCP_URL = "http://127.0.0.1:3773/mcp";

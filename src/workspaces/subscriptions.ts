@@ -4,9 +4,9 @@ import type { Database } from "bun:sqlite";
 import { gmailGrant } from "../platforms/google/gmail/auth";
 import { GMAIL_BATCH_SIZE, GmailError } from "../platforms/google/gmail/sync";
 import { GMAIL_CHECK_MS, gmailBatch, type GmailCursor, gmailProblem, gmailVisibility, unavailable as gmailUnavailable } from "../platforms/google/gmail/subscription";
-import type { GmailSubscription } from "../platforms/google/gmail/shared/search";
-import { googleMessagesBatch, googleMessagesPayload, googleMessagesSource } from "../platforms/google-messages/subscription";
-import type { ConversationFollow, ConversationSubscription, FollowSource, T3Target } from "../shared/t3-integration";
+import { conversationTitleSql } from "../db/conversations";
+import { googleMessagesLabel, googleMessagesBatch, googleMessagesPayload, googleMessagesSource } from "../platforms/google-messages/subscription";
+import type { ConversationFollow, ConversationSubscription, FollowSource, T3Follow, T3Target } from "../shared/t3-integration";
 import { randomUUID } from "node:crypto";
 import { deleteSecret } from "../config/secrets";
 import { getAppStateDb, getSyncState, setSyncState } from "../db/app-state";
@@ -35,7 +35,12 @@ interface Follow {
   problem: string | null;
 }
 
-interface GmailFollow extends GmailSubscription, GmailCursor {
+interface GmailFollow extends GmailCursor {
+  id: string;
+  subject: string;
+  origin?: string;
+  lastAccepted: string | null;
+  problem: string | null;
   source: "gmail";
   account: string;
   conversationId: string;
@@ -164,17 +169,17 @@ export function chatFollows(address: ChatAddress) {
     row.target?.environmentId === address.environment && row.target.project.id === address.project && row.target.chat.id === address.thread);
 }
 
-export function unsubscribe(conversationId: string, source: FollowSource, id: string) {
+export function stopFollow(id: string, conversation?: { source: FollowSource; id: string }) {
   let legacy = false;
   const stopped = change(rows => {
-    const index = rows.findIndex(row => matches(row, source, conversationId) && row.id === id);
+    const index = rows.findIndex(row => row.id === id && (!conversation || matches(row, conversation.source, conversation.id)));
     if (index < 0) return false;
     legacy = !rows[index]?.target;
     rows.splice(index, 1);
     return true;
   });
   // Failure to clean up a credential must never re-enable delivery.
-  if (stopped && legacy && source === "discord") {
+  if (stopped && legacy) {
     try {
       deleteSecret(`discord-follow-${id}`);
     } catch {
@@ -287,17 +292,19 @@ async function sendChat(row: Subscription, deliveryId: string, signal: AbortSign
   });
 }
 
+function stopLink(row: Subscription, publicUrl?: string) {
+  const origin = publicUrl ? URL.parse(publicUrl)?.origin : row.origin;
+  return origin && /^https:\/\//.test(origin)
+    ? ` [Stop following](${origin}${ROUTES.T3_FOLLOWING}?follow=${encodeURIComponent(row.id)}) opens Timeline. Press Stop there.`
+    : " To stop following, open Settings → T3 Code → Following in Timeline and press Stop.";
+}
+
 async function prepareSend(db: QueryExecutor, row: Follow, publicUrl?: string) {
   const fresh = await readBatch(db, row);
   if (!fresh || fresh.posts.length !== row.pending.length || fresh.posts.some(post => !post.visible)) {
     return { error: "The batch changed. Timeline will recheck before delivery." };
   }
-  // Google Messages conversation IDs can contain every participant’s phone number.
-  const origin = publicUrl ? URL.parse(publicUrl)?.origin : row.origin;
-  const stop = origin && /^https:\/\//.test(origin)
-    ? ` [Stop following](${origin}/event/${row.pending[0]}?panel=t3&follow=${row.id}) opens Timeline. Press Stop there.`
-    : " To stop following, open the conversation in Timeline and choose Info → T3 Code → Stop.";
-  return { message: report(fresh.source, fresh.source === "discord" ? messages(fresh.posts) : googleMessagesPayload(fresh.posts), stop) };
+  return { message: report(fresh.source, fresh.source === "discord" ? messages(fresh.posts) : googleMessagesPayload(fresh.posts), stopLink(row, publicUrl)) };
 }
 
 async function deliver(db: QueryExecutor, row: Follow, signal: AbortSignal, publicUrl?: string) {
@@ -353,18 +360,60 @@ export async function subscribeFilter(db: QueryExecutor, filter: EventFilter, ta
   return { text: `${existing ? "Already following. Unchanged." : "Following new matching events in this chat."} ${checked.notice}Matches can include direct messages. Each batch can use AI credits. ${JSON.stringify({ follow_id: existing ?? id, description, filter })}` };
 }
 
-export async function filterDetails(db: QueryExecutor, id: string) {
-  const row = follows().find(row => row.source === "filter" && row.id === id);
-  if (row?.source === "filter") return { description: await describeFilter(db, row.filter), chat: row.target.chat.title, project: row.target.project.title };
+export interface FollowMessage {
+  source: FollowSource;
+  account: string;
+  conversationId: string;
+  title: string | null;
+  server: string | null;
+  id: number;
 }
 
-export function stopFilter(id: string) {
-  return change(rows => {
-    const index = rows.findIndex(row => row.source === "filter" && row.id === id);
-    if (index < 0) return false;
-    rows.splice(index, 1);
-    return true;
-  });
+export async function visibleMessage(db: QueryExecutor, key: number | Pick<FollowMessage, "source" | "account" | "conversationId">) {
+  const args = typeof key === "number" ? [key] : [key.source, key.account, key.conversationId];
+  const event = await db.get<FollowMessage>(`SELECT e.id, e.source, e.source_account AS account, e.conversation_id AS conversationId,
+    CASE WHEN e.source = 'discord' THEN e.raw_data ->> '$._channel.name'
+      ELSE ${conversationTitleSql("e")} END AS title,
+    CASE WHEN e.source = 'discord' THEN e.raw_data ->> '$._channel.guild_name' END AS server
+    FROM events e WHERE ${typeof key === "number" ? "e.id = ?" : "e.source = ? AND e.source_account = ? AND e.conversation_id = ?"}
+      AND (e.source = 'google-messages' OR (e.source = 'discord' AND e.type LIKE 'message:guild%'))
+      AND e.conversation_id IS NOT NULL AND ${conversationTypeClause("e.")}
+      AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}
+    ORDER BY e.timestamp DESC LIMIT 1`, ...args);
+  if (event?.source === "google-messages") event.title = await googleMessagesLabel(db, event.conversationId, event.title);
+  if (event?.title) event.title = event.title.slice(0, 160);
+  if (event?.server) event.server = event.server.slice(0, 160);
+  return event;
+}
+
+function deliveredToday(row: FilterFollow, now: Date) {
+  return row.lastAccepted && new Date(row.lastAccepted).toDateString() === now.toDateString();
+}
+
+export async function listFollows(db: QueryExecutor, scheduled: boolean): Promise<T3Follow[]> {
+  const rows = follows();
+  const visibility = rows.some(row => row.source === "gmail") ? await gmailVisibility(db) : undefined;
+  const grant = visibility === undefined ? null : gmailGrant();
+  const now = new Date();
+  return Promise.all(rows.map(async (row): Promise<T3Follow> => {
+    const { id, target, lastAccepted } = row;
+    const problem = scheduled ? row.problem : "The Timeline scheduler is off.";
+    const base = { id, target, lastAccepted, problem };
+    if (row.source === "gmail") {
+      const visible = visibility !== undefined && visibility === row.visibility;
+      return { ...base, agent: false, source: "gmail", title: visible ? row.subject || "(No subject)" : "Hidden conversation",
+        gmailThread: visible ? row.conversationId : undefined, problem: scheduled ? gmailProblem(row.account, grant) ?? problem : problem };
+    }
+    if (row.source === "filter") {
+      return { ...base, agent: true, filter: true, title: await describeFilter(db, row.filter),
+        source: row.filter.source?.includes(",") ? undefined : row.filter.source,
+        paused: row.turns >= dailyTurns && !!deliveredToday(row, now) };
+    }
+    const source = row.source ?? "discord";
+    const event = await visibleMessage(db, { ...row, source });
+    return { ...base, source, title: event?.title || (event ? "Untitled conversation" : "Unavailable"),
+      server: event?.server ?? undefined, agent: !!row.agent, eventId: event?.id, problem: scheduled ? view(row).problem : problem };
+  }));
 }
 
 function conversationCovers(c: Follow, row: FilterFollow, e: Candidate) {
@@ -379,7 +428,7 @@ async function deliverFilters(db: QueryExecutor, rows: FilterFollow[], conversat
   const now = new Date();
   const chats = rows.map(({ target }) => JSON.stringify([target.environmentId, target.project.id, target.chat.id]));
   for (const row of rows) {
-    if (!row.lastAccepted || new Date(row.lastAccepted).toDateString() !== now.toDateString()) row.turns = 0;
+    if (!deliveredToday(row, now)) row.turns = 0;
   }
 
   // Yield between pages so even a long import leaves the worker and chat deliveries responsive.
@@ -441,17 +490,13 @@ async function sendFilter(db: QueryExecutor, row: FilterFollow, signal: AbortSig
       delete row.pendingSession;
       return { error: "Batch withdrawn." };
     }
-    const origin = publicUrl ? URL.parse(publicUrl)?.origin : row.origin;
-    const stop = origin && /^https:\/\//.test(origin)
-      ? ` [Stop following](${origin}${ROUTES.T3_INTEGRATION}?follow=${row.id}) opens Timeline. Press Stop there.`
-      : " To stop this filter, ask the user to request stop_following in this chat.";
     const paused = row.turns + 1 >= dailyTurns;
     const skipped = row.omitted + (paused ? row.queued.length : 0);
     const notice = paused ? " Daily turn limit reached. Paused until tomorrow." : "";
     const omitted = paused || skipped ? ` Events left out so far: ${skipped}.` : "";
     return { message: report("filter", {
       filter: await describeFilter(db, row.filter), events: await filterPayload(db, events),
-    }, notice + omitted + stop) };
+    }, notice + omitted + stopLink(row, publicUrl)) };
   }).catch(() => ({ error: "Couldn’t deliver matching events. Timeline will retry." }));
   if ("error" in result) row.problem = row.pending.length ? result.error : null;
   else {
@@ -488,36 +533,18 @@ export async function deliverSubscriptions(signal: AbortSignal, publicUrl?: stri
   }
 }
 
-export function subscribeGmail(account: string, conversationId: string, subject: string, target: GmailFollow["target"], fetchedAt: number, listed: string[], visibility: string) {
+export function subscribeGmail(account: string, conversationId: string, subject: string, target: GmailFollow["target"], fetchedAt: number, listed: string[], visibility: string, origin?: string) {
   const id = randomUUID();
   const created = change(rows => {
     if (rows.some(row => row.source === "gmail" && row.account === account && row.conversationId === conversationId && sameChat(row.target, target))) return false;
     rows.push({ id, source: "gmail", account, conversationId, subject, target, fetchedAt,
-      visibility, retired: listed, pending: [], lastAccepted: null, problem: null });
+      visibility, origin, retired: listed, pending: [], lastAccepted: null, problem: null });
     return true;
   });
-  return created ? { id } : { error: "Already following this conversation. Check Sync → Gmail." };
+  return created ? { id } : { error: "Already following this conversation. Check Settings → T3 Code → Following." };
 }
 
-export async function gmailSubscriptions(db: QueryExecutor, scheduled: boolean): Promise<GmailSubscription[]> {
-  const current = await gmailVisibility(db);
-  const grant = gmailGrant();
-  return follows().filter(row => row.source === "gmail").map(({ id, subject, target, lastAccepted, problem, account, visibility }) => ({
-    id, subject: current === visibility ? subject : "Hidden conversation", target: { chat: target.chat, project: target.project }, lastAccepted,
-    problem: scheduled ? gmailProblem(account, grant) ?? problem : "The Timeline scheduler is off.",
-  }));
-}
-
-export function stopGmail(id: string) {
-  return change(rows => {
-    const index = rows.findIndex(row => row.source === "gmail" && row.id === id);
-    if (index < 0) return false;
-    rows.splice(index, 1);
-    return true;
-  });
-}
-
-async function deliverGmail(db: Database, row: GmailFollow, signal: AbortSignal) {
+async function deliverGmail(db: Database, row: GmailFollow, signal: AbortSignal, publicUrl?: string) {
   const grant = gmailGrant();
   const problem = gmailProblem(row.account, grant);
   if (!grant || problem) return problem;
@@ -541,7 +568,7 @@ async function deliverGmail(db: Database, row: GmailFollow, signal: AbortSignal)
       if (!valid || gmailGrant()?.grant !== grant.grant) {
         return { error: "Conversation changed. Timeline will check again." };
       }
-      return { message: report("mail", batch.bodies) };
+      return { message: report("mail", batch.bodies, stopLink(row, publicUrl)) };
     });
     if ("error" in result) return result.error;
     row.lastAccepted = new Date().toISOString();
@@ -553,7 +580,7 @@ async function deliverGmail(db: Database, row: GmailFollow, signal: AbortSignal)
   return null;
 }
 
-export async function deliverGmailSubscriptions(signal: AbortSignal) {
+export async function deliverGmailSubscriptions(signal: AbortSignal, publicUrl?: string) {
   const grant = gmailGrant()?.grant;
   const rows = follows().filter(row => row.source === "gmail").filter(row => !row.retryAt || row.retryGrant !== grant || row.retryAt <= Date.now());
   if (!rows.length) return;
@@ -562,7 +589,7 @@ export async function deliverGmailSubscriptions(signal: AbortSignal) {
     async function check(row: GmailFollow) {
       const previous = JSON.stringify(row);
       const started = Date.now();
-      const problem = await deliverGmail(db, row, signal).catch(error => {
+      const problem = await deliverGmail(db, row, signal, publicUrl).catch(error => {
         if (error instanceof GmailError && error.message === gmailUnavailable) delete row.visibility;
         row.failures = row.retryGrant === grant ? Math.min((row.failures ?? 0) + 1, 5) : 1;
         row.retryGrant = grant;

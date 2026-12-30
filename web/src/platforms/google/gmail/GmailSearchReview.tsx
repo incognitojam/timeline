@@ -1,3 +1,4 @@
+import { ROUTES } from "../../../lib/routes";
 import { IconCheck } from "../../../ui/icons";
 import { rowAction } from "../../../components/ConversationSubscription";
 import { GMAIL_SEARCH_LIMIT, type GmailOption, type GmailBody, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
@@ -27,7 +28,7 @@ function FollowChoice(props: { item: GmailOption; request: string }) {
       setState("following");
     } catch (e) {
       setState("failed");
-      setError(isUnconfirmed(e) ? "Check Sync → Gmail to see if this conversation is followed." :
+      setError(isUnconfirmed(e) ? "Check Settings → T3 Code → Following to see if this conversation is followed." :
         e instanceof Error ? e.message : "Couldn’t follow this conversation.");
     }
   }
@@ -106,7 +107,7 @@ function Request(props: { id: string }) {
     finish("Sent to T3 Code. The agent will continue in the selected chat.");
     if (request?.target && choices?.length) {
       setSent({ request: { id: request.id, target: request.target }, choices });
-      timer = window.setTimeout(() => finish("Sent to T3 Code. The time to choose conversations has expired. Check Sync → Gmail for active follows."), request.expires - Date.now());
+      timer = window.setTimeout(() => finish("Sent to T3 Code. The time to choose conversations has expired. Check Settings → T3 Code → Following for active follows."), request.expires - Date.now());
     }
   }
 
@@ -182,7 +183,7 @@ function Request(props: { id: string }) {
             <ul class="my-5 divide-y divide-border border-y border-border">
               <For each={data().choices}>{item => <FollowChoice request={data().request.id} item={item} />}</For>
             </ul>
-            <p class="text-sm text-muted-foreground">Only conversations you choose are followed. Stop anytime in <a class="text-primary hover:underline" href="/sync/gmail">Sync → Gmail</a>.</p>
+            <p class="text-sm text-muted-foreground">Only conversations you choose are followed. Stop anytime in <a class="text-primary hover:underline" href={ROUTES.T3_FOLLOWING}>Settings → T3 Code → Following</a>.</p>
           </section>
         )}</Show>
         <Show when={waiting()}>

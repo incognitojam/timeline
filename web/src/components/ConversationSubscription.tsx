@@ -256,6 +256,7 @@ export default function ConversationFollow(props: { source: FollowSource; conver
             </dl>
           </div>
         )}</Index>
+        <a class="inline-block text-xs text-primary hover:underline" href={ROUTES.T3_FOLLOWING}>View all follows</a>
         <Show when={status()?.unavailable}>{reason => <p class="text-xs text-muted-foreground">{reason()}</p>}</Show>
         <Show when={!open() && error()}>{message => <p role="alert" class="break-words text-destructive">{message()}</p>}</Show>
       </div>

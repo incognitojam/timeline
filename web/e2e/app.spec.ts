@@ -3448,7 +3448,6 @@ test("Gmail groups daily mail, opens a thread and searches excerpts privately", 
     ...apiResponses["/api/day"], gmailAvailable: true, events: conversationEvents.slice(0, 4),
   } }));
   await page.route("**/api/gmail/preview*", route => route.fulfill({ json: { syncedAt: TEST_DATE, threads } }));
-  await page.route("**/api/gmail/subscriptions", route => route.fulfill({ json: [] }));
   let connected = true;
   await page.route("**/api/sync/sources/gmail/disconnect", route => {
     connected = false;
@@ -3876,25 +3875,33 @@ test("a delivery highlights one of several follows and stops only that row", asy
   expect(unexpected).toEqual([]);
 });
 
-test("the filter link opens T3 settings and waits for Stop", async ({ page }) => {
+test("a legacy filter link highlights one follow and waits for Stop", async ({ page }) => {
   const unexpected = await mockApi(page);
-  await page.route("**/api/integrations/t3", route => route.fulfill({ json: {
-    connection: { state: "connected", url: "http://127.0.0.1:3773/mcp" }, automatic: false,
-    workspaces: [{ id: "one", title: "Evening classes", folder: "evening-classes", status: "ready" }],
-  } }));
-  const methods: string[] = [];
-  await page.route("**/api/integrations/t3/filter?id=one", route => {
-    methods.push(route.request().method());
-    return route.fulfill({ json: route.request().method() === "GET"
-      ? { description: "Messages with Alice on Discord", project: "Evening classes", chat: "Exam planning" }
-      : { stopped: true } });
+  await page.setViewportSize({ width: 360, height: 720 });
+  const rows = Array.from({ length: 32 }, (_, i) => ({
+    id: String(i), title: i === 31 ? "Messages with Alice" : "Events matching garden", filter: true, agent: true,
+    target: { project: { id: "garden", title: "Garden" }, chat: { id: String(i % 2), title: i % 2 ? "Plans" : "Ideas" }, environmentId: "local" },
+    lastAccepted: null, problem: null,
+  }));
+  const stopped: string[] = [];
+  await page.route("**/api/coding/project-icons", route => route.fulfill({ json: { icons: {} } }));
+  await page.route("**/api/integrations/t3/follows*", route => {
+    if (route.request().method() === "DELETE") stopped.push(new URL(route.request().url()).searchParams.get("id") ?? "");
+    return route.fulfill({ json: rows.filter(row => !stopped.includes(row.id)) });
   });
-  await page.goto("/settings/integrations/t3?follow=one");
-  await expect(page.getByText("Messages with Alice on Discord")).toBeVisible();
-  await expect(page.getByText("Evening classes → Exam planning")).toBeVisible();
-  expect(methods).toEqual(["GET"]);
-  await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await expect(page.getByText(/Stopped following/)).toBeVisible();
-  expect(methods).toEqual(["GET", "DELETE"]);
+  await page.goto("/settings/integrations/t3?follow=31");
+  const target = page.locator("#follow-31");
+  await expect(target).toBeFocused();
+  await expect(target).toBeInViewport();
+  await expect(page.getByRole("heading", { name: "Plans Garden" })).toHaveCount(1);
+  expect(stopped).toEqual([]);
+  await page.keyboard.press("Tab");
+  await expect(target.getByRole("button")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status")).toContainText("Stopped following");
+  expect(stopped).toEqual(["31"]);
+  await expect(page.getByRole("button", { name: /^Stop following/ })).toHaveCount(31);
+  await page.reload();
+  await expect(page.getByText("This follow has already stopped.")).toBeVisible();
   expect(unexpected).toEqual([]);
 });

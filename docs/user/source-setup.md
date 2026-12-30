@@ -235,7 +235,7 @@ In **Messages**, open a Google Messages conversation or a synced Discord server 
 
 Timeline queues each batch as a new turn, even when the chat is busy. If you disconnect T3, delivery pauses. Reconnecting to the same environment resumes pending deliveries unless T3 never confirmed the last send. In that case, check the chat, then stop and restart following. This skips the uncertain batch and any messages received during the pause. T3 recognizes retries within the same connection and machine link. Check the chat for duplicates if you replace a link during a send.
 
-**Stop following** in an update opens the conversation’s **Info → T3 Code** section. The link highlights the receiving chat. Press **Stop** on that row or **Add chat** to follow separately in another chat. The section also shows when an agent started the follow. For links that work across devices, set `[server].public_url` to Timeline’s private HTTPS address. Otherwise Timeline uses the HTTPS address where you started following, or gives directions if none is available. A link uses a delivered event ID to keep phone numbers out of the URL. If the event disappears, open the conversation in Messages. Stopping prevents new sends. An update already in flight may still arrive. Stripped backups omit follows.
+**Settings → T3 Code → Following** groups conversation and filter follows by receiving chat. **Stop following** in an update opens this page and highlights the matching row. Check the chat and press **Stop**. You can also stop a chat or add another in **Info → T3 Code**. For links that work across devices, set `[server].public_url` to Timeline’s private HTTPS address. Otherwise Timeline uses the HTTPS address where you started following, or gives directions if none is available. Stopping prevents new sends. An update already in flight may still arrive. Stripped backups omit follows.
 
 Discord webhook delivery has ended. For an old webhook follow, press **Stop** in Info, retire the task in T3 and start a new follow.
 
@@ -355,7 +355,7 @@ Each chat needs its own approval and can follow the same thread independently. A
 
 Updates include the sender, subject, UTC time and up to 8,000 characters of cleaned text per message. Timeline marks your own replies and partial text, removes recognizable quoted copies and excludes attachments, remote images, drafts, spam and trash. Some quoted text may remain. Each update starts an AI turn and may use credits.
 
-Open **Sync → Gmail → Overview** to see the chat, project, last delivery and problems, or choose **Stop**. An update already in flight may still arrive. A hidden participant blocks delivery. Disconnecting Gmail pauses updates until you reconnect the same account. Follow settings, the subject and delivery IDs stay in local app state outside stripped backups. Timeline fetches new message text for delivery without saving it there.
+Open [Following in T3 Code](#follow-a-discord-or-google-messages-conversation-in-t3-code) from **Sync → Gmail → Overview** to check deliveries or stop a follow. An update already in flight may still arrive. A hidden participant blocks delivery. Disconnecting Gmail pauses updates until you reconnect the same account. Follow settings, the subject and delivery IDs stay in local app state outside stripped backups. Timeline fetches new message text for delivery without saving it there.
 
 ## Google Health Setup
 
