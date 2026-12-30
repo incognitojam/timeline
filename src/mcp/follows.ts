@@ -1,39 +1,12 @@
 import { describeFilter, type EventFilter } from "../workspaces/event-filters";
-import { conversationTitleSql } from "../db/conversations";
-import { conversationTypeClause } from "../db/conversation-types";
-import { hiddenEventExclusionClause } from "../db/events";
 import type { QueryExecutor } from "../db/pool";
-import { googleMessagesLabel } from "../platforms/google-messages/subscription";
-import type { FollowSource } from "../shared/t3-integration";
-import { chatFollows, stopFilter, subscribe, subscribeFilter, unsubscribe } from "../workspaces/subscriptions";
+import { type FollowMessage, visibleMessage, chatFollows, stopFollow, subscribe, subscribeFilter } from "../workspaces/subscriptions";
 import { type ChatAddress, chatProblem, resolveChat } from "../workspaces/t3-chats";
 import { getT3Connection } from "../workspaces/t3-client";
 
 type Action = { filter: EventFilter } | { event_id: number } | { follow_id: string } | "list";
-interface Conversation {
-  source: FollowSource;
-  account: string;
-  conversationId: string;
-  title: string | null;
-  id: number;
-}
-
-async function visibleMessage(db: QueryExecutor, key: number | Pick<Conversation, "source" | "account" | "conversationId">) {
-  const args = typeof key === "number" ? [key] : [key.source, key.account, key.conversationId];
-  const event = await db.get<Conversation>(`SELECT e.id, e.source, e.source_account AS account, e.conversation_id AS conversationId,
-    CASE WHEN e.source = 'discord' THEN e.raw_data ->> '$._channel.name'
-      ELSE ${conversationTitleSql("e")} END AS title
-    FROM events e WHERE ${typeof key === "number" ? "e.id = ?" : "e.source = ? AND e.source_account = ? AND e.conversation_id = ?"}
-      AND (e.source = 'google-messages' OR (e.source = 'discord' AND e.type LIKE 'message:guild%'))
-      AND e.conversation_id IS NOT NULL AND ${conversationTypeClause("e.")}
-      AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}
-    ORDER BY e.timestamp DESC LIMIT 1`, ...args);
-  if (event?.source === "google-messages") event.title = await googleMessagesLabel(db, event.conversationId, event.title);
-  return event;
-}
-
-function label(event: Conversation) {
-  return { source: event.source, title: event.title?.slice(0, 160), event_id: event.id };
+function label(event: FollowMessage) {
+  return { source: event.source, title: event.title ?? undefined, server: event.server ?? undefined, event_id: event.id };
 }
 
 export function conversationFollows(db: QueryExecutor, origin: string, allowed: () => boolean) {
@@ -54,7 +27,7 @@ export function conversationFollows(db: QueryExecutor, origin: string, allowed: 
     }
     if ("follow_id" in action) {
       const row = chatFollows(address).find(item => item.id === action.follow_id);
-      return row && (row.source === "filter" ? stopFilter(row.id) : unsubscribe(row.conversationId, row.source ?? "discord", row.id))
+      return row && stopFollow(row.id)
         ? { text: "Stopped following. An in-flight delivery may still arrive." }
         : { error: "No such follow in this chat. Check list_follows." };
     }

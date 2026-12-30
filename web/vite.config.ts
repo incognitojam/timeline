@@ -3,7 +3,7 @@ import solid from "vite-plugin-solid";
 import tailwindcss from "@tailwindcss/vite";
 import Icons from "unplugin-icons/vite";
 import { resolve } from "node:path";
-import { GMAIL_REVIEW_API, GMAIL_SUBSCRIPTIONS } from "../src/platforms/google/gmail/shared/search.ts";
+import { GMAIL_REVIEW_API } from "../src/platforms/google/gmail/shared/search.ts";
 import { DISCORD_SUBSCRIPTION, GOOGLE_MESSAGES_SUBSCRIPTION, T3_API, T3_CALLBACK } from "../src/shared/t3-integration.ts";
 import { GOOGLE_HEALTH_CONNECT, OAUTH_WEB_CALLBACK } from "../src/shared/oauth.ts";
 import {
@@ -64,7 +64,6 @@ export default defineConfig({
         proxyTimeout: MANUAL_ATTACHMENT_DESCRIPTION_TIMEOUT_MS,
       },
       // The callback must use the same browser-facing origin as the start request.
-      [GMAIL_SUBSCRIPTIONS]: { target: apiTarget, changeOrigin: false },
       [GMAIL_REVIEW_API]: { target: apiTarget, changeOrigin: false },
       [DISCORD_SUBSCRIPTION]: { target: apiTarget, changeOrigin: false },
       [GOOGLE_MESSAGES_SUBSCRIPTION]: { target: apiTarget, changeOrigin: false },

@@ -22,16 +22,8 @@ export interface GmailReview {
   results?: { items: (GmailExcerpt & { id: string; body?: GmailBody | null })[]; more: boolean };
 }
 
-export const GMAIL_SUBSCRIPTIONS = "/api/gmail/subscriptions";
 export interface GmailOption {
   id: string;
   subject: string;
   from: string;
-}
-export interface GmailSubscription {
-  id: string;
-  subject: string;
-  target: T3Target;
-  lastAccepted: string | null;
-  problem: string | null;
 }

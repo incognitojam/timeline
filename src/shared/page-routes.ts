@@ -16,6 +16,7 @@ export const ROUTES = {
   SETTINGS: "/settings",
   INDEXING: "/settings/indexing",
   BACKUPS: "/settings/backups",
+  T3_FOLLOWING: "/settings/integrations/t3/following",
   T3_INTEGRATION: "/settings/integrations/t3",
   ATTACHMENTS: "/attachments",
   GMAIL_REVIEW: "/gmail/review",

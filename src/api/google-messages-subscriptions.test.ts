@@ -98,7 +98,7 @@ test("a chat can follow paired Google Messages and stop from Info without exposi
   expect(JSON.stringify(result)).not.toContain(number);
   message(group, "new arrival");
   await tick();
-  expect(sends[0]?.message).toContain("Info → T3 Code → Stop");
+  expect(sends[0]?.message).toContain("Settings → T3 Code → Following");
   expect(sends[0]?.message).toContain("new arrival");
   expect(sends[0]?.message).not.toContain("already stored");
   const status = (await (await api.request(url(group), { headers })).json()).rows[0];
@@ -126,7 +126,7 @@ test("only the chosen Google Messages group reaches the chat, with no number met
   expect(sends).toHaveLength(1);
   expect(sends[0]?.clientRequestId).toMatch(/^[a-f0-9-]{36}:\d+$/);
   expect(JSON.stringify(sends)).not.toContain(number);
-  expect(sends[0]?.message).toMatch(/\[Stop following\]\(https:\/\/localhost\/event\/\d+\?panel=t3&follow=[\w-]+\)/);
+  expect(sends[0]?.message).toMatch(/\[Stop following\]\(https:\/\/localhost\/settings\/integrations\/t3\/following\?follow=[\w-]+\)/);
   const [, boundary, payload] = /<(google-messages-[\w-]{36})>(.*)<\/\1>$/.exec(String(sends[0]?.message)) ?? [];
   expect(boundary).toBeTruthy();
   expect(JSON.parse(payload ?? "")).toEqual({ conversation: "Google Messages conversation", messages: [
@@ -139,6 +139,12 @@ test("only the chosen Google Messages group reaches the chat, with no number met
   expect(sends[1]?.message).toContain("different thread");
   expect(sends[1]?.message).toContain('"text":"late"');
   expect(sends[1]?.message).toContain('"conversation":"Study group"');
+  deleteSecret(T3_SECRET);
+  const list = origin + "/api/integrations/t3/follows";
+  const rows = await (await api.request(list, { headers })).json();
+  expect(rows[0]).toMatchObject({ id, title: "Study group", eventId: expect.any(Number) });
+  expect(JSON.stringify(rows)).not.toContain(number);
+  expect(await (await api.request(list + "?id=" + id, { headers, method: "DELETE" })).json()).toEqual([]);
 });
 
 test("a retry drops a newly hidden contact and leaves a later message for the next delivery", async () => {

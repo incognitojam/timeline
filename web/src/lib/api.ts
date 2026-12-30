@@ -1,7 +1,7 @@
 import { TIMELINE_UPLOAD_LIMIT } from "@platforms/google/location/meta";
 import { LEGACY_ONLY_SOURCES } from "@shared/sources";
 import { BROWSER_UPLOAD_LIMIT } from "@shared/inbox-upload";
-import { GMAIL_REVIEW_API, GMAIL_SUBSCRIPTIONS, type GmailOption, type GmailSubscription, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
+import { GMAIL_REVIEW_API, type GmailOption, type GmailReview, type GmailReviewAction } from "@platforms/google/gmail/shared/search";
 import type { DiscordContextMessage } from "@platforms/discord/shared/search-context";
 import { doubts, type StatementLayout, type StatementPreview } from "@platforms/bank/shared/statement";
 import type { T3ProjectIcon } from "@platforms/t3code/shared/project-icon";
@@ -29,7 +29,7 @@ import type {
   MusicRankingsOverview,
   MusicRecentResponse,
 } from "@platforms/spotify/shared/music";
-import { FILTER_FOLLOW, subscriptionPath, type ConversationSubscription, type FollowSource, T3_API, type T3Integration, type T3Target, type T3Choice } from "@shared/t3-integration";
+import { T3_FOLLOWS, type T3Follow, subscriptionPath, type ConversationSubscription, type FollowSource, T3_API, type T3Integration, type T3Target, type T3Choice } from "@shared/t3-integration";
 import type { IndexingStatus } from "@shared/indexing";
 import type { BackupStatus } from "@shared/backup-status";
 import type { NetworkSettings } from "@shared/network-settings";
@@ -2150,14 +2150,6 @@ export async function reviewGmailSearch(
   return parseApiJson(res, "Couldn’t load this request.");
 }
 
-export async function gmailSubscriptions(stop?: string): Promise<GmailSubscription[]> {
-  const res = await apiFetch(API_BASE + GMAIL_SUBSCRIPTIONS, {
-    cache: "no-store",
-    ...(stop && { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ stop }) }),
-  });
-  return parseApiJson(res, "Couldn’t load followed conversations.");
-}
-
 export async function fetchGmailPreview(date: string | undefined, signal: AbortSignal): Promise<GmailPreview> {
   const url = API_BASE + "/api/gmail/preview" + (date ? "?date=" + encodeURIComponent(date) : "");
   return parseApiJson(await apiFetch(url, { signal, cache: "no-store" }), "Couldn’t load Gmail preview.");
@@ -2416,9 +2408,11 @@ export async function requestTranscription(
   return parseApiJson<RecordingTranscript>(res, "Failed to start transcribing");
 }
 
-export async function filterFollow(id: string, method: "GET" | "DELETE", signal: AbortSignal) {
-  const response = await apiFetch(`${API_BASE}${FILTER_FOLLOW}?id=${encodeURIComponent(id)}`, { method, signal, cache: "no-store" });
-  return parseApiJson<{ chat: string; project: string; description: string } | { stopped: true }>(response, "Couldn’t check the filter.");
+export async function t3Follows(signal: AbortSignal, stop?: string) {
+  const response = await apiFetch(API_BASE + T3_FOLLOWS + (stop ? "?id=" + encodeURIComponent(stop) : ""), {
+    method: stop ? "DELETE" : "GET", signal, cache: "no-store",
+  });
+  return parseApiJson<T3Follow[]>(response, stop ? "Couldn’t stop following." : "Couldn’t load follows.");
 }
 
 export async function fetchT3Integration(signal: AbortSignal): Promise<T3Integration> {

@@ -1,6 +1,6 @@
 import { deliverGmailSubscriptions } from "../workspaces/subscriptions";
 import { DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
-import { GMAIL_SUBSCRIPTIONS } from "../platforms/google/gmail/shared/search";
+import { T3_FOLLOWS } from "../shared/t3-integration";
 import { deleteSecret, setSecret } from "../config/secrets";
 import { fakeT3 } from "../testing/t3";
 import { T3_SECRET } from "../workspaces/t3-client";
@@ -722,9 +722,9 @@ test("a T3 review from a link or MCP queues selected mail once and rechecks the 
 });
 
 const tickMail = () => deliverGmailSubscriptions(new AbortController().signal);
-const listMail = async () => (await request(GMAIL_SUBSCRIPTIONS)).json();
-const stopMail = (stop: string) => app.request(origin + GMAIL_SUBSCRIPTIONS, {
-  method: "DELETE", headers: { origin, authorization, "Content-Type": "application/json" }, body: JSON.stringify({ stop }),
+const listMail = async () => (await request(T3_FOLLOWS)).json();
+const stopMail = (stop: string) => app.request(origin + T3_FOLLOWS + "?id=" + stop, {
+  method: "DELETE", headers: { origin, authorization, "Content-Type": "application/json" },
 });
 
 function mailItem(id: string, time: number, text: string, labels = ["INBOX"], cc = "") {
@@ -801,7 +801,7 @@ test("only a successful T3 share issues single-use choices for the owner and cat
   using mail = await followMailbox();
   const choice = await mail.share(false);
   expect(await listMail()).toEqual([]);
-  expect((await app.request(origin + GMAIL_SUBSCRIPTIONS)).status).toBe(401);
+  expect((await app.request(origin + T3_FOLLOWS)).status).toBe(401);
   const body = { id: choice.id, action: "follow", selected: [choice.key] };
   expect((await post(reviewPath, { ...body, threadId: "forged" })).status).toBe(400);
   expect((await post(reviewPath, { ...body, t3: {} })).status).toBe(400);
@@ -833,6 +833,7 @@ test("only a successful T3 share issues single-use choices for the owner and cat
     { is_self: false, from: other, subject: "Café", time: new Date(time).toISOString(), text: "Yes!".repeat(2000), truncated: true },
   ]);
   const [row] = await listMail();
+  expect(text).toContain("/settings/integrations/t3/following?follow=" + row.id);
   expect(row).toMatchObject({ lastAccepted: expect.any(String), target: { chat: { title: "Spring" }, project: { title: "Club" } } });
   expect(JSON.stringify(getSyncState(getAppStateDb(), DISCORD_SUBSCRIPTIONS_KEY))).not.toContain("Meet at noon");
   expect(Buffer.from(withoutOAuthTokens(getAppStateDb().serialize())).includes("privateThread")).toBeFalse();
@@ -862,7 +863,8 @@ test("hidden participants in unmatched mail block setup, final send and retries 
     expect(mail.updates()).toHaveLength(1);
     mail.state.fail = false;
     hide(1);
-    expect((await listMail())[0].subject).toBe("Hidden conversation");
+    expect((await listMail())[0]).toMatchObject({ title: "Hidden conversation" });
+    expect(JSON.stringify(await listMail())).not.toContain("privateThread");
     mail.items.push(mailItem("two", Date.now() + 2, "Later reply"));
     await tickMail();
     expect(mail.updates()).toHaveLength(1);

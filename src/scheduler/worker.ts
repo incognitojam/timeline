@@ -194,7 +194,7 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
         const alertConfig = async () => ({ ...await loadConfig(), scheduler: config.scheduler });
         stopSyncAlerts = startSyncAlerts(getAppStateDb(), alertConfig, process.env.TIMELINE_SYNC_ALERT_WEBHOOK);
         stopSubscriptions = minuteCheck(signal => deliverSubscriptions(signal, config.server.public_url), "[Worker] Could not check T3 subscriptions");
-        stopGmailSubscriptions = minuteCheck(deliverGmailSubscriptions, "[Worker] Could not check Gmail subscriptions", GMAIL_CHECK_MS);
+        stopGmailSubscriptions = minuteCheck(signal => deliverGmailSubscriptions(signal, config.server.public_url), "[Worker] Could not check Gmail subscriptions", GMAIL_CHECK_MS);
         // Its pushes are sync work, and its catch-up passes are sync jobs.
         googleMessagesLive = new GoogleMessagesLive({
           localWork,

@@ -339,7 +339,7 @@ ${link}` };
       const visibility = await gmailVisibility(wrapDatabase(db));
       await gmailConversation(db, option.threadId, request.grant, c.req.raw.signal);
       if (!active(id)) return c.json({ error: unavailable }, 410);
-      const result = subscribeGmail(account, option.threadId, option.subject, target, request.fetchedAt, option.listed, visibility);
+      const result = subscribeGmail(account, option.threadId, option.subject, target, request.fetchedAt, option.listed, visibility, request.origin);
       return "error" in result ? c.json(result, 409) : c.json({ done: true });
     } catch {
       return c.json({ error: "Couldn’t follow this conversation. Check Gmail and hidden contacts." }, 409);
