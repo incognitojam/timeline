@@ -3,6 +3,7 @@ import { conversationTypeClause } from "../../db/conversation-types";
 import { hiddenEventExclusionClause } from "../../db/events";
 import type { QueryExecutor } from "../../db/pool";
 import { conversationTitleSql } from "../../db/conversations";
+import { normalizePhoneNumber } from "../../lib/phone";
 import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
 
 const folderJoin = `LEFT JOIN google_messages_folders f ON f.source_account = e.source_account
@@ -48,13 +49,17 @@ interface Message {
 
 async function hiddenParticipant(db: QueryExecutor, conversationId: string) {
   // Incoming group events list only the sender and owner. The title can name everyone.
+  // Conversation ids keep some addresses as written, such as "(202) 555-0123". Identities never do.
   return db.get(`SELECT 1 FROM identities i JOIN contacts c ON c.id = i.contact_id
     WHERE i.platform = 'phone' AND i.platform_id IN (SELECT value FROM json_each(?)) AND c.hidden = 1 LIMIT 1`,
-    JSON.stringify(conversationId.split("~")));
+    JSON.stringify(conversationId.split("~").map(normalizePhoneNumber)));
 }
 
-export async function googleMessagesLabel(db: QueryExecutor, conversationId: string, title: string | null) {
-  return conversationName(await hiddenParticipant(db, conversationId) ? null : title);
+/** The name chats get, without phone numbers. Timeline's own pages show the owner the title as Messages does. */
+export async function googleMessagesLabel(db: QueryExecutor, conversationId: string, title: string | null, forOwner = false) {
+  const hidden = await hiddenParticipant(db, conversationId);
+  if (forOwner) return hidden ? "Hidden conversation" : title;
+  return conversationName(hidden ? null : title);
 }
 
 export async function googleMessagesBatch(db: QueryExecutor, row: {

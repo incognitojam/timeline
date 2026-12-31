@@ -369,7 +369,7 @@ export interface FollowMessage {
   id: number;
 }
 
-export async function visibleMessage(db: QueryExecutor, key: number | Pick<FollowMessage, "source" | "account" | "conversationId">) {
+export async function visibleMessage(db: QueryExecutor, key: number | Pick<FollowMessage, "source" | "account" | "conversationId">, forOwner = false) {
   const args = typeof key === "number" ? [key] : [key.source, key.account, key.conversationId];
   const event = await db.get<FollowMessage>(`SELECT e.id, e.source, e.source_account AS account, e.conversation_id AS conversationId,
     CASE WHEN e.source = 'discord' THEN e.raw_data ->> '$._channel.name'
@@ -380,7 +380,7 @@ export async function visibleMessage(db: QueryExecutor, key: number | Pick<Follo
       AND e.conversation_id IS NOT NULL AND ${conversationTypeClause("e.")}
       AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}
     ORDER BY e.timestamp DESC LIMIT 1`, ...args);
-  if (event?.source === "google-messages") event.title = await googleMessagesLabel(db, event.conversationId, event.title);
+  if (event?.source === "google-messages") event.title = await googleMessagesLabel(db, event.conversationId, event.title, forOwner);
   if (event?.title) event.title = event.title.slice(0, 160);
   if (event?.server) event.server = event.server.slice(0, 160);
   return event;
@@ -405,12 +405,12 @@ export async function listFollows(db: QueryExecutor, scheduled: boolean): Promis
         gmailThread: visible ? row.conversationId : undefined, problem: scheduled ? gmailProblem(row.account, grant) ?? problem : problem };
     }
     if (row.source === "filter") {
-      return { ...base, agent: true, filter: true, title: await describeFilter(db, row.filter),
+      return { ...base, agent: true, filter: true, title: await describeFilter(db, row.filter, true),
         source: row.filter.source?.includes(",") ? undefined : row.filter.source,
         paused: row.turns >= dailyTurns && !!deliveredToday(row, now) };
     }
     const source = row.source ?? "discord";
-    const event = await visibleMessage(db, { ...row, source });
+    const event = await visibleMessage(db, { ...row, source }, true);
     return { ...base, source, title: event?.title || (event ? "Untitled conversation" : "Unavailable"),
       server: event?.server ?? undefined, agent: !!row.agent, eventId: event?.id, problem: scheduled ? view(row).problem : problem };
   }));

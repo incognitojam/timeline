@@ -3884,16 +3884,20 @@ test("a legacy filter link highlights one follow and waits for Stop", async ({ p
     lastAccepted: null, problem: null,
   }));
   const stopped: string[] = [];
+  let shown: string | null = null;
   await page.route("**/api/coding/project-icons", route => route.fulfill({ json: { icons: {} } }));
-  await page.route("**/api/integrations/t3/follows*", route => {
-    if (route.request().method() === "DELETE") stopped.push(new URL(route.request().url()).searchParams.get("id") ?? "");
+  await page.route("**/api/integrations/t3/follows*", async route => {
+    if (route.request().method() === "DELETE") {
+      shown = await page.locator('[role="status"]').textContent();
+      stopped.push(new URL(route.request().url()).searchParams.get("id") ?? "");
+    }
     return route.fulfill({ json: rows.filter(row => !stopped.includes(row.id)) });
   });
   await page.goto("/settings/integrations/t3?follow=31");
   const target = page.locator("#follow-31");
   await expect(target).toBeFocused();
   await expect(target).toBeInViewport();
-  await expect(page.getByRole("heading", { name: "Plans Garden" })).toHaveCount(1);
+  await expect(page.getByRole("heading", { name: "Garden / Plans" })).toHaveCount(1);
   expect(stopped).toEqual([]);
   await page.keyboard.press("Tab");
   await expect(target.getByRole("button")).toBeFocused();
@@ -3901,6 +3905,12 @@ test("a legacy filter link highlights one follow and waits for Stop", async ({ p
   await expect(page.getByRole("status")).toContainText("Stopped following");
   expect(stopped).toEqual(["31"]);
   await expect(page.getByRole("button", { name: /^Stop following/ })).toHaveCount(31);
+  await expect(page.locator("#follow-29")).toBeFocused();
+  await page.locator("#follow-1").getByRole("button").click();
+  await expect(page.getByRole("button", { name: /^Stop following/ })).toHaveCount(30);
+  expect(shown).toBe("Stopped following.");
+  await expect(page.locator("#follow-3")).toBeFocused();
+  await expect(page.locator("#follow-3")).toBeInViewport();
   await page.reload();
   await expect(page.getByText("This follow has already stopped.")).toBeVisible();
   expect(unexpected).toEqual([]);

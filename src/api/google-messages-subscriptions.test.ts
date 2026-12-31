@@ -75,7 +75,7 @@ afterEach(() => {
   state.run("DELETE FROM sync_sources WHERE source='google-messages'");
   db.run("DELETE FROM google_messages_folders WHERE source_account='test-phone'");
   db.run("DELETE FROM events WHERE import_batch='google-messages-test'");
-  db.run("DELETE FROM identities WHERE platform='phone' AND platform_id IN (?, '2')", [number]);
+  db.run("DELETE FROM identities WHERE platform='phone' AND platform_id IN (?, '2', '2025550123')", [number]);
   db.run("DELETE FROM contacts WHERE display_name='Alice Example'");
   if (password === undefined) delete process.env.AUTH_PASSWORD;
   else process.env.AUTH_PASSWORD = password;
@@ -145,6 +145,34 @@ test("only the chosen Google Messages group reaches the chat, with no number met
   expect(rows[0]).toMatchObject({ id, title: "Study group", eventId: expect.any(Number) });
   expect(JSON.stringify(rows)).not.toContain(number);
   expect(await (await api.request(list + "?id=" + id, { headers, method: "DELETE" })).json()).toEqual([]);
+});
+
+test("the Following page shows an unnamed conversation's numbers and chats don't", async () => {
+  const follow = conversationFollows(wrapDatabase(db), origin, () => true);
+  const signal = new AbortController().signal;
+  const title = async () => (await (await api.request(origin + "/api/integrations/t3/follows", { headers })).json())[0].title;
+  const event_id = message(group, "hello", { title: `${number}, +12025550124` });
+  await follow(address, { event_id }, signal);
+  expect(await title()).toBe(`${number}, +12025550124`);
+  expect(await follow(address, "list", signal)).toEqual({ text: expect.stringContaining("Google Messages conversation") });
+  expect(JSON.stringify(await follow(address, "list", signal))).not.toContain("202555");
+});
+
+test("a hidden contact is never named in a group, however their number is written", async () => {
+  const follow = conversationFollows(wrapDatabase(db), origin, () => true);
+  const signal = new AbortController().signal;
+  const contact = db.run("INSERT INTO contacts (display_name) VALUES ('Alice Example')").lastInsertRowid;
+  db.run("INSERT INTO identities (platform, platform_id, contact_id) VALUES ('phone','2025550123',?)", [contact]);
+  const event_id = message("(202) 555-0123~+12025550124", "hello", { title: "Alice Example, Bob", sender: "+12025550124" });
+  await follow(address, { event_id }, signal);
+  const page = async () => (await (await api.request(origin + "/api/integrations/t3/follows", { headers })).json())[0].title;
+  const list = async () => JSON.stringify(await follow(address, "list", signal));
+  expect(await page()).toBe("Alice Example, Bob");
+  expect(await list()).toContain("Alice Example, Bob");
+  db.run("UPDATE contacts SET hidden=1 WHERE id=?", [contact]);
+  expect(await page()).toBe("Hidden conversation");
+  expect(await list()).toContain("Google Messages conversation");
+  expect(await list()).not.toContain("Alice");
 });
 
 test("a retry drops a newly hidden contact and leaves a later message for the next delivery", async () => {
