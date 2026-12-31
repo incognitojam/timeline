@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { hiddenEventExclusionClause } from "../../db/events";
+import { linkIdentityToContact, unlinkIdentity, upsertIdentity } from "../../db/identities";
 import { Database } from "../../db/sqlite";
 import { initDb } from "../../db/schema";
 import { getReactionSummary } from "../../lib/format";
 import { getConversation } from "../../db/conversations";
 import { wrapDatabase } from "../../db/pool";
 import { buildMsgstore, type FixtureMessage, type Msgstore } from "./msgstore-fixture";
-import { importMsgstore, inspectMsgstore, openMsgstore } from "./parser";
+import { importMacMessages, importMsgstore, inspectMsgstore, openMsgstore } from "./parser";
 
 const OWNER = "+447700900000";
 const ALICE = "447700900001@s.whatsapp.net";
@@ -391,6 +393,65 @@ describe("whatsapp parser", () => {
     const snapshot = (chat: string, keys: string[], lidMap: Record<string, string> = {}): Database =>
       buildMsgstore({ chats: [{ jid: chat }], messages: dm(chat, ...keys), lidMap });
     const ids = () => rows().map((r) => [r.source_id, r.conversation_id, JSON.parse(r.people)]);
+
+    const number = "+447700900004";
+    const linkLid = () => {
+      const contact = Number(db.run("INSERT INTO contacts (display_name, hidden) VALUES ('Dave', 1)").lastInsertRowid);
+      linkIdentityToContact(db, "whatsapp", "lid:100000000000004", contact);
+      return contact;
+    };
+    const phoneIdentity = () => db.query("SELECT display_name, contact_id FROM identities WHERE platform = 'phone' AND platform_id = ?").get(number);
+
+    it("keeps a hidden contact's group and direct messages hidden when their number is learned, until unlinked", () => {
+      run(buildMsgstore({
+        chats: [{ jid: DAVE_LID }, { jid: GROUP }],
+        messages: [...dm(DAVE_LID, "K1", "K2"), { chat: GROUP, fromMe: false, sender: DAVE_LID, keyId: "G1", timestamp: T0, text: "hello" }],
+      }));
+      const contact = linkLid();
+      upsertIdentity(db, { platform: "phone", platformId: number, displayName: "D" });
+      const visible = () => db.query(`SELECT e.id FROM events e WHERE ${hiddenEventExclusionClause("e", false, "per-event")}`).all();
+      expect(visible()).toEqual([]);
+      const mapped = () => snapshot(DAVE, ["K1", "K2", "K3"], { [DAVE_LID]: DAVE });
+      run(mapped());
+      expect(phoneIdentity()).toEqual({ display_name: "D", contact_id: contact });
+      expect(rows()).toHaveLength(4);
+      for (const row of rows()) expect(JSON.parse(row.people)).toContain("phone:" + number);
+      expect(visible()).toEqual([]);
+      unlinkIdentity(db, "phone", number);
+      run(mapped());
+      expect(phoneIdentity()).toHaveProperty("contact_id", null);
+      expect(visible()).toHaveLength(4);
+    });
+
+    it("keeps both contact links when the number is already linked", () => {
+      run(snapshot(DAVE_LID, ["K1"]));
+      const contact = linkLid();
+      run(snapshot(DAVE, ["K1"]));
+      const other = Number(db.run("INSERT INTO contacts (display_name) VALUES ('Alex')").lastInsertRowid);
+      linkIdentityToContact(db, "phone", number, other);
+      run(snapshot(DAVE, ["K1"], { [DAVE_LID]: DAVE }));
+      expect(rows()).toHaveLength(1);
+      expect(phoneIdentity()).toHaveProperty("contact_id", other);
+      expect(db.query("SELECT contact_id FROM identities WHERE platform = 'whatsapp'").get()).toEqual({ contact_id: contact });
+    });
+
+    it.each(["backup", "Mac"])("keeps the contact when a group sender from a %s message gains a number without a mapping", (origin) => {
+      const group = (sender: string) => buildMsgstore({ chats: [{ jid: GROUP }],
+        messages: [{ chat: GROUP, fromMe: false, sender, keyId: "G1", timestamp: T0, text: "hello" }] });
+      if (origin === "backup") run(group(DAVE_LID));
+      else {
+        run(buildMsgstore({ chats: [{ jid: GROUP }], messages: [] }));
+        importMacMessages(db, [{ _id: 1, chat_jid: GROUP, key_id: "G1", text_data: "hello", timestamp: T0,
+          chat_subject: null, session_type: 1, from_me: 0, message_type: 0, status: null, sender_jid: DAVE_LID }],
+          { sourceAccount: OWNER, importBatch: "mac" });
+      }
+      const contact = linkLid();
+      run(group(DAVE));
+      expect(phoneIdentity()).toHaveProperty("contact_id", contact);
+      unlinkIdentity(db, "phone", number);
+      run(group(DAVE));
+      expect(phoneIdentity()).toHaveProperty("contact_id", null);
+    });
 
     it("number, then LID", () => {
       run(snapshot(ALICE, ["K1", "K2"]));
