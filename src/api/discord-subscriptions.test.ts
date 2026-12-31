@@ -717,7 +717,10 @@ test("filter search pins a contact and sends a DM once while the conversation ow
   expect(sends.filter(s => s.includes("Running guild"))).toHaveLength(1);
   const path = origin + "/api/integrations/t3/follows?id=" + id;
   expect(await (await api.request(path, { headers })).text()).toContain("Messages with Renamed");
-  db.run("UPDATE contacts SET hidden=1 WHERE id=?", [alice]);
+  db.run("UPDATE contacts SET display_name='Alice 07700 900123' WHERE id=?", [alice]);
+  expect(await (await api.request(path, { headers })).text()).toContain("Messages with Alice 07700 900123");
+  expect(await call("list_follows", { t3 })).toContain("Messages with a contact");
+  db.run("UPDATE contacts SET display_name='Renamed', hidden=1 WHERE id=?", [alice]);
   for (const text of [await (await api.request(path, { headers })).text(), await call("list_follows", { t3 })]) {
     expect(text).toContain("an unavailable contact");
     expect(text).not.toContain("Renamed");
