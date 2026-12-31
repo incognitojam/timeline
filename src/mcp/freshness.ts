@@ -10,7 +10,7 @@ import type { SyncSource } from "../sync/types";
 /** Sync job coverage can be narrower than the event source. */
 export function sourceFeed(source: string) {
   const platform = PLATFORMS.find(p => p.meta.sources.some(s => s.id === source));
-  const jobs = platform?.syncSources?.filter(job => source === "discord" || job.name === source) ?? [];
+  const jobs = platform?.syncSources?.filter(job => source === "discord" || source === "whatsapp" || job.name === source) ?? [];
   if (jobs.length) return { jobs, kind: "sync" } as const;
   const meta = platform?.meta.sources.find(s => s.id === source);
   if (LEGACY_ONLY_SOURCES.includes(source)) return { jobs, kind: "retired" } as const;

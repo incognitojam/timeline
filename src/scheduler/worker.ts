@@ -43,6 +43,7 @@ import { minuteCheck } from "./minute-check";
 import { deliverGmailSubscriptions, deliverSubscriptions } from "../workspaces/subscriptions";
 import { backupHistorySyncSource } from "../sync/sources/backup-history";
 import { attachmentDescriptionsSyncSource } from "../sync/sources/attachment-descriptions";
+import { whatsappMacSyncSource } from "../platforms/whatsapp/sync";
 import { discordDmsSyncSource } from "../platforms/discord/dm-pass";
 import { discordServersSyncSource } from "../platforms/discord/server-pass";
 import { refreshTargetOf, runRefreshJob } from "../sync/refresh";
@@ -184,6 +185,7 @@ async function startComponents(startupConfig: ServiceConfig, verbose: boolean, e
           attachmentDescriptionsSyncSource.name,
           discordDmsSyncSource.name,
           discordServersSyncSource.name,
+          whatsappMacSyncSource.name,
         ],
         localWork,
       });

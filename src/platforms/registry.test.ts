@@ -60,6 +60,7 @@ const EXPECTED_SYNC_ORDER = [
   "codex",
   "steam",
   "recall",
+  "whatsapp-mac",
   "comma",
   "remote-agents",
   "inbox-rclone",
@@ -218,6 +219,7 @@ const EXPECTED_SOURCES = [
   ["trakt", "Trakt", "#ED1C24"],
   ["wakatime", "WakaTime", "#2595ff"],
   ["whatsapp", "WhatsApp", "#25D366"],
+  ["whatsapp-mac", "WhatsApp for Mac", "#25D366"],
   ["youtube", "YouTube", "#FF0000"],
 ];
 

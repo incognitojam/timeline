@@ -659,9 +659,23 @@ The same command imports a backup directly, `bun run src/platforms/whatsapp/pars
 
 Timeline keeps every LID ↔ number pair a database has shown, in `whatsapp_lid_map`, because a later database can drop or contradict one. A LID resolves to a number only when that is its only number and the number's only LID. Otherwise, for example after someone changes number, the LID is disputed: messages already imported stay where they are, messages that need it are skipped and counted as `lid-disputed`, and the import reports how many LIDs are disputed. A dispute can't be settled yet. An inbox source's archive keeps the backups, so skipped messages can be imported once that is possible.
 
-Messages in a chat with disappearing messages switched on aren't imported, and neither is any message sent while the timer was on, even after it is switched off. Messages imported before the timer was switched on stay. Both are counted as `disappearing:chat` and `disappearing:message`.
+The backup importer skips chats with disappearing messages switched on and messages sent while the timer was on, even after it is switched off. Messages imported before the timer was switched on stay. Both are counted as `disappearing:chat` and `disappearing:message`.
 
-To undo WhatsApp imports, stop the service and back up `timeline.db`. Then run this with Timeline's SQLite, for example from `bun repl` with `src/db/sqlite.ts`; the system `sqlite3` may lack the FTS5 module the delete triggers need. First list the numbers that only WhatsApp brought in, with no contact, to look over before removing them:
+### Optional WhatsApp for Mac sync
+
+To see texts between backups, link WhatsApp for Mac to the same phone, leave it open on the Timeline host and enable **Sync → WhatsApp for Mac**. It's off by default. Timeline uses the number from your enabled WhatsApp encrypted backup inbox. If more than one number is configured, it waits for you to choose one by disabling the other inboxes. Keep sending nightly backups.
+
+Timeline checks the desktop app's local database about once a minute. It reads one-to-one and group texts, including links. After WhatsApp reopens, Timeline picks up messages as the app catches up, even if they were sent days ago. The backup supplies calls and reactions and replaces the desktop copy of a text in place, including its timestamp. A message deleted before the next backup can remain in Timeline.
+
+**Disappearing messages.** The Mac database has no timer information. Timeline waits for a backup imported after this feature was installed and only reads texts into your timeline for chats that the last imported backup showed with the timer off. It also skips individual messages that backup marked as disappearing. Sync reports how many messages are waiting for a backup to confirm a chat's settings. **A timer switched on since the last backup won't be detected until the next one.** Messages already imported stay in Timeline. Leave Mac sync off if you need the phone's disappearing-message checks on every text.
+
+On macOS 15 or later, [macOS protects WhatsApp’s shared container](https://developer.apple.com/documentation/xcode/accessing-app-group-containers). When you enable sync, look for a prompt on the Mac asking to access data from other apps. Allow it if you want to proceed. Timeline registers the background service, so the prompt will likely name Timeline. The reader is the separately signed `bun` inside Timeline.app. Access granted to a terminal or SSH session doesn't establish access for the service.
+
+If macOS refuses access, Sync waits an hour before trying again. If no prompt appears or it keeps returning, you can allow **Timeline.app** under **System Settings → Privacy & Security → Full Disk Access**. This grants much broader access than WhatsApp alone. If the service still can't read, leave this source off and use the backups. Avoid granting full access to a general-purpose shell or system-wide Bun installation.
+
+### Removing WhatsApp data
+
+To undo WhatsApp imports, disable WhatsApp for Mac, stop the service and back up `timeline.db`. Then run this with Timeline's SQLite, for example from `bun repl` with `src/db/sqlite.ts`; the system `sqlite3` may lack the FTS5 module the delete triggers need. First list the numbers that only WhatsApp brought in, with no contact, to look over before removing them:
 
 ```sql
 SELECT DISTINCT i.id, i.platform_id FROM identities i
@@ -676,12 +690,13 @@ Then delete the events, the LID identities and mappings, and the identities you 
 DELETE FROM events WHERE source = 'whatsapp';
 DELETE FROM identities WHERE platform = 'whatsapp';
 DELETE FROM whatsapp_lid_map;
+DELETE FROM whatsapp_backup_state;
 DELETE FROM identities WHERE id IN (<ids from the list>);
 ```
 
 Deleting the events removes them from search, conversations and people counts through the database's triggers. If semantic search is set up, the text of those messages also stays in `embeddings.db` until removed there: the `event` documents whose `source_key` is a deleted event's id (list them with `SELECT id FROM events WHERE source = 'whatsapp'` before deleting), and the `conversation-window` documents whose `source_key` starts with `["whatsapp",`, each with its rows in `embedding_vectors`, `embedding_document_events`, `conversation_windows` and the model's `vec_model_<n>` or `vec_model_<n>_window` table, plus `conversation_window_pending` rows for those conversations. Search never shows a deleted event, so this only matters for what stays on disk.
 
-For the inbox source, also delete its import records from `app-state.db`, beside `timeline.db`, with `DELETE FROM processed_files WHERE source = '<source name>'`; otherwise the same backups are skipped by hash if dropped in again. Delete the archived backups from the source's archive folder as well, unless you mean to import them again.
+In `app-state.db`, beside `timeline.db`, clear the Mac cursor with `DELETE FROM sync_state WHERE source = 'whatsapp-mac';`. For the inbox source, also delete its import records with `DELETE FROM processed_files WHERE source = '<source name>'`; otherwise the same backups are skipped by hash if dropped in again. Delete the archived backups from the source's archive folder as well, unless you mean to import them again.
 
 ## Pixel Recorder Setup
 
