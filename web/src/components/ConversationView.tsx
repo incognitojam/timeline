@@ -428,7 +428,8 @@ export default function ConversationView() {
   };
 
   const followSource = createMemo<FollowSource | undefined>(() => {
-    if (source() === "google-messages") return "google-messages";
+    const platform = source();
+    if (platform === "google-messages" || platform === "whatsapp") return platform;
     if (source() === "discord" && scroller.items().some(event => event.type.startsWith("message:guild"))) return "discord";
   });
   const follow = createMemo(() => {

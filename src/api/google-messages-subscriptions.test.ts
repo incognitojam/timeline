@@ -300,11 +300,12 @@ test("setup rechecks sync after the chat lookup and delivery stays with the pair
 test("sender and conversation labels retain short names while excluding numbers and internal keys", async () => {
   message(group, "history");
   expect((await start(group)).status).toBe(200);
-  for (const label of ["O2", "Sam 2", "60065", "+1 (202) 555-0123", "Bob, +1 202 555 0123", "Bob １２ ３４５", "Shop ١٢٣٤٥", "a@example.com", "gm:abc", "gm-participant-xy"]) {
+  const names = ["O2", "Sam 2", "Solid: practice", "Valid: Friday"];
+  for (const label of [...names, "lid:123", "60065", "+1 (202) 555-0123", "Bob, +1 202 555 0123", "Bob １２ ３４５", "Shop ١٢٣٤٥", "a@example.com", "gm:abc", "gm-participant-xy"]) {
     message(group, "hello", { sender: label, title: label });
     await tick();
     const sent = String(sends.at(-1)?.message);
-    if (label === "O2" || label === "Sam 2") {
+    if (names.includes(label)) {
       expect(sent).toContain(`"sender":"${label}"`);
       expect(sent).toContain(`"conversation":"${label}"`);
     } else {

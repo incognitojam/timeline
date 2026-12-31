@@ -2,7 +2,10 @@ import { getAppStateDb } from "../db/app-state";
 import { listInboxSourceRows } from "../inbox/sources-store";
 import { inboxParser } from "../inbox/process";
 import { sourceFeed } from "../mcp/freshness";
-import { googleMessagesLabel, phoneLabel, phoneSender } from "../platforms/google-messages/subscription";
+import { phoneLabel, phoneSender } from "../lib/phone-labels";
+import { whatsappLabel } from "../platforms/whatsapp/subscription";
+import { conversationTitleSql } from "../db/conversations";
+import { googleMessagesLabel } from "../platforms/google-messages/subscription";
 import { Database } from "../db/sqlite";
 import { addSourceAndTypeFilters, addTextSearch, hasPositiveSearchTerm, hiddenEventExclusionClause } from "../db/events";
 import { formatIdentifier, getIdentitiesForContact } from "../db/identities";
@@ -26,7 +29,7 @@ const eligible = DECLARED_SOURCES.filter(s => s.eventTypes?.length && !excluded.
 const pageSize = 500;
 const freshness = 2 * 86400000;
 
-function feeds() {
+export function feeds() {
   const watched = new Set(listInboxSourceRows(getAppStateDb()).filter(row => row.config.enabled !== false)
     .map(row => inboxParser(row.config.parser)?.eventSource));
   return eligible.filter(s => {
@@ -147,9 +150,9 @@ export async function matchEvents(db: QueryExecutor, events: Candidate[], filter
 
 export async function filterPayload(db: QueryExecutor, events: Candidate[]) {
   const messages = await db.query<{
-    id: number; sender: string | null; is_self: number | null; channel: string | null; server: string | null;
+    id: number; title: string | null; sender: string | null; is_self: number | null; channel: string | null; server: string | null;
     address: string | null; identity: string | null;
-  }>(`SELECT m.id, m.server, m.channel,
+  }>(`SELECT m.id, m.server, m.channel, CASE WHEN m.source='whatsapp' THEN ${conversationTitleSql("e")} END AS title,
       CASE WHEN m.source='google-messages' THEN m.type LIKE '%:sent'
         WHEN m.source='whatsapp' THEN e.raw_data ->> '$.from_me' ELSE m.is_self END AS is_self,
       CASE WHEN m.sender_name <> m.sender_key THEN m.sender_name ELSE e.raw_data ->> '$.author.username' END AS sender,
@@ -159,10 +162,12 @@ export async function filterPayload(db: QueryExecutor, events: Candidate[]) {
   return Promise.all(events.map(async e => {
     const data = { id: e.id, source: e.source, type: e.type, time: e.timestamp, place: e.location_name?.slice(0, 160), text: e.content?.slice(0, 800) };
     const m = messages.find(row => row.id === e.id);
+    if (!m && e.source === "whatsapp") return { ...data, title: whatsappLabel(e.title) };
     if (!m) return { ...data, title: e.title?.slice(0, 160) };
     const phone = e.source !== "discord";
     const sender = phone ? phoneSender(m.sender, m.address, m.identity, m.is_self) : m.sender;
     const conversation = e.source === "google-messages" ? await googleMessagesLabel(db, e.conversation ?? "", e.title)
+      : e.source === "whatsapp" ? whatsappLabel(m.title)
       : phone ? phoneLabel(e.title, "Conversation") : m.channel || e.title;
     return { ...data, sender: sender?.slice(0, 160), is_self: Boolean(m.is_self), conversation: conversation?.slice(0, 160), server: m.server?.slice(0, 160) };
   }));

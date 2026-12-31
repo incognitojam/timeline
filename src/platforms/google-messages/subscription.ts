@@ -1,3 +1,4 @@
+import { phoneLabel, phoneSender } from "../../lib/phone-labels";
 import { conversationAccounts } from "../../db/conversation-accounts";
 import { conversationTypeClause } from "../../db/conversation-types";
 import { hiddenEventExclusionClause } from "../../db/events";
@@ -87,21 +88,8 @@ export async function googleMessagesBatch(db: QueryExecutor, row: {
     ORDER BY e.id LIMIT 10`, account, conversationId, since.slice(0, 10), since, pending.length ? JSON.stringify(pending) : cursor);
 }
 
-// The same address can appear alone as a sender or inside a participant-built title.
-export function phoneLabel(value: string | null | undefined, fallback: string) {
-  const label = value?.trim();
-  if (!label || !/\p{L}/u.test(label) || /@|gm:|gm-participant-/i.test(label)) return fallback;
-  return (label.match(/\p{Nd}/gu)?.length ?? 0) >= 5 ? fallback : label;
-}
-
 function conversationName(title: string | null | undefined) {
   return phoneLabel(title, "Google Messages conversation");
-}
-
-export function phoneSender(sender: string | null, address: string | null, identity: string | null, self: number | null) {
-  // Phone normalization can collapse unrelated business addresses such as O2 and Shop2 to the same identity.
-  const label = address && /\p{L}/u.test(address) && identity !== address ? address : sender ?? address;
-  return phoneLabel(label, self ? "You" : "Unknown sender");
 }
 
 export function googleMessagesPayload(batch: Message[]) {

@@ -28,7 +28,8 @@ export function subscriptionRoutes(db: QueryExecutor, scheduled: boolean) {
       return c.json(await listFollows(db, scheduled));
     })
     .route("/", routes(db, scheduled, "discord"))
-    .route("/", routes(db, scheduled, "google-messages"));
+    .route("/", routes(db, scheduled, "google-messages"))
+    .route("/", routes(db, scheduled, "whatsapp"));
 }
 
 function routes(db: QueryExecutor, scheduled: boolean, source: FollowSource) {

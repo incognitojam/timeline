@@ -369,10 +369,15 @@ describe("ConversationView", () => {
     });
     let respond: (response: Response) => void = () => {};
     const requests: URL[] = [];
+    const subscriptions: string[] = [];
     vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
       const url = new URL(String(input), window.location.origin);
       if (url.pathname === "/api/conversation/around") return new Promise<Response>((resolve) => { respond = resolve; });
       if (url.pathname === "/api/conversation/refresh") return Promise.resolve(Response.json({ refreshable: false }));
+      if (url.pathname === "/api/whatsapp/subscription") {
+        subscriptions.push(url.search);
+        return Promise.resolve(Response.json({ rows: [], direct: true, unavailable: "Multiple accounts" }));
+      }
       requests.push(url);
       if (url.pathname === "/api/conversation/media") return Promise.resolve(Response.json({ attachments: [], nextCursor: null }));
       const scoped = url.searchParams.get("sourceAccount") === older;
@@ -387,6 +392,7 @@ describe("ConversationView", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = renderConversation(client, `${path}#event-42`);
     fireEvent.click(view.getByRole("button", { name: "Media" }));
+    expect(subscriptions).toEqual([`?conversationId=${encodeURIComponent(conversationId)}`]);
     expect(requests).toEqual([]);
     respond(Response.json({
       title, events: [message(42, older)], targetIndex: 0, hasBefore: true, hasAfter: true,
