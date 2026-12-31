@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { closeSync, openSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,7 +12,9 @@ import type { SyncOptions, SyncResult, SyncSource } from "../../sync/types";
 import { importMacMessages, type MacMessage, normaliseAccount, tableColumns, TEXT_MESSAGE_TYPE } from "./parser";
 
 const SOURCE = "whatsapp-mac";
-const DENIED = "macOS refused access to WhatsApp data. Allow Timeline when prompted or review System Settings → Privacy & Security → Full Disk Access.";
+const NO_ACCESS = "macOS doesn’t let Timeline read WhatsApp’s messages yet. On the Mac, turn on Timeline or bun in System Settings → Privacy & Security → Full Disk Access";
+// macOS keeps this file for programs with Full Disk Access.
+const PROTECTED_FILE = "/Library/Application Support/com.apple.TCC/TCC.db";
 const COLUMNS = {
   ZWAMESSAGE: ["Z_PK", "ZCHATSESSION", "ZGROUPMEMBER", "ZISFROMME", "ZSTANZAID", "ZMESSAGEDATE", "ZMESSAGETYPE", "ZTEXT"],
   ZWACHATSESSION: ["Z_PK", "ZCONTACTJID", "ZSESSIONTYPE", "ZPARTNERNAME"],
@@ -100,13 +102,23 @@ function readChanges(path: string, account: string, previous?: Cursor) {
   return { rows, through, file, stamp, pending };
 }
 
-function denied(error: unknown) {
-  const code = (error as NodeJS.ErrnoException).code;
-  return code === "EPERM" || code === "EACCES" || code === "SQLITE_CANTOPEN" ||
-    (error instanceof Error && error.message.includes("unable to open database file"));
+/**
+ * Without Full Disk Access, opening WhatsApp's file makes macOS ask the owner.
+ * The open waits for the answer, which would hold up every other sync, and a
+ * yes lasts only until the service restarts. This check never makes it ask.
+ */
+function canOpen(path: string): boolean {
+  try {
+    closeSync(openSync(path, "r"));
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "EACCES") return false;
+    throw error;
+  }
 }
 
-export async function syncWhatsAppMac(options: SyncOptions, path: string): Promise<SyncResult> {
+export async function syncWhatsAppMac(options: SyncOptions, path: string, protectedFile: string): Promise<SyncResult> {
   const start = Date.now();
   const result = (fields: Partial<SyncResult>): SyncResult => ({
     source: SOURCE, success: true, eventsAdded: 0, eventsUpdated: 0, durationMs: Date.now() - start, ...fields,
@@ -118,21 +130,14 @@ export async function syncWhatsAppMac(options: SyncOptions, path: string): Promi
     ? skip(waitingReason(waiting), { waiting })
     : skip("No new WhatsApp messages", { requests: 1 });
   const app = getAppStateDb();
-  const state = getSyncState<{ cursor?: Cursor; retryAt?: number }>(app, SOURCE);
-  if (state?.retryAt && Date.now() < state.retryAt) {
-    return skip(`${DENIED} Retrying at ${new Date(state.retryAt).toISOString()}`);
-  }
   const account = inboxAccount();
   if (!account) return skip("Set up one enabled WhatsApp encrypted backup inbox account first");
+  if (!canOpen(protectedFile)) return skip(NO_ACCESS);
 
   let snapshot;
   try {
-    snapshot = readChanges(path, account, state?.cursor);
+    snapshot = readChanges(path, account, getSyncState<Cursor>(app, SOURCE) ?? undefined);
   } catch (error) {
-    if (denied(error)) {
-      setSyncState(app, SOURCE, { ...state, retryAt: Date.now() + 60 * 60_000 });
-      return result({ success: false, error: DENIED + " Retrying in an hour." });
-    }
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "SQLITE_BUSY" || code === "SQLITE_LOCKED") return skip("WhatsApp is busy. Trying again on the next pass");
     return result({ success: false, error: error instanceof UnsupportedSchema ? error.message : "Could not read the WhatsApp for Mac database" });
@@ -143,7 +148,7 @@ export async function syncWhatsAppMac(options: SyncOptions, path: string): Promi
   const { file, stamp, rows, through, pending } = snapshot;
   if (!rows.length) {
     const cursor: Cursor = { account, file, stamp, through, waiting: pending?.waiting ?? [], revision: pending?.revision ?? 0 };
-    setSyncState(app, SOURCE, { cursor });
+    setSyncState(app, SOURCE, cursor);
     return quiet(cursor.waiting.length);
   }
   return runLocalWork(options.localWork, options.signal, () => {
@@ -156,7 +161,7 @@ export async function syncWhatsAppMac(options: SyncOptions, path: string): Promi
     const waiting = imported.waiting.concat(pending?.waiting ?? []);
     const revision = pending?.waiting.length ? pending.revision : imported.revision;
     const cursor: Cursor = { account, file, stamp, through, waiting, revision };
-    setSyncState(app, SOURCE, { cursor });
+    setSyncState(app, SOURCE, cursor);
     if (!stats.imported) return quiet(waiting.length);
     return result({ eventsAdded: stats.imported, metadata: {
       notImported: stats.notImported,
@@ -173,5 +178,9 @@ export const whatsappMacSyncSource: SyncSource = {
   async canSync() {
     return process.platform === "darwin" ? null : "WhatsApp for Mac requires macOS";
   },
-  sync: options => syncWhatsAppMac(options, join(homedir(), "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite")),
+  sync: options => syncWhatsAppMac(
+    options,
+    join(homedir(), "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite"),
+    PROTECTED_FILE,
+  ),
 };

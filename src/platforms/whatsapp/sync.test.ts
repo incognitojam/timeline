@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { deleteSyncState, getAppStateDb, getSyncState } from "../../db/app-state";
 import { getDb, initDb } from "../../db/schema";
 import { Database } from "../../db/sqlite";
@@ -26,16 +26,18 @@ const reply = { ...dm, chat: group, sender: lid, text: "See you there", keyId: "
 const app = getAppStateDb();
 let db: Database;
 let path: string;
+let protectedFile: string;
 
 beforeEach(() => {
   path = join(mkdtempSync(join(tmpdir(), "WhatsApp Mac ")), "ChatStorage.sqlite");
+  protectedFile = path + ".protected";
+  writeFileSync(protectedFile, "");
   db = getDb();
   initDb(db);
   insertInboxSource(app, "mac-test", { type: "local", local: "whatsapp", account, parser: "whatsapp-backup" });
 });
 
 afterEach(() => {
-  setSystemTime();
   deleteSyncState(app, source.name);
   app.exec("DELETE FROM inbox_sources WHERE name='mac-test'; DELETE FROM sync_log WHERE source='whatsapp-mac'");
   db.exec("DELETE FROM events WHERE source='whatsapp'; DELETE FROM whatsapp_backup_state; DELETE FROM whatsapp_lid_map");
@@ -46,7 +48,7 @@ function backup(store: Msgstore) {
   using snapshot = buildMsgstore(store);
   return importMsgstore(db, snapshot, { sourceAccount: account, importBatch: "nightly" });
 }
-const run = () => syncWhatsAppMac({ config: { sources: {} }, verbose: false }, path);
+const run = () => syncWhatsAppMac({ config: { sources: {} }, verbose: false }, path, protectedFile);
 const events = () => db.query<{ id: number; raw_data: string; content: string }, []>(`
   SELECT id, source_id, source_account, type, timestamp, title, content, people, conversation_id, raw_data
   FROM events WHERE source = 'whatsapp' ORDER BY id
@@ -132,7 +134,7 @@ test("rechecks chat timers after a backup that ran while waiting to store", asyn
   backup({ chats, messages: [] });
   const localWork = new LocalWorkGate();
   const pending = localWork.run(() => backup({ chats: [{ jid: lid, disappearingSeconds: 60 }], messages: [] }));
-  const pass = syncWhatsAppMac({ localWork, config: { sources: {} }, verbose: false }, path);
+  const pass = syncWhatsAppMac({ localWork, config: { sources: {} }, verbose: false }, path, protectedFile);
   await pending;
   expect((await pass).eventsAdded).toBe(0);
   expect(events()).toEqual([]);
@@ -212,21 +214,16 @@ test("reads only committed WAL rows while another process writes, without changi
   }
 });
 
-test("refuses a changed schema without advancing and backs off for an hour after access is denied", async () => {
+test("refuses a changed schema without advancing, and leaves WhatsApp's file alone without Full Disk Access", async () => {
   backup({ chats, messages: [] });
   using mac = buildChatStorage(path, chats, [dm]);
   mac.exec("ALTER TABLE ZWAMESSAGE RENAME COLUMN ZTEXT TO ZOTHER");
   expect((await run()).error).toContain("ZWAMESSAGE.ZTEXT");
   expect(getSyncState(app, source.name)).toBeNull();
   mac.exec("ALTER TABLE ZWAMESSAGE RENAME COLUMN ZOTHER TO ZTEXT");
-  chmodSync(dirname(path), 0);
-  try {
-    expect((await run()).error).toContain("macOS refused");
-  } finally {
-    chmodSync(dirname(path), 0o700);
-  }
-  setSystemTime(Date.now() + 10 * 60_000);
-  expect((await run()).metadata?.skipReason).toContain("Retrying");
-  setSystemTime(Date.now() + 60 * 60_000);
+  chmodSync(protectedFile, 0);
+  expect(await run()).toMatchObject({ skipped: true, eventsAdded: 0, metadata: { skipReason: expect.stringContaining("Full Disk Access") } });
+  expect(getSyncState(app, source.name)).toBeNull();
+  chmodSync(protectedFile, 0o600);
   expect((await run()).eventsAdded).toBe(1);
 });
