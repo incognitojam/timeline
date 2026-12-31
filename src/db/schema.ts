@@ -1058,6 +1058,14 @@ FROM m LEFT JOIN identities i ON i.platform=substr(sender,1,instr(sender,':')-1)
       PRIMARY KEY (source_account, lid_jid, phone_jid)
     )
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS whatsapp_backup_state (
+      source_account TEXT PRIMARY KEY,
+      revision INTEGER NOT NULL,
+      chats TEXT NOT NULL,
+      disappearing_keys TEXT NOT NULL
+    )
+  `);
   ensureCallTranscripts(db);
   ensureDiscordAttachmentRetryIndex(db);
 }

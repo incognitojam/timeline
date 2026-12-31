@@ -1,12 +1,12 @@
 /**
  * Synthetic `msgstore.db` for tests, the seed and timing runs. The core
- * schema follows REQUIRED_COLUMNS, with separate optional reaction tables.
+ * schema follows REQUIRED_COLUMNS, with separate optional reaction and edit tables.
  */
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { Database } from "../../db/sqlite";
 import { fileKey } from "./crypt15";
-import { CALL_MESSAGE_TYPE, REACTION_COLUMNS, REQUIRED_COLUMNS, SYSTEM_STATUS, TEXT_MESSAGE_TYPE } from "./parser";
+import { CALL_MESSAGE_TYPE, EDIT_COLUMNS, REACTION_COLUMNS, REQUIRED_COLUMNS, SYSTEM_STATUS, TEXT_MESSAGE_TYPE } from "./parser";
 
 export interface FixtureChat {
   /** `447700900123@s.whatsapp.net`, `<id>@lid`, `<id>@g.us`, `status@broadcast`, … */
@@ -20,6 +20,7 @@ export interface FixtureMessage {
   chat: string;
   fromMe: boolean;
   keyId: string;
+  originalKeyId?: string;
   /** Milliseconds since the epoch. */
   timestamp: number;
   text: string | null;
@@ -48,7 +49,7 @@ export function buildMsgstore(store: Msgstore, options: { omit?: readonly string
   const omit = new Set(options.omit ?? []);
   const db = new Database(":memory:");
   const columnsOf: Record<string, string[]> = {};
-  for (const [table, columns] of Object.entries({ ...REQUIRED_COLUMNS, ...REACTION_COLUMNS })) {
+  for (const [table, columns] of Object.entries({ ...REQUIRED_COLUMNS, ...REACTION_COLUMNS, message_edit_info: EDIT_COLUMNS })) {
     if (omit.has(table)) continue;
     const kept = columns.filter((column) => !omit.has(`${table}.${column}`));
     columnsOf[table] = kept;
@@ -87,7 +88,7 @@ export function buildMsgstore(store: Msgstore, options: { omit?: readonly string
     for (const chat of store.chats) {
       const id = chatIds.size + 1;
       chatIds.set(chat.jid, id);
-      insert("chat", { _id: id, jid_row_id: jidId(chat.jid), subject: chat.subject ?? null, ephemeral_expiration: chat.disappearingSeconds ?? 0 });
+      insert("chat", { _id: id, jid_row_id: jidId(chat.jid), subject: chat.subject, ephemeral_expiration: chat.disappearingSeconds ?? 0 });
     }
     for (const [lid, phone] of Object.entries(store.lidMap ?? {})) {
       insert("jid_map", { lid_row_id: jidId(lid), jid_row_id: jidId(phone) });
@@ -114,6 +115,7 @@ export function buildMsgstore(store: Msgstore, options: { omit?: readonly string
         });
         insert("message_call_log", { message_row_id: messageId, call_log_row_id: log });
       }
+      if (message.originalKeyId) insert("message_edit_info", { message_row_id: messageId, original_key_id: message.originalKeyId });
       if (message.disappearing) insert("message_ephemeral", { message_row_id: messageId });
       for (const reaction of message.reactions ?? []) {
         const addon = insert("message_add_on", {

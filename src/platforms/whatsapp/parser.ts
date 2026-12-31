@@ -24,7 +24,7 @@ import { phoneNumberFromJid } from "./shared/jid";
 
 export const EVENT_SOURCE = "whatsapp";
 
-/** Message and call columns. Reactions have their own optional schema. */
+/** Message and call columns. Reactions and edits have their own optional tables. */
 export const REQUIRED_COLUMNS = {
   message: ["_id", "chat_row_id", "from_me", "key_id", "sender_jid_row_id", "timestamp", "text_data", "message_type", "status"],
   chat: ["_id", "jid_row_id", "subject", "ephemeral_expiration"],
@@ -42,6 +42,8 @@ export const REACTION_COLUMNS = {
   message_add_on: ["_id", "chat_row_id", "from_me", "sender_jid_row_id", "parent_message_row_id", "timestamp", "message_add_on_type", "expiry_duration_in_secs", "expiry_timestamp", "expiry_type"],
   message_add_on_reaction: ["message_add_on_row_id", "reaction"],
 } as const;
+
+export const EDIT_COLUMNS = ["message_row_id", "original_key_id"] as const;
 
 export const TEXT_MESSAGE_TYPE = 0;
 export const CALL_MESSAGE_TYPE = 90;
@@ -73,7 +75,7 @@ function hasCallTables(db: Database): boolean {
   return !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('message_call_log', 'call_log')").get();
 }
 
-function tableColumns(db: Database, table: string): string[] {
+export function tableColumns(db: Database, table: string): string[] {
   return db.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)").all(table).map((row) => row.name);
 }
 
@@ -135,7 +137,7 @@ export interface ImportStats {
   callsAvailable: number;
   /** Already imported from an earlier snapshot, unchanged. */
   existing: number;
-  /** Already imported, with a newly resolved sender/chat or newer reactions. */
+  /** Existing events completed from backup, rekeyed, resolved to a number or given newer reactions. */
   updated: number;
   unsupportedReactionSchema?: true;
   identities: number;
@@ -160,6 +162,9 @@ interface MessageRow {
   call_seconds?: number | null;
   video_call?: number | null;
 }
+
+type MessageRecord = MessageRow & { _id: number; edit_key_id?: string | null };
+export type MacMessage = Omit<MessageRecord, "chat_expiration" | "disappearing"> & { session_type: 0 | 1 };
 
 /** A JID with whichever of its phone and LID forms are known. */
 interface Resolved {
@@ -302,11 +307,14 @@ function chatSkipReason(row: MessageRow): string | null {
  * its chat is left out rather than imported.
  */
 function disappearingReason(row: MessageRow): string | null {
-  const timer = row.chat_expiration;
+  return timerReason(row.chat_expiration) ?? (row.disappearing ? "disappearing:message" : null);
+}
+
+function timerReason(timer: unknown): string | null {
   if (timer !== null && timer !== 0) {
     return typeof timer === "number" && Number.isSafeInteger(timer) && timer > 0 ? "disappearing:chat" : "disappearing:invalid";
   }
-  return row.disappearing ? "disappearing:message" : null;
+  return null;
 }
 
 function validTimestamp(timestamp: unknown): boolean {
@@ -424,6 +432,7 @@ interface MessageEvent {
     chat_jid: string;
     chat_lid_jid: string | null;
     chat_phone_jid: string | null;
+    sender_jid: string | null;
     sender_phone_jid: string | null;
     sender_lid_jid: string | null;
     from_me: number | null;
@@ -500,10 +509,8 @@ function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | s
   // WhatsApp keys a message by chat, direction and id, but one chat can appear
   // as its number in one snapshot and its LID in the next. Keying on the
   // conversation id, the number whenever it is known, keeps one message one event.
-  const messageKey = `${row.from_me}:${row.key_id}`;
-  const sourceId = `${conversationId}:${messageKey}`;
   return {
-    sourceId,
+    sourceId: messageId(conversationId, row.from_me, row.key_id),
     ...details,
     timestamp: new Date(row.timestamp as number).toISOString(),
     title: chat ? chat.label : row.chat_subject?.trim() || chatJid,
@@ -513,16 +520,31 @@ function toEvent(row: MessageRow, owner: string, jids: JidMap): MessageEvent | s
   };
 }
 
+function messageId(chat: string | null, direction: number | null, key: string | null) {
+  return `${chat}:${direction}:${key}`;
+}
+
 // Use the chat message for identity, deduplication and disappearing-message
 // rules. A group call can name an individual in the log, even in a DM.
-function messagesSql(calls: boolean): string {
+function messagesSql(db: Database): string {
+  const calls = hasCallTables(db);
+  const columns = tableColumns(db, "message_edit_info");
+  const edits = EDIT_COLUMNS.every(column => columns.includes(column));
+  // Android changes the key on edit. The Mac and earlier backups keep the sent key.
   return `
-  SELECT m._id, m.from_me, m.key_id, m.timestamp, m.text_data, m.message_type, m.status,
+  SELECT m._id, m.from_me, m.timestamp, m.text_data, m.message_type, m.status,
+    ${edits ? `coalesce(e.original_key_id, m.key_id) AS key_id,
+      CASE WHEN e.original_key_id <> m.key_id THEN m.key_id END AS edit_key_id` : "m.key_id"},
     chat_jid.raw_string AS chat_jid, c.subject AS chat_subject, c.ephemeral_expiration AS chat_expiration,
     sender_jid.raw_string AS sender_jid,
     m._id IN (SELECT message_row_id FROM message_ephemeral) AS disappearing
     ${calls ? ", l.duration AS call_seconds, l.video_call" : ""}
   FROM message m
+  ${edits ? `LEFT JOIN (
+    SELECT message_row_id, min(original_key_id) AS original_key_id FROM message_edit_info
+    WHERE typeof(original_key_id) = 'text' AND trim(original_key_id) <> ''
+    GROUP BY message_row_id HAVING count(DISTINCT original_key_id) = 1
+  ) e ON e.message_row_id = m._id AND m.message_type = ${TEXT_MESSAGE_TYPE}` : ""}
   LEFT JOIN chat c ON c._id = m.chat_row_id
   LEFT JOIN jid chat_jid ON chat_jid._id = c.jid_row_id
   LEFT JOIN jid sender_jid ON sender_jid._id = m.sender_jid_row_id
@@ -547,6 +569,10 @@ function learnMappings(db: Database, msgstore: Database, account: string): JidMa
   for (const { lid, phone } of pairs) {
     if (typeof lid === "string" && LID.test(lid) && typeof phone === "string" && phoneNumberFromJid(phone)) insert.run(account, lid, phone);
   }
+  return storedMappings(db, account);
+}
+
+function storedMappings(db: Database, account: string): JidMap {
   const stored = db
     .query("SELECT lid_jid, phone_jid FROM whatsapp_lid_map WHERE source_account = ?")
     .all(account) as { lid_jid: string; phone_jid: string }[];
@@ -588,17 +614,23 @@ function upgradeStoredEvents(
   const move = db.prepare("UPDATE OR IGNORE events SET source_id = ?, title = ?, people = ?, raw_data = ?, conversation_id = ? WHERE id = ?");
   const drop = db.prepare("DELETE FROM events WHERE id = ?");
   const same = sameMessageQuery(db);
+  const complete = completeMacQuery(db);
   for (const id of ids) {
     const { raw_data } = read.get(id) as { raw_data: string };
-    const raw = JSON.parse(raw_data) as MessageRow & Partial<ReactionSnapshot>;
+    const raw = JSON.parse(raw_data) as MessageRow & Partial<ReactionSnapshot> & { origin?: string };
     const event = toEvent({ ...raw, chat_expiration: 0, disappearing: 0 }, owner, jids);
     if (typeof event === "string") continue;
     for (const party of event.parties) identities.set(party.identifier, party.identity);
-    const fields = [event.sourceId, event.title, JSON.stringify(event.people), JSON.stringify({ ...raw, ...event.rawData }), event.conversationId] as const;
-    if (move.run(...fields, id).changes === 0) {
-      // The number's chat already holds this key. Only the same message (same
-      // time) is a copy; anything else stays where it is.
-      if (!same.get(EVENT_SOURCE, event.sourceId, account, raw.timestamp)) continue;
+    const people = JSON.stringify(event.people);
+    const updated = JSON.stringify({ ...raw, ...event.rawData });
+    if (move.run(event.sourceId, event.title, people, updated, event.conversationId, id).changes === 0) {
+      // If the number holds a provisional copy, keep its id and complete
+      // it from the LID backup. Two backup rows still require equal times.
+      const key = [EVENT_SOURCE, event.sourceId, account] as const;
+      if (raw.origin !== "mac") {
+        const completed = complete.run(event.timestamp, event.title, event.content, people, updated, ...key, event.type);
+        if (!completed.changes && !same.get(...key, raw.timestamp)) continue;
+      }
       if (raw.reactions && raw.reactions_timestamp) {
         enrich(event, { reactions: raw.reactions, reactions_timestamp: raw.reactions_timestamp });
       }
@@ -612,10 +644,17 @@ function upgradeStoredEvents(
 /**
  * Whether the event stored under a source_id is the same message: message
  * keys are per chat, so a key alone can't tell when a mapping was wrong. An
- * edit keeps the time, so the time, not the text, decides.
+ * edit keeps the time. Only the Mac clock can differ for the same message.
  */
 function sameMessageQuery(db: Database) {
   return db.prepare("SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ? AND raw_data->>'$.timestamp' = ?");
+}
+
+function completeMacQuery(db: Database) {
+  return db.prepare(`
+    UPDATE events SET timestamp = ?, title = ?, content = ?, people = ?, raw_data = ?
+    WHERE source = ? AND source_id = ? AND source_account = ? AND type = ? AND raw_data->>'$.origin' = 'mac'
+  `);
 }
 
 /** `+447700900000`, the label the phone and google-messages sources use. The value is never echoed: it is a phone number. */
@@ -628,9 +667,60 @@ export function normaliseAccount(account: string): string {
 }
 
 export function importMsgstore(db: Database, msgstore: Database, options: ImportOptions): ImportStats {
-  const account = normaliseAccount(options.sourceAccount);
   assertSupportedSchema(msgstore);
+  const rows = msgstore.query<MessageRecord, []>(messagesSql(msgstore)).iterate();
+  return storeMessages(db, options, rows, { msgstore });
+}
 
+// Never retain the contents of disappearing messages. Even with the timer
+// off today, an older message on the Mac can be marked ephemeral on Android.
+function keyDigest(row: Pick<MessageRow, "chat_jid" | "from_me" | "key_id">, jids: JidMap): string {
+  return Bun.SHA256.hash(JSON.stringify([jids.phoneOf(row.chat_jid) ?? row.chat_jid, row.from_me, row.key_id]), "hex");
+}
+
+function recordBackupState(db: Database, msgstore: Database, account: string, jids: JidMap, excluded: string[]) {
+  const chats = new Map<string, boolean>();
+  for (const row of msgstore.query<{ jid: string; chat_expiration: unknown }, []>(`
+    SELECT j.raw_string AS jid, c.ephemeral_expiration AS chat_expiration
+    FROM chat c JOIN jid j ON j._id = c.jid_row_id
+  `).iterate()) {
+    if (typeof row.jid !== "string" || !chatKind(row.jid)) continue;
+    const chat = jids.phoneOf(row.jid) ?? row.jid;
+    chats.set(chat, chats.get(chat) !== false && !timerReason(row.chat_expiration));
+  }
+  db.prepare(`
+    INSERT INTO whatsapp_backup_state (source_account, revision, chats, disappearing_keys) VALUES (?, 1, ?, ?)
+    ON CONFLICT(source_account) DO UPDATE SET revision = revision + 1,
+      chats = excluded.chats, disappearing_keys = excluded.disappearing_keys
+  `).run(account, JSON.stringify([...chats]), JSON.stringify(excluded));
+}
+
+export function importMacMessages(db: Database, rows: MacMessage[], options: ImportOptions) {
+  const account = normaliseAccount(options.sourceAccount);
+  const jids = storedMappings(db, account);
+  const state = db.query<{ revision: number; chats: string; disappearing_keys: string }, [string]>(
+    "SELECT revision, chats, disappearing_keys FROM whatsapp_backup_state WHERE source_account = ?",
+  ).get(account);
+  const chats = new Map<string, boolean>(state ? JSON.parse(state.chats) : []);
+  const excluded = new Set<string>(state ? JSON.parse(state.disappearing_keys) : []);
+  const waiting: number[] = [];
+  const eligible: MessageRecord[] = [];
+  let blocked = 0;
+  for (const row of rows) {
+    if (typeof row.chat_jid !== "string" || chatKind(row.chat_jid) !== (row.session_type === 1 ? "group" : "dm")) continue;
+    const allowed = chats.get(jids.phoneOf(row.chat_jid) ?? row.chat_jid);
+    if (allowed === undefined) waiting.push(row._id);
+    else if (allowed !== true) blocked++;
+    else eligible.push({ ...row, chat_expiration: 0, disappearing: Number(excluded.size > 0 && excluded.has(keyDigest(row, jids))) });
+  }
+  const stats = storeMessages(db, options, eligible, { jids });
+  if (blocked) stats.notImported["disappearing:chat"] = blocked;
+  return { stats, waiting, revision: state?.revision ?? 0 };
+}
+
+function storeMessages(db: Database, options: ImportOptions, rows: Iterable<MessageRecord>, input: { msgstore: Database } | { jids: JidMap }): ImportStats {
+  const msgstore = "msgstore" in input ? input.msgstore : null;
+  const account = normaliseAccount(options.sourceAccount);
   const stats: ImportStats = { imported: 0, callsAvailable: 0, existing: 0, updated: 0, identities: 0, disputedLids: 0, notImported: {} };
   const identities = new Map<string, UpsertIdentityOptions>();
   const owner = formatIdentifier(PHONE_IDENTITY_PLATFORM, account);
@@ -669,16 +759,19 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
   };
 
   db.transaction(() => {
-    const jids = learnMappings(db, msgstore, account);
-    const reactions = readReactions(msgstore, jids);
-    if (!reactions) stats.unsupportedReactionSchema = true;
+    const jids = "jids" in input ? input.jids : learnMappings(db, input.msgstore, account);
+    const reactions = msgstore ? readReactions(msgstore, jids) : undefined;
+    if (reactions === null) stats.unsupportedReactionSchema = true;
     stats.disputedLids = jids.disputedCount;
-    upgradeStoredEvents(db, account, owner, jids, identities, stats, enrich);
+    if (msgstore) upgradeStoredEvents(db, account, owner, jids, identities, stats, enrich);
+    const excluded: string[] = [];
     const same = sameMessageQuery(db);
+    const complete = completeMacQuery(db);
     // A one-to-one message by number may already be stored from that chat's
     // LID, under another number the now-disputed LID was mapped to before.
     const fromLid = db.prepare(
-      "SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ? AND raw_data->>'$.timestamp' = ? AND raw_data->>'$.chat_jid' = ?",
+      `SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ?
+        AND (raw_data->>'$.timestamp' = ? OR raw_data->>'$.origin' = 'mac') AND raw_data->>'$.chat_jid' = ?`,
     );
     const storedUnderOtherNumber = (event: MessageEvent) =>
       chatKind(event.rawData.chat_jid) === "dm" &&
@@ -686,40 +779,80 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
       jids
         .otherNumbersOf(event.rawData.chat_jid)
         .some(({ lid, phone }) =>
-          fromLid.get(EVENT_SOURCE, `${phoneNumberFromJid(phone)}:${event.rawData.from_me}:${event.rawData.key_id}`, account, event.rawData.timestamp, lid),
+          fromLid.get(EVENT_SOURCE, messageId(phoneNumberFromJid(phone), event.rawData.from_me, event.rawData.key_id), account, event.rawData.timestamp, lid),
         );
-    for (const row of msgstore.query<MessageRow & { _id: number }, []>(messagesSql(hasCallTables(msgstore))).iterate()) {
+    // Old imports used the edit key. A conflict leaves both events untouched.
+    const oldEdit = db.prepare<{ id: number }, [string, string, string, string, number | null]>(`
+      SELECT id FROM events
+      WHERE source = ? AND source_id = ? AND source_account = ? AND type = ?
+        AND raw_data->>'$.timestamp' = ? AND raw_data->>'$.origin' IS NOT 'mac'
+    `);
+    const rekey = db.prepare(`
+      UPDATE OR IGNORE events SET source_id = ?, raw_data = json_set(raw_data, '$.key_id', ?, '$.edit_key_id', ?) WHERE id = ?
+    `);
+    const rememberEdit = db.prepare(`
+      UPDATE events SET raw_data = json_set(raw_data, '$.edit_key_id', ?)
+      WHERE source = ? AND source_id = ? AND source_account = ? AND type = ?
+        AND raw_data->>'$.timestamp' = ? AND raw_data->>'$.origin' IS NOT 'mac' AND raw_data->>'$.edit_key_id' IS NULL
+    `);
+    const matchStoredMessage = (row: MessageRecord, event: MessageEvent) => {
+      if (storedUnderOtherNumber(event)) return "conflict";
+      if (!msgstore || !row.edit_key_id) return;
+      const oldId = messageId(event.conversationId, row.from_me, row.edit_key_id);
+      const old = oldEdit.get(EVENT_SOURCE, oldId, account, event.type, row.timestamp);
+      if (old) return rekey.run(event.sourceId, row.key_id, row.edit_key_id, old.id).changes ? "updated" : "conflict";
+      // A backup from before the edit keeps the text it originally supplied.
+      if (rememberEdit.run(row.edit_key_id, EVENT_SOURCE, event.sourceId, account, event.type, row.timestamp).changes) return "updated";
+    };
+    const updateExisting = (event: MessageEvent, peopleJson: string, snapshot?: ReactionSnapshot) => {
+      const key = [EVENT_SOURCE, event.sourceId, account] as const;
+      const raw = event.rawData;
+      const resolved = reconcile.run(
+        peopleJson, raw.sender_jid, raw.sender_phone_jid, raw.sender_lid_jid, raw.chat_phone_jid,
+        ...key, event.type, raw.timestamp, raw.chat_phone_jid, raw.sender_phone_jid,
+      ).changes > 0;
+      return (snapshot && enrich(event, snapshot)) || resolved;
+    };
+    const store = (row: MessageRecord) => {
+      if (msgstore && row.disappearing) excluded.push(keyDigest(row, jids));
       const event = toEvent(row, owner, jids);
       if (typeof event === "string") {
         notImported(event);
-        continue;
+        return;
       }
-      if (storedUnderOtherNumber(event)) {
+      const match = matchStoredMessage(row, event);
+      if (match === "conflict") {
         stats.existing++;
-        continue;
+        return;
       }
       for (const party of event.parties) identities.set(party.identifier, party.identity);
       const peopleJson = JSON.stringify(event.people);
       const snapshot = row.message_type === TEXT_MESSAGE_TYPE ? reactions?.get(row._id) : undefined;
-      const rawJson = JSON.stringify(snapshot ? { ...event.rawData, ...snapshot } : event.rawData);
+      const rawJson = JSON.stringify({
+        origin: msgstore ? "backup" : "mac", ...event.rawData, edit_key_id: row.edit_key_id ?? undefined, ...snapshot,
+      });
       const key = [EVENT_SOURCE, event.sourceId, account] as const;
       const inserted = insert.run(...key, event.type, event.timestamp, event.title, event.content, peopleJson, rawJson, options.importBatch, event.conversationId, event.durationMs, event.endTimestamp);
       if (inserted.changes > 0) {
         stats.imported++;
         if (event.durationMs !== null && event.rawData.chat_phone_jid) stats.callsAvailable++;
-      } else if (event.rawData.chat_lid_jid === event.rawData.chat_jid && !same.get(...key, event.rawData.timestamp)) notImported("key-collision");
-      else {
-        const raw = event.rawData;
-        const resolved = reconcile.run(
-          peopleJson, row.sender_jid, raw.sender_phone_jid, raw.sender_lid_jid, raw.chat_phone_jid,
-          ...key, event.type, raw.timestamp, raw.chat_phone_jid, raw.sender_phone_jid,
-        ).changes > 0;
-        if ((snapshot && enrich(event, snapshot)) || resolved) stats.updated++;
-        else stats.existing++;
+      } else if (!msgstore) {
+        stats.existing++;
+      } else if (event.durationMs === null && complete.run(event.timestamp, event.title, event.content, peopleJson, rawJson, ...key, event.type).changes) {
+        stats.updated++;
+      } else if (event.rawData.chat_lid_jid === event.rawData.chat_jid && !same.get(...key, event.rawData.timestamp)) {
+        notImported("key-collision");
+      } else if (updateExisting(event, peopleJson, snapshot) || match === "updated") {
+        stats.updated++;
+      } else {
+        stats.existing++;
       }
-    }
+    };
+    for (const row of rows) store(row);
+    if (msgstore) recordBackupState(db, msgstore, account, jids, excluded);
   })();
 
+  if (!msgstore && !stats.imported) return stats;
   upsertIdentities(db, [...identities.values()]);
   stats.identities = identities.size;
   onImportComplete(db);

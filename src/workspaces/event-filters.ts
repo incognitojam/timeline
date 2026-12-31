@@ -29,7 +29,12 @@ const freshness = 2 * 86400000;
 function feeds() {
   const watched = new Set(listInboxSourceRows(getAppStateDb()).filter(row => row.config.enabled !== false)
     .map(row => inboxParser(row.config.parser)?.eventSource));
-  return eligible.filter(s => s !== "google-calendar" && (sourceFeed(s).kind === "sync" || watched.has(s)));
+  return eligible.filter(s => {
+    if (s === "google-calendar") return false;
+    if (watched.has(s)) return true;
+    const feed = sourceFeed(s);
+    return feed.kind === "sync" && (s !== "whatsapp" || feed.jobs.some(job => getSyncSourceRow(job.name)?.enabled));
+  });
 }
 
 export async function describeFilter(db: QueryExecutor, filter: EventFilter, forOwner = false) {

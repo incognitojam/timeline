@@ -110,6 +110,77 @@ describe("whatsapp parser", () => {
     ]);
   });
 
+  describe("edited texts", () => {
+    const original = { chat: ALICE, fromMe: false, keyId: "SENT", timestamp: T0, text: "Friday" };
+    const edited = { ...original, keyId: "EDIT", originalKeyId: original.keyId, text: "Saturday" };
+    const snapshot = (message: FixtureMessage, omit: string[] = []) =>
+      buildMsgstore({ chats: [{ jid: message.chat }], messages: [message] }, { omit });
+    const events = () => db.query<{ id: number; source_id: string; raw_data: string }, []>("SELECT * FROM events ORDER BY id").all();
+
+    it.each(["message_edit_info", "message_edit_info.original_key_id", "message_edit_info.message_row_id"])(
+      "keeps the current key without %s, then repairs it in place when edit information is available",
+      missing => {
+        using legacy = snapshot({ ...edited, reactions: [{ emoji: "👍", fromMe: true, timestamp: T0 + 1 }] }, [missing]);
+        run(legacy);
+        db.exec("UPDATE events SET raw_data = json_remove(raw_data, '$.origin')");
+        const before = events()[0]!;
+        expect(before.source_id).toBe("+447700900001:0:EDIT");
+        const raw = JSON.parse(before.raw_data);
+        expect(raw).toMatchObject({ key_id: "EDIT", reactions: ["👍"] });
+        using current = snapshot(edited);
+        expect(run(current)).toMatchObject({ imported: 0, updated: 1 });
+        const after = events()[0]!;
+        expect(events()).toEqual([{ ...before, source_id: "+447700900001:0:SENT", raw_data: after.raw_data }]);
+        expect(JSON.parse(after.raw_data)).toEqual({ ...raw, key_id: "SENT", edit_key_id: "EDIT" });
+        expect(run(current)).toMatchObject({ imported: 0, updated: 0, existing: 1 });
+        expect(events()).toEqual([after]);
+      },
+    );
+
+    it("keeps the first backup's text across edits and still picks up reactions", () => {
+      using first = snapshot(original);
+      using second = snapshot({ ...edited, reactions: [{ emoji: "👍", fromMe: true, timestamp: T0 + 1 }] });
+      run(first);
+      const id = events()[0]!.id;
+      expect(run(second)).toMatchObject({ imported: 0, updated: 1 });
+      expect(events()).toMatchObject([{ id, content: original.text, source_id: "+447700900001:0:SENT" }]);
+      expect(JSON.parse(events()[0]!.raw_data)).toMatchObject({ text_data: original.text, key_id: "SENT", edit_key_id: "EDIT", reactions: ["👍"] });
+    });
+
+    it("does not overwrite or merge two occupied keys", () => {
+      using first = snapshot(original);
+      using legacy = snapshot(edited, ["message_edit_info"]);
+      run(first);
+      run(legacy);
+      const before = events();
+      expect(before).toHaveLength(2);
+      using current = snapshot({ ...edited, reactions: [{ emoji: "👍", fromMe: true, timestamp: T0 + 1 }] });
+      expect(run(current)).toMatchObject({ imported: 0, updated: 0 });
+      expect(events()).toEqual(before);
+    });
+
+    it("never moves an edit key from a different time, direction or chat", () => {
+      using legacy = buildMsgstore({ chats: [{ jid: ALICE }, { jid: BOB }], messages: [
+        { ...edited, timestamp: T0 - 1 }, { ...edited, fromMe: true }, { ...edited, chat: BOB },
+      ] }, { omit: ["message_edit_info"] });
+      run(legacy);
+      const before = events();
+      using current = snapshot(edited);
+      expect(run(current)).toMatchObject({ imported: 1, updated: 0 });
+      expect(events().slice(0, 3)).toEqual(before);
+      expect(events()[3]?.source_id).toBe("+447700900001:0:SENT");
+    });
+
+    it("repairs the edit key after resolving the old chat's LID", () => {
+      using legacy = snapshot({ ...edited, chat: BOB_LID }, ["message_edit_info"]);
+      run(legacy);
+      const id = events()[0]!.id;
+      using current = buildMsgstore({ chats: [{ jid: BOB }], messages: [{ ...edited, chat: BOB }], lidMap: { [BOB_LID]: BOB } });
+      expect(run(current).imported).toBe(0);
+      expect(events()).toMatchObject([{ id, source_id: "+447700900002:0:SENT", conversation_id: "+447700900002" }]);
+    });
+  });
+
   describe("reactions", () => {
     const text = { chat: ALICE, fromMe: true, keyId: "K", timestamp: T0, text: "original" };
     const reaction = (emoji: string, offset: number, sender?: string) =>
@@ -578,6 +649,7 @@ describe("whatsapp parser", () => {
         "message_add_on (0 rows): _id, chat_row_id, from_me, sender_jid_row_id, parent_message_row_id, timestamp, message_add_on_type, expiry_duration_in_secs, expiry_timestamp, expiry_type",
         "message_add_on_reaction (0 rows): message_add_on_row_id, reaction",
         "message_call_log (0 rows): message_row_id, call_log_row_id",
+        "message_edit_info (0 rows): message_row_id, original_key_id",
         "message_ephemeral (0 rows): message_row_id",
         "missing for import: none",
       ].join("\n"),
