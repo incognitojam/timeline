@@ -574,6 +574,30 @@ describe("scheduler", () => {
     expect(listJobs({ kind: "sync", source, limit: 10 }, getAppStateDb())).toHaveLength(0);
   });
 
+  test("staggers first runs, but never by more than a source's own interval", async () => {
+    const intervals = ["1h", "1h", "1h", "1h", "1m"];
+    const sources = intervals.map((_, i) => `scheduler-test-stagger-${i}`);
+    sources.forEach((source, i) => insertSyncSource(source, true, intervals[i]));
+    const config = testConfig(sources[0]);
+    config.scheduler.stagger = true;
+    const scheduler = new Scheduler(config, {
+      syncSources: sources.map((name): SyncSource => ({
+        name, description: name, enabled: true, canSync: async () => null,
+        sync: async () => ({ source: name, success: true, eventsAdded: 0, eventsUpdated: 0, durationMs: 0 }),
+      })),
+    });
+    const start = Date.now();
+    try {
+      await scheduler.start();
+      const waits = getAppStateDb()
+        .query<{ next_run_at: string }, []>("SELECT next_run_at FROM scheduler_state WHERE source LIKE 'scheduler-test-stagger-%' ORDER BY source")
+        .all().map(({ next_run_at }) => Math.round((new Date(next_run_at + "Z").getTime() - start) / 10_000) * 10);
+      expect(waits).toEqual([0, 30, 60, 90, 60]);
+    } finally {
+      await scheduler.stop();
+    }
+  });
+
   test("reloadSyncConfig unschedules a disabled source", async () => {
     const source = `scheduler-test-${crypto.randomUUID()}`;
     insertSyncSource(source);
