@@ -27,7 +27,7 @@ export default function EventRedirect() {
     if (!Number.isFinite(eventId) || eventId <= 0) return null;
     const ev = await fetchEvent(eventId);
     if (ev) {
-      if (search.panel === "t3" && ev.conversation_id && (ev.source === "discord" || ev.source === "google-messages")) {
+      if (search.panel === "t3" && ev.conversation_id && (ev.source === "discord" || ev.source === "google-messages" || ev.source === "whatsapp")) {
         navigate(buildConversationUrl(ev.source, ev.conversation_id) + "?panel=t3" +
           (typeof search.follow === "string" ? "&follow=" + encodeURIComponent(search.follow) : ""), { replace: true });
         return ev;

@@ -33,7 +33,7 @@ export function conversationFollows(db: QueryExecutor, origin: string, allowed: 
     }
     if ("filter" in action) return subscribeFilter(db, action.filter, target, origin, authorized);
     const event = await visibleMessage(db, action.event_id);
-    if (!event?.conversationId) return { error: "Choose a visible Discord server or Google Messages message from query_events." };
+    if (!event?.conversationId) return { error: "Choose a visible Discord server post, Google Messages text or WhatsApp message from query_events." };
     const result = await subscribe(db, event.conversationId, event.source, target, origin, {
       environmentId: target.environmentId, account: event.account, authorized,
     });

@@ -58,13 +58,13 @@ export interface T3Target {
   chat: T3Choice;
 }
 
-export type FollowSource = "discord" | "google-messages";
-export const DISCORD_SUBSCRIPTION = "/api/discord/subscription";
-export const GOOGLE_MESSAGES_SUBSCRIPTION = "/api/google-messages/subscription";
-
+export type FollowSource = "discord" | "google-messages" | "whatsapp";
 export function subscriptionPath(source: FollowSource) {
-  return source === "discord" ? DISCORD_SUBSCRIPTION : GOOGLE_MESSAGES_SUBSCRIPTION;
+  return `/api/${source}/subscription`;
 }
+export const DISCORD_SUBSCRIPTION = subscriptionPath("discord");
+export const GOOGLE_MESSAGES_SUBSCRIPTION = subscriptionPath("google-messages");
+export const WHATSAPP_SUBSCRIPTION = subscriptionPath("whatsapp");
 
 export type ConversationSubscription = { rows: ConversationFollow[]; direct: boolean; unavailable?: string };
 export type ConversationFollow = { agent?: boolean; target?: T3Target; id: string; lastAccepted: string | null; problem: string | null };

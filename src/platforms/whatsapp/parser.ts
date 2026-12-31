@@ -183,7 +183,7 @@ interface Resolved {
  * resolves. Pairs are never removed, so once a LID resolves it can only
  * become disputed, never resolve to another number.
  */
-class JidMap {
+export class JidMap {
   private readonly lidToPhone = new Map<string, string>();
   private readonly phoneToLid = new Map<string, string>();
   private readonly disputed = new Set<string>();
