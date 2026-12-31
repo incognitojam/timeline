@@ -54,12 +54,12 @@ const events = () => db.query<{ id: number; raw_data: string; content: string },
   FROM events WHERE source = 'whatsapp' ORDER BY id
 `).all();
 
-test("Mac and backup in either order converge in place despite clock differences and a newly resolved LID", async () => {
+test("Mac and backup in either order converge in place despite an edit, clock differences and a newly resolved LID", async () => {
   using mac = buildChatStorage(path, chats, [dm, { ...reply, messageType: 7 }]);
   const nightly = {
     chats: [{ jid: phone }, { jid: group, subject: "New title" }],
     messages: [
-      { ...dm, chat: phone, timestamp: dm.timestamp + 1000 },
+      { ...dm, chat: phone, timestamp: dm.timestamp + 1000, text: "Good afternoon", originalKeyId: dm.keyId, keyId: "EDIT" },
       { ...reply, timestamp: dm.timestamp + 1800123, reactions: [{ emoji: "👍", timestamp: dm.timestamp + 1900000, fromMe: true }] },
     ],
     lidMap: { [lid]: phone },
@@ -72,7 +72,8 @@ test("Mac and backup in either order converge in place despite clock differences
   expect(backup(nightly).imported).toBe(0);
   const completed = events();
   expect(completed.map(e => e.id)).toEqual(provisional.map(e => e.id));
-  expect(completed[0]).toMatchObject({ source_id: "+447700900001:0:ONE", timestamp: new Date(dm.timestamp + 1000).toISOString() });
+  expect(completed[0]).toMatchObject({ source_id: "+447700900001:0:ONE", content: "Good afternoon", timestamp: new Date(dm.timestamp + 1000).toISOString() });
+  expect(JSON.parse(completed[0]!.raw_data)).toMatchObject({ origin: "backup", key_id: "ONE", edit_key_id: "EDIT", text_data: "Good afternoon" });
   expect(JSON.parse(completed[1]!.raw_data)).toMatchObject({ origin: "backup", reactions: ["👍"], timestamp: dm.timestamp + 1800123 });
   expect(db.query("SELECT reaction_count FROM messages WHERE id=?").get(completed[1]!.id)).toEqual({ reaction_count: 1 });
   deleteSyncState(app, source.name);
@@ -97,7 +98,7 @@ test("only ordinary text in eligible chats, retrying unseen chats on a new backu
     ...extras.map(c => ({ ...dm, chat: c.jid })),
     ...[1, 6, 10, 14, 41, 43].map(messageType => ({ ...dm, keyId: String(messageType), messageType })),
   ]);
-  backup({ chats: [chats[0]!, blocked, ...extras], messages: [{ ...dm, keyId: "EXPIRED", disappearing: true }] });
+  backup({ chats: [chats[0]!, blocked, ...extras], messages: [{ ...dm, keyId: "EXPIRED-EDIT", originalKeyId: "EXPIRED", disappearing: true }] });
   expect(await run()).toMatchObject({ eventsAdded: 1, metadata: { waiting: 1, notImported: { "disappearing:message": 1, "disappearing:chat": 1 } } });
   expect((await run()).metadata?.skipReason).toContain("next WhatsApp backup");
   appendText(mac, { ...dm, messageType: 6, keyId: "SYSTEM" });
@@ -189,7 +190,7 @@ test("reads only committed WAL rows while another process writes, without changi
   backup({ chats, messages: [] });
   buildChatStorage(path, chats, []).close();
   const child = Bun.spawn([process.execPath, "-e", `
-    import { Database } from "bun:sqlite";
+    import { Database } from "./src/db/sqlite";
     import { appendText } from "./src/platforms/whatsapp/chat-storage-fixture";
     const db = new Database(process.argv[1]);
     const message = ${JSON.stringify(dm)};
