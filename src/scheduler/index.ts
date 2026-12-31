@@ -250,8 +250,8 @@ export class Scheduler {
       // Initialize/update state in database
       this.updateSourceState(sourceName, intervalMs, true);
 
-      // Schedule the source
-      this.scheduleSource(sourceName, syncSource, sourceConfig, intervalMs, staggerDelayMs);
+      // A source that checks every minute or two shouldn't wait behind every other source.
+      this.scheduleSource(sourceName, syncSource, sourceConfig, intervalMs, Math.min(staggerDelayMs, intervalMs));
       staggerDelayMs += staggerIncrement;
     }
 
