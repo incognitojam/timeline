@@ -21,7 +21,7 @@ import { getDb, initDb } from "../../db/schema";
 import { runLocalWork } from "../../jobs/local-work";
 import { listJobs } from "../../jobs/store";
 import type { SyncOptions, SyncResult } from "../../sync/types";
-import { checkPage, type DiscordChannel, DiscordClient, discordRequestHold, MESSAGE_PAGE_SIZE } from "./client";
+import { ChannelUnavailableError, checkPage, type DiscordChannel, DiscordClient, discordRequestHold, isThreadType, MESSAGE_PAGE_SIZE } from "./client";
 import type { ChannelContext } from "./event-converter";
 import { createMessageStore, finishMessageStore, type MessageStore } from "./message-store";
 import { type DiscordApiSyncState, discordSyncSource, hasNoNewMessages, isForbiddenChannelCached } from "./sync";
@@ -46,7 +46,7 @@ export interface FastPass {
   /** Skip reason for a pass that found nothing new. */
   quietReason: string;
   /** The channels to check, listed after the account check. */
-  list(client: DiscordClient, state: DiscordApiSyncState): Promise<ListedChannel[]>;
+  list(client: DiscordClient, state: DiscordApiSyncState, onForbidden: (id: string) => void): Promise<ListedChannel[]>;
   /** Records anything else about the fetched channels, saved with their cursors. */
   update?(latest: DiscordApiSyncState, channelIds: string[]): void;
 }
@@ -96,19 +96,28 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
   let outcome: SyncResult;
   try {
     await verifyDiscordAccount(client, token, listedState);
-    const listed = await pass.list(client, listedState);
+    const forbidden: Record<string, string> = {};
+    const listed = await pass.list(client, listedState, (id) => {
+      forbidden[id] = new Date().toISOString();
+    });
     const moved = (state: DiscordApiSyncState) =>
       listed.filter(({ channel }) =>
+        (!isThreadType(channel.type) || state.channelCursors[channel.id]) &&
         !hasNoNewMessages(state, channel.id, channel.last_message_id) &&
         !isForbiddenChannelCached(state, channel.id, Date.now())
       );
-    if (moved(listedState).length === 0) {
+    if (moved(listedState).length + Object.keys(forbidden).length === 0) {
       outcome = skipped(pass.quietReason);
     } else {
       outcome = await runLocalWork(options.localWork, options.signal, async () => {
         // Read again: a full sync may have run since the listing.
         const state = getSyncState<DiscordApiSyncState>(appDb, "discord-api");
         if (state?.userId !== listedState.userId) throw new Error("Discord sync state changed during the pass");
+        const channels = moved(state);
+        if (!channels.length) {
+          saveChannelProgress(appDb, state, [], forbidden);
+          return skipped(pass.quietReason);
+        }
         const db = getDb();
         initDb(db);
         store = createMessageStore({
@@ -120,8 +129,7 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
           signal: options.signal,
           verbose: options.verbose,
         });
-        const channels = moved(state);
-        await storeChannels(client, db, store, state, channels, appDb, pass, options.signal);
+        await storeChannels(client, db, store, state, channels, appDb, pass, forbidden, options.signal);
         if (store.totals.added + store.totals.edited + store.totals.tombstonesCleared === 0) {
           return skipped(pass.quietReason);
         }
@@ -169,9 +177,9 @@ async function storeChannels(
   channels: ListedChannel[],
   appDb: Database,
   pass: FastPass,
+  forbidden: Record<string, string>,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const forbidden: Record<string, string> = {};
   const onForbidden = (channelId: string) => {
     forbidden[channelId] = new Date().toISOString();
   };
@@ -179,7 +187,12 @@ async function storeChannels(
     for (const { channel, context } of channels) {
       let pages = 0;
       for await (const batch of client.fetchMessages(channel.id, state.channelCursors[channel.id], { onForbidden })) {
-        await checkPage(client, channel.id, state.channelCursors[channel.id], batch, `${pass.source}: Discord paged channel`);
+        try {
+          await checkPage(client, channel.id, state.channelCursors[channel.id], batch, `${pass.source}: Discord paged channel`);
+        } catch (error) {
+          if (isThreadType(channel.type) && error instanceof ChannelUnavailableError) break;
+          throw error;
+        }
         await store.storeBatch(batch, context);
         // storeBatch can finish after an abort; a cancelled pass must not report success.
         if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
