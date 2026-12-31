@@ -10,6 +10,7 @@ import { isWhatsAppGroup } from "../../lib/routes";
 import { getSourceColorStyle } from "../../lib/source-styles";
 import type { TimelineEvent } from "../../lib/types";
 import { IconChevronRight, IconFavorite, IconGraphicEq, IconImage } from "../../ui/icons";
+import { storedPhoto } from "../../lib/contact-photos";
 import Avatar from "../Avatar";
 
 type Chat = EventGroupData<TimelineEvent>;
@@ -88,11 +89,7 @@ function faces(group: Chat) {
     if (seen.has(key)) continue;
     if (namesOnly && !identity?.name && !identity?.username && (id.startsWith("phone:") || id.startsWith("whatsapp:lid:"))) continue;
     seen.add(key);
-    const url = identity?.avatarUrl;
-    // A cached contact can point to an external CDN. Opening a day mustn't contact it.
-    const local = url && (url.startsWith("data:image/") ||
-      (URL.canParse(url, location.href) && new URL(url, location.href).origin === location.origin));
-    participants.push({ name: getDisplayName(id), url: local ? url : null, resolvedName: identity?.name });
+    participants.push({ name: getDisplayName(id), url: storedPhoto(identity?.avatarUrl), resolvedName: identity?.name });
     if (participants.length === 3) break;
   }
   return participants;
