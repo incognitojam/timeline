@@ -12,7 +12,8 @@ import type { SyncOptions, SyncResult, SyncSource } from "../../sync/types";
 import { importMacMessages, type MacMessage, normaliseAccount, tableColumns, TEXT_MESSAGE_TYPE } from "./parser";
 
 const SOURCE = "whatsapp-mac";
-const NO_ACCESS = "macOS doesn’t let Timeline read WhatsApp’s messages yet. On the Mac, turn on Timeline or bun in System Settings → Privacy & Security → Full Disk Access";
+const NO_ACCESS = "macOS doesn’t let Timeline read WhatsApp’s messages yet. On the Mac, turn on Timeline in System Settings → Privacy & Security → Full Disk Access";
+const CLOSED = "WhatsApp isn’t open on this Mac. Open it to receive messages";
 // macOS keeps this file for programs with Full Disk Access.
 const PROTECTED_FILE = "/Library/Application Support/com.apple.TCC/TCC.db";
 const COLUMNS = {
@@ -90,8 +91,9 @@ function readChanges(path: string, account: string, previous?: Cursor) {
   const stat = (name: string) => statSync(name, { bigint: true, throwIfNoEntry: false });
   const main = stat(path);
   if (!main) return { reason: "Install WhatsApp for Mac and link it to your phone" };
+  // WhatsApp empties its WAL when it's idle too, so an empty one doesn't mean it's closed.
   const wal = stat(path + "-wal");
-  if (!wal?.size || !stat(path + "-shm")) return { reason: "WhatsApp appears closed. Open it on this Mac to receive messages" };
+  if (!wal || !stat(path + "-shm")) return { reason: CLOSED };
   const file = `${main.dev}:${main.ino}:${main.birthtimeNs}`;
   const stamp = `${main.size}:${main.mtimeNs}:${wal.ino}:${wal.size}:${wal.mtimeNs}`;
   const cursor = previous?.file === file && previous.account === account ? previous : undefined;
@@ -118,7 +120,7 @@ function canOpen(path: string): boolean {
   }
 }
 
-export async function syncWhatsAppMac(options: SyncOptions, path: string, protectedFile: string): Promise<SyncResult> {
+export async function syncWhatsAppMac(options: SyncOptions, path: string, protectedFile: string, isOpen: () => boolean): Promise<SyncResult> {
   const start = Date.now();
   const result = (fields: Partial<SyncResult>): SyncResult => ({
     source: SOURCE, success: true, eventsAdded: 0, eventsUpdated: 0, durationMs: Date.now() - start, ...fields,
@@ -128,7 +130,7 @@ export async function syncWhatsAppMac(options: SyncOptions, path: string, protec
     `${count} ${count === 1 ? "message is" : "messages are"} waiting for the next WhatsApp backup to confirm chat timers`;
   const quiet = (waiting: number) => waiting
     ? skip(waitingReason(waiting), { waiting })
-    : skip("No new WhatsApp messages", { requests: 1 });
+    : isOpen() ? skip("No new WhatsApp messages", { requests: 1 }) : skip(CLOSED);
   const app = getAppStateDb();
   const account = inboxAccount();
   if (!account) return skip("Set up one enabled WhatsApp encrypted backup inbox account first");
@@ -182,5 +184,6 @@ export const whatsappMacSyncSource: SyncSource = {
     options,
     join(homedir(), "Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite"),
     PROTECTED_FILE,
+    () => Bun.spawnSync(["/usr/bin/pgrep", "-x", "WhatsApp"]).success,
   ),
 };

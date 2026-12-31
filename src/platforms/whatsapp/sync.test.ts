@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deleteSyncState, getAppStateDb, getSyncState } from "../../db/app-state";
@@ -27,11 +27,13 @@ const app = getAppStateDb();
 let db: Database;
 let path: string;
 let protectedFile: string;
+let open: boolean;
 
 beforeEach(() => {
   path = join(mkdtempSync(join(tmpdir(), "WhatsApp Mac ")), "ChatStorage.sqlite");
   protectedFile = path + ".protected";
   writeFileSync(protectedFile, "");
+  open = true;
   db = getDb();
   initDb(db);
   insertInboxSource(app, "mac-test", { type: "local", local: "whatsapp", account, parser: "whatsapp-backup" });
@@ -48,7 +50,7 @@ function backup(store: Msgstore) {
   using snapshot = buildMsgstore(store);
   return importMsgstore(db, snapshot, { sourceAccount: account, importBatch: "nightly" });
 }
-const run = () => syncWhatsAppMac({ config: { sources: {} }, verbose: false }, path, protectedFile);
+const run = () => syncWhatsAppMac({ config: { sources: {} }, verbose: false }, path, protectedFile, () => open);
 const events = () => db.query<{ id: number; raw_data: string; content: string }, []>(`
   SELECT id, source_id, source_account, type, timestamp, title, content, people, conversation_id, raw_data
   FROM events WHERE source = 'whatsapp' ORDER BY id
@@ -135,7 +137,7 @@ test("rechecks chat timers after a backup that ran while waiting to store", asyn
   backup({ chats, messages: [] });
   const localWork = new LocalWorkGate();
   const pending = localWork.run(() => backup({ chats: [{ jid: lid, disappearingSeconds: 60 }], messages: [] }));
-  const pass = syncWhatsAppMac({ localWork, config: { sources: {} }, verbose: false }, path, protectedFile);
+  const pass = syncWhatsAppMac({ localWork, config: { sources: {} }, verbose: false }, path, protectedFile, () => open);
   await pending;
   expect((await pass).eventsAdded).toBe(0);
   expect(events()).toEqual([]);
@@ -170,13 +172,20 @@ test("catches up by insertion order after days offline and folds unchanged passe
   expect((await run()).metadata?.skipReason).toContain("link");
   const writer = buildChatStorage(path, chats, [dm]);
   expect((await run()).eventsAdded).toBe(1);
+  appendText(writer, { ...dm, keyId: "IDLE" });
   writer.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  expect(statSync(path + "-wal").size).toBe(0);
+  expect((await run()).eventsAdded).toBe(1);
+  expect((await run()).metadata?.skipReason).toContain("No new");
+  open = false;
+  expect((await run()).metadata?.skipReason).toContain("isn’t open");
   writer.close();
-  expect((await run()).metadata?.skipReason).toContain("closed");
+  expect((await run()).metadata?.skipReason).toContain("isn’t open");
+  open = true;
   using reopened = new Database(path);
   appendText(reopened, { ...dm, keyId: "LATE", timestamp: dm.timestamp - 5 * 86400000 });
   expect((await run()).eventsAdded).toBe(1);
-  expect(events()[1]).toMatchObject({ source_id: `${lid}:0:LATE` });
+  expect(events()[2]).toMatchObject({ source_id: `${lid}:0:LATE` });
   const scheduled = () => runSyncSource({
     appDb: app, source: { ...source, canSync: async () => null, sync: run }, config: { sources: {} }, scheduled: true, intervalMs: 60_000,
   });
