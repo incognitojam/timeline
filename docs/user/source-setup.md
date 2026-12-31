@@ -375,7 +375,7 @@ Workout cards automatically draw saved route outlines in the browser. Select an 
 
 1. In [comma Connect](https://connect.comma.ai/), select your device and copy its 16-character dongle ID from the URL.
 2. Open **Sync → Add source → comma.ai**. Enter the **Device ID** in Settings and save.
-3. Sign in at [jwt.comma.ai](https://jwt.comma.ai/) and copy the token into **Set comma.ai token**. This grants access to your comma account. Keep it private and replace it here when it expires.
+3. Sign in at [useradmin.comma.ai](https://useradmin.comma.ai/), choose **Get JWT** and copy the token into **Set comma.ai token**. This grants access to your comma account. Keep it private and replace it here when it expires after 90 days.
 4. Enable automatic sync and save. Choose **Sync Now** to import immediately.
 
 Enabling this source stores precise GPS routes and Connect identifiers in Timeline’s private app state and its backups. These stay separate from timeline events, MCP and exports. Timeline downloads coordinates only for the map. It does not retain signed URLs or download thumbnails, footage or logs.

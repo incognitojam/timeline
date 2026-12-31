@@ -17,7 +17,7 @@ function connection(config?: Record<string, unknown>) {
   const device = deviceId.safeParse(config?.dongleId);
   if (!device.success) throw new CommaError(deviceHelp);
   const token = getSecret(secret);
-  if (!token || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw new CommaError("Set a JWT from jwt.comma.ai in Sync settings");
+  if (!token || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) throw new CommaError("Set a JWT from useradmin.comma.ai in Sync settings");
   return { device: device.data, token };
 }
 
@@ -35,7 +35,7 @@ export const commaSyncSource: SyncSource = {
     const result = z.strictObject({ dongleId: deviceId.nullish() }).safeParse(patch);
     return result.success ? { settings: result.data } : { error: deviceHelp, field: "settings.dongleId" };
   },
-  secrets: [{ name: secret, label: "comma.ai token", description: "Get a JWT from jwt.comma.ai. This token grants account access." }],
+  secrets: [{ name: secret, label: "comma.ai token", description: "Sign in at useradmin.comma.ai and choose Get JWT. The token lasts 90 days and grants account access." }],
   async canSync(config) {
     try {
       connection(config);
