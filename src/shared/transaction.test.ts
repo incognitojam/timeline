@@ -64,10 +64,38 @@ describe("transaction display", () => {
     }) };
     const description = { label: "Description", value: "CAFE #42 Eastgate" };
     expect(describeTransaction(event).details).toEqual([]);
-    expect(describeTransaction(event, undefined, true).details).toEqual([description]);
+    expect(describeTransaction(event, undefined, "Alice").details).toEqual([description]);
     expect(describeTransaction({ ...event, location_name: "Station Road" }).details).toContainEqual(description);
     const other = { ...event, raw_data: event.raw_data.replace("CAFE #42 Eastgate", "Lunch voucher") };
     expect(describeTransaction(other).details).toEqual([{ label: "Description", value: "Lunch voucher" }]);
+  });
+
+  it("names the contact and the shared tab, keeping Monzo's name in the details", () => {
+    const payment = (amount: number, raw: object) => ({
+      source: "monzo", source_account: "uk_retail", type: "transaction", raw_data: JSON.stringify({
+        amount, currency: "GBP", description: "Alice Jane Example", counterparty: { name: "Alice Jane Example" },
+        tab: { name: "Cabin weekend" }, metadata: { p2p_initiator: "tab" }, ...raw,
+      }),
+    });
+    const legal = { label: "Name on Monzo", value: "Alice Jane Example" };
+    const tab = { label: "Shared tab", value: "Cabin weekend" };
+    expect(describeTransaction(payment(3955, {}), undefined, "Alice")).toMatchObject({
+      title: "From Alice", meta: "Shared tab: Cabin weekend · Monzo Personal", details: [legal],
+    });
+    expect(describeTransaction(payment(-100, {}), undefined, "Alice Jane Example")).toMatchObject({ title: "To Alice Jane Example" });
+    expect(describeTransaction(payment(-100, {}), undefined, "Alice Jane Example").details).not.toContainEqual(legal);
+    expect(describeTransaction(payment(3955, { notes: "Thanks!" }), undefined, "Alice")).toMatchObject({
+      meta: "Thanks! · Monzo Personal", details: [legal, tab],
+    });
+    expect(describeTransaction(payment(3955, { counterparty: { user_id: "user_1" } }), undefined, "Alice")).toMatchObject({
+      title: "From Alice", meta: "Shared tab: Cabin weekend · Monzo Personal",
+    });
+    const refund = describeTransaction(payment(500, { notes: "Refund", tab: null }), undefined, "Alice");
+    expect(refund).toMatchObject({ title: "Alice", meta: "Refund · Monzo Personal", details: [legal] });
+    expect(describeTransaction(payment(-900, { counterparty: null, merchant: { name: "Shop" }, category: "groceries", tab: { name: "Groceries" } })).details)
+      .toContainEqual({ label: "Shared tab", value: "Groceries" });
+    const bought = payment(-900, { counterparty: null, merchant: { name: "Cafe" }, description: "CAFE", metadata: { tab_id: "tab_1" } });
+    expect(describeTransaction(bought)).toMatchObject({ title: "Cafe", meta: "Monzo Personal", details: expect.arrayContaining([tab]) });
   });
 
   it("names a payment's category only when the icon doesn't already say it", () => {

@@ -1,10 +1,12 @@
 import { describeTransaction, monzoText } from "@shared/transaction";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
+import { storedPhoto } from "../../lib/contact-photos";
 import { formatTime } from "../../lib/format";
-import { getSenderIdentifier, getSenderLabel } from "../../lib/identities";
+import { getAvatarUrl, getContactId, getSenderIdentifier, getSenderLabel } from "../../lib/identities";
 import { useInboxSources } from "../../lib/queries";
 import type { TimelineEvent } from "../../lib/types";
+import Avatar from "../Avatar";
 import {
   IconArrowDownward, IconChevronDown, IconCommute, IconCreditCard, IconPayments,
   IconReceipt, IconReceiptLong, IconRestaurant, IconShoppingBag, IconShoppingCart, IconSwapHoriz, IconUndo,
@@ -44,9 +46,9 @@ function Row(props: Props & { account?: string }) {
     const identifier = getSenderIdentifier(props.event);
     if (typeof identifier !== "string") return null;
     const name = monzoText(getSenderLabel(props.event));
-    return name ? { identifier, name } : null;
+    return name ? { identifier, name, linked: getContactId(identifier) !== null } : null;
   });
-  const card = createMemo(() => describeTransaction(props.event, props.account, !!person()));
+  const card = createMemo(() => describeTransaction(props.event, props.account, person()?.linked ? person()?.name : ""));
   const expandable = () => !!person() || card().details.length > 0;
   const [open, setOpen] = createSignal(false);
   const summary = () => (
@@ -70,6 +72,11 @@ function Row(props: Props & { account?: string }) {
           <span class="block mt-0.5 text-xs text-muted-foreground">{meta()}</span>
         }</Show>
       </span>
+      <Show when={card().contact ? person() : null}>{contact =>
+        <span class="self-center" aria-hidden="true">
+          <Avatar name={contact().name} url={storedPhoto(getAvatarUrl(contact().identifier))} class="@max-lg:size-[26px] @max-lg:text-[10px]" />
+        </span>
+      }</Show>
     </>
   );
   return (

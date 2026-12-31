@@ -12,3 +12,10 @@ export function avatarSrc(url: string | null | undefined) {
   const version = url?.startsWith("/api/contacts/") && revisions[url];
   return version ? `${url}?v=${version}` : url;
 }
+
+/** Undefined for a photo on another website, which opening a day mustn't contact. */
+export function storedPhoto(url: string | null | undefined) {
+  if (!url) return;
+  const stored = url.startsWith("data:image/") || (URL.canParse(url, location.href) && new URL(url, location.href).origin === location.origin);
+  return stored ? url : undefined;
+}

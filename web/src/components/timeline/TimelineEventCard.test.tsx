@@ -101,11 +101,33 @@ describe("transaction cards", () => {
     const click = vi.fn();
     const view = render(() => <TransactionCard event={monzo} onPersonClick={click} />);
     const opener = view.getByRole("button", { name: /Card check/ });
+    expect(view.queryByText("AL")).toBeNull();
     fireEvent.click(opener);
     const person = view.getByRole("button", { name: "Alice" });
     expect(opener).not.toContainElement(person);
     fireEvent.click(person);
     expect(click).toHaveBeenCalledWith("monzo:user_123", "monzo", expect.any(MouseEvent));
+  });
+
+  it("shows the contact's name and stored photo, but never loads one from another website", () => {
+    const event = { ...monzo, raw_data: JSON.stringify({ amount: 3955, currency: "GBP", counterparty: { name: "Alice Jane Example" } }) };
+    const contact = { name: "Alice", username: null, contactId: 7, isSelf: false };
+    const card = (avatarUrl: string) => {
+      populateCache({ "monzo:user_123": { ...contact, avatarUrl } });
+      return render(() => <TransactionCard event={event} onPersonClick={vi.fn()} />);
+    };
+    const stored = card("/api/contacts/7/photo");
+    expect(stored.getByRole("button", { name: /From Alice\s*\+£39.55/ })).toBeVisible();
+    expect(stored.container.querySelector("img")).toHaveAttribute("src", "/api/contacts/7/photo");
+    stored.unmount();
+    const elsewhere = card("https://photos.example.com/alice.png");
+    expect(elsewhere.container.querySelector("img")).toBeNull();
+    expect(elsewhere.getByText("AL")).toBeInTheDocument();
+    elsewhere.unmount();
+    populateCache({ "monzo:user_123": { ...contact, contactId: null, avatarUrl: null } });
+    const unlinked = render(() => <TransactionCard event={event} onPersonClick={vi.fn()} />);
+    expect(unlinked.getByRole("button", { name: /From Alice Jane Example\s*\+£39.55/ })).toBeVisible();
+    expect(unlinked.queryByText("AL")).toBeNull();
   });
 
   it("omits a link to the owner", () => {

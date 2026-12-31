@@ -66,7 +66,7 @@ function monzoRate(row: Record<string, unknown>) {
   return `${original} · 1 ${code} ≈ ${rate.toFixed(3)} ${local}`;
 }
 
-function fields(event: TransactionEvent, bankAccount?: string) {
+function fields(event: TransactionEvent, bankAccount: string | undefined, contact: string) {
   const raw = read(event.raw_data);
   const account = text(event.source_account);
   if (event.source === "amex") {
@@ -89,11 +89,16 @@ function fields(event: TransactionEvent, bankAccount?: string) {
   const description = text(raw.description);
   const typeLabel = event.type === "transaction" ? "" : types.get(event.type);
   const category = text(raw.category) || text(merchant.category);
+  const legalName = monzoText(object(raw.counterparty).name);
+  // A card check can be filed under someone without being a payment to them.
+  const known = raw.counterparty ? contact : "";
+  const tab = monzoText(object(raw.tab).name);
   return {
     value: typeof raw.amount === "number" ? raw.amount / 100 : NaN, code: text(raw.currency),
     pot: /^pot_\w+$/.test(description), description: monzoText(description),
     category: monzoText(category) || typeLabel || "",
-    merchant: monzoText(merchant.name), person: monzoText(object(raw.counterparty).name), notes: monzoText(raw.notes),
+    merchant: monzoText(merchant.name), person: known || legalName, contact: known, legalName, notes: monzoText(raw.notes),
+    tab, settledTab: tab && object(raw.metadata).p2p_initiator === "tab" ? "Shared tab: " + tab : "",
     account: ["Monzo", accounts.get(account)].filter(Boolean).join(" "), rate: monzoRate(raw),
   };
 }
@@ -123,6 +128,9 @@ function detailsFor(row: Fields, kind: string, address: string, visible: string[
     seen.add(value.toLowerCase());
     details.push({ label, value });
   }
+  if (row.contact && row.contact !== row.legalName) add("Name on Monzo", row.legalName);
+  // A tab can share its name with a category or a note, so it's listed regardless.
+  if (row.tab && !visible.includes(row.settledTab)) details.push({ label: "Shared tab", value: row.tab });
   add("Address", address || row.address);
   add("Note", row.notes);
   if (!row.pot) {
@@ -150,23 +158,26 @@ function storedValues(row: Fields, event: TransactionEvent) {
   return { amount, incoming, fallback: event.source === "monzo" ? monzoText(fallback) : fallback, potName: monzoText(match?.[3]) };
 }
 
-/** bankAccount is the display name from inbox settings, never the internal source key. */
-export function describeTransaction(event: TransactionEvent, bankAccount?: string, hasPerson = false) {
-  const row = fields(event, bankAccount);
+/**
+ * bankAccount is the display name from inbox settings, never the internal
+ * source key. contact is what Timeline calls the person it's filed under.
+ */
+export function describeTransaction(event: TransactionEvent, bankAccount?: string, contact = "") {
+  const row = fields(event, bankAccount, contact);
   const { amount, incoming, fallback, potName } = storedValues(row, event);
   // Monzo resolves a pot ID to its name only in the stored title.
   const pot = row.pot;
   const kind = pot ? "Transfer" : kindOf(event, row, incoming);
   const direction = pot || kind === "Card payment" || !amount || row.value === 0 ? "neutral" : incoming ? "in" : "out";
-  const name = row.party || row.merchant || row.description || fallback || kind;
+  const name = row.party || row.merchant || row.contact || row.description || fallback || kind;
   const category = categoryName(row.category);
   const display = summary(row, name, kind, category, incoming, pot ? potName || "Savings pot" : "");
   const account = row.account;
   const meta = [...new Set([display.subtitle, pot ? "" : account].filter(value => value && value !== display.title))];
   return {
-    title: display.title, amount, direction, category, kind, account, meta: meta.join(" · "),
+    title: display.title, contact: row.contact, amount, direction, category, kind, account, meta: meta.join(" · "),
     dateOnly: isDateOnlyTransaction(event),
-    details: detailsFor(row, kind, event.source === "monzo" ? monzoText(event.location_name) : text(event.location_name), [display.title, ...meta], hasPerson),
+    details: detailsFor(row, kind, event.source === "monzo" ? monzoText(event.location_name) : text(event.location_name), [display.title, ...meta], !!contact),
   } as const;
 }
 
@@ -178,6 +189,6 @@ function summary(row: Fields, name: string, kind: string, category: string, inco
   }
   if (kind === "Card payment") return { title: kind, subtitle: "" };
   if (kind === "Refund") return { title: name.replace(/ REFUND$/i, ""), subtitle: kind };
-  if (row.person) return { title: (incoming ? "From " : "To ") + row.person, subtitle: row.notes || "" };
+  if (row.person) return { title: (incoming ? "From " : "To ") + row.person, subtitle: row.notes || row.settledTab || "" };
   return { title: name, subtitle: category };
 }
