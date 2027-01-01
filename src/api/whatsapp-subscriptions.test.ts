@@ -57,8 +57,8 @@ function backup(messages: FixtureMessage[], lidMap = {}, disappearingSeconds = 0
   using store = buildMsgstore({ messages, lidMap, chats: [{ jid: phone, disappearingSeconds }, { jid: bob }, { jid: lid }, { jid: group, subject }] });
   return importMsgstore(db, store, options);
 }
-function mac(chat: string, key: string) {
-  return importMacMessages(db, [{ _id: 1, chat_jid: chat, key_id: key, text_data: key, timestamp: future,
+function mac(chat: string, key: string, text: string | null = key, timestamp = future) {
+  return importMacMessages(db, [{ _id: 1, fresh: 1, recent: 1, deleted: text === null ? 1 : 0, chat_jid: chat, key_id: key, text_data: text, timestamp,
     chat_subject: null, session_type: 0, from_me: 0, message_type: 0, status: null, sender_jid: null }], options);
 }
 const eventId = (text: string) => db.query<{ id: number }, [string, string]>(
@@ -176,6 +176,31 @@ test("an idle agent follow moves to the number chat and delivers only the next m
   expect(JSON.stringify(await follow(address, "list", signal))).not.toMatch(/447700|100000|@lid/);
   expect((await api.request(url(number), { method: "DELETE", headers, body: JSON.stringify({ stop: id }) })).status).toBe(200);
   expect(await follow(address, "list", signal)).toEqual({ text: "[]" });
+});
+
+test.each(["conversation", "filter"])("%s follows skip edits and withdraw deleted texts from a retry", async kind => {
+  backup([message(phone, "old")]);
+  setSystemTime(new Date(Date.now() - 60000));
+  if (kind === "conversation") await start(number);
+  else await follow(address, { filter: { source: "whatsapp" } }, signal);
+  setSystemTime();
+  const timestamp = Date.now() - 1000;
+  backup([message(phone, "sent", { timestamp })]);
+  await tick();
+  expect(sends).toHaveLength(1);
+  expect(mac(phone, "sent", "edited", timestamp).stats.updated).toBe(1);
+  setSystemTime(new Date(Date.now() + 3600000));
+  await tick();
+  expect(sends).toHaveLength(1);
+  backup([message(phone, "withdrawn", { timestamp })]);
+  reject = true;
+  await tick();
+  expect(sends[1]?.message).toContain("withdrawn");
+  expect(mac(phone, "withdrawn", null, timestamp).stats.updated).toBe(1);
+  reject = false;
+  await tick();
+  expect(sends).toHaveLength(2);
+  expect(getSyncState<{ pending: number[] }[]>(state, DISCORD_SUBSCRIPTIONS_KEY)?.[0]?.pending).toEqual([]);
 });
 
 test("a pending retry keeps its delivery ID when the chat moves", async () => {

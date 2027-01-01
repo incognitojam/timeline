@@ -441,7 +441,7 @@ describe("whatsapp parser", () => {
       if (origin === "backup") run(group(DAVE_LID));
       else {
         run(buildMsgstore({ chats: [{ jid: GROUP }], messages: [] }));
-        importMacMessages(db, [{ _id: 1, chat_jid: GROUP, key_id: "G1", text_data: "hello", timestamp: T0,
+        importMacMessages(db, [{ _id: 1, fresh: 1, recent: 1, deleted: 0, chat_jid: GROUP, key_id: "G1", text_data: "hello", timestamp: T0,
           chat_subject: null, session_type: 1, from_me: 0, message_type: 0, status: null, sender_jid: DAVE_LID }],
           { sourceAccount: OWNER, importBatch: "mac" });
       }
