@@ -9,7 +9,7 @@ import { wrapDatabase } from "../db/pool";
 import { getDb } from "../db/schema";
 import { insertInboxSource } from "../inbox/sources-store";
 import { DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
-import { CHANNEL_TYPE } from "../platforms/discord/client";
+import { CHANNEL_TYPE, dateToSnowflake } from "../platforms/discord/client";
 import { runSourceOnce } from "../sync/once";
 import { DISCORD_SUBSCRIPTION, T3_FOLLOWS } from "../shared/t3-integration";
 import { deliverGmailSubscriptions, deliverSubscriptions, subscribeGmail } from "../workspaces/subscriptions";
@@ -146,15 +146,16 @@ test.each([dm, group])("the DM pass alone delivers new messages in %s once, incl
   link("alice", "Alice Example");
   const input = { t3: address, event_id: Number(post("history", id)) };
   expect(await session.call("follow_events", input)).toContain("Following new");
+  const base = BigInt(dateToSnowflake(new Date()));
   const message = (n: number, author: typeof owner, content: string, type = 0) => ({
-    id: String(810000000000000000n + BigInt(n)), channel_id: id, type, author, content,
+    id: String(base + BigInt(n)), channel_id: id, type, flags: 0, author, content,
     timestamp: future, edited_timestamp: null, mentions: [], mention_roles: [], attachments: [], embeds: [],
   });
   const messages = [
     message(7, alice, "deleted"), message(6, alice, "", 6), message(5, alice, "New name", 4),
     message(4, alice, ""), message(3, owner, "yes", 19), message(2, alice, "call", 3), message(1, alice, "ready?"),
   ];
-  {
+  const sync = async () => {
     using discord = spyOn(globalThis, "fetch").mockImplementation((async input => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/users/@me")) return Response.json(owner);
@@ -164,11 +165,16 @@ test.each([dm, group])("the DM pass alone delivers new messages in %s once, incl
       if (url.pathname.endsWith(`/channels/${id}/messages`)) return Response.json(messages);
       throw new Error("Unexpected Discord request");
     }) as typeof fetch);
-    expect((await runSourceOnce("discord-dms")).result).toMatchObject({ success: true, eventsAdded: messages.length });
-  }
-  db.run("UPDATE events SET source_deleted_observed_at=? WHERE source_id=?", [future, messages[0]!.id]);
+    return (await runSourceOnce("discord-dms")).result;
+  };
+  expect(await sync()).toMatchObject({ success: true, eventsAdded: messages.length });
+  db.run("UPDATE events SET source_deleted_observed_at=? WHERE source_id=?", [future, messages.shift()!.id]);
   await tick();
+  const saved = getSyncState<object[]>(state, DISCORD_SUBSCRIPTIONS_KEY)!;
+  messages.at(-1)!.content = "edited";
+  expect(await sync()).toMatchObject({ success: true, eventsAdded: 0, eventsUpdated: 1 });
   await tick();
+  expect(getSyncState<object[]>(state, DISCORD_SUBSCRIPTIONS_KEY)).toEqual(saved);
   expect(send.batches.map(b => b.messages)).toEqual([{ conversation, posts: [
     { time: future, author: "alice", contact: "Alice Example", text: "ready?" },
     { time: future, author: "alex", is_self: true, text: "yes" },

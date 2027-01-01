@@ -649,6 +649,9 @@ export class DiscordClient {
   private signal?: AbortSignal;
   private stats = createStats();
 
+  // A DM recheck can yield to the full sync between retries or emoji lookups.
+  requestGuard?: { beforeRequest(): void; onForbidden(): void };
+
   constructor(token: string, signal?: AbortSignal) {
     this.headers = {
       Authorization: token,
@@ -710,6 +713,16 @@ export class DiscordClient {
     }
   }
 
+  private async observeResponse(res: Response) {
+    if (res.status === 403) this.requestGuard?.onForbidden();
+    if (res.status === 429) this.stats.rateLimit429Count++;
+    await discordRequestHold.observe(res);
+    if (res.status === 429) {
+      this.checkAborted();
+      throw new DiscordRequestStoppedError(`Discord returned HTTP 429. ${discordRequestHold.cooldown ?? ""}`.trim());
+    }
+  }
+
   private async fetchWithRetry(url: string, maxRetries = 8): Promise<Response> {
     const route = classifyDiscordRoute(url);
 
@@ -721,6 +734,7 @@ export class DiscordClient {
         await this.rateLimit();
         this.checkAborted();
         discordRequestHold.check();
+        this.requestGuard?.beforeRequest();
         requestStartedAt = Date.now();
         this.lastRequestTime = requestStartedAt;
         this.stats.totalRequests++;
@@ -734,12 +748,7 @@ export class DiscordClient {
         const routeStatusCounts = (this.stats.routeStatusCounts[route] ??= {});
         incrementCounter(routeStatusCounts, status);
 
-        if (res.status === 429) this.stats.rateLimit429Count++;
-        await discordRequestHold.observe(res);
-        if (res.status === 429) {
-          this.checkAborted();
-          throw new DiscordRequestStoppedError(`Discord returned HTTP 429. ${discordRequestHold.cooldown ?? ""}`.trim());
-        }
+        await this.observeResponse(res);
 
         if (res.status >= 500 || res.status === 408) {
           void res.body?.cancel().catch(() => {});
@@ -771,7 +780,7 @@ export class DiscordClient {
       } catch (e) {
         // Re-throw abort errors immediately
         if (e instanceof DOMException && e.name === "AbortError") throw e;
-        if (e instanceof DiscordRequestStoppedError || attempt === maxRetries) {
+        if (e instanceof DiscordRequestStoppedError || e instanceof ChannelUnavailableError || attempt === maxRetries) {
           if (requestStartedAt > 0) {
             recordRouteDuration(
               this.stats.routeDurationMs,
