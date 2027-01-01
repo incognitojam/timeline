@@ -77,6 +77,7 @@ describe("HealthDashboard queries", () => {
     cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it("keeps the dashboard mounted while loading but clears it after a period fails", async () => {
@@ -275,6 +276,7 @@ describe("HealthDashboard queries", () => {
   });
 
   it("forwards a recent year into the current calendar year", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-09-01T12:00:00Z") });
     vi.stubGlobal("fetch", vi.fn((input: string | URL | Request) => {
       const url = new URL(String(input), "http://example.com");
       if (url.pathname === "/api/health/biomarkers") {
