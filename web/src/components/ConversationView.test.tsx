@@ -426,6 +426,7 @@ describe("ConversationView", () => {
   });
 
   it.each([false, true])("keeps the selected WhatsApp group's account out of the URL and in the header (shared transition %s)", async animated => {
+    vi.stubGlobal("EventSource", class extends EventTarget { close() {} });
     const transition = vi.fn((update: () => Promise<void>) => {
       const finished = update();
       return { ready: new Promise<void>(() => {}), finished, skipTransition: vi.fn() };

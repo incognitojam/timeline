@@ -1,4 +1,5 @@
 import { recordingsRoutes } from "./recordings";
+import { changeStream } from "./changes";
 import { addDayAiMetadata, claudeProjectOptions } from "./day-ai";
 import { recordingContacts, recordingContactId, recordingPerson } from "../shared/recording-contacts";
 import { visibleMessageAttachment } from "../platforms/google-messages/shared/visible-media";
@@ -536,6 +537,7 @@ app.use("*", cors());
 
 // Mount sub-routes
 app.route("/", authRoutes);
+app.get("/api/changes", changeStream);
 app.route("/", gmailReviews.routes);
 app.route("/", statusRoutes);
 app.route("/", jobsRoutes);

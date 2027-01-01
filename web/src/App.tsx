@@ -213,14 +213,14 @@ export default function App() {
     <Router root={Layout} scrollRestoration>
       <Route path={ROUTES.TIMELINE} component={TimelineView} preload={preloadTimeline} />
       <Route path={ROUTES.CONTACTS} component={ContactsView} preload={preloadContacts} />
-      <Route path={ROUTES.CONVERSATIONS} component={suspenseRoute(ConversationsListView, "conversations")} preload={preloadConversations} />
+      <Route path={ROUTES.CONVERSATIONS} component={ConversationsListView} preload={preloadConversations} />
       <Route path={ROUTES.SERVERS} component={suspenseRoute(DiscordServersView, "servers")} />
       <Route path={ROUTES.SERVER} component={suspenseRoute(DiscordServerView, "server")} />
       <Route path={ROUTES.HEALTH} component={suspenseRoute(HealthDashboard, "health")} />
       <Route path={ROUTES.CODING} component={suspenseRoute(WakaTimeOverview, "coding")} />
       <Route path={ROUTES.CODING_PROJECT} component={suspenseRoute(WakaTimeProjectView, "project")} />
-      <Route path={ROUTES.CODING_CONVERSATIONS} component={suspenseRoute(CodingConversationsListView, "coding agent sessions")} preload={preloadCodingConversations} />
-      <Route path={ROUTES.AI_CHATS} component={suspenseRoute(AiChatsListView, "AI chats")} preload={preloadAiChats} />
+      <Route path={ROUTES.CODING_CONVERSATIONS} component={CodingConversationsListView} preload={preloadCodingConversations} />
+      <Route path={ROUTES.AI_CHATS} component={AiChatsListView} preload={preloadAiChats} />
       <Route path={ROUTES.MUSIC} component={suspenseRoute(MusicOverview, "music")} />
       <Route path={ROUTES.MUSIC_PLAYLIST} component={suspenseRoute(MusicPlaylistView, "playlist")} preload={preloadMusicPlaylist} />
       <Route path={ROUTES.MUSIC_EXCLUDED} component={suspenseRoute(MusicExclusionsView, "music exclusions")} />

@@ -985,6 +985,10 @@ async function mockApi(page: Page): Promise<string[]> {
   await page.route((url) => url.pathname.startsWith("/api/"), async (route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/changes") {
+      await route.fulfill({ status: 204 });
+      return;
+    }
     if (request.method() === "POST" && pathname === "/api/page-timing") {
       await route.fulfill({ status: 204 });
       return;
