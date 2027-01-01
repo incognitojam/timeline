@@ -25,13 +25,14 @@ import type { DiscordPoll } from "./shared/forward";
 import {
   type DiscordClient,
   dateToSnowflake,
+  type NormalizedMessage,
   type NormalizedReaction,
   snowflakeToDate,
 } from "./client";
 import { DiscordRequestStoppedError } from "./request-hold";
 import { upsertEmojiRefs } from "./emoji-downloader";
 import { type EmojiRef, extractEmojiRefs } from "./emoji-extractor";
-import { reconcileDiscordMessage, tombstoneDiscordMessage } from "./message-reconciliation";
+import { inspectDiscordMessage, reconcileDiscordMessage, tombstoneDiscordMessage } from "./message-reconciliation";
 
 // Local observation data showed reaction growth is heavily front-loaded and
 // no meaningful changes at the longest sampled interval. The longest tier was
@@ -150,6 +151,68 @@ export function reactionsEqual(
   return true;
 }
 
+function compareRefetch(db: Database, sourceAccount: string, msg: NormalizedMessage) {
+  const change = inspectDiscordMessage(db, msg, sourceAccount);
+  if (!change) return;
+  const { stored, storedRaw, edited, tombstoneCleared } = change;
+  const prior = (storedRaw.reactions ?? []) as NormalizedReaction[];
+  const reactionsChanged = !reactionsEqual(prior, msg.reactions);
+  const priorPoll = storedRaw.poll as StoredPoll | undefined;
+  const poll = msg.poll && {
+    ...msg.poll,
+    results: msg.poll.results ?? priorPoll?.results,
+    ...(priorPoll?.voters ? { voters: priorPoll.voters } : {}),
+    ...(priorPoll?.voter_attempted_at ? { voter_attempted_at: priorPoll.voter_attempted_at } : {}),
+  };
+  const pollChanged = !!poll && JSON.stringify(priorPoll) !== JSON.stringify(poll);
+  return {
+    stored, edited, tombstoneCleared, reactionsChanged, pollChanged, prior, poll,
+    changed: edited || tombstoneCleared || reactionsChanged || pollChanged,
+  };
+}
+
+// The DM pass compares outside the local-work gate and only takes it for
+// actual changes. Only the full sync records observations at the age tiers.
+export async function prepareRefetch(
+  db: Database, sourceAccount: string, msg: NormalizedMessage,
+  fetchAuthors: () => Promise<NormalizedReaction[] | undefined>, tier?: (typeof TIERS)[number],
+) {
+  const change = compareRefetch(db, sourceAccount, msg);
+  if (!change) return;
+  const { prior, reactionsChanged } = change;
+  let reactions: NormalizedReaction[] | undefined = reactionsChanged ? msg.reactions : undefined;
+  if (reactions?.length && (!tier || tier.refreshAuthorsOnChange || prior.some(r => r.users?.length))) {
+    const fetched = await fetchAuthors();
+    // A positive count with no authors means the lookup failed. Leave the
+    // counts unchanged so the next DM pass or tier can try again.
+    if (tier && fetched) reactions = mergeStoredUsers(fetched, prior);
+    else reactions = fetched?.some(r => r.count > 0 && !r.users?.length) ? undefined : fetched;
+  }
+  if (!tier && !reactions && !change.edited && !change.tombstoneCleared && !change.pollChanged) return;
+
+  return {
+    ...change,
+    apply(writer: Database, observedAt: string) {
+      // The DM pass may have waited for another writer. Reuse the fetched
+      // authors but compare against current counts, voters and edit time.
+      const current = tier ? change : compareRefetch(writer, sourceAccount, msg);
+      if (!current?.changed) return false;
+      const { stored, edited, tombstoneCleared, reactionsChanged, pollChanged, poll } = current;
+      if (edited || tombstoneCleared) reconcileDiscordMessage(writer, msg, sourceAccount, observedAt);
+      if (reactionsChanged && reactions) {
+        writer.query("UPDATE events SET raw_data = json_set(raw_data, '$.reactions', json(?)) WHERE id = ?")
+          .run(JSON.stringify(reactions), stored.id);
+        if (!tier) upsertEmojiRefs(writer, extractEmojiRefs(msg));
+      }
+      if (pollChanged) {
+        writer.query("UPDATE events SET raw_data = json_set(raw_data, '$.poll', json(?)) WHERE id = ?")
+          .run(JSON.stringify(poll), stored.id);
+      }
+      return edited || tombstoneCleared || pollChanged || (reactionsChanged && !!reactions);
+    },
+  };
+}
+
 /**
  * For each (channel, tier), advance the per-tier cursor up to "now - tier_age",
  * re-fetching the band of messages that crossed the threshold since the
@@ -187,17 +250,6 @@ export async function rescanReactionTiers(
   // end so the downloader's later pass picks them up.
   const newEmojiRefs = new Map<string, EmojiRef>();
 
-  const findEvent = db.prepare(
-    `SELECT id, timestamp, json_extract(raw_data, '$.reactions') AS reactions_json,
-            json_extract(raw_data, '$.poll') AS poll_json
-     FROM events WHERE source = 'discord' AND source_id = ? AND source_account = ?`,
-  );
-  const updateReactions = db.prepare(
-    "UPDATE events SET raw_data = json_set(raw_data, '$.reactions', json(?)) WHERE source = 'discord' AND source_id = ? AND source_account = ?",
-  );
-  const updatePoll = db.prepare(
-    "UPDATE events SET raw_data = json_set(raw_data, '$.poll', json(?)) WHERE source = 'discord' AND source_id = ? AND source_account = ?",
-  );
   const upsertObservation = db.prepare(
     `INSERT OR REPLACE INTO discord_reaction_observations
        (event_id, tier, observed_at, age_ms, total_count, emoji_counts)
@@ -213,43 +265,22 @@ export async function rescanReactionTiers(
   );
 
   const processRefetchedMessage = async (
-    msg: Parameters<typeof reconcileDiscordMessage>[1],
+    msg: NormalizedMessage,
     tier: (typeof TIERS)[number],
     channelId: string,
   ): Promise<void> => {
     const reconciled = reconcileDiscordMessage(db, msg, sourceAccount, nowIso);
+    if (!reconciled.found) return;
     if (reconciled.edited) stats.messagesEdited++;
     if (reconciled.tombstoneCleared) stats.tombstonesCleared++;
-
-    const found = findEvent.get(msg.id, sourceAccount) as
-      | {
-          id: number;
-          timestamp: string;
-          reactions_json: string | null;
-          poll_json: string | null;
-        }
-      | undefined;
-    if (!found) return;
-
     stats.messagesReFetched++;
-    const stored: NormalizedReaction[] = found.reactions_json
-      ? JSON.parse(found.reactions_json)
-      : [];
-    const changed = !reactionsEqual(stored, msg.reactions);
-    const storedHasUsers = stored.some((reaction) => (reaction.users?.length ?? 0) > 0);
-    const captureUsers =
-      msg.reactions.length > 0 &&
-      changed &&
-      (storedHasUsers || tier.refreshAuthorsOnChange);
-    const nextReactions = captureUsers
-      ? mergeStoredUsers(
-          await client.fetchAllReactionUsers(channelId, msg.id, msg.reactions),
-          stored,
-        )
-      : msg.reactions;
 
-    if (changed) {
-      updateReactions.run(JSON.stringify(nextReactions), msg.id, sourceAccount);
+    const update = await prepareRefetch(db, sourceAccount, msg, () =>
+      client.fetchAllReactionUsers(channelId, msg.id, msg.reactions), tier);
+    if (!update) return;
+    update.apply(db, nowIso);
+    if (update.pollChanged) stats.pollsUpdated++;
+    if (update.reactionsChanged) {
       stats.reactionsUpdated++;
       for (const ref of extractEmojiRefs(msg)) {
         const existing = newEmojiRefs.get(ref.id);
@@ -263,26 +294,11 @@ export async function rescanReactionTiers(
       }
     }
 
-    if (msg.poll) {
-      const storedPoll: StoredPoll | null = found.poll_json
-        ? JSON.parse(found.poll_json)
-        : null;
-      const nextPoll: StoredPoll = {
-        ...msg.poll,
-        ...(storedPoll?.voters ? { voters: storedPoll.voters } : {}),
-        ...(storedPoll?.voter_attempted_at ? { voter_attempted_at: storedPoll.voter_attempted_at } : {}),
-      };
-      if (JSON.stringify(storedPoll) !== JSON.stringify(nextPoll)) {
-        updatePoll.run(JSON.stringify(nextPoll), msg.id, sourceAccount);
-        stats.pollsUpdated++;
-      }
-    }
-
     if (msg.reactions.length > 0) {
       const totalCount = msg.reactions.reduce((sum, reaction) => sum + reaction.count, 0);
-      const ageMs = nowMs - Date.parse(found.timestamp);
+      const ageMs = nowMs - Date.parse(update.stored.timestamp);
       upsertObservation.run(
-        found.id,
+        update.stored.id,
         tier.name,
         nowIso,
         ageMs,

@@ -1,13 +1,14 @@
 /**
  * Discord fast passes: short syncs run every couple of minutes on a claim loop
  * of their own (see scheduler/worker.ts), so new messages arrive between full
- * Discord syncs. A pass lists its channels, then fetches only the ones whose
- * `last_message_id` moved past their cursor. The DM pass (dm-pass.ts) lists
+ * Discord syncs. A pass lists its channels and fetches new messages where
+ * `last_message_id` moved past the cursor. The DM pass (dm-pass.ts) lists
  * DMs, the server pass (server-pass.ts) the channels of servers set to
- * `frequent`. The full sync keeps doing everything else.
+ * `frequent`. After saving new messages, the DM pass separately rechecks
+ * active conversations. It compares read-only and takes the gate for changes.
  *
  * The passes and the full sync share `discord-api` state. A pass reads it
- * again, fetches and stores only while holding the worker's local-work gate,
+ * again and stores new messages while holding the worker's local-work gate,
  * which a full sync, like every serial job, holds for its whole run, so the
  * two never run against that state at the same time. It saves only the
  * cursors it changed, merged into the latest state (saveChannelProgress).
@@ -47,6 +48,8 @@ export interface FastPass {
   quietReason: string;
   /** The channels to check, listed after the account check. */
   list(client: DiscordClient, state: DiscordApiSyncState, onForbidden: (id: string) => void): Promise<ListedChannel[]>;
+  /** Optional second step, after all new-message cursors have been saved. */
+  recheck?(client: DiscordClient, listed: ListedChannel[], account: string, options: SyncOptions, result: SyncResult): Promise<void>;
   /** Records anything else about the fetched channels, saved with their cursors. */
   update?(latest: DiscordApiSyncState, channelIds: string[]): void;
 }
@@ -93,7 +96,7 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
   const client = new DiscordClient(token, options.signal);
   // Set once messages start being stored, so a failed pass still reports them.
   let store: MessageStore | undefined;
-  let outcome: SyncResult;
+  let outcome: SyncResult | undefined;
   try {
     await verifyDiscordAccount(client, token, listedState);
     const forbidden: Record<string, string> = {};
@@ -143,10 +146,16 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
         });
       });
     }
+    if (pass.recheck && !options.signal?.aborted) {
+      await pass.recheck(client, listed, listedState.userId, options, outcome);
+      outcome.durationMs = Date.now() - startTime;
+    }
   } catch (error) {
+    const { eventsAdded, eventsUpdated } = outcome ?? storedCounts(store);
     const aborted = error instanceof DOMException && error.name === "AbortError";
     outcome = result({
-      ...storedCounts(store),
+      eventsAdded,
+      eventsUpdated,
       ...(aborted
         ? { metadata: { cancelled: true } }
         : { success: false, error: error instanceof Error ? error.message : String(error) }),
@@ -268,7 +277,7 @@ function storedCounts(store: MessageStore | undefined): Pick<SyncResult, "events
   };
 }
 
-function isFullSyncRunning(appDb: Database): boolean {
+export function isFullSyncRunning(appDb: Database): boolean {
   // A conversation refresh is a `discord` job too, with its target in the payload.
   return listJobs({ kind: "sync", source: discordSyncSource.name, status: "running" }, appDb)
     .some((job) => job.payload.refresh === undefined);

@@ -9,6 +9,7 @@ import {
 interface StoredDiscordEvent {
   id: number;
   type: string;
+  timestamp: string;
   raw_data: string;
   source_deleted_observed_at: string | null;
 }
@@ -57,7 +58,7 @@ function editFingerprint(rawData: Record<string, unknown>): string {
   return JSON.stringify({
     content: rawData.content ?? null,
     attachments: attachmentFingerprint(rawData.attachments),
-    flags: rawData.flags ?? null,
+    flags: rawData.flags ?? 0,
   });
 }
 
@@ -80,6 +81,27 @@ function mergeEditedFields(
   return next;
 }
 
+export function inspectDiscordMessage(db: Database, message: NormalizedMessage, sourceAccount: string) {
+  const stored = db.query(
+    `SELECT id, type, timestamp, raw_data, source_deleted_observed_at
+     FROM events
+     WHERE source = 'discord' AND source_id = ? AND source_account = ?`,
+  ).get(message.id, sourceAccount) as StoredDiscordEvent | null;
+
+  if (!stored) return;
+
+  const storedRaw = JSON.parse(stored.raw_data) as Record<string, unknown>;
+  const freshRaw = buildDiscordMessageRawData(message);
+  // A DM page may have waited for another sync that saw a newer edit.
+  const previousEdit = sourceEditedAt(storedRaw);
+  const incomingEdit = sourceEditedAt(freshRaw);
+  const older = previousEdit && (!incomingEdit || Date.parse(incomingEdit) < Date.parse(previousEdit));
+  const edited = !older && (previousEdit !== incomingEdit || editFingerprint(storedRaw) !== editFingerprint(freshRaw));
+  const tombstoneCleared = stored.source_deleted_observed_at !== null;
+
+  return { stored, storedRaw, freshRaw, edited, tombstoneCleared };
+}
+
 /**
  * Reconcile a message that Timeline has fetched again. Only source-owned edit
  * fields are replaced; locally enriched reactions, poll voters, call details,
@@ -91,20 +113,9 @@ export function reconcileDiscordMessage(
   sourceAccount: string,
   observedAt = new Date().toISOString(),
 ): ReconcileMessageResult {
-  const stored = db.prepare(
-    `SELECT id, type, raw_data, source_deleted_observed_at
-     FROM events
-     WHERE source = 'discord' AND source_id = ? AND source_account = ?`,
-  ).get(message.id, sourceAccount) as StoredDiscordEvent | null;
-
-  if (!stored) return { found: false, edited: false, tombstoneCleared: false };
-
-  const storedRaw = JSON.parse(stored.raw_data) as Record<string, unknown>;
-  const freshRaw = buildDiscordMessageRawData(message);
-  const edited =
-    sourceEditedAt(storedRaw) !== sourceEditedAt(freshRaw) ||
-    editFingerprint(storedRaw) !== editFingerprint(freshRaw);
-  const tombstoneCleared = stored.source_deleted_observed_at !== null;
+  const change = inspectDiscordMessage(db, message, sourceAccount);
+  if (!change) return { found: false, edited: false, tombstoneCleared: false };
+  const { stored, storedRaw, freshRaw, edited, tombstoneCleared } = change;
 
   if (!edited) {
     if (tombstoneCleared) {

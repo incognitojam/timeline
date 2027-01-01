@@ -42,7 +42,7 @@ function insertDiscordEvent(opts: InsertEventOptions): number {
     reactions: opts.reactions ?? [],
     poll: opts.poll,
     other_field: "preserved",
-    _channel: { id: "channel-1", guild_id: null },
+    _channel: { id: "channel-1", name: "general", guild_id: null },
   };
   const result = db
     .prepare(
@@ -62,6 +62,7 @@ function buildMsg(
     id,
     type: "Default",
     rawType: 0,
+    flags: 0,
     timestamp,
     timestampEdited: null,
     content: "hello",
@@ -141,6 +142,25 @@ describe("rescanReactionTiers", () => {
     expect(cursors["6h"]["channel-1"]).toBeDefined();
     expect(cursors["24h"]["channel-1"]).toBeDefined();
     expect(cursors["7d"]["channel-1"]).toBeDefined();
+  });
+
+  test("stores and counts an edit even when fetching the reaction authors fails", async () => {
+    const time = new Date(Date.now() - 2 * 3600_000);
+    const id = dateToSnowflake(time);
+    insertDiscordEvent({ id, timestamp: time.toISOString() });
+    const msg = buildMsg(id, time.toISOString(), [{ emoji: { id: null, name: "👍" }, count: 1 }]);
+    msg.content = "edited";
+    const client = fakeClient(new Map([["channel-1", [msg]]]));
+    client.fetchAllReactionUsers = async () => { throw new Error("authors unavailable"); };
+    const cursors = emptyCursors();
+    const before = dateToSnowflake(new Date(Date.now() - 3 * 3600_000));
+    cursors["1h"]["channel-1"] = before;
+
+    const stats = await rescanReactionTiers(client, db, cursors, ["channel-1"], { "channel-1": id }, ACCOUNT);
+    expect(stats).toMatchObject({ messagesEdited: 1, reactionsUpdated: 0 });
+    expect(cursors["1h"]["channel-1"]).toBe(before);
+    expect(db.query(`SELECT e.content, v.raw_data ->> '$.content' FROM events e
+      JOIN event_versions v ON v.event_id=e.id WHERE e.source_id=?`).values(id)).toEqual([["edited", "hello"]]);
   });
 
   test("new earlier tier repairs the gap from an existing later-tier cursor", async () => {
