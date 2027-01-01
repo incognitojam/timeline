@@ -1,7 +1,8 @@
 import { renderHook, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMessageScroller, type MessagePage, type MessagePageDelta } from "./createMessageScroller";
+import { ChangeStream } from "../../test/change-stream";
+import { createMessageScroller, type MessagePage, type MessagePageDelta, type MessageScrollerOptions } from "./createMessageScroller";
 
 // Controllable IntersectionObserver: records instances so a test can find the
 // observer watching a given sentinel and fire its callback to simulate the
@@ -321,68 +322,322 @@ describe("createMessageScroller", () => {
     await waitFor(() => expect(result.isAtEnd()).toBe(true));
   });
 
-  describe("auto-refetch clock", () => {
-    beforeEach(() => vi.useFakeTimers());
-    afterEach(() => vi.useRealTimers());
+  describe("stored changes", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      ChangeStream.stub();
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
 
-    it("auto-refetches newer messages from the newest loaded item cursor", async () => {
-      const loadAfter = vi.fn(async (cursor: string): Promise<MessagePageDelta<number>> => {
-        return cursor === "c2"
-          ? { items: [3], hasMore: false, nextCursor: null }
-          : { items: [], hasMore: false, nextCursor: null };
+    const empty = { items: [], hasMore: false, nextCursor: null };
+    function openScroller(options: Partial<MessageScrollerOptions<number>> = {}) {
+      const loadAfter = vi.fn<MessageScrollerOptions<number>["loadAfter"]>().mockResolvedValue(empty);
+      const hook = renderHook(() => createMessageScroller<number>({
+        key: () => "k",
+        loadInitial: async () => page({ items: [1, 2] }),
+        loadBefore: async () => empty,
+        loadAfter,
+        autoRefetch: { getCursor: (item) => `c${item}` },
+        ...options,
+      }));
+      const viewport = makeViewport();
+      hook.result.viewportRef(viewport);
+      return { ...hook, loadAfter, viewport };
+    }
+
+    function reconnect() {
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      ChangeStream.connections.at(-1)?.onopen?.();
+    }
+
+    it("rechecks a top sentinel that intersected during catch-up", async () => {
+      const loadBefore = vi.fn().mockResolvedValue(empty);
+      const { result, cleanup, loadAfter } = openScroller({
+        loadInitial: async () => page({ items: [1, 2], hasBefore: true, beforeCursor: "older" }),
+        loadBefore,
       });
-      const { result, cleanup } = renderHook(() =>
-        createMessageScroller<number>({
-          key: () => "k",
-          loadInitial: async () => page({ items: [1, 2] }),
-          loadBefore: async () => ({ items: [], hasMore: false, nextCursor: null }),
-          loadAfter,
-          autoRefetch: {
-            intervalMs: 5,
-            getCursor: (item) => `c${item}`,
-          },
-        })
-      );
-      result.viewportRef(makeViewport());
-
-      await vi.advanceTimersByTimeAsync(32);
-      expect(result.items()).toEqual([1, 2, 3]);
-
-      expect(loadAfter).toHaveBeenCalledWith("c2");
+      const slow = deferred<MessagePageDelta<number>>();
+      loadAfter.mockReturnValueOnce(slow.promise);
+      const top = document.createElement("div");
+      result.topSentinelRef(top);
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(50);
+      const first = MockIntersectionObserver.findObserving(top);
+      first?.trigger(true);
+      expect(loadBefore).not.toHaveBeenCalled();
+      slow.resolve(empty);
+      await vi.advanceTimersByTimeAsync(50);
+      const next = MockIntersectionObserver.findObserving(top);
+      expect(next).not.toBe(first);
+      next?.trigger(true);
+      expect(loadBefore).toHaveBeenCalledWith("older");
       cleanup();
     });
 
-    it("fetchNewest waits out a poll already in flight, then fetches again", async () => {
-      const stalePoll = deferred<MessagePageDelta<number>>();
-      const loadAfter = vi
-        .fn<(cursor: string) => Promise<MessagePageDelta<number>>>()
-        .mockReturnValueOnce(stalePoll.promise)
-        .mockResolvedValueOnce({ items: [3], hasMore: false, nextCursor: null });
-      const { result, cleanup } = renderHook(() =>
-        createMessageScroller<number>({
-          key: () => "k",
-          loadInitial: async () => page({ items: [1, 2] }),
-          loadBefore: async () => ({ items: [], hasMore: false, nextCursor: null }),
-          loadAfter,
-          autoRefetch: { intervalMs: 1000, getCursor: (item) => `c${item}` },
-        })
-      );
-      result.viewportRef(makeViewport());
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(loadAfter).toHaveBeenCalledTimes(1);
+    it("positions the initial focus before reading the newest cursor", async () => {
+      const positioned = vi.fn();
+      const { loadAfter, cleanup } = openScroller({ onInitialLoad: positioned });
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(60);
+      expect(positioned).toHaveBeenCalledBefore(loadAfter);
+      cleanup();
+    });
 
-      let settled = false;
-      const refreshed = result.fetchNewest().then(() => {
-        settled = true;
-      });
+    it("drains full pages while pinned and keeps following new messages", async () => {
+      const { loadAfter, result, cleanup } = openScroller();
+      loadAfter.mockResolvedValueOnce({ items: [3], hasMore: true, nextCursor: "next" })
+        .mockResolvedValueOnce({ items: [4], hasMore: true, nextCursor: "last" })
+        .mockResolvedValueOnce({ ...empty, items: [5] });
+      const [stream] = ChangeStream.connections;
+      stream.onopen?.();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(result.items()).toEqual([1, 2, 3, 4, 5]);
+      expect(result.hasAfter()).toBe(false);
+      stream.onmessage?.();
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(loadAfter.mock.calls.map(([cursor]) => cursor)).toEqual(["c2", "next", "last", "c5"]);
+      cleanup();
+    });
+
+    it("leaves remaining pages to the reader and checks again at the live edge", async () => {
+      const { viewport, result, cleanup, loadAfter } = openScroller();
+      Object.defineProperty(viewport, "scrollHeight", { value: 2000 });
+      const bottom = document.createElement("div");
+      result.bottomSentinelRef(bottom);
+      loadAfter.mockResolvedValueOnce({ items: [3], hasMore: true, nextCursor: "next" })
+        .mockResolvedValueOnce({ ...empty, items: [4] });
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(loadAfter).toHaveBeenCalledOnce();
+      MockIntersectionObserver.findObserving(bottom)?.trigger(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(loadAfter.mock.calls.map(([cursor]) => cursor)).toEqual(["c2", "next", "c4"]);
+      cleanup();
+    });
+
+    it("waits for a manual refresh on the first connection", async () => {
+      const { loadAfter, result, cleanup } = openScroller();
+      const slow = deferred<MessagePageDelta<number>>();
+      loadAfter.mockReturnValueOnce(slow.promise);
+      await vi.advanceTimersByTimeAsync(50);
+      const manual = result.fetchNewest();
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(loadAfter).toHaveBeenCalledOnce();
+      expect(loadAfter.mock.calls[0][1]?.aborted).toBe(false);
+      slow.resolve(empty);
+      await manual;
+      await vi.advanceTimersByTimeAsync(50);
+      expect(loadAfter).toHaveBeenCalledTimes(2);
+      cleanup();
+    });
+
+    it("abandons a hung refresh on reconnect and ignores the late response", async () => {
+      const { loadAfter, result, cleanup } = openScroller();
+      const hung = deferred<MessagePageDelta<number>>();
+      loadAfter.mockReturnValueOnce(hung.promise).mockResolvedValueOnce({ ...empty, items: [4] });
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(100);
+      reconnect();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(result.items()).toEqual([1, 2, 4]);
+      expect(loadAfter.mock.calls[0][1]?.aborted).toBe(true);
+      hung.resolve({ ...empty, items: [3] });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(result.items()).toEqual([1, 2, 4]);
+      cleanup();
+    });
+
+    it("lets a pane that joined after a change recover on the first reconnect", async () => {
+      const first = openScroller();
+      ChangeStream.connections[0].onopen?.();
+      ChangeStream.connections[0].onmessage?.();
+      const { loadAfter, result, cleanup } = openScroller();
+      loadAfter.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce({ ...empty, items: [3] });
+      await vi.advanceTimersByTimeAsync(100);
+      reconnect();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(result.items()).toEqual([1, 2, 3]);
+      cleanup();
+      first.cleanup();
+    });
+
+    it("reports the replacement's failure when a reconnect interrupts a manual refresh", async () => {
+      const { loadAfter, result, cleanup } = openScroller();
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(100);
+      loadAfter.mockImplementationOnce((_, signal) => new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))))
+        .mockRejectedValue(new Error("offline"));
+      const manual = expect(result.fetchNewest()).rejects.toThrow("offline");
       await vi.advanceTimersByTimeAsync(0);
-      expect(settled).toBe(false);
+      reconnect();
+      await vi.advanceTimersByTimeAsync(100);
+      await manual;
+      cleanup();
+    });
 
-      // The poll that started before the change comes back empty.
-      stalePoll.resolve({ items: [], hasMore: false, nextCursor: null });
+    it("stays pinned when a reconnect lands between adding messages and the next frame", async () => {
+      const { loadAfter, result, viewport, cleanup } = openScroller();
+      Object.defineProperty(viewport, "clientHeight", { value: 100 });
+      Object.defineProperty(viewport, "scrollHeight", { get: () => result.items().length * 50 });
+      viewport.scrollTo = vi.fn(({ top }: ScrollToOptions) => { viewport.scrollTop = top ?? 0; }) as typeof viewport.scrollTo;
+      const next = deferred<MessagePageDelta<number>>();
+      loadAfter.mockReturnValueOnce(next.promise);
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(100);
+      next.resolve({ ...empty, items: [3] });
+      for (let i = 0; result.items().length < 3 && i < 10; i++) await Promise.resolve();
+      reconnect();
+      expect(loadAfter.mock.calls[0][1]?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(viewport.scrollTop).toBe(50);
+      cleanup();
+    });
+
+    it("ignores a failed manual refresh after switching conversations", async () => {
+      const [key, setKey] = createSignal("a");
+      const { loadAfter, result, cleanup } = openScroller({ key });
+      const slow = Promise.withResolvers<MessagePageDelta<number>>();
+      loadAfter.mockReturnValueOnce(slow.promise);
+      await vi.advanceTimersByTimeAsync(50);
+      const manual = result.fetchNewest();
+      setKey("b");
+      slow.reject(new Error("old conversation"));
+      await expect(manual).resolves.toBeUndefined();
+      cleanup();
+    });
+
+    it("waits for older messages to finish loading before completing a manual refresh", async () => {
+      const older = deferred<MessagePageDelta<number>>();
+      const { loadAfter, result, cleanup } = openScroller({
+        loadInitial: async () => page({ items: [1, 2], hasBefore: true, beforeCursor: "older" }),
+        loadBefore: () => older.promise,
+      });
+      const top = document.createElement("div");
+      result.topSentinelRef(top);
+      await vi.advanceTimersByTimeAsync(50);
+      MockIntersectionObserver.findObserving(top)?.trigger(true);
+      const manual = result.fetchNewest();
+      expect(loadAfter).not.toHaveBeenCalled();
+      older.resolve({ ...empty, items: [0] });
+      await vi.advanceTimersByTimeAsync(100);
+      await manual;
+      expect(loadAfter).toHaveBeenCalledOnce();
+      cleanup();
+    });
+
+    it("catches up on open, stays quiet through heartbeats and fetches once after a change", async () => {
+      const { loadAfter, result, cleanup } = openScroller();
+      const [stream] = ChangeStream.connections;
+      stream.onopen?.();
+      for (let i = 0; i < 6; i++) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        stream.dispatchEvent(new Event("heartbeat"));
+      }
+      expect(loadAfter).toHaveBeenCalledOnce();
+      loadAfter.mockResolvedValueOnce({ ...empty, items: [3] });
+      stream.onmessage?.();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(loadAfter).toHaveBeenCalledTimes(2);
+      expect(loadAfter).toHaveBeenLastCalledWith("c2", expect.any(AbortSignal));
+      expect(result.items()).toEqual([1, 2, 3]);
+      cleanup();
+    });
+
+    it("waits out a slow fetch and coalesces a burst with one final fetch", async () => {
+      const { loadAfter, cleanup } = openScroller();
+      const slow = deferred<MessagePageDelta<number>>();
+      loadAfter.mockReturnValueOnce(slow.promise);
+      const [stream] = ChangeStream.connections;
+      stream.onopen?.();
+      await vi.advanceTimersByTimeAsync(100);
+      stream.onmessage?.();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(loadAfter).toHaveBeenCalledOnce();
+      slow.resolve({ ...empty, items: [3] });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(loadAfter).toHaveBeenCalledTimes(2);
+      expect(loadAfter).toHaveBeenLastCalledWith("c3", expect.any(AbortSignal));
+      stream.onmessage?.();
+      await vi.advanceTimersByTimeAsync(1000);
+      stream.onmessage?.();
+      await vi.advanceTimersByTimeAsync(900);
+      expect(loadAfter).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(loadAfter).toHaveBeenCalledTimes(3);
+      cleanup();
+    });
+
+    it("retries a failed fetch without another change", async () => {
+      const { result, loadAfter, cleanup } = openScroller();
+      loadAfter.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ ...empty, items: [3] });
+      const [stream] = ChangeStream.connections;
+      stream.onopen?.();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(result.items()).toEqual([1, 2]);
+      expect(result.error()).toBeNull();
+      stream.dispatchEvent(new Event("heartbeat"));
+      await vi.advanceTimersByTimeAsync(15_050);
+      expect(result.items()).toEqual([1, 2, 3]);
+      expect(loadAfter).toHaveBeenCalledTimes(2);
+      cleanup();
+    });
+
+    it("shares one connection, catches up after hiding and stops with the last pane", async () => {
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+      const first = openScroller();
+      const streams = ChangeStream.connections;
+      streams[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(50);
+      const second = openScroller();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(streams).toHaveLength(1);
+      expect(first.loadAfter).toHaveBeenCalledOnce();
+      expect(second.loadAfter).toHaveBeenCalledOnce();
+      streams[0].onmessage?.();
+      await vi.advanceTimersByTimeAsync(2050);
+      expect(first.loadAfter).toHaveBeenCalledTimes(2);
+      expect(second.loadAfter).toHaveBeenCalledTimes(2);
+      first.cleanup();
+      expect(streams[0].close).not.toHaveBeenCalled();
+      streams[0].onmessage?.();
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(streams[0].close).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(second.loadAfter).toHaveBeenCalledTimes(2);
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      streams[1].onopen?.();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(second.loadAfter).toHaveBeenCalledTimes(3);
+      streams[1].onmessage?.();
+      second.cleanup();
+      expect(streams[1].close).toHaveBeenCalledOnce();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(streams).toHaveLength(2);
+      expect(second.loadAfter).toHaveBeenCalledTimes(3);
+    });
+
+    it("fetchNewest waits for an existing fetch and then requests fresh messages", async () => {
+      const { result, cleanup, loadAfter } = openScroller();
+      const slow = deferred<MessagePageDelta<number>>();
+      loadAfter.mockReturnValueOnce(slow.promise).mockResolvedValueOnce({ ...empty, items: [3] });
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(100);
+      const refreshed = result.fetchNewest();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadAfter).toHaveBeenCalledOnce();
+      slow.resolve(empty);
       await vi.advanceTimersByTimeAsync(50);
       await refreshed;
-
       expect(loadAfter).toHaveBeenCalledTimes(2);
       expect(result.items()).toEqual([1, 2, 3]);
       cleanup();
@@ -403,15 +658,15 @@ describe("createMessageScroller", () => {
           loadBefore: async () => ({ items: [], hasMore: false, nextCursor: null }),
           loadAfter,
           autoRefetch: {
-            intervalMs: 5,
             getCursor: (item) => `c${item}`,
           },
         })
       );
       Object.defineProperty(viewport, "scrollHeight", { get: () => result.items().length * 50 });
       result.viewportRef(viewport);
+      ChangeStream.connections[0].onopen?.();
 
-      await vi.advanceTimersByTimeAsync(32);
+      await vi.advanceTimersByTimeAsync(65);
       expect(result.items()).toEqual([1, 2, 3]);
       expect(viewport.scrollTo).toHaveBeenCalledWith({ top: 50, behavior: "instant" });
 
@@ -437,14 +692,14 @@ describe("createMessageScroller", () => {
           loadBefore: async () => ({ items: [], hasMore: false, nextCursor: null }),
           loadAfter,
           autoRefetch: {
-            intervalMs: 5,
             getCursor: (item) => `c${item}`,
           },
         })
       );
       result.viewportRef(viewport);
+      ChangeStream.connections[0].onopen?.();
 
-      await vi.advanceTimersByTimeAsync(32);
+      await vi.advanceTimersByTimeAsync(65);
       expect(result.items()).toEqual([1, 2, 3]);
       await vi.advanceTimersByTimeAsync(32);
 
@@ -453,61 +708,31 @@ describe("createMessageScroller", () => {
       cleanup();
     });
 
-    it("does not auto-refetch while a newer page is already known", async () => {
-      const loadAfter = vi.fn(
-        async (): Promise<MessagePageDelta<number>> => ({ items: [], hasMore: false, nextCursor: null })
-      );
-      const { result, cleanup } = renderHook(() =>
-        createMessageScroller<number>({
-          key: () => "k",
-          loadInitial: async () => page({ items: [1, 2], hasAfter: true, afterCursor: "a1" }),
-          loadBefore: async () => ({ items: [], hasMore: false, nextCursor: null }),
-          loadAfter,
-          autoRefetch: {
-            intervalMs: 5,
-            getCursor: (item) => `c${item}`,
-          },
-        })
-      );
+    it("waits for pagination to reach the live edge before checking the newest cursor", async () => {
+      const newer = deferred<MessagePageDelta<number>>();
+      const loadAfter = vi.fn().mockReturnValueOnce(newer.promise).mockResolvedValue(empty);
+      const { result, cleanup } = renderHook(() => createMessageScroller<number>({
+        key: () => "k",
+        loadInitial: async () => page({ items: [1, 2], hasAfter: true, afterCursor: "a1" }),
+        loadBefore: async () => empty,
+        loadAfter,
+        autoRefetch: { getCursor: (item) => `c${item}` },
+      }));
       result.viewportRef(makeViewport());
-
-      await vi.advanceTimersByTimeAsync(0);
-      expect(result.isLoading()).toBe(false);
-      await vi.advanceTimersByTimeAsync(32);
-
+      const bottom = document.createElement("div");
+      result.bottomSentinelRef(bottom);
+      const [stream] = ChangeStream.connections;
+      stream.onopen?.();
+      await vi.advanceTimersByTimeAsync(50);
       expect(loadAfter).not.toHaveBeenCalled();
-      cleanup();
-    });
 
-    it("uses the dedicated auto-refetch loader when provided", async () => {
-      const loadAfter = vi.fn(
-        async (): Promise<MessagePageDelta<number>> => ({ items: [], hasMore: false, nextCursor: null })
-      );
-      const loadFreshAfter = vi.fn(
-        async (cursor: string): Promise<MessagePageDelta<number>> => cursor === "c2"
-          ? { items: [3], hasMore: false, nextCursor: null }
-          : { items: [], hasMore: false, nextCursor: null }
-      );
-      const { result, cleanup } = renderHook(() =>
-        createMessageScroller<number>({
-          key: () => "k",
-          loadInitial: async () => page({ items: [1, 2] }),
-          loadBefore: async () => ({ items: [], hasMore: false, nextCursor: null }),
-          loadAfter,
-          autoRefetch: {
-            intervalMs: 5,
-            getCursor: (item) => `c${item}`,
-            loadAfter: loadFreshAfter,
-          },
-        })
-      );
-      result.viewportRef(makeViewport());
-
-      await vi.advanceTimersByTimeAsync(32);
-      expect(result.items()).toEqual([1, 2, 3]);
-
-      expect(loadFreshAfter).toHaveBeenCalledWith("c2");
-      expect(loadAfter).not.toHaveBeenCalled();
+      MockIntersectionObserver.findObserving(bottom)?.trigger(true);
+      stream.onmessage?.();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(loadAfter.mock.calls).toEqual([["a1"]]);
+      newer.resolve({ ...empty, items: [3] });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(loadAfter.mock.calls).toEqual([["a1"], ["c3", expect.any(AbortSignal)]]);
       cleanup();
     });
 
@@ -522,16 +747,16 @@ describe("createMessageScroller", () => {
           loadBefore: async () => ({ items: [], hasMore: false, nextCursor: null }),
           loadAfter,
           autoRefetch: {
-            intervalMs: 5,
             getCursor: () => null,
           },
         })
       );
       result.viewportRef(makeViewport());
+      ChangeStream.connections[0].onopen?.();
 
       await vi.advanceTimersByTimeAsync(0);
       expect(result.isLoading()).toBe(false);
-      await vi.advanceTimersByTimeAsync(32);
+      await vi.advanceTimersByTimeAsync(65);
 
       expect(loadAfter).not.toHaveBeenCalled();
       cleanup();
@@ -551,15 +776,15 @@ describe("createMessageScroller", () => {
           loadBefore: async () => ({ items: [], hasMore: false, nextCursor: null }),
           loadAfter,
           autoRefetch: {
-            intervalMs: 5,
             getCursor: (item) => `c${item}`,
           },
         })
       );
       result.viewportRef(makeViewport());
+      ChangeStream.connections[0].onopen?.();
 
-      await vi.advanceTimersByTimeAsync(5);
-      expect(loadAfter).toHaveBeenCalledWith("c2");
+      await vi.advanceTimersByTimeAsync(50);
+      expect(loadAfter).toHaveBeenCalledWith("c2", expect.any(AbortSignal));
       setKey("b");
       await vi.advanceTimersByTimeAsync(0);
       expect(result.items()).toEqual([10, 20]);

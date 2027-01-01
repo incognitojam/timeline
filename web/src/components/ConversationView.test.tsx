@@ -2,7 +2,8 @@ import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { Suspense } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChangeStream } from "../../test/change-stream";
 import { queryKeys } from "../lib/queries";
 import type { TimelineEvent } from "../lib/types";
 import ConversationView from "./ConversationView";
@@ -50,6 +51,8 @@ function renderConversation(client: QueryClient, value = "/conversation/discord/
 }
 
 describe("ConversationView", () => {
+  beforeEach(ChangeStream.stub);
+
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -85,6 +88,29 @@ describe("ConversationView", () => {
     });
     return thread;
   }
+
+  it("starts a fresh request when reopening while the same cursor is still being fetched", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const thread = codingThread("claude-code");
+    const url = `/conversation/claude-code/${thread}#event-7`;
+    const fetchPage = window.fetch;
+    const requests: RequestInit[] = [];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init: RequestInit) => {
+      if (!String(input).includes("order=asc")) return fetchPage(input, init);
+      requests.push(init);
+      return new Promise<Response>(() => {});
+    });
+    const first = renderConversation(client, url);
+    ChangeStream.connections[0].onopen?.();
+    await waitFor(() => expect(requests).toHaveLength(1));
+    first.unmount();
+    renderConversation(client, url);
+    await waitFor(() => expect(ChangeStream.connections).toHaveLength(2));
+    ChangeStream.connections[1].onopen?.();
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[0].signal?.aborted).toBe(true);
+    expect(requests[1].signal?.aborted).toBe(false);
+  });
 
   it("folds activity between messages and preserves tool results and export selection", async () => {
     const thread = codingThread("t3code");
@@ -426,7 +452,6 @@ describe("ConversationView", () => {
   });
 
   it.each([false, true])("keeps the selected WhatsApp group's account out of the URL and in the header (shared transition %s)", async animated => {
-    vi.stubGlobal("EventSource", class extends EventTarget { close() {} });
     const transition = vi.fn((update: () => Promise<void>) => {
       const finished = update();
       return { ready: new Promise<void>(() => {}), finished, skipTransition: vi.fn() };

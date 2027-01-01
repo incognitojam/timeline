@@ -1,4 +1,5 @@
 import { type Accessor, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { CHANGE_REFRESH_INTERVAL_MS, CHANGE_RETRY_DELAY_MS, useTimelineChanges } from "./timeline-changes";
 
 /**
  * Headless bidirectional-pagination + scroll engine for conversation
@@ -45,8 +46,8 @@ export interface MessageScrollerOptions<T> {
   loadInitial: () => Promise<MessagePage<T>>;
   /** Load older items, prepended above the current window. */
   loadBefore: (cursor: string) => Promise<MessagePageDelta<T>>;
-  /** Load newer items, appended below the current window. */
-  loadAfter: (cursor: string) => Promise<MessagePageDelta<T>>;
+  /** A refresh supplies its own signal so it never joins an older pagination request. */
+  loadAfter: (cursor: string, signal?: AbortSignal) => Promise<MessagePageDelta<T>>;
   /**
    * Runs once after the initial page has painted (the sentinels and items are
    * in the DOM). Use it to settle the viewport — scroll to a focused message,
@@ -60,16 +61,9 @@ export interface MessageScrollerOptions<T> {
   messageElementId?: (id: string | number) => string;
   /** How far outside the viewport to begin prefetching. Default `"500px"`. */
   rootMargin?: string;
-  /**
-   * Poll for newer messages after the current newest item while the loaded
-   * window is already at the live edge. Consumers provide cursor creation so
-   * the scroll engine stays decoupled from the item shape.
-   */
+  /** Check for new messages on stored changes while the loaded window is at the live edge. */
   autoRefetch?: {
-    intervalMs: number;
     getCursor: (item: T) => string | null;
-    /** Fetch a fresh page for polling when cached pagination pages may still be fresh. */
-    loadAfter?: (cursor: string) => Promise<MessagePageDelta<T>>;
     /** Distance from the bottom that still counts as pinned. Default `32`. */
     stickToEndThresholdPx?: number;
   };
@@ -102,7 +96,7 @@ export interface MessageScroller<T> {
   /** Scroll a rendered message into view. Returns false if it is not loaded. */
   scrollToMessage: (id: string | number, behavior?: ScrollBehavior, block?: ScrollLogicalPosition) => boolean;
   /**
-   * Fetch messages newer than the newest loaded one now, after any poll already in flight.
+   * Fetch messages newer than the newest loaded one now, after any fetch already in flight.
    * Rejects with the fetch's error; does nothing when the window isn't at the live edge.
    */
   fetchNewest: () => Promise<void>;
@@ -123,8 +117,8 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
   const messageElementId = options.messageElementId ?? ((id: string | number) => `message-${id}`);
 
   const [items, setItems] = createSignal<T[]>([]);
-  const [isLoading, setIsLoading] = createSignal(true);
-  const [isLoadingBefore, setIsLoadingBefore] = createSignal(false);
+  const [initial, setInitial] = createSignal<"loading" | "positioning" | "ready">("loading");
+  const [loadingBefore, setLoadingBefore] = createSignal<Promise<void>>();
   const [isLoadingAfter, setIsLoadingAfter] = createSignal(false);
   const [beforeCursor, setBeforeCursor] = createSignal<string | null>(null);
   const [afterCursor, setAfterCursor] = createSignal<string | null>(null);
@@ -138,8 +132,7 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
   let bottomSentinelEl: HTMLElement | undefined;
   let topObserver: IntersectionObserver | undefined;
   let bottomObserver: IntersectionObserver | undefined;
-  let autoRefetchTimer: ReturnType<typeof setInterval> | undefined;
-  let isAutoRefetching = false;
+  const [inFlight, setInFlight] = createSignal<{ promise: Promise<void>; controller: AbortController }>();
   let loadGeneration = 0;
   let scrollRafScheduled = false;
 
@@ -183,7 +176,7 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
     if (topSentinelEl) {
       topObserver = new IntersectionObserver(
         (entries) => {
-          if (entries[0]?.isIntersecting && hasBefore() && !isLoadingBefore() && !isAutoRefetching) loadBefore();
+          if (entries[0]?.isIntersecting) void loadBefore();
         },
         { root: viewport, rootMargin }
       );
@@ -192,7 +185,7 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
     if (bottomSentinelEl) {
       bottomObserver = new IntersectionObserver(
         (entries) => {
-          if (entries[0]?.isIntersecting && hasAfter() && !isLoadingAfter() && !isAutoRefetching) loadAfter();
+          if (entries[0]?.isIntersecting) void loadAfter();
         },
         { root: viewport, rootMargin }
       );
@@ -204,9 +197,10 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
   const loadBefore = async () => {
     const cursor = beforeCursor();
     const viewport = viewportEl;
-    if (!cursor || isLoadingBefore() || isAutoRefetching || !hasBefore() || !viewport) return;
+    if (!cursor || loadingBefore() || inFlight() || !hasBefore() || !viewport) return;
 
-    setIsLoadingBefore(true);
+    const done = Promise.withResolvers<void>();
+    setLoadingBefore(done.promise);
     const scrollHeightBefore = viewport.scrollHeight;
     const generation = loadGeneration;
     try {
@@ -215,15 +209,13 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
       setItems((prev) => [...delta.items, ...prev]);
       setHasBefore(delta.hasMore);
       setBeforeCursor(delta.nextCursor);
-      raf(() => {
-        if (!isCurrentGeneration(generation)) return;
-        if (!bottomOrigin) viewport.scrollTop += viewport.scrollHeight - scrollHeightBefore;
-        setIsLoadingBefore(false);
-      });
+      await new Promise<void>(raf);
+      if (isCurrentGeneration(generation) && !bottomOrigin) viewport.scrollTop += viewport.scrollHeight - scrollHeightBefore;
     } catch (e) {
-      if (!isCurrentGeneration(generation)) return;
-      setError(String(e));
-      setIsLoadingBefore(false);
+      if (isCurrentGeneration(generation)) setError(String(e));
+    } finally {
+      if (isCurrentGeneration(generation)) setLoadingBefore(undefined);
+      done.resolve();
     }
   };
 
@@ -231,7 +223,7 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
   const loadAfter = async () => {
     const cursor = afterCursor();
     const viewport = viewportEl;
-    if (!cursor || isLoadingAfter() || isAutoRefetching || !hasAfter() || !viewport) return;
+    if (!cursor || isLoadingAfter() || inFlight() || !hasAfter() || !viewport) return;
 
     setIsLoadingAfter(true);
     const generation = loadGeneration;
@@ -256,77 +248,77 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
     }
   };
 
-  // Settles when the poll in flight finishes, with its error if it failed.
-  let autoRefetchInFlight: Promise<string | null> = Promise.resolve(null);
-  let settleAutoRefetch: (error: string | null) => void = () => {};
-  const endAutoRefetch = (error: string | null) => {
-    isAutoRefetching = false;
-    settleAutoRefetch(error);
-  };
-
-  const autoRefetchAfterNewest = async () => {
-    const autoRefetch = options.autoRefetch;
-    const viewport = viewportEl;
-    if (!autoRefetch || !viewport || isLoading() || isLoadingBefore() || isLoadingAfter() || isAutoRefetching || hasAfter()) {
-      return;
-    }
-
-    const currentItems = items();
-    const newest = currentItems[currentItems.length - 1];
-    if (!newest) return;
-
-    const cursor = autoRefetch.getCursor(newest);
-    if (!cursor) return;
-
-    isAutoRefetching = true;
-    autoRefetchInFlight = new Promise((resolve) => {
-      settleAutoRefetch = resolve;
-    });
+  const appendNewest = async (viewport: HTMLElement, cursor: string, signal: AbortSignal) => {
     const generation = loadGeneration;
-    try {
-      const delta = await (autoRefetch.loadAfter ?? options.loadAfter)(cursor);
-      if (!isCurrentGeneration(generation)) return;
-      const wasPinnedToEnd = isPinnedToEnd(viewport);
+    while (!signal.aborted) {
+      const delta = await options.loadAfter(cursor, signal);
+      if (signal.aborted || !delta.items.length) return;
+      const pinned = isPinnedToEnd(viewport);
       const positionBefore = positionFromTop(viewport);
-      const receivedItems = delta.items.length > 0;
-      if (receivedItems) {
-        setItems((prev) => [...prev, ...delta.items]);
-      }
-      setHasAfter(delta.hasMore);
-      setAfterCursor(delta.nextCursor);
-      raf(() => {
-        if (!isCurrentGeneration(generation)) return;
-        if (receivedItems) {
-          if (wasPinnedToEnd) {
-            viewport.scrollTo({ top: bottomOffset(viewport), behavior: "instant" });
-          } else {
-            viewport.scrollTop = topOffset(viewport) + positionBefore;
-          }
-        }
-        endAutoRefetch(null);
-        updateIsAtEnd();
-      });
-    } catch (e) {
+      setItems((prev) => [...prev, ...delta.items]);
+      await new Promise<void>(raf);
+      // The messages are already in the page, so settle the reader's position even after a reconnect.
       if (!isCurrentGeneration(generation)) return;
-      setError(String(e));
-      endAutoRefetch(String(e));
+      if (pinned) viewport.scrollTo({ top: bottomOffset(viewport), behavior: "instant" });
+      else viewport.scrollTop = topOffset(viewport) + positionBefore;
+      updateIsAtEnd();
+      if (signal.aborted || !delta.hasMore || !delta.nextCursor) return;
+      if (!pinned) {
+        setAfterCursor(delta.nextCursor);
+        setHasAfter(true);
+        return;
+      }
+      cursor = delta.nextCursor;
     }
   };
+
+  const cancelRefresh = () => {
+    inFlight()?.controller.abort();
+    setInFlight(undefined);
+  };
+
+  const canFetchNewest = () => initial() === "ready" && !loadingBefore() && !isLoadingAfter() && !hasAfter();
 
   const fetchNewest = async () => {
-    // A poll already in flight may have read the page before the caller's change landed.
-    await autoRefetchInFlight;
-    void autoRefetchAfterNewest();
-    const error = await autoRefetchInFlight;
-    if (error) throw new Error(error);
+    const generation = loadGeneration;
+    // A manual refresh can land after the running request read its page.
+    const previous = inFlight();
+    if (previous) await previous.promise.catch(() => {});
+    const older = loadingBefore();
+    if (older) await older;
+    if (!isCurrentGeneration(generation) || !canFetchNewest()) return;
+    const running = inFlight();
+    if (running) return running.promise;
+
+    const newest = items().at(-1);
+    if (newest === undefined) return;
+    const cursor = options.autoRefetch?.getCursor(newest);
+    if (!cursor || !viewportEl) return;
+    const controller = new AbortController();
+    const promise = appendNewest(viewportEl, cursor, controller.signal).catch(error => {
+      if (!controller.signal.aborted) throw error;
+    });
+    setInFlight({ promise, controller });
+    try {
+      await promise;
+    } finally {
+      if (!controller.signal.aborted) {
+        setInFlight(undefined);
+        // IntersectionObserver won't repeat a crossing ignored during the refresh.
+        disconnectObservers();
+        connectObservers();
+      }
+    }
+    // A reconnect dropped this request, so the caller still needs an answer.
+    if (controller.signal.aborted && isCurrentGeneration(generation)) await fetchNewest();
   };
 
   const reload = async () => {
     const generation = ++loadGeneration;
     disconnectObservers();
-    endAutoRefetch(null);
-    setIsLoading(true);
-    setIsLoadingBefore(false);
+    cancelRefresh();
+    setInitial("loading");
+    setLoadingBefore(undefined);
     setIsLoadingAfter(false);
     setError(null);
     setItems([]);
@@ -347,7 +339,7 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
       if (!isCurrentGeneration(generation)) return;
       setError(String(e));
     } finally {
-      if (isCurrentGeneration(generation)) setIsLoading(false);
+      if (isCurrentGeneration(generation)) setInitial("positioning");
     }
 
     // Once the initial page is painted, wire the prefetch sentinels and let the
@@ -357,19 +349,44 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
       connectObservers();
       options.onInitialLoad?.(scroller);
       updateIsAtEnd();
+      setInitial("ready");
     });
   };
 
   createEffect(on(options.key, reload));
   if (options.autoRefetch) {
-    autoRefetchTimer = setInterval(() => {
-      void autoRefetchAfterNewest();
-    }, options.autoRefetch.intervalMs);
+    const change = useTimelineChanges();
+    const [pending, setPending] = createSignal<"change" | "retry" | null>(null);
+    let nextRefresh = 0;
+    let opened = false;
+
+    // Catch up on an existing connection when switching conversations or finishing pagination.
+    createEffect(on([change, options.key, hasAfter], ([event], previous) => {
+      if (event === "open" && !previous?.[0]) {
+        if (opened) cancelRefresh();
+        nextRefresh = 0;
+      }
+      opened ||= event !== null;
+      setPending(event ? "change" : null);
+    }));
+
+    createEffect(() => {
+      if (!pending() || !canFetchNewest() || inFlight()) return;
+      const generation = loadGeneration;
+      const timer = window.setTimeout(() => {
+        setPending(null);
+        nextRefresh = performance.now() + CHANGE_REFRESH_INTERVAL_MS;
+        fetchNewest().catch(() => {
+          if (isCurrentGeneration(generation) && change() && !pending()) setPending("retry");
+        });
+      }, pending() === "retry" ? CHANGE_RETRY_DELAY_MS : nextRefresh - performance.now());
+      onCleanup(() => clearTimeout(timer));
+    });
   }
   onCleanup(() => {
     loadGeneration++;
+    cancelRefresh();
     disconnectObservers();
-    if (autoRefetchTimer) clearInterval(autoRefetchTimer);
     viewportEl?.removeEventListener("scroll", onViewportScroll);
   });
 
@@ -404,8 +421,8 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
 
   const scroller: MessageScroller<T> = {
     items,
-    isLoading,
-    isLoadingBefore,
+    isLoading: () => initial() === "loading",
+    isLoadingBefore: () => !!loadingBefore(),
     isLoadingAfter,
     hasBefore,
     hasAfter,

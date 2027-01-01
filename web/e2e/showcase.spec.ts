@@ -549,8 +549,6 @@ function buildConversation() {
   return {
     page: conversationPage(events, "older-page-1"),
     olderPage: conversationPage(olderEvents, null),
-    // Polling for newer messages finds nothing past the newest message.
-    newerPage: conversationPage([], null),
     stats: {
       totalMessages: 1_284,
       firstMessage: "2024-04-02T18:12:00.000Z",
@@ -947,7 +945,7 @@ async function mockApi(page: Page): Promise<string[]> {
   await page.route((url) => url.pathname.startsWith("/api/"), async (route: Route) => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
-    if (request.method() === "POST" && pathname === "/api/page-timing") {
+    if (pathname === "/api/changes" || (request.method() === "POST" && pathname === "/api/page-timing")) {
       await route.fulfill({ status: 204 });
       return;
     }
@@ -966,13 +964,7 @@ async function mockApi(page: Page): Promise<string[]> {
 
     if (request.method() === "GET" && pathname === "/api/conversation") {
       const params = new URL(request.url()).searchParams;
-      // Older pages are requested newest-first ("desc"), newer ones oldest-first
-      // ("asc"); the view polls for newer messages while it is open.
-      const page = !params.has("cursor")
-        ? conversation.page
-        : params.get("order") === "asc"
-          ? conversation.newerPage
-          : conversation.olderPage;
+      const page = params.has("cursor") ? conversation.olderPage : conversation.page;
       await route.fulfill({ json: page });
       return;
     }
