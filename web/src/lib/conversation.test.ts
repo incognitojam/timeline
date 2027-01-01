@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { QueryClient } from "@tanstack/solid-query";
+import { describe, expect, it, vi } from "vitest";
+import { conversationPages } from "./conversation-pages";
 import {
   computeSenderHeaderIds,
   getConversationContent,
@@ -38,6 +40,55 @@ function makeEvent(overrides: Partial<TimelineEvent>): TimelineEvent {
     ...overrides,
   };
 }
+
+describe("live message window", () => {
+  it("leaves undated rows in place and uses the next dated boundary", async () => {
+    const loaded = [makeEvent({ timestamp: null }), makeEvent({ id: 2 }), makeEvent({ id: 3 })];
+    const fetchPage = vi.spyOn(window, "fetch").mockResolvedValue(Response.json({ events: [loaded[2]], nextCursor: null }));
+    try {
+      const { autoRefetch } = conversationPages(new QueryClient(), () => ({ source: "facebook", conversationId: "chat" }));
+      const page = await autoRefetch.loadRecent?.(loaded, true, new AbortController().signal);
+      expect(page?.keep).toEqual(loaded.slice(0, 2));
+      expect(new URL(String(fetchPage.mock.calls[0][0]), window.location.origin).searchParams.get("cursor")).toBe("2024-01-01T00:00:00Z_2");
+    } finally {
+      fetchPage.mockRestore();
+    }
+  });
+
+  it("drops the old copy of a message whose corrected time moved it into the page", async () => {
+    const loaded = [makeEvent({ id: 1 }), makeEvent({ id: 2 }), ...Array.from({ length: 50 }, (_, i) => makeEvent({ id: i + 3 }))];
+    const moved = makeEvent({ id: 2, timestamp: "2024-01-01T00:00:01Z" });
+    const fetchPage = vi.spyOn(window, "fetch").mockResolvedValue(Response.json({ events: [...loaded.slice(2), moved], nextCursor: null }));
+    try {
+      const { autoRefetch } = conversationPages(new QueryClient(), () => ({ source: "whatsapp", conversationId: "chat" }));
+      const page = await autoRefetch.loadRecent?.(loaded, true, new AbortController().signal);
+      expect(page?.keep?.map(item => item.id)).toEqual([1]);
+      expect(page?.items.at(-1)?.id).toBe(2);
+    } finally {
+      fetchPage.mockRestore();
+    }
+  });
+
+  it("keeps the cursor after a deletion and falls back to append-only for a large backfill", async () => {
+    const message = (id: number) => makeEvent({ id });
+    const loaded = [message(1), ...Array.from({ length: 49 }, (_, i) => message(i + 102))];
+    const fetchPage = vi.spyOn(window, "fetch")
+      .mockResolvedValueOnce(Response.json({ events: Array.from({ length: 100 }, (_, i) => message(i + 2)), nextCursor: "more" }))
+      .mockResolvedValueOnce(Response.json({ events: [message(151)], nextCursor: null }));
+    try {
+      const { autoRefetch } = conversationPages(new QueryClient(), () => ({ source: "facebook", conversationId: "chat" }));
+      const page = await autoRefetch.loadRecent?.(loaded, true, new AbortController().signal);
+      expect(fetchPage.mock.calls.map(([input]) => {
+        const params = new URL(String(input), window.location.origin).searchParams;
+        return [params.get("cursor"), params.get("limit"), params.get("order")];
+      })).toEqual([["2024-01-01T00:00:00Z_1", "100", "asc"], ["2024-01-01T00:00:00Z_150", "50", "asc"]]);
+      expect(page).not.toHaveProperty("keep");
+      expect(page?.items.map(item => item.id)).toEqual([151]);
+    } finally {
+      fetchPage.mockRestore();
+    }
+  });
+});
 
 describe("reverseEventsChronologically", () => {
   it("returns chronological events without mutating query-owned data", () => {

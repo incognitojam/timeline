@@ -173,6 +173,18 @@ describe("identities", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("updates identity readers once for a changed page of participants", () => {
+    const names = vi.fn(() => [getDisplayName(alice), getDisplayName(bob)].join(", "));
+    render(() => <span>{names()}</span>);
+    names.mockClear();
+    populateCacheFromParticipants({
+      [alice]: { name: "Alice", contactId: 1, avatarUrl: null, isSelf: false },
+      [bob]: { name: "Bob", contactId: 2, avatarUrl: null, isSelf: false },
+    });
+    expect(screen.getByText("Alice, Bob")).toBeInTheDocument();
+    expect(names).toHaveBeenCalledOnce();
+  });
+
   it("seeds readers from conversation participants", () => {
     populateCacheFromParticipants({
       [alice]: {

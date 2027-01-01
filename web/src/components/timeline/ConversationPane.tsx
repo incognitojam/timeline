@@ -3,17 +3,17 @@ import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
 import { createMemo, createSignal, Show } from "solid-js";
 import { hasRenderableAIContent, isCodingReader, pairedToolResults } from "../../lib/ai-events";
-import { type Attachment, type ConversationServerBreadcrumb, createTimelineEventCursor, fetchConversation } from "../../lib/api";
+import type { ConversationServerBreadcrumb } from "../../lib/api";
+import { type ConversationEvent, conversationEvents, conversationPages } from "../../lib/conversation-pages";
 import {
   computeSenderHeaderIds,
   type ReplyTarget,
-  reverseEventsChronologically,
 } from "../../lib/conversation";
 import { createMessageScroller } from "../../lib/createMessageScroller";
 import { navigateToIdentity, populateCacheFromParticipants } from "../../lib/identities";
 import { queryOptions } from "../../lib/queries";
 import { buildConversationUrl, buildDiscordServerUrl, isWhatsAppGroup } from "../../lib/routes";
-import type { TimelineConversationPane, TimelineEvent } from "../../lib/types";
+import type { TimelineConversationPane } from "../../lib/types";
 import { IconArrowDownward, IconClose, IconOpenInNew } from "../../ui/icons";
 import { AllowRemoteImages } from "../Markdown";
 import { AIEventRow } from "../conversation/AIEventRow";
@@ -28,7 +28,6 @@ interface Props {
 export default function ConversationPane(props: Props) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [attachments, setAttachments] = createSignal<Record<string, Attachment[]>>({});
   const [server, setServer] = createSignal<ConversationServerBreadcrumb | null>(null);
   const [focusedTitle, setFocusedTitle] = createSignal<string>();
   const [highlightedEventId, setHighlightedEventId] = createSignal<number | null>(null);
@@ -49,40 +48,19 @@ export default function ConversationPane(props: Props) {
     await navigateToIdentity(navigate, identifier, props.pane.conversationSource);
   };
 
-  const mergeAttachments = (next: Record<string, Attachment[]> | undefined) => {
-    setAttachments((prev) => ({ ...prev, ...(next ?? {}) }));
-  };
   const paneKey = () => props.pane.id;
+  let loadedAccount: string | null | undefined;
 
-  const loadAfterPage = async (cursor: string, signal?: AbortSignal) => {
-    const key = paneKey();
-    const params = {
+  const scroller = createMessageScroller<ConversationEvent>({
+    ...conversationPages(queryClient, () => ({
       conversationId: props.pane.conversationId,
       source: props.pane.conversationSource,
-      sourceAccount: props.pane.conversationSourceAccount,
-      limit: 50,
-      cursor,
-      order: "asc",
-    } as const;
-    const data = signal
-      ? await fetchConversation({ ...params, signal })
-      : await queryClient.fetchQuery(queryOptions.conversationPage(params));
-    if (!signal?.aborted && key === paneKey()) {
-      populateCacheFromParticipants(data.participants);
-      mergeAttachments(data.attachments as Record<string, Attachment[]>);
-    }
-    return {
-      items: data.events as TimelineEvent[],
-      hasMore: !!data.nextCursor,
-      nextCursor: data.nextCursor,
-    };
-  };
-
-  const scroller = createMessageScroller<TimelineEvent>({
+      sourceAccount: loadedAccount ?? props.pane.conversationSourceAccount,
+    })),
     key: paneKey,
     loadInitial: async () => {
       const key = paneKey();
-      setAttachments({});
+      loadedAccount = undefined;
       setServer(null);
       setFocusedTitle(undefined);
 
@@ -98,13 +76,13 @@ export default function ConversationPane(props: Props) {
           after: 50,
         }));
         if (key === paneKey()) {
+          loadedAccount = data.events[data.targetIndex]?.source_account;
           setFocusedTitle(data.title);
           populateCacheFromParticipants(data.participants);
-          setAttachments((data.attachments as Record<string, Attachment[]>) || {});
           setServer(data.server ?? null);
         }
         return {
-          items: data.events as TimelineEvent[],
+          items: conversationEvents(data),
           hasBefore: data.hasBefore,
           hasAfter: data.hasAfter,
           beforeCursor: data.beforeCursor,
@@ -120,39 +98,18 @@ export default function ConversationPane(props: Props) {
         order: "asc",
       }));
       if (key === paneKey()) {
+        loadedAccount = data.events[0]?.source_account;
         populateCacheFromParticipants(data.participants);
-        setAttachments((data.attachments as Record<string, Attachment[]>) || {});
         setServer(data.server ?? null);
       }
       return {
-        items: data.events as TimelineEvent[],
+        items: conversationEvents(data),
         hasBefore: false,
         hasAfter: !!data.nextCursor,
         beforeCursor: null,
         afterCursor: data.nextCursor,
       };
     },
-    loadBefore: async (cursor) => {
-      const key = paneKey();
-      const data = await queryClient.fetchQuery(queryOptions.conversationPage({
-        conversationId: props.pane.conversationId,
-        source: props.pane.conversationSource,
-        sourceAccount: props.pane.conversationSourceAccount,
-        limit: 50,
-        cursor,
-        order: "desc",
-      }));
-      if (key === paneKey()) {
-        populateCacheFromParticipants(data.participants);
-        mergeAttachments(data.attachments as Record<string, Attachment[]>);
-      }
-      return {
-        items: reverseEventsChronologically(data.events),
-        hasMore: !!data.nextCursor,
-        nextCursor: data.nextCursor,
-      };
-    },
-    loadAfter: loadAfterPage,
     onInitialLoad: (s) => {
       const target = props.pane.focusEventId;
       if (!target) return;
@@ -163,9 +120,6 @@ export default function ConversationPane(props: Props) {
       }, 1500);
     },
     messageElementId: (id) => `event-${id}`,
-    autoRefetch: {
-      getCursor: createTimelineEventCursor,
-    },
   });
 
   // Jump to a replied-to message within this pane, reusing the deep-link
@@ -187,7 +141,7 @@ export default function ConversationPane(props: Props) {
   const results = createMemo(() => coding() ? pairedToolResults(scroller.items(), props.pane.focusEventId) : undefined);
   const resolveToolResult = (id: string) => results()?.get(id);
   const visibleEvents = createMemo(() => coding()
-    ? scroller.items().filter(event => attachments()[event.id]?.length || hasRenderableAIContent(event, resolveToolResult))
+    ? scroller.items().filter(event => event.attachments?.length || hasRenderableAIContent(event, resolveToolResult))
     : scroller.items());
   const senderHeaderIds = createMemo(() => computeSenderHeaderIds(scroller.items()));
 
@@ -267,13 +221,13 @@ export default function ConversationPane(props: Props) {
             reveal={event => event.id === props.pane.focusEventId}
             resolveToolResult={resolveToolResult}
             density="compact"
-            renderMessage={(event) => coding() ? (
+            renderMessage={(event: ConversationEvent) => coding() ? (
               <AllowRemoteImages.Provider value={false}>
                 <AIEventRow
                   event={event}
                   conversationSource={props.pane.conversationSource}
                   conversationTitle={title()}
-                  attachments={attachments()[event.id]}
+                  attachments={event.attachments}
                   showSenderHeader={senderHeaderIds().has(event.id)}
                   isTargetEvent={highlightedEventId() === event.id}
                   resolveToolResult={resolveToolResult}
@@ -284,7 +238,7 @@ export default function ConversationPane(props: Props) {
               <ConversationMessage
                 event={event}
                 conversationSource={props.pane.conversationSource}
-                attachments={attachments()[event.id] || []}
+                attachments={event.attachments ?? []}
                 showSenderHeader={senderHeaderIds().has(event.id)}
                 density="compact"
                 highlighted={highlightedEventId() === event.id}

@@ -348,6 +348,110 @@ describe("createMessageScroller", () => {
       return { ...hook, loadAfter, viewport };
     }
 
+    it.each(["top", "bottom"] as const)("merges recent rows and anchors the reader with a %s origin", async origin => {
+      const row = (id: number, content = "original") => ({ id, content, attachments: [{ id: 42 }], recordings: [{ id: 9 }] });
+      const { result, cleanup } = renderHook(() => createMessageScroller({
+        key: () => "thread",
+        origin,
+        loadInitial: async () => page({ items: [row(1), row(2), row(3), row(4)] }),
+        loadBefore: async () => empty,
+        loadAfter: async () => empty,
+        autoRefetch: {
+          getCursor: item => String(item.id),
+          loadRecent: async loaded => ({ ...empty, keep: loaded.slice(0, 1), items: [row(2, "edited"), row(5), row(4), row(6)] }),
+        },
+      }));
+      const viewport = makeViewport();
+      result.viewportRef(viewport);
+      Object.defineProperty(viewport, "scrollHeight", { value: 1000 });
+      viewport.getBoundingClientRect = () => new DOMRect(0, 0, 300, 200);
+      const start = origin === "top" ? 100 : -100;
+      viewport.scrollTop = start;
+      const anchor = document.createElement("div");
+      anchor.id = "message-4";
+      anchor.getBoundingClientRect = () => new DOMRect(0, result.items()[1].content === "edited" ? 70 : 30, 100, 40);
+      const partial = document.createElement("div");
+      partial.id = "message-2";
+      partial.getBoundingClientRect = () => new DOMRect(0, -180, 100, 210);
+      viewport.append(partial, anchor);
+      await vi.advanceTimersByTimeAsync(50);
+      const [, edited, , unchanged] = result.items();
+      const { attachments, recordings } = unchanged;
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(result.items().map(item => item.id)).toEqual([1, 2, 5, 4, 6]);
+      expect(result.items()[1]).toBe(edited);
+      expect(edited.content).toBe("edited");
+      expect(result.items()[3]).toBe(unchanged);
+      expect(unchanged.attachments).toBe(attachments);
+      expect(unchanged.recordings).toBe(recordings);
+      expect(viewport.scrollTop).toBe(start + 40);
+      cleanup();
+    });
+
+    it("leaves a near-bottom reader alone on unchanged and same-height refreshes", async () => {
+      const loadRecent = vi.fn().mockResolvedValueOnce({ ...empty, items: [1, 2], keep: [] })
+        .mockResolvedValueOnce({ ...empty, items: [1, 3], keep: [] });
+      const { result, viewport, cleanup } = openScroller({ autoRefetch: { getCursor: String, loadRecent } });
+      const height = vi.fn(() => 100);
+      Object.defineProperty(viewport, "scrollHeight", { get: height });
+      viewport.scrollTop = 80;
+      await vi.advanceTimersByTimeAsync(50);
+      height.mockClear();
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(loadRecent).toHaveBeenCalledOnce();
+      expect(height).not.toHaveBeenCalled();
+      ChangeStream.connections[0].onmessage?.();
+      await vi.advanceTimersByTimeAsync(2200);
+      expect(result.items()).toEqual([1, 3]);
+      expect(viewport.scrollTo).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("lets a smooth jump settle before positioning a changed live window", async () => {
+      const loadRecent = async () => ({ ...empty, items: [1, 2, 3], keep: [] });
+      const { result, viewport, cleanup } = openScroller({ autoRefetch: { getCursor: String, loadRecent } });
+      Object.defineProperty(viewport, "scrollHeight", { get: () => result.items().length * 100 });
+      await vi.advanceTimersByTimeAsync(50);
+      result.scrollToEnd("smooth");
+      const refresh = result.fetchNewest();
+      for (const top of [100, 175, 200]) {
+        viewport.scrollTop = top;
+        await vi.advanceTimersToNextFrame();
+        await Promise.resolve();
+        expect(result.items()).toEqual([1, 2]);
+      }
+      await vi.advanceTimersByTimeAsync(50);
+      await refresh;
+      expect(viewport.scrollTo).toHaveBeenLastCalledWith({ top: 300, behavior: "instant" });
+      cleanup();
+    });
+
+    it("applies a change while the reader keeps scrolling", async () => {
+      const loadRecent = async () => ({ ...empty, items: [1, 2, 3], keep: [] });
+      const { result, viewport, cleanup } = openScroller({ autoRefetch: { getCursor: String, loadRecent } });
+      await vi.advanceTimersByTimeAsync(50);
+      const scrolling = setInterval(() => { viewport.scrollTop += 1; }, 5);
+      const refresh = result.fetchNewest();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(result.items()).toEqual([1, 2]);
+      await vi.advanceTimersByTimeAsync(1000);
+      await refresh;
+      expect(result.items()).toEqual([1, 2, 3]);
+      clearInterval(scrolling);
+      cleanup();
+    });
+
+    it("does not fetch an empty live window", async () => {
+      const loadRecent = vi.fn().mockResolvedValue(empty);
+      const { cleanup } = openScroller({ loadInitial: async () => page({ items: [] }), autoRefetch: { getCursor: String, loadRecent } });
+      ChangeStream.connections[0].onopen?.();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(loadRecent).not.toHaveBeenCalled();
+      cleanup();
+    });
+
     function reconnect() {
       const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
       document.dispatchEvent(new Event("visibilitychange"));

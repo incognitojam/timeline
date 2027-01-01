@@ -195,7 +195,7 @@ function followsBreak(prev: TimelineEvent, curr: TimelineEvent): boolean {
  *  - follows the previous event by `SENDER_RUN_BREAK_MS` or more, so a sender
  *    picking the conversation back up gets a visible timestamp;
  *  - is a reply (its quoted preview needs its own attribution);
- *  - carries a message type badge (call, photo, …) which renders on the header
+ *  - carries a deletion or message type badge (call, photo, …) on the header
  *    line and would otherwise be dropped;
  *  - is listed in `forcedHeaderIds` — events an inline separator is drawn above
  *    ("Renamed to X", "User selected X"), which visually cut the run.
@@ -212,6 +212,7 @@ export function computeSenderHeaderIds(
     if (
       !prev ||
       forcedHeaderIds?.has(curr.id) ||
+      curr.source_deleted_observed_at ||
       getSenderIdentifier(curr) !== getSenderIdentifier(prev) ||
       formatDateSeparator(curr.timestamp) !== formatDateSeparator(prev.timestamp) ||
       followsBreak(prev, curr) ||

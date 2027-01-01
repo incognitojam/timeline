@@ -1,4 +1,6 @@
-import { type Accessor, createEffect, createSignal, on, onCleanup } from "solid-js";
+import { replaceEqualDeep } from "@tanstack/solid-query";
+import { type Accessor, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { CHANGE_REFRESH_INTERVAL_MS, CHANGE_RETRY_DELAY_MS, useTimelineChanges } from "./timeline-changes";
 
 /**
@@ -29,6 +31,8 @@ export interface MessagePage<T> {
 /** An older (prepended) or newer (appended) page. */
 export interface MessagePageDelta<T> {
   items: T[];
+  /** The loaded rows to keep before `items`, which replace the rest. Default: all of them. */
+  keep?: T[];
   hasMore: boolean;
   nextCursor: string | null;
 }
@@ -64,6 +68,8 @@ export interface MessageScrollerOptions<T> {
   /** Check for new messages on stored changes while the loaded window is at the live edge. */
   autoRefetch?: {
     getCursor: (item: T) => string | null;
+    /** Replace a suffix of the loaded window along with any newly arrived items. */
+    loadRecent?: (loaded: T[], hasBefore: boolean, signal: AbortSignal) => Promise<MessagePageDelta<T>>;
     /** Distance from the bottom that still counts as pinned. Default `32`. */
     stickToEndThresholdPx?: number;
   };
@@ -96,7 +102,7 @@ export interface MessageScroller<T> {
   /** Scroll a rendered message into view. Returns false if it is not loaded. */
   scrollToMessage: (id: string | number, behavior?: ScrollBehavior, block?: ScrollLogicalPosition) => boolean;
   /**
-   * Fetch messages newer than the newest loaded one now, after any fetch already in flight.
+   * Refresh the live edge, including recent rows when supported, after any fetch already in flight.
    * Rejects with the fetch's error; does nothing when the window isn't at the live edge.
    */
   fetchNewest: () => Promise<void>;
@@ -112,11 +118,19 @@ function afterPaint(fn: () => void): void {
   raf(() => raf(fn));
 }
 
+/** Longer than a browser's smooth scroll takes. */
+const MAX_SCROLL_WAIT_MS = 2000;
+
+function createMessageStore<T>() {
+  const [rows, setRows] = createStore<T[]>([]);
+  return [createMemo(() => rows.slice()), (next: T[]) => setRows(reconcile(next))] as const;
+}
+
 export function createMessageScroller<T>(options: MessageScrollerOptions<T>): MessageScroller<T> {
   const rootMargin = options.rootMargin ?? "500px";
   const messageElementId = options.messageElementId ?? ((id: string | number) => `message-${id}`);
 
-  const [items, setItems] = createSignal<T[]>([]);
+  const [items, setItems] = options.autoRefetch ? createMessageStore<T>() : createSignal<T[]>([]);
   const [initial, setInitial] = createSignal<"loading" | "positioning" | "ready">("loading");
   const [loadingBefore, setLoadingBefore] = createSignal<Promise<void>>();
   const [isLoadingAfter, setIsLoadingAfter] = createSignal(false);
@@ -206,7 +220,7 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
     try {
       const delta = await options.loadBefore(cursor);
       if (!isCurrentGeneration(generation)) return;
-      setItems((prev) => [...delta.items, ...prev]);
+      setItems([...delta.items, ...items()]);
       setHasBefore(delta.hasMore);
       setBeforeCursor(delta.nextCursor);
       await new Promise<void>(raf);
@@ -232,7 +246,7 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
       if (!isCurrentGeneration(generation)) return;
       // Capture right before the DOM update to minimize drift from momentum scrolling.
       const positionBefore = positionFromTop(viewport);
-      setItems((prev) => [...prev, ...delta.items]);
+      setItems([...items(), ...delta.items]);
       setHasAfter(delta.hasMore);
       setAfterCursor(delta.nextCursor);
       raf(() => {
@@ -248,27 +262,81 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
     }
   };
 
-  const appendNewest = async (viewport: HTMLElement, cursor: string, signal: AbortSignal) => {
+  // Use a visible row as the scroll anchor: changes can move either end of the transcript.
+  const visibleRows = (viewport: HTMLElement) => {
+    const bounds = viewport.getBoundingClientRect();
+    const rows = [];
+    let partial;
+    for (const row of viewport.querySelectorAll<HTMLElement>(`[id^="${messageElementId("")}"]`)) {
+      const { top, bottom } = row.getBoundingClientRect();
+      if (top >= bounds.bottom) break;
+      if (top >= bounds.top) rows.push({ row, top });
+      else if (bottom > bounds.top) partial = { row, top };
+    }
+    if (partial) rows.push(partial);
+    return rows;
+  };
+
+  const applyRefresh = async (viewport: HTMLElement, delta: MessagePageDelta<T>, signal: AbortSignal) => {
     const generation = loadGeneration;
-    while (!signal.aborted) {
-      const delta = await options.loadAfter(cursor, signal);
-      if (signal.aborted || !delta.items.length) return;
-      const pinned = isPinnedToEnd(viewport);
-      const positionBefore = positionFromTop(viewport);
-      setItems((prev) => [...prev, ...delta.items]);
-      await new Promise<void>(raf);
-      // The messages are already in the page, so settle the reader's position even after a reconnect.
-      if (!isCurrentGeneration(generation)) return;
-      if (pinned) viewport.scrollTo({ top: bottomOffset(viewport), behavior: "instant" });
-      else viewport.scrollTop = topOffset(viewport) + positionBefore;
-      updateIsAtEnd();
+    const kept = delta.keep ?? items();
+    if (delta.keep) {
+      const previous = items().slice(kept.length);
+      if (replaceEqualDeep(previous, delta.items) === previous) return;
+
+      // Writing scrollTop during a smooth jump cancels it, so let one finish
+      // first. Someone who keeps scrolling still gets the change.
+      const deadline = performance.now() + MAX_SCROLL_WAIT_MS;
+      let top;
+      do {
+        top = viewport.scrollTop;
+        await new Promise<void>(raf);
+        if (signal.aborted) return;
+      } while (viewport.scrollTop !== top && performance.now() < deadline);
+    }
+
+    const pinned = isPinnedToEnd(viewport);
+    const height = viewport.scrollHeight;
+    const positionBefore = positionFromTop(viewport);
+    const anchors = !pinned && delta.keep ? visibleRows(viewport) : [];
+    setItems([...kept, ...delta.items]);
+    await new Promise<void>(raf);
+    // Settle already rendered changes even if the stream reconnected.
+    if (!isCurrentGeneration(generation)) return;
+    const anchor = anchors.find(({ row }) => viewport.contains(row));
+    if (pinned) {
+      if (viewport.scrollHeight !== height && viewport.scrollTop !== bottomOffset(viewport)) {
+        viewport.scrollTo({ top: bottomOffset(viewport), behavior: "instant" });
+      }
+    } else {
+      const shift = anchor ? anchor.row.getBoundingClientRect().top - anchor.top : positionBefore - positionFromTop(viewport);
+      if (shift) viewport.scrollTop += shift;
+    }
+    updateIsAtEnd();
+    return pinned;
+  };
+
+  const refreshNewest = async (viewport: HTMLElement, signal: AbortSignal) => {
+    const recent = options.autoRefetch?.loadRecent;
+    let delta: MessagePageDelta<T>;
+    if (recent) {
+      delta = await recent(items(), hasBefore(), signal);
+    } else {
+      const newest = items().at(-1);
+      if (newest === undefined) return;
+      const cursor = options.autoRefetch?.getCursor(newest);
+      if (!cursor) return;
+      delta = await options.loadAfter(cursor, signal);
+    }
+    while (!signal.aborted && (delta.items.length || delta.keep)) {
+      const pinned = await applyRefresh(viewport, delta, signal);
       if (signal.aborted || !delta.hasMore || !delta.nextCursor) return;
       if (!pinned) {
         setAfterCursor(delta.nextCursor);
         setHasAfter(true);
         return;
       }
-      cursor = delta.nextCursor;
+      delta = await options.loadAfter(delta.nextCursor, signal);
     }
   };
 
@@ -290,12 +358,9 @@ export function createMessageScroller<T>(options: MessageScrollerOptions<T>): Me
     const running = inFlight();
     if (running) return running.promise;
 
-    const newest = items().at(-1);
-    if (newest === undefined) return;
-    const cursor = options.autoRefetch?.getCursor(newest);
-    if (!cursor || !viewportEl) return;
+    if (!options.autoRefetch || !viewportEl || !items().length) return;
     const controller = new AbortController();
-    const promise = appendNewest(viewportEl, cursor, controller.signal).catch(error => {
+    const promise = refreshNewest(viewportEl, controller.signal).catch(error => {
       if (!controller.signal.aborted) throw error;
     });
     setInFlight({ promise, controller });

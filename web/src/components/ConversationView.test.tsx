@@ -89,15 +89,63 @@ describe("ConversationView", () => {
     return thread;
   }
 
+  it("preserves the playing row and revealed spoiler while updating reactions, text and attachments", async () => {
+    vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);
+    const message = (id: number, content: string) => ({
+      id, content, source: "discord", source_account: "secondary", conversation_id: "conversation-1", type: "message:group",
+      timestamp: "2026-08-01T12:00:00.000Z", raw_data: "{}", people: null,
+    });
+    const refreshedAccounts: (string | null)[] = [];
+    const note = message(1, "Voice ||spoiler||");
+    const audio = (id: number) => [{ id, status: "stored", filename: "note.wav", mime_type: "audio/wav", storage_path: "note.wav" }];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), window.location.origin);
+      if (url.pathname === "/api/conversation/stats") return Response.json({ totalMessages: 2, attachmentCount: 2, participants: [], titles: [], activityByMonth: [] });
+      if (url.pathname === "/api/conversation/around") return Response.json({
+        events: [note, message(2, "Original")], attachments: { 1: audio(1), 2: audio(2) },
+        targetIndex: 0, hasBefore: false, hasAfter: false,
+      });
+      if (url.pathname === "/api/conversation") refreshedAccounts.push(url.searchParams.get("sourceAccount"));
+      return Response.json({
+        events: [
+          { ...note, raw_data: JSON.stringify({ reactions: [{ emoji: { name: "🎉" }, count: 2 }] }) },
+          { ...message(2, "Revised"), version_count: 1, source_deleted_observed_at: "2026-08-01T12:01:00Z" },
+        ],
+        attachments: { 1: audio(1) }, nextCursor: null,
+      });
+    });
+    const view = renderConversation(new QueryClient(), "/conversation/discord/conversation-1#event-1");
+    const spoiler = await view.findByRole("button", { name: "Reveal spoiler" });
+    const player = view.container.querySelector("#event-1 audio");
+    expect(player).toBeInTheDocument();
+    expect(view.container.querySelector("#event-2 audio")).toBeInTheDocument();
+    spoiler.focus();
+    fireEvent.click(spoiler);
+    const viewport = spoiler.closest<HTMLElement>(".overflow-auto");
+    if (viewport) viewport.scrollTo = vi.fn();
+    ChangeStream.connections[0].onopen?.();
+    expect(await view.findByText("🎉")).toBeVisible();
+    expect(refreshedAccounts).toEqual(["secondary"]);
+    expect(view.container.querySelector("#event-1 audio")).toBe(player);
+    expect(spoiler).toHaveFocus();
+    expect(spoiler).toHaveTextContent("spoiler");
+    expect(view.getByText("Revised")).toBeVisible();
+    expect(view.getByText("(edited)")).toBeVisible();
+    expect(view.getByText("deleted")).toBeVisible();
+    expect(view.container.querySelector("#event-2 audio")).toBeNull();
+  });
+
   it("starts a fresh request when reopening while the same cursor is still being fetched", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
     const thread = codingThread("claude-code");
     const url = `/conversation/claude-code/${thread}#event-7`;
     const fetchPage = window.fetch;
     const requests: RequestInit[] = [];
+    const cursors: (string | null)[] = [];
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init: RequestInit) => {
       if (!String(input).includes("order=asc")) return fetchPage(input, init);
       requests.push(init);
+      cursors.push(new URL(String(input), window.location.origin).searchParams.get("cursor"));
       return new Promise<Response>(() => {});
     });
     const first = renderConversation(client, url);
@@ -108,6 +156,7 @@ describe("ConversationView", () => {
     await waitFor(() => expect(ChangeStream.connections).toHaveLength(2));
     ChangeStream.connections[1].onopen?.();
     await waitFor(() => expect(requests).toHaveLength(2));
+    expect(cursors).toEqual(["2026-08-01T12:00:07Z_7", "2026-08-01T12:00:07Z_7"]);
     expect(requests[0].signal?.aborted).toBe(true);
     expect(requests[1].signal?.aborted).toBe(false);
   });

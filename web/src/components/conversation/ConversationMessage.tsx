@@ -118,7 +118,7 @@ function rootClass(props: ConversationMessageProps): string {
   if (props.density === "compact") {
     return `group rounded ${
       props.showSenderHeader ? "mt-1 p-2" : "px-2 py-0.5"
-    } hover:bg-accent/30 transition-all ${
+    } hover:bg-accent/30 transition-colors ${
       props.highlighted ? "ring-2 ring-inset ring-primary" : ""
     }`;
   }
@@ -151,6 +151,13 @@ function reactionClass(props: ConversationMessageProps): string {
   return "inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-primary/20 bg-background/90 text-sm shadow-xs shadow-primary/10 ring-1 ring-background/80";
 }
 
+// A reaction changes raw_data too. Keep reference-keyed children mounted if
+// their part of the message is unchanged, including a poll's map of voters.
+function discordMemo<T>(read: () => T) {
+  const json = (value: T) => JSON.stringify(value, (_, part) => part instanceof Map ? [...part] : part);
+  return createMemo(read, undefined, { equals: (a, b) => json(a) === json(b) });
+}
+
 export function ConversationMessage(props: ConversationMessageProps): JSX.Element {
   const sender = () => getSenderFromEvent(props.event);
   const senderIdentifier = () => getSenderIdentifier(props.event);
@@ -173,14 +180,15 @@ export function ConversationMessage(props: ConversationMessageProps): JSX.Elemen
   const forwardedMessageSource = () => getForwardedMessageSource(props.event);
   const replyTarget = () => getReplyTarget(props.event);
   const discordAttachments = () => getDiscordAttachments(props.event);
-  const discordEmbeds = () => getDiscordEmbeds(props.event);
-  const discordPoll = () =>
-    props.event.source === "discord" ? parseDiscordPoll(props.event.raw_data) : null;
+  const discordEmbeds = discordMemo(() => getDiscordEmbeds(props.event));
+  const discordPoll = discordMemo(() =>
+    props.event.source === "discord" ? parseDiscordPoll(props.event.raw_data) : null,
+  );
   const pollHidesContent = () => {
     const poll = discordPoll();
     return poll !== null && props.event.content === poll.poll.question.text;
   };
-  const discordComponents = createMemo(() =>
+  const discordComponents = discordMemo(() =>
     props.event.source === "discord" ? getDiscordMessageComponents(props.event.raw_data) : [],
   );
   // A Components V2 message's stored content is its Text Displays, shown in place by the card.
