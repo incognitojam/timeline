@@ -356,6 +356,7 @@ export interface DiscordChannelRecipient {
   id: string;
   username: string;
   global_name: string | null;
+  avatar?: string | null;
 }
 
 export interface DiscordChannel {
@@ -547,6 +548,10 @@ export function isThreadType(type: number): boolean {
   return THREAD_CHANNEL_TYPE_SET.has(type);
 }
 
+export function discordAvatarUrl({ id, avatar }: { id: string; avatar?: string | null }) {
+  return avatar ? `https://cdn.discordapp.com/avatars/${id}/${avatar}.png` : null;
+}
+
 export function normalizeMessage(msg: DiscordMessage): NormalizedMessage {
   return {
     id: msg.id,
@@ -561,9 +566,7 @@ export function normalizeMessage(msg: DiscordMessage): NormalizedMessage {
       name: msg.author.username,
       nickname: msg.author.global_name,
       isBot: msg.author.bot || false,
-      avatarUrl: msg.author.avatar
-        ? `https://cdn.discordapp.com/avatars/${msg.author.id}/${msg.author.avatar}.png`
-        : null,
+      avatarUrl: discordAvatarUrl(msg.author),
     },
     attachments: msg.attachments.map((a) => ({
       id: a.id,

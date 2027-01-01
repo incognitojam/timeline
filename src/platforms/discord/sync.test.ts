@@ -25,6 +25,7 @@ import {
   resetDiscordRequestHoldForTests,
   setDiscordClientSleepForTests,
 } from "./client";
+import { upsertIdentities } from "../../db/identities";
 import { getDb, initDb } from "../../db/schema";
 import { Database } from "../../db/sqlite";
 
@@ -2868,5 +2869,44 @@ describe("guild sync setting", () => {
     expect(result.success).toBe(true);
     expect(calls).toEqual(["/api/v10/users/@me", "/api/v10/users/@me/channels", `/api/v10/guilds/${onGuild}/channels`]);
     expect(getSyncState<DiscordApiSyncState>(appDb, "discord-api")?.channelCursors[offChannel]).toBe(cursor);
+  });
+
+  test("picks up a changed picture from the DM listing when nobody has posted", async () => {
+    const channelId = "830000000000000001";
+    const cursor = "840000000000000001";
+    const appDb = getAppStateDb();
+    setSyncState(appDb, "discord-api", baseState({ channelCursors: { [channelId]: cursor } }));
+    const avatar = (id: string, hash: string) => `https://cdn.discordapp.com/avatars/${id}/${hash}.png`;
+    using db = getDb();
+    initDb(db);
+    upsertIdentities(db, [
+      { platform: "discord", platformId: "friend-1", displayName: "Bob", avatarUrl: avatar("friend-1", "aaaa") },
+      { platform: "discord", platformId: "friend-2", displayName: "Carol", avatarUrl: avatar("friend-2", "bbbb") },
+    ]);
+
+    const calls: string[] = [];
+    globalThis.fetch = mockFetch(async (input) => {
+      const url = requestUrl(input);
+      calls.push(url.pathname);
+      if (url.pathname.endsWith("/users/@me")) return responseJson({ id: "user-1", username: "alice" });
+      if (url.pathname.endsWith("/users/@me/channels")) {
+        return responseJson([{
+          id: channelId, type: CHANNEL_TYPE.GROUP_DM, last_message_id: cursor, recipients: [
+            { id: "friend-1", username: "bob", global_name: "Bob", avatar: "cccc" },
+            { id: "friend-2", username: "carol", global_name: "Carol", avatar: null },
+            { id: "friend-3", username: "dave", global_name: "Dave", avatar: "dddd" },
+          ],
+        }]);
+      }
+      return responseJson({}, 404);
+    });
+    const result = await discordSyncSource.sync({ verbose: false, intervalMs: HOUR_MS, config: { sources: { discord: {} } } });
+
+    expect(result.success).toBe(true);
+    expect(calls).toEqual(["/api/v10/users/@me", "/api/v10/users/@me/channels"]);
+    expect(db.query("SELECT platform_id, avatar_url FROM identities WHERE platform_id LIKE 'friend-%' ORDER BY 1").all()).toEqual([
+      { platform_id: "friend-1", avatar_url: avatar("friend-1", "cccc") },
+      { platform_id: "friend-2", avatar_url: avatar("friend-2", "bbbb") },
+    ]);
   });
 });

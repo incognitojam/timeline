@@ -29,6 +29,7 @@ import {
   type DiscordChannel,
   DiscordClient,
   type DiscordClientStats,
+  discordAvatarUrl,
   discordRequestHold,
   getChannelTypeName,
   isThreadType,
@@ -890,6 +891,14 @@ export const discordSyncSource: SyncSource = {
       const finishDmsPhase = startPhase("dms");
       log(options.verbose, "Syncing DMs and groups...");
       const apiDMChannels = await client.fetchDMChannels();
+      // Messages carry their author's current picture, but someone can change it without posting.
+      const setAvatar = db.prepare(
+        "UPDATE identities SET avatar_url = ?1 WHERE platform = 'discord' AND platform_id = ?2 AND avatar_url IS NOT ?1",
+      );
+      for (const user of apiDMChannels.flatMap(ch => ch.recipients ?? [])) {
+        const url = discordAvatarUrl(user);
+        if (url) setAvatar.run(url, user.id);
+      }
 
       // Merge with known DM channel IDs from state
       const knownDMIds = new Set(state.knownDMChannelIds);
