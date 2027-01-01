@@ -1,8 +1,9 @@
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
+import { createStore } from "solid-js/store";
 import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchRecordingTranscript } from "../../lib/api";
-import { clearCache } from "../../lib/identities";
+import { clearCache, populateCacheFromParticipants } from "../../lib/identities";
 import type { TimelineEvent } from "../../lib/types";
 import { ConversationMessage } from "./ConversationMessage";
 
@@ -68,6 +69,43 @@ describe("ConversationMessage", () => {
     clearCache();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("keeps a mention mounted when the page returns the same participants", () => {
+    const participants = { "discord:111": { name: "Alice", contactId: 1, isSelf: false, avatarUrl: null } };
+    populateCacheFromParticipants(participants);
+    const view = renderMessage(makeEvent({ source: "discord", content: "Ask <@111>" }));
+    const mention = view.getByText("@Alice");
+    populateCacheFromParticipants(participants);
+    expect(view.getByText("@Alice")).toBe(mention);
+  });
+
+  it("keeps a GIF, revealed component and focused poll answer mounted across reactions", () => {
+    const raw = {
+      embeds: [{ type: "gifv", video: { url: "https://example.com/loop.mp4" } }],
+      components: [{ type: 17, spoiler: true, components: [{ type: 10, content: "Surprise" }] }],
+      poll: {
+        question: { text: "Lunch?" }, allow_multiselect: false,
+        answers: [{ answer_id: 1, poll_media: { text: "Yes" } }],
+        voters: { answers: {} },
+      },
+    };
+    const [event, setEvent] = createStore(makeEvent({ source: "discord", raw_data: JSON.stringify(raw) }));
+    const view = renderMessage(event);
+    const gif = view.container.querySelector("video");
+    expect(gif).toBeInTheDocument();
+    fireEvent.click(view.getByRole("button", { name: "Spoiler" }));
+    fireEvent.click(view.getByRole("button", { name: "0 votes" }));
+    const answer = screen.getByRole("button", { name: /Yes/ });
+    answer.focus();
+    setEvent("raw_data", JSON.stringify({ ...raw, reactions: [{ emoji: { name: "🎉" }, count: 2 }] }));
+    expect(view.getByText("🎉")).toBeInTheDocument();
+    expect(view.container.querySelector("video")).toBe(gif);
+    expect(view.queryByText("Spoiler")).toBeNull();
+    expect(answer).toHaveFocus();
+    setEvent("raw_data", "{}");
+    expect(view.container.querySelector("video")).toBeNull();
+    expect(answer).not.toBeInTheDocument();
   });
 
   describe("Discord components", () => {

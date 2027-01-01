@@ -15,11 +15,10 @@ import {
   pairedToolResults,
   parseAIContent,
 } from "../lib/ai-events";
-import { type Attachment, createTimelineEventCursor, fetchConversation } from "../lib/api";
+import { type ConversationEvent, conversationEvents, conversationPages } from "../lib/conversation-pages";
 import {
   computeSenderHeaderIds,
   type ReplyTarget,
-  reverseEventsChronologically,
 } from "../lib/conversation";
 import { getInclusiveLoadedRangeIds, getRangeVisualPositions, nextRangeEndpointState } from "../lib/conversation-range-selection";
 import { createKeyedRecords, type KeyedRecord } from "../lib/createKeyedRecords";
@@ -109,7 +108,6 @@ function activityRatePerDay(
   });
 }
 
-// Attachment preview component - receives attachments as prop (no separate fetch)
 // Simple sparkline component
 function Sparkline(props: { data: number[]; width?: number; height?: number }) {
   const width = props.width ?? 120;
@@ -192,7 +190,6 @@ export default function ConversationView() {
 
   // Navigation helpers
 
-  const [attachments, setAttachments] = createSignal<Record<string, Attachment[]>>({});
   // On a phone the sidebar covers the conversation, so it starts closed there.
   const isPhoneWidth = createPhoneWidth();
   const [sidebarOpen, setSidebarOpen] = createSignal(!isPhoneWidth() && !isCodingReader(source()));
@@ -258,14 +255,6 @@ export default function ConversationView() {
     return { startId: s.firstEventId, endId: s.lastEventId };
   });
 
-  const [callRecordings, setCallRecordings] = createSignal<Record<string, TimelineEvent[]>>({});
-  const mergePageExtras = (next: Record<string, Attachment[]> | undefined, recordings?: Record<string, TimelineEvent[]>) => {
-    setAttachments((prev) => ({ ...prev, ...(next ?? {}) }));
-    setCallRecordings((prev) => ({ ...prev, ...(recordings ?? {}) }));
-  };
-  const attachmentsForEvent = (eventId: number): Attachment[] =>
-    attachments()[String(eventId)] ?? [];
-
   // Set when a reply-preview jump targets a message outside the loaded window
   // but in this same conversation: bumping `generation` reloads the scroller
   // with a window centered on `eventId` (the route doesn't change, so the
@@ -289,37 +278,16 @@ export default function ConversationView() {
     }, 1500);
   };
 
-  const loadAfterPage = async (cursor: string, signal?: AbortSignal) => {
-    const key = conversationKey();
-    const params = {
+  const scroller = createMessageScroller<ConversationEvent>({
+    ...conversationPages(queryClient, () => ({
       conversationId: conversationId(),
       source: source(),
-      sourceAccount: sourceAccount(),
-      limit: 50,
-      cursor,
-      order: "asc",
-    } as const;
-    const data = signal
-      ? await fetchConversation({ ...params, signal })
-      : await queryClient.fetchQuery(queryOptions.conversationPage(params));
-    if (!signal?.aborted && key === conversationKey()) {
-      populateCacheFromParticipants(data.participants);
-      mergePageExtras(data.attachments as Record<string, Attachment[]>, data.callRecordings);
-    }
-    return {
-      items: data.events as TimelineEvent[],
-      hasMore: !!data.nextCursor,
-      nextCursor: data.nextCursor,
-    };
-  };
-
-  const scroller = createMessageScroller<TimelineEvent>({
+      sourceAccount: header()?.account ?? sourceAccount(),
+    })),
     origin: "bottom",
     key: () => `${conversationKey()}\0${replyJump()?.generation ?? 0}`,
     loadInitial: async () => {
       const key = conversationKey();
-      setAttachments({});
-      setCallRecordings({});
       setLoadedHeader(undefined);
       const targetEventId = replyJump()?.eventId ?? highlightEventId();
 
@@ -339,11 +307,9 @@ export default function ConversationView() {
           if (groupAnchor() && !account) throw new Error("Could not find the linked WhatsApp message");
           setLoadedHeader({ key, t3ThreadUrl: data.t3ThreadUrl, title: data.title, account });
           populateCacheFromParticipants(data.participants);
-          setAttachments((data.attachments as Record<string, Attachment[]>) || {});
-          setCallRecordings(data.callRecordings ?? {});
         }
         return {
-          items: data.events as TimelineEvent[],
+          items: conversationEvents(data),
           hasBefore: data.hasBefore,
           hasAfter: data.hasAfter,
           beforeCursor: data.beforeCursor,
@@ -355,40 +321,17 @@ export default function ConversationView() {
         queryOptions.conversationPage(newestConversationPage(source(), conversationId(), sourceAccount())),
       );
       if (key === conversationKey()) {
-        setLoadedHeader({ key, t3ThreadUrl: data.t3ThreadUrl, title: data.title });
+        setLoadedHeader({ key, t3ThreadUrl: data.t3ThreadUrl, title: data.title, account: data.events[0]?.source_account ?? undefined });
         populateCacheFromParticipants(data.participants);
-        setAttachments((data.attachments as Record<string, Attachment[]>) || {});
-        setCallRecordings(data.callRecordings ?? {});
       }
       return {
-        items: reverseEventsChronologically(data.events),
+        items: conversationEvents(data).reverse(),
         hasBefore: !!data.nextCursor,
         hasAfter: false,
         beforeCursor: data.nextCursor,
         afterCursor: null,
       };
     },
-    loadBefore: async (cursor) => {
-      const key = conversationKey();
-      const data = await queryClient.fetchQuery(queryOptions.conversationPage({
-        conversationId: conversationId(),
-        source: source(),
-        sourceAccount: sourceAccount(),
-        limit: 50,
-        cursor,
-        order: "desc", // Get older messages
-      }));
-      if (key === conversationKey()) {
-        populateCacheFromParticipants(data.participants);
-        mergePageExtras(data.attachments as Record<string, Attachment[]>, data.callRecordings);
-      }
-      return {
-        items: reverseEventsChronologically(data.events),
-        hasMore: !!data.nextCursor,
-        nextCursor: data.nextCursor,
-      };
-    },
-    loadAfter: loadAfterPage,
     onInitialLoad: (s) => {
       const jumpTarget = replyJump()?.eventId;
       const eventId = jumpTarget ?? highlightEventId();
@@ -400,10 +343,10 @@ export default function ConversationView() {
       }
     },
     messageElementId: (id) => `event-${id}`,
-    autoRefetch: {
-      getCursor: createTimelineEventCursor,
-    },
   });
+
+  const byId = createMemo(() => new Map(scroller.items().map(event => [event.id, event])));
+  const attachmentsForEvent = (id: number) => byId().get(id)?.attachments ?? [];
 
   // Jump to a replied-to message: scroll when it's loaded; when it isn't but
   // lives in this conversation, reload the scroller with a window centered on
@@ -816,7 +759,7 @@ export default function ConversationView() {
                 reveal={event => event.id === highlightEventId() ||
                   groupRecordsForParent(event.id).some(record => groupsOnTargetChain().has(record.key))}
                 density="full"
-                renderMessage={(event) => {
+                renderMessage={(event: ConversationEvent) => {
                           const isTargetEvent = () =>
                             event.id === highlightEventId() || event.id === replyHighlightId();
                           const renamedTo = () => titleTransitions().get(event.id);
@@ -853,8 +796,8 @@ export default function ConversationView() {
                               <ConversationMessage
                                 event={event}
                                 conversationSource={source()}
-                                attachments={attachmentsForEvent(event.id)}
-                                recordings={callRecordings()[String(event.id)]}
+                                attachments={event.attachments ?? []}
+                                recordings={event.recordings}
                                 showSenderHeader={showSenderHeader()}
                                 density="full"
                                 highlighted={isTargetEvent()}
@@ -873,7 +816,7 @@ export default function ConversationView() {
                                 rangeVisualPosition={rangeVisualPosition()}
                                 conversationSource={source()}
                                 conversationTitle={displayTitle()}
-                                attachments={attachmentsForEvent(event.id)}
+                                attachments={event.attachments ?? []}
                                 resolveToolResult={resolveToolResult}
                                 onPersonClick={handlePersonClick}
                               />

@@ -13,6 +13,7 @@
  * which keeps them reactive inside Solid tracking scopes.
  */
 
+import { replaceEqualDeep } from "@tanstack/solid-query";
 import { batch, createSignal } from "solid-js";
 import type { EventParticipant } from "@shared/types";
 import { buildContactsUrl } from "./routes";
@@ -276,9 +277,12 @@ export async function resolveIdentifiers(identifiers: string[]): Promise<void> {
  * Useful when the API returns participants alongside events.
  */
 export function populateCache(identities: Record<string, ResolvedIdentity>): void {
-  for (const [id, resolved] of Object.entries(identities)) {
-    setCachedIdentity(id, resolved);
-  }
+  batch(() => {
+    for (const [id, resolved] of Object.entries(identities)) {
+      const current = queryClient.getQueryData(identityQueryKey(id));
+      if (replaceEqualDeep(current, resolved) !== current) setCachedIdentity(id, resolved);
+    }
+  });
 }
 
 /**
