@@ -20,6 +20,8 @@ import { getDb, initDb } from "../../db/schema";
 import { PHONE_IDENTITY_PLATFORM } from "../../lib/phone";
 import type { ParserResult } from "../../inbox/process";
 import { backupKey, decryptCrypt15 } from "./crypt15";
+import { completeMacMessage, matchesMacMessage, mergeLidCopy, saveVersion } from "./message-reconciliation";
+import { EMOJI, type MacReactions, macReactions, reactionChange, type ReactionSnapshot, validTimestamp } from "./reactions";
 import { phoneNumberFromJid } from "./shared/jid";
 
 export const EVENT_SOURCE = "whatsapp";
@@ -163,8 +165,14 @@ interface MessageRow {
   video_call?: number | null;
 }
 
-type MessageRecord = MessageRow & { _id: number; edit_key_id?: string | null };
-export type MacMessage = Omit<MessageRecord, "chat_expiration" | "disappearing"> & { session_type: 0 | 1 };
+type MessageRecord = MessageRow & { _id: number; edit_key_id?: string | null; macReactions?: MacReactions };
+export type MacMessage = Omit<MessageRecord, "chat_expiration" | "disappearing"> & {
+  session_type: 0 | 1;
+  fresh: 0 | 1;
+  recent: 0 | 1;
+  deleted: 0 | 1;
+  receipt?: unknown;
+};
 
 /** A JID with whichever of its phone and LID forms are known. */
 interface Resolved {
@@ -286,9 +294,6 @@ function leftOutChat(jid: string): string {
   return "other";
 }
 
-/** WhatsApp launched in 2009; an earlier time is a timestamp in seconds or garbage. */
-const EARLIEST_TIMESTAMP = Date.UTC(2009, 0, 1);
-
 /** Why a row's chat, or its place in it, keeps it out, or null when neither does. */
 function chatSkipReason(row: MessageRow): string | null {
   if (row.chat_jid === null) return "no-chat";
@@ -317,24 +322,8 @@ function timerReason(timer: unknown): string | null {
   return null;
 }
 
-function validTimestamp(timestamp: unknown): boolean {
-  return (
-    typeof timestamp === "number" &&
-    Number.isSafeInteger(timestamp) &&
-    timestamp >= EARLIEST_TIMESTAMP &&
-    !Number.isNaN(new Date(timestamp).getTime())
-  );
-}
-
 // A group reactor may be a hidden contact outside the message's people list.
 // Store only the emoji and the latest change time, never reactor identifiers.
-interface ReactionSnapshot {
-  reactions: string[];
-  reactions_timestamp: number;
-}
-
-const EMOJI = new RegExp("^(?:\\p{RGI_Emoji}|\\p{Extended_Pictographic})$", "v");
-
 function readReactions(db: Database, jids: JidMap): Map<number, ReactionSnapshot> | null {
   const byMessage = new Map<number, ReactionSnapshot>();
   const reactions = tableColumns(db, "message_add_on_reaction");
@@ -593,7 +582,6 @@ function upgradeStoredEvents(
   jids: JidMap,
   identities: Map<string, UpsertIdentityOptions>,
   stats: ImportStats,
-  enrich: (event: MessageEvent, snapshot: ReactionSnapshot) => boolean,
   keepContact: (person: string, event: MessageEvent) => void,
 ): void {
   if (!jids.hasMappings) return;
@@ -614,49 +602,22 @@ function upgradeStoredEvents(
   const read = db.prepare("SELECT raw_data, people->>(raw_data->>'$.from_me') AS person FROM events WHERE id = ?");
   const move = db.prepare("UPDATE OR IGNORE events SET source_id = ?, title = ?, people = ?, raw_data = ?, conversation_id = ? WHERE id = ?");
   const drop = db.prepare("DELETE FROM events WHERE id = ?");
-  const same = sameMessageQuery(db);
-  const complete = completeMacQuery(db);
   for (const id of ids) {
     const { raw_data, person } = read.get(id) as { raw_data: string; person: string };
-    const raw = JSON.parse(raw_data) as MessageRow & Partial<ReactionSnapshot> & { origin?: string };
+    const raw = JSON.parse(raw_data) as MessageRow;
     const event = toEvent({ ...raw, chat_expiration: 0, disappearing: 0 }, owner, jids);
     if (typeof event === "string") continue;
     for (const party of event.parties) identities.set(party.identifier, party.identity);
     const people = JSON.stringify(event.people);
     const updated = JSON.stringify({ ...raw, ...event.rawData });
     if (move.run(event.sourceId, event.title, people, updated, event.conversationId, id).changes === 0) {
-      // If the number holds a provisional copy, keep its id and complete
-      // it from the LID backup. Two backup rows still require equal times.
-      const key = [EVENT_SOURCE, event.sourceId, account] as const;
-      if (raw.origin !== "mac") {
-        const completed = complete.run(event.timestamp, event.title, event.content, people, updated, ...key, event.type);
-        if (!completed.changes && !same.get(...key, raw.timestamp)) continue;
-      }
-      if (raw.reactions && raw.reactions_timestamp) {
-        enrich(event, { reactions: raw.reactions, reactions_timestamp: raw.reactions_timestamp });
-      }
+      if (!mergeLidCopy(db, account, event.sourceId, id, updated, people, event.title)) continue;
       drop.run(id);
     }
     keepContact(person, event);
     stats.updated++;
     if (event.durationMs !== null) stats.callsAvailable++;
   }
-}
-
-/**
- * Whether the event stored under a source_id is the same message: message
- * keys are per chat, so a key alone can't tell when a mapping was wrong. An
- * edit keeps the time. Only the Mac clock can differ for the same message.
- */
-function sameMessageQuery(db: Database) {
-  return db.prepare("SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ? AND raw_data->>'$.timestamp' = ?");
-}
-
-function completeMacQuery(db: Database) {
-  return db.prepare(`
-    UPDATE events SET timestamp = ?, title = ?, content = ?, people = ?, raw_data = ?
-    WHERE source = ? AND source_id = ? AND source_account = ? AND type = ? AND raw_data->>'$.origin' = 'mac'
-  `);
 }
 
 /** `+447700900000`, the label the phone and google-messages sources use. The value is never echoed: it is a phone number. */
@@ -676,8 +637,8 @@ export function importMsgstore(db: Database, msgstore: Database, options: Import
 
 // Never retain the contents of disappearing messages. Even with the timer
 // off today, an older message on the Mac can be marked ephemeral on Android.
-function keyDigest(row: Pick<MessageRow, "chat_jid" | "from_me" | "key_id">, jids: JidMap): string {
-  return Bun.SHA256.hash(JSON.stringify([jids.phoneOf(row.chat_jid) ?? row.chat_jid, row.from_me, row.key_id]), "hex");
+function keyDigest(row: MessageRow | MacMessage, chat: string | null): string {
+  return Bun.SHA256.hash(JSON.stringify([chat, row.from_me, row.key_id]), "hex");
 }
 
 function recordBackupState(db: Database, msgstore: Database, account: string, jids: JidMap, excluded: string[]) {
@@ -693,12 +654,41 @@ function recordBackupState(db: Database, msgstore: Database, account: string, ji
   db.prepare(`
     INSERT INTO whatsapp_backup_state (source_account, revision, chats, disappearing_keys) VALUES (?, 1, ?, ?)
     ON CONFLICT(source_account) DO UPDATE SET revision = revision + 1,
-      chats = excluded.chats, disappearing_keys = excluded.disappearing_keys
+      chats = excluded.chats, disappearing_keys = (
+        SELECT json_group_array(value) FROM (
+          SELECT value FROM json_each(whatsapp_backup_state.disappearing_keys)
+          UNION SELECT value FROM json_each(excluded.disappearing_keys)
+        )
+      )
   `).run(account, JSON.stringify([...chats]), JSON.stringify(excluded));
 }
 
-export function importMacMessages(db: Database, rows: MacMessage[], options: ImportOptions) {
-  const account = normaliseAccount(options.sourceAccount);
+type MacChange = {
+  id: number;
+  raw_data: string;
+  deleted: boolean;
+  text?: string;
+  reactions?: Partial<MacReactions>;
+};
+
+function wasDisappearing(excluded: Set<string>, row: MacMessage, chat: Resolved | null) {
+  if (!excluded.size) return false;
+  return [chat?.phoneJid ?? row.chat_jid, chat?.lidJid].some(jid => jid && excluded.has(keyDigest(row, jid)));
+}
+
+function macIdentity(row: MacMessage, owner: string, jids: JidMap) {
+  if (!row.deleted) return toEvent({ ...row, chat_expiration: 0, disappearing: 0 }, owner, jids);
+  // A deleted row may no longer have a sender or any text.
+  const chat = jids.resolve(row.chat_jid);
+  const sender = jids.resolve(row.sender_jid);
+  if (chat?.disputed || sender?.disputed) return "lid-disputed";
+  if (typeof row.key_id !== "string" || !row.key_id) return "no-key";
+  if (row.from_me !== 0 && row.from_me !== 1) return "invalid-direction";
+  const id = extractConversationId(EVENT_SOURCE, { chat_jid: row.chat_jid, ...forms("chat", chat) });
+  return id ? { sourceId: messageId(id, row.from_me, row.key_id), rawData: forms("sender", sender) } : "unsupported-jid";
+}
+
+export function planMacMessages(db: Database, rows: MacMessage[], account: string) {
   const jids = storedMappings(db, account);
   const state = db.query<{ revision: number; chats: string; disappearing_keys: string }, [string]>(
     "SELECT revision, chats, disappearing_keys FROM whatsapp_backup_state WHERE source_account = ?",
@@ -706,18 +696,91 @@ export function importMacMessages(db: Database, rows: MacMessage[], options: Imp
   const chats = new Map<string, boolean>(state ? JSON.parse(state.chats) : []);
   const excluded = new Set<string>(state ? JSON.parse(state.disappearing_keys) : []);
   const waiting: number[] = [];
-  const eligible: MessageRecord[] = [];
-  let blocked = 0;
+  const get = db.prepare<{ id: number; content: string; raw_data: string; deleted: string | null }, [string, string]>(`
+    SELECT id, content, raw_data, source_deleted_observed_at AS deleted FROM events
+    WHERE source = 'whatsapp' AND source_account = ? AND source_id = ? AND type IN ('message:dm', 'message:group')
+  `);
+  const updates: MacChange[] = [];
+  const inserts: MessageRecord[] = [];
+  let unsupportedReactionSchema = false;
+  type Candidate = { row: MacMessage; sender: Pick<MessageEvent["rawData"], "sender_lid_jid" | "sender_phone_jid"> };
+  const latest = new Map<string, Candidate>();
+  const deleted = new Set<string>();
+  function choose(row: MacMessage, sourceId: string, sender: Candidate["sender"]) {
+    if (row.deleted) deleted.add(sourceId);
+    if ((latest.get(sourceId)?.row._id ?? -1) < row._id) latest.set(sourceId, { row, sender });
+  }
+  function consider({ row, sender }: Candidate, sourceId: string) {
+    const stored = get.get(account, sourceId);
+    if (stored ? (stored.deleted || !row.recent) : (!row.fresh || deleted.has(sourceId))) return;
+    const raw = stored && JSON.parse(stored.raw_data);
+    if (stored && !matchesMacMessage(raw, { ...sender, timestamp: row.timestamp }, row.session_type === 1 && !row.from_me)) return;
+    if (row.deleted && stored) {
+      updates.push({ ...stored, deleted: true });
+      return;
+    }
+    const snapshot = macReactions(row.receipt);
+    if (snapshot === null || (!snapshot && raw?.reactions)) unsupportedReactionSchema = true;
+    if (!stored) {
+      inserts.push({ ...row, chat_expiration: 0, disappearing: 0, macReactions: snapshot ?? undefined });
+      return;
+    }
+    const text = row.text_data !== stored.content ? row.text_data as string : undefined;
+    const reactions = reactionChange(raw, snapshot);
+    if (text || reactions) updates.push({ ...stored, deleted: false, text, reactions });
+  }
+
+  const notImported: Record<string, number> = {};
+  const skip = (row: MacMessage, reason: string) => {
+    if (row.fresh) notImported[reason] = (notImported[reason] ?? 0) + 1;
+  };
+  const owner = formatIdentifier(PHONE_IDENTITY_PLATFORM, account);
   for (const row of rows) {
     if (typeof row.chat_jid !== "string" || chatKind(row.chat_jid) !== (row.session_type === 1 ? "group" : "dm")) continue;
-    const allowed = chats.get(jids.phoneOf(row.chat_jid) ?? row.chat_jid);
-    if (allowed === undefined) waiting.push(row._id);
-    else if (allowed !== true) blocked++;
-    else eligible.push({ ...row, chat_expiration: 0, disappearing: Number(excluded.size > 0 && excluded.has(keyDigest(row, jids))) });
+    const chat = jids.resolve(row.chat_jid);
+    const allowed = chats.get(chat?.phoneJid ?? row.chat_jid);
+    if (allowed === undefined) {
+      if (row.fresh && !row.deleted) waiting.push(row._id);
+    } else if (!allowed) skip(row, "disappearing:chat");
+    else if (wasDisappearing(excluded, row, chat)) skip(row, "disappearing:message");
+    else {
+      const event = macIdentity(row, owner, jids);
+      if (typeof event === "string") skip(row, event);
+      else choose(row, event.sourceId, event.rawData);
+    }
   }
-  const stats = storeMessages(db, options, eligible, { jids });
-  if (blocked) stats.notImported["disappearing:chat"] = blocked;
-  return { stats, waiting, revision: state?.revision ?? 0 };
+  latest.forEach(consider);
+  return { inserts, updates, waiting, revision: state?.revision ?? 0, jids, notImported, unsupportedReactionSchema };
+}
+
+function applyMacChanges(db: Database, updates: MacChange[]) {
+  const observed = new Date().toISOString();
+  for (const { id, raw_data, deleted, text, reactions } of updates) {
+    if (deleted) {
+      db.query("UPDATE events SET source_deleted_observed_at = ? WHERE id = ?").run(observed, id);
+      continue;
+    }
+    const raw = JSON.parse(raw_data);
+    if (text) {
+      saveVersion(db, id, raw_data);
+      raw.text_data = text;
+    }
+    if (reactions) Object.assign(raw, reactions);
+    db.query("UPDATE events SET content = ?, raw_data = ? WHERE id = ?").run(raw.text_data, JSON.stringify(raw), id);
+  }
+}
+
+export function importMacMessages(db: Database, rows: MacMessage[], options: ImportOptions) {
+  return db.transaction(() => {
+    const account = normaliseAccount(options.sourceAccount);
+    const plan = planMacMessages(db, rows, account);
+    const stats = storeMessages(db, options, plan.inserts, { jids: plan.jids });
+    applyMacChanges(db, plan.updates);
+    stats.updated = plan.updates.length;
+    Object.assign(stats.notImported, plan.notImported);
+    if (plan.unsupportedReactionSchema) stats.unsupportedReactionSchema = true;
+    return { stats, waiting: plan.waiting, revision: plan.revision };
+  }).immediate();
 }
 
 function storeMessages(db: Database, options: ImportOptions, rows: Iterable<MessageRecord>, input: { msgstore: Database } | { jids: JidMap }): ImportStats {
@@ -747,15 +810,18 @@ function storeMessages(db: Database, options: ImportOptions, rows: Iterable<Mess
   `);
   // A missing add-on is not evidence of removal. Only a newer snapshot of
   // this message's reactions may replace its counts, including an empty set.
-  const updateReactions = db.prepare(`
-    UPDATE events SET raw_data = json_patch(raw_data, ?)
-    WHERE source = ? AND source_id = ? AND source_account = ? AND type = ?
+  const reactionTarget = db.prepare<{ id: number; raw_data: string }, [string, string, string, number | null, string]>(`
+    SELECT id, raw_data FROM events
+    WHERE source = 'whatsapp' AND source_id = ? AND source_account = ? AND type = ?
       AND raw_data->>'$.timestamp' = ? AND people->>'$[0]' = ?
-      AND coalesce(raw_data->>'$.reactions_timestamp', 0) < ?
   `);
-  const enrich = (event: MessageEvent, snapshot: ReactionSnapshot) =>
-    updateReactions.run(JSON.stringify(snapshot), EVENT_SOURCE, event.sourceId, account, event.type,
-      event.rawData.timestamp, event.people[0], snapshot.reactions_timestamp).changes > 0;
+  const enrich = (event: MessageEvent, snapshot: ReactionSnapshot) => {
+    const target = reactionTarget.get(event.sourceId, account, event.type, event.rawData.timestamp, event.people[0]);
+    const patch = target && reactionChange(JSON.parse(target.raw_data), snapshot);
+    if (!patch) return false;
+    db.query("UPDATE events SET raw_data = json_patch(raw_data, ?) WHERE id = ?").run(JSON.stringify(patch), target.id);
+    return true;
+  };
   const notImported = (reason: string) => {
     stats.notImported[reason] = (stats.notImported[reason] ?? 0) + 1;
   };
@@ -779,10 +845,11 @@ function storeMessages(db: Database, options: ImportOptions, rows: Iterable<Mess
       const phone = phoneNumberFromJid(event.rawData.chat_phone_jid ?? event.rawData.sender_phone_jid);
       if (contact && phone && !links.has(phone)) links.set(phone, contact);
     };
-    if (msgstore) upgradeStoredEvents(db, account, owner, jids, identities, stats, enrich, keepContact);
+    if (msgstore) upgradeStoredEvents(db, account, owner, jids, identities, stats, keepContact);
     const excluded: string[] = [];
-    const same = sameMessageQuery(db);
-    const complete = completeMacQuery(db);
+    const same = db.prepare("SELECT 1 FROM events WHERE source = ? AND source_id = ? AND source_account = ? AND raw_data->>'$.timestamp' = ?");
+    const keyCollision = (event: MessageEvent) => event.rawData.chat_lid_jid === event.rawData.chat_jid &&
+      !same.get(EVENT_SOURCE, event.sourceId, account, event.rawData.timestamp);
     // A one-to-one message by number may already be stored from that chat's
     // LID, under another number the now-disputed LID was mapped to before.
     const fromLid = db.prepare(
@@ -821,8 +888,12 @@ function storeMessages(db: Database, options: ImportOptions, rows: Iterable<Mess
       if (rememberEdit.run(row.edit_key_id, EVENT_SOURCE, event.sourceId, account, event.type, row.timestamp).changes) return "updated";
     };
     // A backup can identify a group sender by number without supplying a LID mapping.
-    const storedSender = db.prepare<{ person: string }, [string, string, string]>(
-      "SELECT people->>0 AS person FROM events WHERE source = ? AND source_id = ? AND source_account = ?");
+    const storedSender = (event: MessageEvent) => {
+      if (!contacts.size || !event.rawData.sender_phone_jid) return;
+      return db.query<{ person: string }, [string, string, string]>(
+        "SELECT people->>0 AS person FROM events WHERE source = ? AND source_id = ? AND source_account = ?",
+      ).get(EVENT_SOURCE, event.sourceId, account)?.person;
+    };
     const updateExisting = (event: MessageEvent, peopleJson: string, sender: string | undefined, snapshot?: ReactionSnapshot) => {
       const key = [EVENT_SOURCE, event.sourceId, account] as const;
       const raw = event.rawData;
@@ -833,8 +904,15 @@ function storeMessages(db: Database, options: ImportOptions, rows: Iterable<Mess
       if (resolved && sender) keepContact(sender, event);
       return (snapshot && enrich(event, snapshot)) || resolved;
     };
+    const rawJsonFor = (row: MessageRecord, event: MessageEvent, snapshot?: ReactionSnapshot) => JSON.stringify({
+      origin: msgstore ? "backup" : "mac",
+      ...event.rawData,
+      edit_key_id: row.edit_key_id ?? undefined,
+      ...snapshot,
+      ...row.macReactions,
+    });
     const store = (row: MessageRecord) => {
-      if (msgstore && row.disappearing) excluded.push(keyDigest(row, jids));
+      if (msgstore && row.disappearing) excluded.push(keyDigest(row, jids.phoneOf(row.chat_jid) ?? row.chat_jid));
       const event = toEvent(row, owner, jids);
       if (typeof event === "string") {
         notImported(event);
@@ -848,21 +926,24 @@ function storeMessages(db: Database, options: ImportOptions, rows: Iterable<Mess
       for (const party of event.parties) identities.set(party.identifier, party.identity);
       const peopleJson = JSON.stringify(event.people);
       const snapshot = row.message_type === TEXT_MESSAGE_TYPE ? reactions?.get(row._id) : undefined;
-      const rawJson = JSON.stringify({
-        origin: msgstore ? "backup" : "mac", ...event.rawData, edit_key_id: row.edit_key_id ?? undefined, ...snapshot,
-      });
+      const rawJson = rawJsonFor(row, event, snapshot);
       const key = [EVENT_SOURCE, event.sourceId, account] as const;
       const inserted = insert.run(...key, event.type, event.timestamp, event.title, event.content, peopleJson, rawJson, options.importBatch, event.conversationId, event.durationMs, event.endTimestamp);
-      const sender = !inserted.changes && contacts.size && event.rawData.sender_phone_jid ? storedSender.get(...key)?.person : undefined;
+
       if (inserted.changes > 0) {
         stats.imported++;
         if (event.durationMs !== null && event.rawData.chat_phone_jid) stats.callsAvailable++;
-      } else if (!msgstore) {
+        return;
+      }
+      if (!msgstore) {
         stats.existing++;
-      } else if (event.durationMs === null && complete.run(event.timestamp, event.title, event.content, peopleJson, rawJson, ...key, event.type).changes) {
+        return;
+      }
+      const sender = storedSender(event);
+      if (event.durationMs === null && completeMacMessage(db, account, event, peopleJson, rawJson, snapshot)) {
         if (sender) keepContact(sender, event);
         stats.updated++;
-      } else if (event.rawData.chat_lid_jid === event.rawData.chat_jid && !same.get(...key, event.rawData.timestamp)) {
+      } else if (keyCollision(event)) {
         notImported("key-collision");
       } else if (updateExisting(event, peopleJson, sender, snapshot) || match === "updated") {
         stats.updated++;
