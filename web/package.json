@@ -31,9 +31,9 @@
     "thumbhash": "^0.1.1"
   },
   "devDependencies": {
-    "@iconify-json/lucide": "^1.2.166",
-    "@iconify-json/material-symbols": "^1.2.101",
-    "@iconify-json/simple-icons": "^1.2.104",
+    "@iconify-json/lucide": "^1.2.170",
+    "@iconify-json/material-symbols": "^1.2.103",
+    "@iconify-json/simple-icons": "^1.2.108",
     "@iconify/utils": "^3.1.8",
     "@material/material-color-utilities": "^0.4.0",
     "@playwright/test": "^1.66.1",
