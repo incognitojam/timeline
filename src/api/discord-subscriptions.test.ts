@@ -227,6 +227,25 @@ test("the DM follow takes priority over a matching filter in the same chat", asy
   expect(sends[0]).toMatch(/<discord-.*"text":"hello"/);
 });
 
+test("a filter leaves a hidden recipient out of a group DM's name", async () => {
+  const sends: string[] = [];
+  using server = filterServer(sends);
+  await using session = await mcp();
+  for (const filter of [{ query: "group" }, { query: "private" }, { source: "discord" }]) await session.call("follow_events", { t3: address, filter });
+  advanceFollows({ since: new Date(Date.now() - 60000).toISOString() });
+  db.run("UPDATE contacts SET hidden=1 WHERE id=?", [link("private", "Hidden")]);
+  const names = { server: "", channel: "Alice, Private name", username: "alice" };
+  for (const [text, type] of [["together", "message:group"], ["call", "message:group:call"]] as const) {
+    const id = post(text, group, new Date().toISOString(), "alice", undefined, names);
+    db.run("UPDATE events SET type=?, title=?, people=? WHERE id=?",
+      [type, names.channel, JSON.stringify(["discord:alice", "discord:private", "discord:bob"]), id]);
+  }
+  await tick();
+  expect(sends).toHaveLength(1);
+  expect(sends[0]).toMatch(/"text":"together".*"conversation":"Group DM".*"text":"call","title":"Group DM"/);
+  expect(sends[0]).not.toMatch(/Private name|matching “/);
+});
+
 test("only new visible posts from the chosen thread reach T3, without files, history or context", async () => {
   using send = direct();
   const created = await start();

@@ -81,7 +81,7 @@ Use these tools only when the user asks and only for the current chat. Pass `t3:
 - `list_follows` shows this chat’s filters and its Discord, Google Messages and WhatsApp follows, including ones started in Timeline.
 - `stop_following` also takes a `follow_id` from the list. The follow must still belong to that environment, project and chat. An old ID cannot stop a replacement.
 
-A filter can send private messages and text from strangers to the chat and its AI provider. It skips hidden contacts, deleted messages and Spam & blocked. It excludes coding agents and screen recall to prevent feedback loops, as well as retired and system sources. Gmail still requires [separate approval](#one-time-gmail-search). When several follows match in one chat, the conversation takes priority, then the first matching filter with room.
+A filter can send private messages and text from strangers to the chat and its AI provider. It skips hidden contacts, deleted messages and Spam & blocked. A Discord group DM that includes a hidden contact is called “Group DM”, because its name can list everyone in it. It excludes coding agents and screen recall to prevent feedback loops, as well as retired and system sources. Gmail still requires [separate approval](#one-time-gmail-search). When several follows match in one chat, the conversation takes priority, then the first matching filter with room.
 
 Filters cover scheduled syncs and enabled watched folders, including WhatsApp backups. A manual-only source or a calendar entry scheduled in advance cannot be followed. Timeline names skipped sources in the confirmation and refuses a filter with no eligible source. A source with scheduled sync still needs that sync turned on.
 
