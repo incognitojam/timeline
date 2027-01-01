@@ -430,7 +430,7 @@ export default function ConversationView() {
   const followSource = createMemo<FollowSource | undefined>(() => {
     const platform = source();
     if (platform === "google-messages" || platform === "whatsapp") return platform;
-    if (source() === "discord" && scroller.items().some(event => event.type.startsWith("message:guild"))) return "discord";
+    if (platform === "discord" && scroller.items().length) return platform;
   });
   const follow = createMemo(() => {
     const platform = followSource();
@@ -1112,7 +1112,8 @@ export default function ConversationView() {
                 </Show>
 
                 <Show when={follow()} keyed>
-                  {conversation => <ConversationFollow {...conversation} title={displayTitle()} />}
+                  {conversation => <ConversationFollow {...conversation} title={displayTitle()}
+                    discordDM={conversation.source === "discord" && !scroller.items()[0]?.type.startsWith("message:guild")} />}
                 </Show>
 
                 <Show when={stats()}>

@@ -810,6 +810,7 @@ const apiResponses = {
     },
     server: { source: "discord", id: "example-server", name: "Example University" },
   },
+  "/api/discord/subscription": { direct: true, rows: [] },
   // No Refresh button, so conversation shots stay the same.
   "/api/conversation/refresh": { refreshable: false, reason: "Conversations from this source can't be refreshed one at a time" },
   "/api/conversation/stats": {
@@ -2484,7 +2485,7 @@ test("renders conversation message states", async ({ page }) => {
   const unexpectedRequests = await openApp(page, "/conversation/discord/study-group");
 
   await expect(page).toHaveTitle("Study Group · Timeline");
-  await expect(page.getByRole("button", { name: "Follow in T3 Code" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Follow in T3 Code" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Study Group", level: 2 })).toBeVisible();
   await expect(page.locator("#event-1003").getByText("Yes — the quiet room is booked for ten.")).toBeVisible();
   await expect(page.getByText("Forwarded", { exact: true })).toBeVisible();
@@ -3592,6 +3593,22 @@ test("refreshes Discord delivery without stopping a replacement follow", async (
   await page.clock.fastForward(100);
   await expect(media).toBeFocused();
   expect(stopped).toEqual(["original", "replacement"]);
+  expect(unexpected).toEqual([]);
+});
+
+test("the Discord DM follow dialog explains which names and messages reach T3", async ({ page }) => {
+  const unexpected = await mockApi(page);
+  await page.route("**/api/conversation?*", route => route.fulfill({ json: {
+    ...apiResponses["/api/conversation"], title: "Alice",
+    events: [conversationEvent(1001, "2025-01-15T09:00:00.000Z", "alice", "Hello", { type: "message:dm" })],
+  } }));
+  await page.route("**/api/discord/subscription?*destinations=*", route => route.fulfill({ json: [] }));
+  await page.goto("/conversation/discord/study-group");
+  await page.getByRole("button", { name: "Follow in T3 Code" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("the conversation name, Discord usernames, linked contact names, which messages are yours");
+  await expect(dialog).toContainText("No history, calls, files or reactions.");
+  await expect(dialog).not.toContainText("server");
   expect(unexpected).toEqual([]);
 });
 

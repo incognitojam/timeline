@@ -9,7 +9,9 @@ import { wrapDatabase } from "../db/pool";
 import { getDb } from "../db/schema";
 import { insertInboxSource } from "../inbox/sources-store";
 import { DISCORD_SUBSCRIPTIONS_KEY } from "../platforms/discord/shared/subscription";
-import { DISCORD_SUBSCRIPTION } from "../shared/t3-integration";
+import { CHANNEL_TYPE } from "../platforms/discord/client";
+import { runSourceOnce } from "../sync/once";
+import { DISCORD_SUBSCRIPTION, T3_FOLLOWS } from "../shared/t3-integration";
 import { deliverGmailSubscriptions, deliverSubscriptions, subscribeGmail } from "../workspaces/subscriptions";
 import { upsertSyncSourcePatch } from "../sync/config";
 import { authMiddleware } from "./auth";
@@ -25,6 +27,7 @@ const headers = { authorization: "Basic " + btoa(":synthetic"), origin, "Content
 const channel = "910000000000000001";
 const thread = "910000000000000002";
 const dm = "910000000000000003";
+const group = "910000000000000004";
 const guild = "900000000000000001";
 const account = "test-sender";
 const state = getAppStateDb();
@@ -41,7 +44,7 @@ const start = (id = thread) => api.request(path(id), {
 
 function direct(failFirst = false) {
   type Post = { time: string; author: string; text: string; contact?: string; is_self?: boolean };
-  const batches: { deliveryId: unknown; messages: { server: string; channel?: string; thread: string; posts: Post[] } }[] = [];
+  const batches: { deliveryId: unknown; messages: { server?: string; channel?: string; thread?: string; conversation?: string; posts: Post[] } }[] = [];
   const server = fakeT3(({ name, arguments: args }) => {
     if (name === "t3_project_read") return { ...project, workspaceRoot: "/study", deletedAt: null };
     if (name === "t3_thread_list") return { projectId: project.id, nextCursor: null,
@@ -61,15 +64,17 @@ const future = "2099-01-03T00:00:01.000Z";
 
 let messageId = 0;
 function post(text: string, id = thread, time = future, who = "alice", batch = "discord-api-test", names = { server: "Study", channel: id === thread ? "Mock exams" : "revision", username: who }) {
+  const type = id === dm ? "message:dm" : id === group ? "message:group" : "message:guild";
   const raw = {
-    _channel: { guild_id: id === dm ? null : guild, guild_name: names.server, name: names.channel },
+    type: 0,
+    _channel: { name: names.channel, ...(type === "message:guild" && { guild_id: guild, guild_name: names.server }) },
     content: text, author: { id: who, username: names.username }, attachments: [{ url: "https://private.example.com" }],
     referenced_message: { content: "private context" },
   };
   return db.prepare(`INSERT INTO events
     (source, source_id, source_account, type, timestamp, title, content, raw_data, conversation_id, people, import_batch)
     VALUES ('discord', ?, ?, ?, ?, 'Chat', ?, ?, ?, ?, ?)`).run(
-    String(++messageId), account, id === dm ? "message:dm" : "message:guild", time, text,
+    String(++messageId), account, type, time, text,
     JSON.stringify(raw), id, JSON.stringify([`discord:${who}`]), batch,
   ).lastInsertRowid;
 }
@@ -91,8 +96,8 @@ beforeEach(() => {
   process.env.DISCORD_TOKEN = "synthetic";
   upsertSyncSourcePatch("discord", { enabled: true, settings: { guilds: { [guild]: { name: "Study", mode: "full" } } } }, state);
   setSyncState(state, "discord-api", {
-    userId: account, channelCursors: { [channel]: "1", [thread]: "999999", [dm]: "3" },
-    knownDMChannelIds: [dm], threadParents: { [thread]: channel }, knownGuildThreadIds: { [guild]: [thread] },
+    userId: account, channelCursors: { [channel]: "1", [thread]: "999999", [dm]: "999999", [group]: "999999" },
+    knownDMChannelIds: [dm, group], threadParents: { [thread]: channel }, knownGuildThreadIds: { [guild]: [thread] },
   });
   post("existing");
   post("existing channel", channel);
@@ -103,6 +108,8 @@ afterEach(() => {
   secrets.deleteSecret(T3_SECRET);
   deleteSyncState(state, DISCORD_SUBSCRIPTIONS_KEY);
   deleteSyncState(state, "discord-api");
+  deleteSyncState(state, "discord-dms");
+  db.run("DELETE FROM identities WHERE platform='discord' AND platform_id IN (?, 'bob') AND contact_id IS NULL", [account]);
   state.run("DELETE FROM sync_sources WHERE source='discord'");
   db.run("DELETE FROM events WHERE source='discord' AND source_account=?", [account]);
   db.run("DELETE FROM identities WHERE platform='discord' AND platform_id='hidden-poster'");
@@ -117,15 +124,107 @@ afterEach(() => {
   }
 });
 
-test("only the signed-in owner can follow a synced server conversation in T3", async () => {
+test("only the signed-in owner can follow a synced, accessible conversation in T3", async () => {
   using send = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected"));
   expect((await app.request(path())).status).toBe(401);
   expect((await app.request(path(), { headers })).headers.get("cache-control")).toContain("no-store");
   expect((await api.request(path(), { method: "POST", headers: { ...headers, origin: "https://other.example.com" } })).status).toBe(403);
-  expect((await start(dm)).status).toBe(409);
+  setSyncState(state, "discord-api", { ...getSyncState<object>(state, "discord-api"), forbiddenChannelIds: { [dm]: new Date().toISOString() } });
+  expect((await (await start(dm)).text())).toContain("refused access");
   expect((await api.request(path(), { method: "POST", headers, body: JSON.stringify({ webhook: "https://example.com" }) })).status).toBe(400);
   await tick();
   expect(send).not.toHaveBeenCalled();
+});
+
+test.each([dm, group])("the DM pass alone delivers new messages in %s once, including my replies", async id => {
+  using send = direct();
+  await using session = await mcp();
+  const alice = { id: "alice", username: "alice", global_name: "Alice" };
+  const owner = { id: account, username: "alex" };
+  const recipients = id === dm ? [alice] : [alice, { id: "bob", username: "bob" }];
+  const conversation = id === dm ? "Alice" : "Alice, bob";
+  link("alice", "Alice Example");
+  const input = { t3: address, event_id: Number(post("history", id)) };
+  expect(await session.call("follow_events", input)).toContain("Following new");
+  const message = (n: number, author: typeof owner, content: string, type = 0) => ({
+    id: String(810000000000000000n + BigInt(n)), channel_id: id, type, author, content,
+    timestamp: future, edited_timestamp: null, mentions: [], mention_roles: [], attachments: [], embeds: [],
+  });
+  const messages = [
+    message(7, alice, "deleted"), message(6, alice, "", 6), message(5, alice, "New name", 4),
+    message(4, alice, ""), message(3, owner, "yes", 19), message(2, alice, "call", 3), message(1, alice, "ready?"),
+  ];
+  {
+    using discord = spyOn(globalThis, "fetch").mockImplementation((async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/users/@me")) return Response.json(owner);
+      if (url.pathname.endsWith("/users/@me/channels")) return Response.json([{
+        id, type: id === dm ? CHANNEL_TYPE.DM : CHANNEL_TYPE.GROUP_DM, recipients, last_message_id: messages[0]!.id,
+      }]);
+      if (url.pathname.endsWith(`/channels/${id}/messages`)) return Response.json(messages);
+      throw new Error("Unexpected Discord request");
+    }) as typeof fetch);
+    expect((await runSourceOnce("discord-dms")).result).toMatchObject({ success: true, eventsAdded: messages.length });
+  }
+  db.run("UPDATE events SET source_deleted_observed_at=? WHERE source_id=?", [future, messages[0]!.id]);
+  await tick();
+  await tick();
+  expect(send.batches.map(b => b.messages)).toEqual([{ conversation, posts: [
+    { time: future, author: "alice", contact: "Alice Example", text: "ready?" },
+    { time: future, author: "alex", is_self: true, text: "yes" },
+    { time: future, author: "alice", contact: "Alice Example", text: "[No text]" },
+  ] }]);
+  const [follow] = JSON.parse(await session.call("list_follows", { t3: address }));
+  expect(follow.title).toBe(conversation);
+  expect((await api.request(origin + T3_FOLLOWS + "?id=" + follow.follow_id, { method: "DELETE", headers })).status).toBe(200);
+  expect(await session.call("list_follows", { t3: address })).toBe("[]");
+});
+
+test.each([dm, group])("a hidden recipient blocks %s even when the newest row is an author-only export", async id => {
+  using send = direct();
+  await using session = await mcp();
+  const contact = link("private", "Hidden");
+  const names = { server: "", channel: "Private name", username: "alex" };
+  const people = JSON.stringify(["discord:" + account, "discord:private", ...(id === group ? ["discord:alice"] : [])]);
+  const reply = () => db.run("UPDATE events SET people=? WHERE id=?", [people, post("reply", id, future, account, undefined, names)]);
+  reply();
+  expect((await start(id)).status).toBe(200);
+  db.run("UPDATE contacts SET hidden=1 WHERE id=?", [contact]);
+  reply();
+  const event_id = Number(post("export", id, "2100-01-01T00:00:00Z", account, "inbox", names));
+  await tick();
+  expect(send.batches).toEqual([]);
+  expect((await (await start(id)).text())).toContain("This Discord conversation is unavailable.");
+  expect(await session.call("follow_events", { t3: address, event_id }, true)).toContain("Choose a visible Discord DM");
+  for (const list of [await session.call("list_follows", { t3: address }), await (await api.request(origin + T3_FOLLOWS, { headers })).text()]) {
+    expect(JSON.parse(list)[0]).toMatchObject({ title: "Unavailable", problem: "Delivery paused. This Discord conversation is unavailable." });
+    expect(list).not.toContain("Private name");
+  }
+  if (id === group) {
+    // After the hidden member leaves, their earlier group messages stay private.
+    post("new group", id, future, "alice");
+    const input = { t3: address, event_id };
+    expect(await session.call("follow_events", input)).toMatch(/Already following.*"title":"revision"/);
+    await tick();
+    expect(send.batches.map(batch => batch.messages.posts)).toEqual([[{ time: future, author: "alice", text: "new group" }]]);
+    const [{ follow_id }] = JSON.parse(await session.call("list_follows", { t3: address }));
+    await session.call("stop_following", { t3: address, follow_id });
+    expect(await session.call("follow_events", input)).toMatch(/Following new.*"title":"revision"/);
+  }
+});
+
+test("the DM follow takes priority over a matching filter in the same chat", async () => {
+  const sends: string[] = [];
+  using server = filterServer(sends);
+  await using session = await mcp();
+  await session.call("follow_events", { t3: address, filter: { source: "discord" } });
+  await session.call("follow_events", { t3: address, event_id: Number(post("history", dm)) });
+  advanceFollows({ since: new Date(Date.now() - 60000).toISOString() });
+  post("hello", dm, new Date().toISOString());
+  await tick();
+  await tick();
+  expect(sends).toHaveLength(1);
+  expect(sends[0]).toMatch(/<discord-.*"text":"hello"/);
 });
 
 test("only new visible posts from the chosen thread reach T3, without files, history or context", async () => {
@@ -392,7 +491,7 @@ test("follow a search result on a linked machine, isolate destinations, retry an
   }
   status = "reachable";
   const other = { ...address, environment: local };
-  await call("follow_events", { t3: address, event_id: Number(post("dm", dm)) }, true);
+  expect(await call("follow_events", { t3: address, event_id: 999999999 }, true)).toContain("Discord DM, group DM or server post");
   const hidden = link("private", "Hidden");
   db.run("UPDATE contacts SET hidden=1 WHERE id=?", [hidden]);
   await call("follow_events", { t3: address, event_id: Number(post("hidden", thread, future, "private")) }, true);
@@ -534,7 +633,7 @@ test("the owner selects an unmanaged T3 chat and only new posts are queued there
   expect((await choose({ target })).status).toBe(409);
   connect();
   expect((await api.request(options)).status).toBe(401);
-  expect((await api.request(path(dm) + "&destinations=1", { headers })).status).toBe(409);
+  expect((await api.request(path("unsynced") + "&destinations=1", { headers })).status).toBe(409);
   expect(t3.calls).toHaveLength(0);
   expect(await (await api.request(options, { headers })).json()).toEqual([{ ...project, icon }]);
   expect(t3.calls.map(call => call.name)).toEqual(["t3_project_list"]);
