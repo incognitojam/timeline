@@ -1,7 +1,7 @@
 import { sourceLabel } from "../shared/sources";
 import { disputedLid, whatsappBatch, whatsappChat, whatsappLabel, whatsappMessages, whatsappMessageTypes, whatsappSource } from "../platforms/whatsapp/subscription";
 import { ROUTES } from "../shared/page-routes";
-import { type Candidate, type EventFilter, describeFilter, feeds, filterPayload, matchEvents, newEvents, visibleEvents, validateFilter } from "./event-filters";
+import { type Candidate, type EventFilter, describeFilter, feeds, filterPayload, hiddenInGroupDm, matchEvents, newEvents, visibleEvents, validateFilter } from "./event-filters";
 import type { Database } from "bun:sqlite";
 import { gmailGrant } from "../platforms/google/gmail/auth";
 import { GMAIL_BATCH_SIZE, GmailError } from "../platforms/google/gmail/sync";
@@ -111,14 +111,7 @@ const sources = {
   },
 };
 
-// event_people indexes only the sender of a group message. A group DM
-// follow also shares the conversation name, which can name every recipient.
-const followMessageVisible = `${hiddenEventExclusionClause("e", false, "per-event")}
-  AND (e.source <> 'discord' OR e.type NOT LIKE 'message:group%' OR NOT EXISTS (
-    SELECT 1 FROM json_each(e.people) p
-    CROSS JOIN identities i ON i.platform = 'discord' AND i.platform_id = substr(p.value, instr(p.value, ':') + 1)
-    CROSS JOIN contacts c ON c.id = i.contact_id WHERE c.hidden = 1
-  ))`;
+const followMessageVisible = `${hiddenEventExclusionClause("e", false, "per-event")} AND NOT ${hiddenInGroupDm}`;
 
 async function discordSource(db: QueryExecutor, conversationId: string, delivery = false) {
   const source = await subscriptionSource(db, conversationId);

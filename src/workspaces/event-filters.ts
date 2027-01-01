@@ -100,12 +100,20 @@ export async function newEvents(db: QueryExecutor, cursor: number) {
   return { cursor: ids.at(-1)?.id ?? cursor, more: ids.length === pageSize, events: await visibleEvents(db, ids.map(r => r.id)) };
 }
 
+// event_people indexes only the sender of a group message, but a group DM's
+// name can list every recipient.
+export const hiddenInGroupDm = `(e.source = 'discord' AND e.type LIKE 'message:group%' AND EXISTS (
+  SELECT 1 FROM json_each(e.people) listed
+  CROSS JOIN identities i ON i.platform = 'discord' AND i.platform_id = substr(listed.value, instr(listed.value, ':') + 1)
+  CROSS JOIN contacts c ON c.id = i.contact_id WHERE c.hidden = 1
+))`;
+
 export async function visibleEvents(db: QueryExecutor, ids: number[]) {
   if (!ids.length) return [];
   const settings = getSyncSourceRow("google-messages");
   const paired = settings?.enabled && parseSyncSourceSettings(settings).account;
   return db.query<Candidate>(`SELECT e.id, e.source, e.type, e.timestamp, e.source_account AS account, e.conversation_id AS conversation,
-      e.title, e.content, e.location_name, e.people, e.import_batch GLOB 'discord-api-*' AS livePost
+      CASE WHEN NOT ${hiddenInGroupDm} THEN e.title END AS title, e.content, e.location_name, e.people, e.import_batch GLOB 'discord-api-*' AS livePost
     FROM events e NOT INDEXED
     WHERE e.id IN (SELECT value FROM json_each(?)) AND e.source IN (SELECT value FROM json_each(?))
       AND e.source_deleted_observed_at IS NULL
@@ -163,12 +171,15 @@ export async function filterPayload(db: QueryExecutor, events: Candidate[]) {
     const data = { id: e.id, source: e.source, type: e.type, time: e.timestamp, place: e.location_name?.slice(0, 160), text: e.content?.slice(0, 800) };
     const m = messages.find(row => row.id === e.id);
     if (!m && e.source === "whatsapp") return { ...data, title: whatsappLabel(e.title) };
-    if (!m) return { ...data, title: e.title?.slice(0, 160) };
+    // Only a group DM with a hidden recipient has no title. Naming it here keeps the label out of keyword matches.
+    const title = e.source === "discord" ? e.title ?? "Group DM" : e.title;
+    if (!m) return { ...data, title: title?.slice(0, 160) };
     const phone = e.source !== "discord";
     const sender = phone ? phoneSender(m.sender, m.address, m.identity, m.is_self) : m.sender;
     const conversation = e.source === "google-messages" ? await googleMessagesLabel(db, e.conversation ?? "", e.title)
       : e.source === "whatsapp" ? whatsappLabel(m.title)
-      : phone ? phoneLabel(e.title, "Conversation") : m.channel || e.title;
+      : phone ? phoneLabel(e.title, "Conversation")
+      : e.type.startsWith("message:group") ? title : m.channel || title;
     return { ...data, sender: sender?.slice(0, 160), is_self: Boolean(m.is_self), conversation: conversation?.slice(0, 160), server: m.server?.slice(0, 160) };
   }));
 }
