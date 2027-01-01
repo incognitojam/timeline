@@ -24,9 +24,9 @@
         "thumbhash": "^0.1.1",
       },
       "devDependencies": {
-        "@iconify-json/lucide": "^1.2.166",
-        "@iconify-json/material-symbols": "^1.2.101",
-        "@iconify-json/simple-icons": "^1.2.104",
+        "@iconify-json/lucide": "^1.2.170",
+        "@iconify-json/material-symbols": "^1.2.103",
+        "@iconify-json/simple-icons": "^1.2.108",
         "@iconify/utils": "^3.1.8",
         "@material/material-color-utilities": "^0.4.0",
         "@playwright/test": "^1.66.1",
@@ -155,11 +155,11 @@
 
     "@fontsource/ibm-plex-mono": ["@fontsource/ibm-plex-mono@6.0.0", "", {}, "sha512-tx9ksbWJzCJLroqro+mscU1O82pkhY1EnMmzToY6GPJ+wmVPYiQfgykYzzk/XX59PP0PexpbpDZANHbidMAsQw=="],
 
-    "@iconify-json/lucide": ["@iconify-json/lucide@1.2.166", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-PTGV6/FqmU+9aNHZJpsSnoNqFgOa65B3q2M4zdjWMyoVKi0FhxPev268OeK2jpWDLYM2cfdxIEsAVBYRDIt6Qg=="],
+    "@iconify-json/lucide": ["@iconify-json/lucide@1.2.170", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-IgddReMgIS5/i16aP+ZEgSMHIbP4Vdzl3QBLuCygEykxo5fgz4xW/t/0Rf/Ny76vOSkkSM3DG3Un+tSXw+EVgQ=="],
 
-    "@iconify-json/material-symbols": ["@iconify-json/material-symbols@1.2.101", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-k2cOWfrsLM9TpCr34UZ34toSotApzFDxh+DX7tVk4EkqO2XhoiuDPs1oAbiZSJQQ3JHjhkS9kBlMFa36yYda0Q=="],
+    "@iconify-json/material-symbols": ["@iconify-json/material-symbols@1.2.103", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-nRhouSM+NY1KxV6ry2tvn1Tyoo+4V/N077rxOpsS0V09Ml4h1XorbccfWx5B9SQElQLvq6QHYkE1mb039j3gwQ=="],
 
-    "@iconify-json/simple-icons": ["@iconify-json/simple-icons@1.2.104", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-WBozLa9oBsb6XuY+lnH7maIiYmabee0k276PvVVw+34oGAXNRnfJeilEOB4iQs2wFNU/8M/vQFVy66SHGJaDRw=="],
+    "@iconify-json/simple-icons": ["@iconify-json/simple-icons@1.2.108", "", { "dependencies": { "@iconify/types": "*" } }, "sha512-aZDRhPQgRxPI+8DdTVjWl50D6Ui0utcbqgRpppZT7HH5L8qo3YnGMhAA8T7GIPhRPDQx+zfu+fkFeWvq+VtJtw=="],
 
     "@iconify/types": ["@iconify/types@2.0.0", "", {}, "sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg=="],
 
