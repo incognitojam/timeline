@@ -34,6 +34,7 @@ const exempt = {
   "/api/attachments/description-history": "Returns aggregate attachment-description history only.",
   "/api/attachments/stats": "Returns attachment aggregates only.",
   "/api/auth/status": "Returns authentication state only.",
+  "/api/changes": "Empty events signal database changes without identifying any records.",
   "/api/coding/projects": "Coding-project aggregation is outside this slice.",
   "/api/coding/projects/:name/conversations": "Project-scoped conversation access is outside this slice.",
   "/api/coding/conversations": "Coding-agent sessions carry no contacts.",

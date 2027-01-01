@@ -3,6 +3,7 @@ import { CHAT_ASSISTANT_SOURCES, CODING_AGENT_SOURCES } from "@shared/grouping";
 import { sourceLabel } from "@shared/sources";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { ConversationListItem } from "../lib/api";
+import { useConversationListChanges } from "../lib/conversation-list-changes";
 import { formatRelativeDate } from "../lib/format";
 import {
   useCodingAgentConversationFilters,
@@ -160,6 +161,7 @@ function ConversationListView(props: { scope: ConversationListScope }) {
         scope: props.scope === "assistants" ? "assistants" : "messages",
         ...listParams(),
       }));
+  useConversationListChanges();
   const filtersQuery = props.scope === "coding" ? useCodingAgentConversationFilters() : null;
   const sourceQuery = filtersQuery
     ?? useConversationSources(() => (props.scope === "assistants" ? "assistants" : "messages"));
@@ -182,10 +184,7 @@ function ConversationListView(props: { scope: ConversationListScope }) {
     ];
   });
 
-  // Query data is a Solid resource accessor. Reading it while the first request
-  // is pending activates the route's Suspense boundary, so only expose it once
-  // the query has settled. Placeholder data remains available during filter and
-  // pagination transitions because those queries have a successful status.
+  // Keep the local skeleton on first load and the rows on background errors.
   const conversationData = () =>
     query.isPending || query.isLoadingError ? null : query.data;
   const sources = () =>
@@ -202,6 +201,18 @@ function ConversationListView(props: { scope: ConversationListScope }) {
   const totalPages = () =>
     Math.ceil((conversationData()?.total ?? 0) / CONVERSATIONS_PAGE_SIZE);
   const conversationsAreStale = () => query.isPlaceholderData;
+
+  let list: HTMLDivElement | undefined;
+  const rows = () => {
+    // Moving a focused link with insertBefore blurs it even when For reuses the node.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLAnchorElement && focused.parentElement === list) {
+      queueMicrotask(() => {
+        if (focused.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true });
+      });
+    }
+    return conversationData()?.conversations;
+  };
 
   const sharedLink = useSharedElementLink();
   // Coming back to the list (browser Back, the nav link) remounts it at the
@@ -220,6 +231,7 @@ function ConversationListView(props: { scope: ConversationListScope }) {
     let frames = 0;
     const reveal = () => {
       frame = undefined;
+      if (revealed) return;
       if (pendingRow?.isConnected) {
         revealed = true;
         revealSharedElement(pendingRow);
@@ -309,7 +321,7 @@ function ConversationListView(props: { scope: ConversationListScope }) {
       </div>
 
       {/* Conversation list */}
-      <div class={`flex-1 overflow-y-auto ${staleContentClass(conversationsAreStale())}`} aria-busy={conversationsAreStale()}>
+      <div ref={list} onScroll={() => { revealed = true; }} class={`flex-1 overflow-y-auto ${staleContentClass(conversationsAreStale())}`} aria-busy={conversationsAreStale()}>
         <Show
           when={conversationData()}
           fallback={
@@ -332,7 +344,7 @@ function ConversationListView(props: { scope: ConversationListScope }) {
                 </div>
               }
             >
-              <For each={data().conversations}>
+              <For each={rows()}>
                 {(conv) => {
                   const href = buildConversationUrl(conv.source, conv.conversationId);
                   return (
@@ -359,7 +371,7 @@ function ConversationListView(props: { scope: ConversationListScope }) {
                         {conv.messageCount.toLocaleString()}
                       </span>
                       <span class="text-sm text-muted-foreground shrink-0 w-20 text-right font-mono">
-                        {formatRelativeDate(conv.lastMessage)}
+                        {formatRelativeDate(conv.lastMessage, query.dataUpdatedAt || undefined)}
                       </span>
                     </a>
                   );

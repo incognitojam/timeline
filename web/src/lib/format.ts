@@ -73,10 +73,10 @@ export function formatRelativeTime(isoString: string): string {
 // Relative date at day granularity: "today"/"yesterday"/"3d ago", then an
 // absolute "Mar 5" within a year and "Mar 2024" beyond. Sibling of
 // formatRelativeTime, which is minute/hour granular. Empty string for null.
-export function formatRelativeDate(iso: string | null): string {
+export function formatRelativeDate(iso: string | null, now = Date.now()): string {
   if (!iso) return "";
   const date = new Date(iso);
-  const diffDays = Math.floor((Date.now() - date.getTime()) / 86400000);
+  const diffDays = Math.floor((now - date.getTime()) / 86400000);
   if (diffDays <= 0) return "today";
   if (diffDays === 1) return "yesterday";
   if (diffDays < 30) return `${diffDays}d ago`;

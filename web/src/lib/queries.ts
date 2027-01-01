@@ -315,6 +315,16 @@ export const queryKeys = {
 // Re-export SearchParams type for convenience
 export type { SearchParams };
 
+function keyedConversations<T extends ConversationListItem>(page: { conversations: T[]; total: number }) {
+  return {
+    total: page.total,
+    conversations: page.conversations.map(row => ({
+      ...row,
+      rowKey: JSON.stringify([row.source, row.sourceAccount, row.conversationId]),
+    })),
+  };
+}
+
 export const queryOptions = {
   dayEvents: (options: { date?: string; eventId?: number; timestamp?: string }) =>
     defineQueryOptions({
@@ -491,6 +501,8 @@ export const queryOptions = {
     defineQueryOptions({
       queryKey: queryKeys.conversations(params),
       queryFn: ({ signal }) => fetchConversations({ ...params, signal }),
+      select: keyedConversations,
+      reconcile: "rowKey",
       placeholderData: keepPreviousData,
     }),
 
@@ -504,6 +516,8 @@ export const queryOptions = {
     defineQueryOptions({
       queryKey: queryKeys.codingAgentConversations(params),
       queryFn: ({ signal }) => fetchCodingAgentConversations({ ...params, signal }),
+      select: keyedConversations,
+      reconcile: "rowKey",
       placeholderData: keepPreviousData,
     }),
 

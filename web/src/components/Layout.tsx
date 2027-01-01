@@ -55,7 +55,13 @@ function routeDocumentTitle(pathname: string, timelineDateLabel?: string | null)
 export default function Layout(props: ParentProps) {
   const location = useLocation();
   const activeFetches = createFetchingCount({
-    predicate: (query) => !FETCH_BAR_EXCLUDED_QUERY_ROOTS.has(query.queryKey[0]),
+    predicate: (query) => {
+      const root = query.queryKey[0];
+      if (root === queryKeys.conversationsRoot()[0] || root === queryKeys.codingAgentConversationsRoot()[0]) {
+        return query.state.data === undefined;
+      }
+      return !FETCH_BAR_EXCLUDED_QUERY_ROOTS.has(root);
+    },
   });
 
   const timelineDate = createMemo(() =>
