@@ -9,7 +9,6 @@ import Dialog from "../ui/Dialog";
 import { IconCheck, IconWarning } from "../ui/icons";
 import { DayProjectIcon as ProjectIcon } from "../platforms/t3code/T3ProjectIcon";
 
-const shared = "server, channel and thread names, usernames, linked contact names (including which is you), times and text";
 const secondary = "text-sm rounded-md border border-border px-3 py-1.5 hover:bg-accent disabled:opacity-50";
 // Sized to sit in a row of the Info column; a full touch target on a phone.
 export const rowAction = "shrink-0 rounded-md border border-border px-2.5 py-0.5 text-sm hover:bg-accent disabled:opacity-50 max-md:min-h-11 max-md:px-4";
@@ -59,6 +58,7 @@ function Destination(props: {
 }
 
 function ChooseChat(props: {
+  discordDM: boolean;
   source: FollowSource;
   conversationId: string;
   busy: boolean;
@@ -74,7 +74,7 @@ function ChooseChat(props: {
       const thread = chat();
       if (selected && thread) props.approve({ project: selected, chat: thread });
     }}>
-      <p>{props.source === "discord" ? "Send new posts to an existing T3 chat after Discord syncs."
+      <p>{props.source === "discord" && !props.discordDM ? "Send new posts to an existing T3 chat after Discord syncs."
         : "Send new messages to an existing T3 chat. Timeline can’t send texts back."} This gives the chat no additional access to Timeline.</p>
       <fieldset class="min-w-0 space-y-3" disabled={props.busy}>
         <Destination source={props.source} conversationId={props.conversationId} onChoose={value => { setChat(undefined); setProject(value); }} />
@@ -85,7 +85,9 @@ function ChooseChat(props: {
         </Show>
       </fieldset>
       <p class="text-xs leading-relaxed text-muted-foreground">The chat and its AI provider receive {props.source === "discord"
-        ? `${shared}. No history, files or other threads.`
+        ? props.discordDM
+          ? "the conversation name, Discord usernames, linked contact names, which messages are yours, times and text. No history, calls, files or reactions."
+          : "server, channel and thread names, usernames, linked contact names (including which is you), times and text. No history, files or other threads."
         : "the conversation name, sender names, which messages are yours, times and text. No history, files, reactions or quoted replies."} Each batch can use AI credits.</p>
       <div class="flex justify-end gap-2">
         <button type="button" class={secondary} disabled={props.busy} onClick={props.cancel}>Cancel</button>
@@ -126,7 +128,7 @@ export function deliveryTime(time: string) {
     : date.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
 }
 
-export default function ConversationFollow(props: { source: FollowSource; conversationId: string; title: string }) {
+export default function ConversationFollow(props: { discordDM: boolean; source: FollowSource; conversationId: string; title: string }) {
   const [search] = useSearchParams();
   const heading = createUniqueId();
   const [open, setOpen] = createSignal(false);
@@ -265,7 +267,7 @@ export default function ConversationFollow(props: { source: FollowSource; conver
         <div class="space-y-4 text-sm">
           <Show when={status()}>{config => (
             <Show when={config().direct} fallback={<p><a href={ROUTES.T3_INTEGRATION} class="text-primary underline">Connect T3 Code</a> to choose a chat.</p>}>
-              <ChooseChat source={props.source} conversationId={props.conversationId} busy={busy()} cancel={close}
+              <ChooseChat discordDM={props.discordDM} source={props.source} conversationId={props.conversationId} busy={busy()} cancel={close}
                 approve={target => void request({ target })} />
             </Show>
           )}</Show>

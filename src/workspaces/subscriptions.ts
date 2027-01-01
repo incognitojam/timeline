@@ -93,10 +93,7 @@ const whatsappOff = "WhatsApp for Mac sync and backup imports are off.";
 const sources = {
   discord: {
     check: discordSource,
-    async batch(db: QueryExecutor, row: Follow) {
-      const posts = await discordBatch(db, row);
-      return posts ? { posts, payload: () => messages(posts) } : { error: "Delivery paused. Check Discord sync and the T3 connection." };
-    },
+    batch: discordBatch,
     label: (_db: QueryExecutor, _id: string, title: string | null) => title,
   },
   "google-messages": {
@@ -114,14 +111,20 @@ const sources = {
   },
 };
 
-async function discordSource(db: QueryExecutor, conversationId: string) {
+// event_people indexes only the sender of a group message. A group DM
+// follow also shares the conversation name, which can name every recipient.
+const followMessageVisible = `${hiddenEventExclusionClause("e", false, "per-event")}
+  AND (e.source <> 'discord' OR e.type NOT LIKE 'message:group%' OR NOT EXISTS (
+    SELECT 1 FROM json_each(e.people) p
+    CROSS JOIN identities i ON i.platform = 'discord' AND i.platform_id = substr(p.value, instr(p.value, ':') + 1)
+    CROSS JOIN contacts c ON c.id = i.contact_id WHERE c.hidden = 1
+  ))`;
+
+async function discordSource(db: QueryExecutor, conversationId: string, delivery = false) {
   const source = await subscriptionSource(db, conversationId);
-  if (!source.account) return source;
-  const visible = await db.get(`SELECT 1 FROM events e
-    WHERE e.source = 'discord' AND e.source_account = ? AND e.conversation_id = ? AND ${conversationTypeClause("e.")}
-      AND e.type LIKE 'message:guild%' AND e.source_deleted_observed_at IS NULL
-      AND ${hiddenEventExclusionClause("e")} ORDER BY e.timestamp DESC LIMIT 1`, source.account, conversationId);
-  return visible ? source : { unavailable: "Choose a visible Discord server channel or thread." };
+  if (!source.account || (delivery && !source.dm)) return source;
+  const visible = await visibleMessage(db, { source: "discord", account: source.account, conversationId });
+  return visible ? source : { unavailable: "This Discord conversation is unavailable." };
 }
 
 function view(row: Follow): ConversationFollow {
@@ -232,6 +235,7 @@ interface Post {
   contact: string | null;
   is_self: number | null;
   text: string;
+  kind: "server_channel" | "dm" | "group";
   server: string | null;
   channel: string | null;
   thread: string | null;
@@ -245,8 +249,10 @@ function report(source: FollowSource | "mail" | "filter", data: unknown, stop = 
 }
 
 async function discordBatch(db: QueryExecutor, row: Follow) {
-  const check = await subscriptionSource(db, row.conversationId);
-  if (check.account !== row.account) return;
+  const check = await discordSource(db, row.conversationId, true);
+  if (check.account !== row.account) {
+    return { error: `Delivery paused. ${check.unavailable ?? "The synced Discord account changed."}` };
+  }
   // A thread started from a message shares its ID. A forum post's first message
   // does too, but is stored in the thread itself.
   const place = check.thread ? `m.channel AS thread, (
@@ -257,31 +263,34 @@ async function discordBatch(db: QueryExecutor, row: Follow) {
       ORDER BY p.timestamp DESC LIMIT 1) AS channel` : "NULL AS thread, m.channel";
   // Event IDs track insertion order even when sync collects late messages.
   // The time floor separately excludes old posts backfilled after setup.
-  // Without a linked contact, is_self is null and sender_name is a Discord name.
-  return db.query<Post>(`
-    WITH batch AS (SELECT e.id, (${hiddenEventExclusionClause("e")}) AS visible, e.timestamp AS time, e.raw_data ->> '$.author.username' AS author,
+  // DMs identify the owner by account even without a linked contact.
+  const posts = await db.query<Post>(`
+    WITH batch AS (SELECT e.id, (${followMessageVisible}) AS visible, e.timestamp AS time, e.raw_data ->> '$.author.username' AS author,
       coalesce(nullif(e.raw_data ->> '$.content', ''), '[No text]') AS text
     FROM events e INDEXED BY idx_events_conversation_id
     WHERE e.source = 'discord' AND e.source_account = ? AND e.conversation_id = ? AND ${conversationTypeClause("e.")}
-      AND e.type LIKE 'message:guild%' AND e.type <> 'message:guild:call'
+      AND e.type NOT LIKE '%:call'
+      AND (e.type LIKE 'message:guild%' OR e.raw_data ->> '$.type' IN (0, 19, 20, 23))
       AND e.import_batch GLOB 'discord-api-*' AND e.source_deleted_observed_at IS NULL
       AND e.timestamp >= ? AND julianday(e.timestamp) > julianday(?)
       AND CAST(e.source_id AS INTEGER) <= CAST(? AS INTEGER)
       AND ${row.pending.length ? "e.id IN (SELECT value FROM json_each(?))" : "e.id > ?"}
     ORDER BY e.id LIMIT 10)
-    SELECT batch.*, m.is_self, CASE WHEN m.is_self IS NOT NULL THEN m.sender_name END AS contact, m.server, ${place}
+    SELECT batch.*, m.kind, m.is_self OR (m.kind <> 'server_channel' AND m.sender_key = 'discord:' || m.source_account) AS is_self,
+      CASE WHEN m.is_self IS NOT NULL THEN m.sender_name END AS contact, m.server, ${place}
     FROM batch JOIN messages m ON m.id = batch.id ORDER BY batch.id`, row.account, row.conversationId, row.since.slice(0, 10), row.since,
     check.through, row.pending.length ? JSON.stringify(row.pending) : row.cursor,
     ...(check.thread ? [row.account, check.parent ?? null, row.account, row.conversationId] : []));
+  return { posts, payload: () => messages(posts) };
 }
 
 function messages(posts: Post[]) {
   const visible = posts.filter(post => post.visible).sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
   const latest = visible.at(-1);
   return {
-    server: latest?.server ?? undefined,
-    channel: latest?.channel ?? undefined,
-    thread: latest?.thread ?? undefined,
+    ...(latest?.kind === "server_channel"
+      ? { server: latest.server ?? undefined, channel: latest.channel ?? undefined, thread: latest.thread ?? undefined }
+      : { conversation: latest?.channel }),
     posts: visible.map(({ time, author, contact, is_self, text }) => ({
       time, author, contact: contact ?? undefined, is_self: is_self ? true : undefined, text,
     })),
@@ -411,18 +420,24 @@ export interface FollowMessage {
 
 export async function visibleMessage(db: QueryExecutor, key: number | Pick<FollowMessage, "source" | "account" | "conversationId">, forOwner = false) {
   const args = typeof key === "number" ? [key] : [key.source, key.account, key.conversationId];
-  const event = await db.get<FollowMessage>(`SELECT e.id, e.source, e.source_account AS account, e.conversation_id AS conversationId,
+  // Export rows can omit recipients. A DM lookup checks the newest synced
+  // message before filtering hidden contacts, even when it is a system notice.
+  const event = await db.get<FollowMessage & { visible: number; dm: number }>(`SELECT e.id, e.source, e.source_account AS account, e.conversation_id AS conversationId,
+    (e.source = 'discord' AND e.type NOT LIKE 'message:guild%') AS dm,
+    (${followMessageVisible}) AS visible,
     CASE WHEN e.source = 'discord' THEN e.raw_data ->> '$._channel.name'
       ELSE ${conversationTitleSql("e")} END AS title,
     CASE WHEN e.source = 'discord' THEN e.raw_data ->> '$._channel.guild_name' END AS server
     FROM events e WHERE ${typeof key === "number" ? "e.id = ?" : "e.source = ? AND e.source_account = ? AND e.conversation_id = ?"}
-      AND (e.source = 'google-messages' OR (e.source = 'whatsapp' AND ${whatsappMessages}) OR (e.source = 'discord' AND e.type LIKE 'message:guild%'))
+      AND (e.source = 'google-messages' OR (e.source = 'whatsapp' AND ${whatsappMessages}) OR e.source = 'discord')
       AND e.conversation_id IS NOT NULL AND ${conversationTypeClause("e.")}
-      AND e.source_deleted_observed_at IS NULL AND ${hiddenEventExclusionClause("e")}
-    ORDER BY e.timestamp DESC LIMIT 1`, ...args);
-  if (event) event.title = await sources[event.source].label(db, event.conversationId, event.title, forOwner);
-  if (event?.title) event.title = event.title.slice(0, 160);
-  if (event?.server) event.server = event.server.slice(0, 160);
+      AND e.source_deleted_observed_at IS NULL
+      AND ${typeof key === "number" ? "visible" : "CASE WHEN dm THEN e.import_batch GLOB 'discord-api-*' ELSE visible END"}
+    ORDER BY e.timestamp DESC, e.id DESC LIMIT 1`, ...args);
+  if (!event?.visible) return null;
+  event.title = await sources[event.source].label(db, event.conversationId, event.title, forOwner);
+  if (event.title) event.title = event.title.slice(0, 160);
+  if (event.server) event.server = event.server.slice(0, 160);
   return event;
 }
 
@@ -460,7 +475,7 @@ function conversationCovers(c: Follow, row: FilterFollow, e: Candidate) {
   return sameChat(c.target, row.target) && (c.source ?? "discord") === e.source &&
     c.account === e.account && c.conversationId === e.conversation && Date.parse(e.timestamp) > Date.parse(c.since) &&
     (e.source !== "whatsapp" || whatsappMessageTypes.includes(e.type)) &&
-    (e.source !== "discord" || (e.livePost && e.type.startsWith("message:guild") && e.type !== "message:guild:call"));
+    (e.source !== "discord" || (e.livePost && !e.type.endsWith(":call")));
 }
 
 async function deliverFilters(db: QueryExecutor, rows: FilterFollow[], conversations: Follow[], signal: AbortSignal, publicUrl?: string) {

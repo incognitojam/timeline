@@ -32,8 +32,9 @@ export function conversationFollows(db: QueryExecutor, origin: string, allowed: 
         : { error: "No such follow in this chat. Check list_follows." };
     }
     if ("filter" in action) return subscribeFilter(db, action.filter, target, origin, authorized);
-    const event = await visibleMessage(db, action.event_id);
-    if (!event?.conversationId) return { error: "Choose a visible Discord server post, Google Messages text or WhatsApp message from query_events." };
+    const selected = await visibleMessage(db, action.event_id);
+    const event = selected?.dm ? await visibleMessage(db, selected) : selected;
+    if (!event?.conversationId) return { error: "Choose a visible Discord DM, group DM or server post, Google Messages text or WhatsApp message from query_events." };
     const result = await subscribe(db, event.conversationId, event.source, target, origin, {
       environmentId: target.environmentId, account: event.account, authorized,
     });

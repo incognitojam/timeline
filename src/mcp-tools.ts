@@ -1003,7 +1003,7 @@ export function registerTools(
           : { content: [{ type: "text", text: result.text }] };
       });
     const field = z.string().trim().min(1).max(256).optional();
-    tool("follow_events", "Only on request, follow new events in this T3 chat. Use a query_events event_id for a Discord server post, Google Messages text or WhatsApp message, or a filter (may include DMs). Each batch starts an AI turn. Use t3_thread_list IDs and the environment UUID in its link.",
+    tool("follow_events", "Only on request, follow new events in this T3 chat. Use a query_events filter or event_id (Discord DM, group DM or server post, Google Messages text or WhatsApp message). Each batch starts an AI turn. Use t3_thread_list IDs and the environment UUID in its link.",
       { event_id: z.int().positive().optional(), filter: z.object({ source: field, type: field, contact: field, query: field }).strict().optional(), t3 },
       { title: "Follow events", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       async ({ t3, event_id, filter }, extra) => {

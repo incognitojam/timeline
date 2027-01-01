@@ -63,6 +63,7 @@ async function storedGuild(db: QueryExecutor, account: string, channelId: string
   );
 }
 
+const FORBIDDEN_CHANNEL = "Discord refused access to this conversation recently";
 const THREADS_NOT_FOLLOWED = "The Discord sync doesn't follow threads in this server";
 
 /** The full sync leaves threads alone with skip_discovery, unless the manual channel list names them. */
@@ -111,9 +112,10 @@ export async function subscriptionSource(db: QueryExecutor, conversationId: stri
   if (accounts.length !== 1 || accounts[0]?.account !== state.userId) return { unavailable: "Choose a conversation from just the synced Discord account." };
   const scope = await scopeOf(state, state.userId, conversationId, parseSyncSourceSettings(config), db);
   if (!scope.ok) return { unavailable: scope.reason };
-  if (scope.scope.kind !== "guild" || isForbiddenChannelCached(state, conversationId, Date.now())) {
-    return { unavailable: "Choose a synced Discord server channel or thread." };
+  if (isForbiddenChannelCached(state, conversationId, Date.now())) {
+    return { unavailable: FORBIDDEN_CHANNEL };
   }
+  if (scope.scope.kind === "dm") return { account: state.userId, through, dm: true };
   const excluded = scope.scope.guild.exclude_channels;
   const parent = state.threadParents?.[conversationId];
   if (scope.scope.thread && excluded?.length) {
@@ -141,7 +143,7 @@ async function resolve(args: {
   const scope = await scopeOf(state, account, conversationId, args.settings, args.db);
   if (!scope.ok) return scope;
   if (isForbiddenChannelCached(state, conversationId, Date.now())) {
-    return refuse("Discord refused access to this conversation recently");
+    return refuse(FORBIDDEN_CHANNEL);
   }
   return { ok: true, target: { account, conversationId } };
 }
