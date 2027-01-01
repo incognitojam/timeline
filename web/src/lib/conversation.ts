@@ -32,8 +32,6 @@ export interface ForwardedMessageSource {
   timestamp: string | null;
 }
 
-export const CONVERSATION_AUTO_REFETCH_INTERVAL_MS = 5_000;
-
 const SENDER_RUN_BREAK_MS = 5 * 60_000;
 
 export function reverseEventsChronologically(events: readonly TimelineEvent[]): TimelineEvent[] {

@@ -2,6 +2,7 @@ import { createMemoryHistory, MemoryRouter, Route, useLocation } from "@solidjs/
 import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChangeStream } from "../../test/change-stream";
 import type { CodingAgentConversationListItem, ConversationListItem } from "../lib/api";
 import { cachedConversationRow, queryKeys } from "../lib/queries";
 import * as transitions from "../lib/view-transition";
@@ -74,24 +75,9 @@ const codingConversation: CodingAgentConversationListItem = {
   project: "example-app",
 };
 
-class ChangeStream extends EventTarget {
-  static connections: ChangeStream[] = [];
-  close = vi.fn();
-  onopen?: () => void;
-  onmessage?: () => void;
-  onerror?: () => void;
-
-  constructor(url: string) {
-    super();
-    expect(url).toBe("/api/changes");
-    ChangeStream.connections.push(this);
-  }
-}
-
 describe("ConversationsListView", () => {
   beforeEach(() => {
-    ChangeStream.connections = [];
-    vi.stubGlobal("EventSource", ChangeStream);
+    ChangeStream.stub();
     apiMocks.fetchAuthStatus.mockResolvedValue({ authEnabled: true, authenticated: true });
     apiMocks.fetchConversationSources.mockResolvedValue({ sources: ["discord", "whatsapp"] });
     apiMocks.fetchConversations.mockResolvedValue({ conversations: [conversation], total: 1 });

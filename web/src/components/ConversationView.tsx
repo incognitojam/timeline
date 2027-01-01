@@ -15,9 +15,8 @@ import {
   pairedToolResults,
   parseAIContent,
 } from "../lib/ai-events";
-import { type Attachment, createTimelineEventCursor } from "../lib/api";
+import { type Attachment, createTimelineEventCursor, fetchConversation } from "../lib/api";
 import {
-  CONVERSATION_AUTO_REFETCH_INTERVAL_MS,
   computeSenderHeaderIds,
   type ReplyTarget,
   reverseEventsChronologically,
@@ -290,20 +289,20 @@ export default function ConversationView() {
     }, 1500);
   };
 
-  const loadAfterPage = async (cursor: string, staleTime?: number) => {
+  const loadAfterPage = async (cursor: string, signal?: AbortSignal) => {
     const key = conversationKey();
-    const options = queryOptions.conversationPage({
+    const params = {
       conversationId: conversationId(),
       source: source(),
       sourceAccount: sourceAccount(),
       limit: 50,
       cursor,
       order: "asc",
-    });
-    const data = await queryClient.fetchQuery(
-      staleTime === undefined ? options : { ...options, staleTime },
-    );
-    if (key === conversationKey()) {
+    } as const;
+    const data = signal
+      ? await fetchConversation({ ...params, signal })
+      : await queryClient.fetchQuery(queryOptions.conversationPage(params));
+    if (!signal?.aborted && key === conversationKey()) {
       populateCacheFromParticipants(data.participants);
       mergePageExtras(data.attachments as Record<string, Attachment[]>, data.callRecordings);
     }
@@ -389,7 +388,7 @@ export default function ConversationView() {
         nextCursor: data.nextCursor,
       };
     },
-    loadAfter: (cursor) => loadAfterPage(cursor),
+    loadAfter: loadAfterPage,
     onInitialLoad: (s) => {
       const jumpTarget = replyJump()?.eventId;
       const eventId = jumpTarget ?? highlightEventId();
@@ -402,9 +401,7 @@ export default function ConversationView() {
     },
     messageElementId: (id) => `event-${id}`,
     autoRefetch: {
-      intervalMs: CONVERSATION_AUTO_REFETCH_INTERVAL_MS,
       getCursor: createTimelineEventCursor,
-      loadAfter: (cursor) => loadAfterPage(cursor, 0),
     },
   });
 

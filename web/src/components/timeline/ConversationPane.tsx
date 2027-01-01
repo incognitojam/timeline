@@ -3,9 +3,8 @@ import { sourceLabel } from "@shared/sources";
 import { useQueryClient } from "@tanstack/solid-query";
 import { createMemo, createSignal, Show } from "solid-js";
 import { hasRenderableAIContent, isCodingReader, pairedToolResults } from "../../lib/ai-events";
-import { type Attachment, type ConversationServerBreadcrumb, createTimelineEventCursor } from "../../lib/api";
+import { type Attachment, type ConversationServerBreadcrumb, createTimelineEventCursor, fetchConversation } from "../../lib/api";
 import {
-  CONVERSATION_AUTO_REFETCH_INTERVAL_MS,
   computeSenderHeaderIds,
   type ReplyTarget,
   reverseEventsChronologically,
@@ -55,20 +54,20 @@ export default function ConversationPane(props: Props) {
   };
   const paneKey = () => props.pane.id;
 
-  const loadAfterPage = async (cursor: string, staleTime?: number) => {
+  const loadAfterPage = async (cursor: string, signal?: AbortSignal) => {
     const key = paneKey();
-    const options = queryOptions.conversationPage({
+    const params = {
       conversationId: props.pane.conversationId,
       source: props.pane.conversationSource,
       sourceAccount: props.pane.conversationSourceAccount,
       limit: 50,
       cursor,
       order: "asc",
-    });
-    const data = await queryClient.fetchQuery(
-      staleTime === undefined ? options : { ...options, staleTime },
-    );
-    if (key === paneKey()) {
+    } as const;
+    const data = signal
+      ? await fetchConversation({ ...params, signal })
+      : await queryClient.fetchQuery(queryOptions.conversationPage(params));
+    if (!signal?.aborted && key === paneKey()) {
       populateCacheFromParticipants(data.participants);
       mergeAttachments(data.attachments as Record<string, Attachment[]>);
     }
@@ -153,7 +152,7 @@ export default function ConversationPane(props: Props) {
         nextCursor: data.nextCursor,
       };
     },
-    loadAfter: (cursor) => loadAfterPage(cursor),
+    loadAfter: loadAfterPage,
     onInitialLoad: (s) => {
       const target = props.pane.focusEventId;
       if (!target) return;
@@ -165,9 +164,7 @@ export default function ConversationPane(props: Props) {
     },
     messageElementId: (id) => `event-${id}`,
     autoRefetch: {
-      intervalMs: CONVERSATION_AUTO_REFETCH_INTERVAL_MS,
       getCursor: createTimelineEventCursor,
-      loadAfter: (cursor) => loadAfterPage(cursor, 0),
     },
   });
 
