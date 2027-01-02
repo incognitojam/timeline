@@ -1,8 +1,7 @@
 /**
  * Discord server pass: a fast pass (fast-pass.ts) over servers set to
- * `frequent`. One channel listing per such server, then only the channels with
- * new messages are fetched. It follows only channels the full sync already
- * collects, including a bounded set of recently active threads.
+ * `frequent`. The app lists threads too, but may learn of a new message in one
+ * late, so recent known threads are also checked with Discord.
  */
 
 import { getAppStateDb } from "../../db/app-state";
@@ -10,7 +9,10 @@ import { getSyncSourceRow, parseSyncSourceSettings } from "../../sync/config";
 import type { SyncSource } from "../../sync/types";
 import { CHANNEL_TYPE, type DiscordChannel, type DiscordClient, isThreadType, snowflakeToDate } from "./client";
 import { type ListedChannel, runFastPass } from "./fast-pass";
-import { type DiscordApiSyncState, discordSyncSource, type GuildConfig, isForbiddenChannelCached, parseGuildConfigs } from "./sync";
+import {
+  type DiscordApiSyncState, discordSyncSource, type GuildConfig, hasNoNewMessages, isForbiddenChannelCached, parseGuildConfigs,
+  rememberKnownGuildThread,
+} from "./sync";
 
 // Threads with a message in the last half hour are checked on every pass, the
 // rest of the last day's about every ten minutes.
@@ -67,6 +69,19 @@ async function listThreads(client: DiscordClient, threads: RecentThread[], onFor
   return listed;
 }
 
+function threadParent(
+  channel: DiscordChannel,
+  parents: Map<string, DiscordChannel>,
+  guild: GuildConfig,
+  state: DiscordApiSyncState,
+  now: number,
+) {
+  if (guild.skip_discovery || !channel.guild_id || !state.threadsDiscoveredGuilds.includes(channel.guild_id)) return;
+  const parent = parents.get(channel.parent_id ?? "");
+  if (!parent || guild.exclude_channels?.includes(parent.id) || isForbiddenChannelCached(state, parent.id, now)) return;
+  return parent;
+}
+
 export const discordServersSyncSource: SyncSource = {
   name: "discord-servers",
   description: "Sync new messages in Discord servers set to Frequent between full Discord syncs",
@@ -78,48 +93,53 @@ export const discordServersSyncSource: SyncSource = {
       (frequentGuilds().length === 0 ? "No Discord servers are set to Frequent" : null);
   },
 
-  sync: (options) =>
-    runFastPass({
+  sync: (options) => {
+    const guilds = frequentGuilds();
+    return runFastPass({
       source: "discord-servers",
       quietReason: "No new server messages",
-      async list(client, state, onForbidden) {
+      watches: (channel) => guilds.some(([guildId]) => guildId === channel.guild_id),
+      async list(client, state, onForbidden, app) {
         const listed: ListedChannel[] = [];
         const now = Date.now();
         const tick = (time: number) => Math.floor(time / QUIET_THREAD_INTERVAL_MS);
         const windowMs = tick(now) === tick(now - (options.intervalMs ?? 0)) ? BUSY_THREAD_MS : THREAD_WINDOW_MS;
         const threads: RecentThread[] = [];
-        for (const [guildId, guild] of frequentGuilds()) {
+        for (const [guildId, guild] of guilds) {
+          const local = app?.filter(ch => ch.guild_id === guildId);
+          const ids = new Set(local?.map(ch => ch.id));
+          // Without a thread's parent, its exclusions and category are unknown.
+          const fromApp = !!local?.length && local.every(ch => !isThreadType(ch.type) || ids.has(ch.parent_id ?? ""));
           // A server that can't be listed (left, or gone) answers [] and is skipped.
-          const channels = await client.fetchGuildChannels(guildId);
-          const categories = new Map(
-            channels.filter((ch) => ch.type === CHANNEL_TYPE.GUILD_CATEGORY).map((ch) => [ch.id, ch.name]),
-          );
+          const channels = fromApp ? local : await client.fetchGuildChannels(guildId);
+          const parents = new Map(channels.map((ch) => [ch.id, ch]));
           // As the full sync stores them: no category for a server with a channel list.
           const listedOnly = guild.channels?.length ? new Set(guild.channels) : null;
+          const categoryOf = (channel: DiscordChannel) => {
+            const category = channel.parent_id && parents.get(channel.parent_id);
+            return !listedOnly && category && category.type === CHANNEL_TYPE.GUILD_CATEGORY ? category.name : "";
+          };
           const guildName = state.guildMetaAt?.[guildId]?.name ?? guild.name ?? guildId;
-          const categoryOf = (channel: DiscordChannel) =>
-            listedOnly ? "" : (channel.parent_id && categories.get(channel.parent_id)) || "";
           for (const channel of channels) {
-            // Only collected channels whose listing shows their newest message.
-            if (!state.channelCursors[channel.id] || !channel.last_message_id) continue;
-            if (guild.exclude_channels?.includes(channel.id)) continue;
+            if (!channel.last_message_id || guild.exclude_channels?.includes(channel.id)) continue;
             if (listedOnly && !listedOnly.has(channel.id)) continue;
+            const thread = isThreadType(channel.type);
+            const place = thread ? threadParent(channel, parents, guild, state, now) : channel;
+            if (!place || (!thread && !state.channelCursors[channel.id])) continue;
             listed.push({
-              channel,
+              channel, app: fromApp,
               context: {
-                id: channel.id,
-                type: channel.type,
-                name: channel.name || channel.id,
-                guildId,
-                guildName,
-                category: categoryOf(channel),
+                id: channel.id, type: channel.type, name: channel.name || channel.id,
+                guildId, guildName, category: categoryOf(place),
               },
             });
           }
 
           if (!guild.skip_discovery) {
-            const parents = new Map(channels.map((ch) => [ch.id, ch]));
             for (const { id, at, parent } of recentThreads(state, guildId, guild, parents, now, windowMs)) {
+              // Already listed above with a newer message.
+              const shown = listed.find(({ channel }) => channel.id === id)?.channel;
+              if (shown && !hasNoNewMessages(state, id, shown.last_message_id)) continue;
               threads.push({ id, at, parent: parent.id, guildId, guildName, category: categoryOf(parent) });
             }
           }
@@ -127,5 +147,13 @@ export const discordServersSyncSource: SyncSource = {
         listed.push(...await listThreads(client, threads, onForbidden));
         return listed;
       },
-    }, options),
+      update(latest, channels) {
+        for (const { channel, app } of channels) {
+          if (app && isThreadType(channel.type) && latest.channelCursors[channel.id]) {
+            rememberKnownGuildThread(latest, channel.guild_id, channel.id, channel.parent_id ?? undefined);
+          }
+        }
+      },
+    }, options);
+  },
 };

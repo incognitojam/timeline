@@ -22,6 +22,7 @@ import { getDb, initDb } from "../../db/schema";
 import { runLocalWork } from "../../jobs/local-work";
 import { listJobs } from "../../jobs/store";
 import type { SyncOptions, SyncResult } from "../../sync/types";
+import { appListing } from "./app-listing";
 import { ChannelUnavailableError, checkPage, type DiscordChannel, DiscordClient, discordRequestHold, isThreadType, MESSAGE_PAGE_SIZE } from "./client";
 import type { ChannelContext } from "./event-converter";
 import { createMessageStore, finishMessageStore, type MessageStore } from "./message-store";
@@ -39,6 +40,8 @@ export interface ListedChannel {
   channel: DiscordChannel;
   /** What its messages are stored under. */
   context: ChannelContext;
+  /** Listed by the Discord app, which can name a new thread before it has a cursor. */
+  app?: boolean;
 }
 
 export interface FastPass {
@@ -46,13 +49,23 @@ export interface FastPass {
   source: string;
   /** Skip reason for a pass that found nothing new. */
   quietReason: string;
+  /** Whether this pass looks after a channel the Discord app lists. */
+  watches(channel: DiscordChannel): boolean;
   /** The channels to check, listed after the account check. */
-  list(client: DiscordClient, state: DiscordApiSyncState, onForbidden: (id: string) => void): Promise<ListedChannel[]>;
+  list(client: DiscordClient, state: DiscordApiSyncState, onForbidden: (id: string) => void, app?: DiscordChannel[]): Promise<ListedChannel[]>;
   /** Optional second step, after all new-message cursors have been saved. */
   recheck?(client: DiscordClient, listed: ListedChannel[], account: string, options: SyncOptions, result: SyncResult): Promise<void>;
   /** Records anything else about the fetched channels, saved with their cursors. */
-  update?(latest: DiscordApiSyncState, channelIds: string[]): void;
+  update?(latest: DiscordApiSyncState, channels: ListedChannel[]): void;
 }
+
+// A deleted newest message can remain in the app long after history stops
+// there. Try again every hour, in case Discord had refused or lost access.
+const fetched = new Map<string, string>();
+const fetchKey = (state: DiscordApiSyncState, channel: DiscordChannel) =>
+  `${state.userId} ${state.channelCursors[channel.id]} ${channel.last_message_id} ${Math.floor(Date.now() / 3_600_000)}`;
+// Start with the next conversation if a request repeatedly fails.
+const failed = new Map<string, string>();
 
 interface Backoff {
   failures: number;
@@ -97,20 +110,27 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
   // Set once messages start being stored, so a failed pass still reports them.
   let store: MessageStore | undefined;
   let outcome: SyncResult | undefined;
+  let listing: "app" | "api" = "api";
   try {
     await verifyDiscordAccount(client, token, listedState);
+    const app = appListing(listedState, pass.watches);
     const forbidden: Record<string, string> = {};
     const listed = await pass.list(client, listedState, (id) => {
       forbidden[id] = new Date().toISOString();
-    });
+    }, app.channels);
+    if (app.channels && (!listed.length || listed.some(entry => entry.app))) listing = "app";
+    // A listing from the app makes no request that would notice a cancelled pass.
+    if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    const quietReason = app.listing === "changed" ? "The Discord app changed. Timeline asked Discord instead." : pass.quietReason;
     const moved = (state: DiscordApiSyncState) =>
-      listed.filter(({ channel }) =>
-        (!isThreadType(channel.type) || state.channelCursors[channel.id]) &&
+      listed.filter(({ channel, app }) =>
+        (!app || fetched.get(channel.id) !== fetchKey(state, channel)) &&
+        (app || !isThreadType(channel.type) || state.channelCursors[channel.id]) &&
         !hasNoNewMessages(state, channel.id, channel.last_message_id) &&
         !isForbiddenChannelCached(state, channel.id, Date.now())
       );
     if (moved(listedState).length + Object.keys(forbidden).length === 0) {
-      outcome = skipped(pass.quietReason);
+      outcome = skipped(quietReason);
     } else {
       outcome = await runLocalWork(options.localWork, options.signal, async () => {
         // Read again: a full sync may have run since the listing.
@@ -119,7 +139,7 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
         const channels = moved(state);
         if (!channels.length) {
           saveChannelProgress(appDb, state, [], forbidden);
-          return skipped(pass.quietReason);
+          return skipped(quietReason);
         }
         const db = getDb();
         initDb(db);
@@ -134,7 +154,7 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
         });
         await storeChannels(client, db, store, state, channels, appDb, pass, forbidden, options.signal);
         if (store.totals.added + store.totals.edited + store.totals.tombstonesCleared === 0) {
-          return skipped(pass.quietReason);
+          return skipped(quietReason);
         }
         return result({
           ...storedCounts(store),
@@ -174,7 +194,12 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
   }
   return {
     ...outcome,
-    metadata: { ...outcome.metadata, requests: http.totalRequests, rateLimit429Count: http.rateLimit429Count },
+    metadata: {
+      ...outcome.metadata,
+      listing,
+      requests: http.totalRequests,
+      rateLimit429Count: http.rateLimit429Count,
+    },
   };
 }
 
@@ -192,14 +217,21 @@ async function storeChannels(
   const onForbidden = (channelId: string) => {
     forbidden[channelId] = new Date().toISOString();
   };
+  const index = channels.findIndex(({ channel }) => channel.id === failed.get(pass.source));
+  if (index >= 0) channels.push(...channels.splice(0, index + 1));
   try {
-    for (const { channel, context } of channels) {
+    for (const { channel, context, app } of channels) {
+      failed.set(pass.source, channel.id);
       let pages = 0;
+      let unavailable = false;
       for await (const batch of client.fetchMessages(channel.id, state.channelCursors[channel.id], { onForbidden })) {
         try {
           await checkPage(client, channel.id, state.channelCursors[channel.id], batch, `${pass.source}: Discord paged channel`);
         } catch (error) {
-          if (isThreadType(channel.type) && error instanceof ChannelUnavailableError) break;
+          if (isThreadType(channel.type) && error instanceof ChannelUnavailableError) {
+            unavailable = true;
+            break;
+          }
           throw error;
         }
         await store.storeBatch(batch, context);
@@ -209,13 +241,21 @@ async function storeChannels(
         // A short page is the last one; stopping saves the empty page after it.
         if (batch.length < MESSAGE_PAGE_SIZE || pages >= MAX_PAGES_PER_CHANNEL) break;
       }
-      // Nothing after the cursor in a DM although the listing says otherwise:
+      failed.delete(pass.source);
+      if (app) {
+        if (!unavailable && !forbidden[channel.id] && pages < MAX_PAGES_PER_CHANNEL && !hasNoNewMessages(state, channel.id, channel.last_message_id)) {
+          fetched.set(channel.id, fetchKey(state, channel));
+        } else {
+          fetched.delete(channel.id);
+        }
+      }
+      // Nothing after the cursor in a DM although the API listing says otherwise:
       // the newest message was deleted. No message lies between the two (a
       // later one would have a higher id and been returned), so move the
       // cursor up to the listed id rather than fetch this DM on every pass. A
       // server channel also answers [] when read history is denied, so its
       // cursor stays put rather than skip messages that access would reveal.
-      if (pages === 0 && !channel.guild_id && !forbidden[channel.id] && channel.last_message_id) {
+      if (!app && pages === 0 && !channel.guild_id && !forbidden[channel.id] && channel.last_message_id) {
         state.channelCursors[channel.id] = channel.last_message_id;
       }
     }
@@ -223,7 +263,7 @@ async function storeChannels(
     // Cursors moved only as far as storeBatch stored, also when a fetch failed.
     const ids = channels.map(({ channel }) => channel.id);
     finishMessageStore(db, store, () =>
-      saveChannelProgress(appDb, state, ids, forbidden, pass.update && ((latest) => pass.update?.(latest, ids)))
+      saveChannelProgress(appDb, state, ids, forbidden, pass.update && ((latest) => pass.update?.(latest, channels)))
     );
   }
 }

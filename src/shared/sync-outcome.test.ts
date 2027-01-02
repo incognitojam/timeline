@@ -7,6 +7,7 @@ test("the SQL and TypeScript rules agree on every metadata shape", () => {
   const cases: [string | null, boolean][] = [
     ['{"skipReason":"No new DM messages","requests":1}', true],
     ['{"requests":0}', false],
+    ['{"requests":0,"listing":"app"}', true],
     ['{"requests":"1"}', false],
     ['{"requests":true}', false],
     ['{"requests":{}}', false],
