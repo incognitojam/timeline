@@ -45,6 +45,7 @@ import { ConversationTranscript } from "./conversation/ConversationTranscript";
 import { SubAgentGroup, type SubagentGroup } from "./conversation/SubAgentGroup";
 import MediaGallery from "./MediaGallery";
 import Avatar from "./Avatar";
+import { MediaViewer } from "./media/MediaViewer";
 
 // Convert timestamp to string (handles both string and Date from Eden)
 function toTimestampString(ts: string | Date | null): string | null {
@@ -171,14 +172,16 @@ export default function ConversationView() {
   // API; until it does, from the conversation's row in a cached list.
   const source = () => safeDecode(params.source || "");
   const conversationId = () => safeDecode(params.conversationId || "");
+  // History traversal can replace the state object without changing accounts.
+  const routeAccount = createMemo(() => location.state?.sourceAccount);
   // A direct WhatsApp group link only identifies the account once its target
   // arrives. Keep the route key independent of that result to avoid a reload.
-  const groupAnchor = () => isWhatsAppGroup(source(), conversationId()) && !location.state?.sourceAccount
+  const groupAnchor = () => isWhatsAppGroup(source(), conversationId()) && !routeAccount()
     ? highlightEventId() : undefined;
-  const conversationKey = () => `${source()}\0${conversationId()}\0${location.state?.sourceAccount ?? ""}\0${groupAnchor() ?? ""}`;
+  const conversationKey = () => `${source()}\0${conversationId()}\0${routeAccount() ?? ""}\0${groupAnchor() ?? ""}`;
   const [loadedHeader, setLoadedHeader] = createSignal<{ key: string; title: string; account?: string; t3ThreadUrl?: string }>();
   const header = () => loadedHeader()?.key === conversationKey() ? loadedHeader() : undefined;
-  const sourceAccount = () => groupAnchor() ? header()?.account : location.state?.sourceAccount;
+  const sourceAccount = () => groupAnchor() ? header()?.account : routeAccount();
   const listedConversation = createMemo(() => cachedConversationRow(queryClient, source(), conversationId(), sourceAccount()));
   const displayTitle = () => header()?.title ?? listedConversation()?.title ?? sourceLabel(source());
 
@@ -606,6 +609,7 @@ export default function ConversationView() {
   }));
 
   return (
+    <MediaViewer events={scroller.items()}>
     <div class="relative h-full flex">
       {/* Main content */}
       <div class="relative flex-1 flex flex-col min-w-0" inert={coversConversation()}>
@@ -1215,5 +1219,6 @@ export default function ConversationView() {
         </div>
       </Show>
     </div>
+    </MediaViewer>
   );
 }

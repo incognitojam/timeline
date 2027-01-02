@@ -437,3 +437,45 @@ html[data-document-scroll] #app {
     opacity: 0;
   }
 }
+
+/* Media controls keep the dark palette even over a light conversation. */
+@layer components {
+  .viewer-panel {
+    @apply rounded-lg border border-white/12 bg-[#1c1b20] text-[#e6e1e9] shadow-lg;
+  }
+
+  .viewer-action {
+    @apply relative grid size-11 md:size-8 place-items-center rounded-lg cursor-pointer hover:bg-[#36343a] aria-expanded:bg-[#36343a];
+  }
+
+  .viewer-step {
+    @apply absolute top-1/2 -translate-y-1/2 aria-disabled:text-white/30 aria-disabled:hover:bg-[#1c1b20] aria-disabled:cursor-default max-md:sr-only;
+  }
+
+  .viewer-option {
+    @apply flex gap-2.5 items-center w-full min-h-11 md:min-h-9 rounded-md px-2.5 cursor-pointer hover:bg-[#36343a] aria-expanded:bg-[#36343a];
+  }
+
+  .viewer-action > svg, .viewer-option > svg {
+    @apply size-5 md:size-4;
+  }
+
+  @media (hover: hover) {
+    .viewer-action:hover:not([aria-expanded=true], [aria-disabled=true])::after {
+      content: attr(aria-label);
+      @apply absolute top-full mt-2 rounded-md border border-white/10 bg-[#1c1b20] px-2 py-1 text-xs font-medium whitespace-nowrap shadow-lg pointer-events-none;
+    }
+
+    .viewer-step:hover::after {
+      @apply top-auto! bottom-full mb-2;
+    }
+
+    .viewer-step:first-of-type:hover::after {
+      left: 0;
+    }
+
+    .viewer-step:last-of-type:hover::after {
+      right: 0;
+    }
+  }
+}

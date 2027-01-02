@@ -1,5 +1,5 @@
 import { createMemoryHistory, MemoryRouter, Route } from "@solidjs/router";
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query";
 import { Suspense } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -88,6 +88,186 @@ describe("ConversationView", () => {
     });
     return thread;
   }
+
+  function mediaConversation() {
+    vi.stubGlobal("scrollTo", vi.fn());
+    const files = ["image/png", "audio/wav", "video/mp4", "image/png"].map((mime, index) => ({
+      id: index + 1, event_id: index === 2 ? 1 : index + 1, status: "stored", mime_type: mime,
+      width: 1200, height: 800, file_size: 2048,
+      filename: `Notes ${index + 1}.${mime.split("/")[1]}`, storage_path: `files/${index + 1}#notes`,
+      description: index === 0 ? "Meeting agenda" : null, timestamp: "2026-08-01T12:00:00Z",
+    }));
+    const message = (id: number) => ({
+      id, content: `Message ${id}`, source: "discord", conversation_id: "conversation-1",
+      type: "message:group", timestamp: files[0].timestamp, people: null, raw_data: "{}",
+    });
+    vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname === "/api/media/files/1%23notes") return { ok: true, blob: async () => new Blob(["png"]) };
+      if (url.pathname === "/api/conversation/stats") {
+        return Response.json({ totalMessages: 4, attachmentCount: 4, participants: [], titles: [], activityByMonth: [] });
+      }
+      if (url.pathname === "/api/conversation/media") {
+        const mime = url.searchParams.get("mime") ?? "";
+        return Response.json({ attachments: files.filter(file => file.mime_type.startsWith(mime)).reverse(), nextCursor: null });
+      }
+      if (url.searchParams.get("order") === "asc") {
+        return Response.json({ events: [1, 2, 3, 4, 5].map(message), attachments: {}, nextCursor: null });
+      }
+      return Response.json({
+        title: "Study group", events: [4, 3, 2, 1].map(message),
+        attachments: Object.groupBy(files, file => file.event_id), nextCursor: null,
+      });
+    });
+    const view = renderConversation(new QueryClient());
+    const viewport = view.container.querySelector<HTMLElement>(".overflow-auto");
+    if (viewport) viewport.scrollTo = vi.fn();
+    return view;
+  }
+
+  it.each(["Close", "Escape", "Back", "background"])("returns focus to the image after %s", async intent => {
+    mediaConversation();
+    const link = await screen.findByRole("link", { name: "Meeting agenda" });
+    link.focus();
+    fireEvent.click(link);
+    const dialog = await screen.findByRole("dialog", { name: "Notes 1.png" });
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
+    if (intent === "Close") fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    if (intent === "Escape") fireEvent.keyDown(dialog, { key: "Escape" });
+    if (intent === "Back") history.back();
+    if (intent === "background") {
+      const stage = within(dialog).getByRole("img", { name: "Meeting agenda" }).parentElement;
+      if (!stage) throw new Error("Missing viewer background");
+      stage.setPointerCapture = vi.fn();
+      fireEvent.pointerDown(stage, { button: 0, pointerId: 1 });
+      fireEvent.pointerUp(stage, { button: 0, pointerId: 1 });
+      fireEvent.click(stage);
+    }
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(link).toHaveFocus());
+  });
+
+  it("shows just this message’s thumbnails, hides them on zoom and dismisses the menu before the viewer", async () => {
+    mediaConversation();
+    fireEvent.click(await screen.findByRole("link", { name: "Meeting agenda" }));
+    const dialog = screen.getByRole("dialog");
+    const viewer = within(dialog);
+    const strip = () => viewer.queryByRole("group", { name: "Message attachments" });
+    expect(strip()?.querySelectorAll("button")).toHaveLength(2);
+    expect(viewer.getByRole("button", { name: "Notes 1.png" })).toHaveAttribute("aria-current", "true");
+    const open = viewer.getByRole("link", { name: "Open in new tab" });
+    expect(open).toHaveAttribute("target", "_blank");
+    expect(open).toHaveAttribute("href", "/api/media/files/1%23notes");
+    fireEvent.click(viewer.getByRole("button", { name: "Zoom in" }));
+    expect(strip()).toBeNull();
+    expect(viewer.queryByRole("button", { name: "Next" })).toBeNull();
+    fireEvent.click(viewer.getByRole("button", { name: "Zoom out" }));
+    fireEvent.click(viewer.getByRole("button", { name: "Notes 3.mp4" }));
+    expect(dialog.querySelector("video[controls]")).toBeInTheDocument();
+    expect(viewer.queryByRole("button", { name: "Zoom in" })).toBeNull();
+    fireEvent.click(viewer.getByRole("button", { name: "Next" }));
+    expect(strip()).toBeNull();
+    fireEvent.click(viewer.getByRole("button", { name: "More" }));
+    const menu = await viewer.findByRole("dialog", { name: "Media actions" });
+    expect(within(menu).queryByRole("button", { name: "Share" })).toBeNull();
+    fireEvent.click(within(menu).getByRole("button", { name: "Details" }));
+    expect(menu).toHaveTextContent("Notes 4.png");
+    expect(menu).toHaveTextContent("1200 × 800 (2.0 KB)");
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(menu).not.toBeInTheDocument());
+    expect(dialog).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  });
+
+  it("offers sharing when the browser accepts this file type and passes the original file", async () => {
+    const share = vi.fn<(data: ShareData) => Promise<void>>().mockResolvedValue(undefined);
+    const canShare = ({ files }: ShareData) => files?.[0]?.type === "image/png";
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { share, canShare }));
+    mediaConversation();
+    fireEvent.click(await screen.findByRole("link", { name: "Meeting agenda" }));
+    const more = screen.getByRole("button", { name: "More" });
+    fireEvent.click(more);
+    fireEvent.click(await screen.findByRole("button", { name: "Share" }));
+    await waitFor(() => expect(share).toHaveBeenCalledOnce());
+    const shared = share.mock.calls[0][0].files?.[0];
+    expect(shared?.name).toBe("Notes 1.png");
+    expect(shared?.type).toBe("image/png");
+    expect(shared?.size).toBe(3);
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(more);
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("keeps modified clicks native and browses a stable snapshot across a live replacement", async () => {
+    const view = mediaConversation();
+    const link = await screen.findByRole("link", { name: "Meeting agenda" });
+    expect(link).toHaveAttribute("href", "/api/media/files/1%23notes");
+    expect(link).toHaveAttribute("target", "_blank");
+    for (const modifiers of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { button: 1 }]) {
+      expect(fireEvent.click(link, modifiers)).toBe(true);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    expect(view.container.querySelector("video[controls]")).toBeInTheDocument();
+    expect(view.container.querySelector("audio[controls]")).toBeInTheDocument();
+    fireEvent.click(link);
+    const dialog = screen.getByRole("dialog");
+    const download = screen.getByRole("link", { name: "Download" });
+    expect(download).toHaveAttribute("download", "Notes 1.png");
+    expect(download).toHaveAttribute("href", link.getAttribute("href"));
+    expect(screen.getByRole("button", { name: "Previous" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(dialog, { key: "ArrowLeft" });
+    expect(screen.getByRole("status")).toHaveTextContent("1 / 3");
+    const image = within(dialog).getByRole("img", { name: "Meeting agenda" });
+    ChangeStream.connections[0].onopen?.();
+    await view.findByText("Message 5");
+    expect(link).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("img", { name: "Meeting agenda" })).toBe(image);
+    fireEvent.error(image);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t load this image");
+    expect(download).toHaveAttribute("download", "Notes 1.png");
+    fireEvent.keyDown(dialog, { key: "ArrowRight" });
+    expect(dialog.querySelector("video[controls]")).toHaveAttribute("src", "/api/media/files/3%23notes");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("button", { name: "Next" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(dialog, { key: "ArrowRight" });
+    expect(download).toHaveAttribute("download", "Notes 4.png");
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    expect(screen.getByRole("status")).toHaveTextContent("2 / 3");
+    history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("uses only filtered Media tiles in display order and hides navigation for a lone video", async () => {
+    const view = mediaConversation();
+    fireEvent.click(await screen.findByRole("button", { name: "Media" }));
+    fireEvent.click(screen.getByRole("button", { name: "Images" }));
+    const tile = await waitFor(() => {
+      const link = view.container.querySelector('a.group[href="/api/media/files/1%23notes"]');
+      if (!link) throw new Error("Missing image tile");
+      return link;
+    });
+    expect(fireEvent.click(tile, { metaKey: true })).toBe(true);
+    fireEvent.click(tile);
+    expect(screen.getByRole("status")).toHaveTextContent("2 / 2");
+    expect(screen.queryByRole("group", { name: "Message attachments" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowLeft" });
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("Notes 4.png");
+    history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(await screen.findByRole("button", { name: "Videos" }));
+    const video = await screen.findByRole("link", { name: "Notes 3.mp4" });
+    fireEvent.click(video);
+    expect(screen.getByRole("dialog").querySelector("video[controls]")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
 
   it("preserves the playing row and revealed spoiler while updating reactions, text and attachments", async () => {
     vi.stubGlobal("IntersectionObserver", NoopIntersectionObserver);

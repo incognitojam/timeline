@@ -23,11 +23,8 @@ interface MediaTileProps {
   href: string;
   /** Anchor target; "_blank" opens the media in a new tab. */
   target?: string;
-  /**
-   * Optional plain-click handler. When provided, an unmodified left click is
-   * intercepted (e.g. to open an in-app modal) while modifier/middle clicks and
-   * keyboard navigation still follow `href` — progressive enhancement.
-   */
+  label?: string;
+  /** The caller can intercept plain activation and leave modified clicks native. */
   onSelect?: (event: MouseEvent) => void;
 }
 
@@ -46,6 +43,7 @@ function ImageThumbnail(props: MediaTileProps) {
       target={props.target}
       rel={linkRel(props.target)}
       onClick={props.onSelect}
+      aria-label={props.label}
       class="block aspect-square rounded-sm overflow-hidden relative bg-muted group"
       title={props.item.description || undefined}
     >
@@ -85,6 +83,7 @@ function VideoThumbnail(props: MediaTileProps) {
       target={props.target}
       rel={linkRel(props.target)}
       onClick={props.onSelect}
+      aria-label={props.label}
       class="block aspect-square rounded-sm overflow-hidden relative bg-muted group"
       title={props.item.description || undefined}
     >

@@ -4,6 +4,7 @@ import type { Attachment } from "../lib/api";
 import { formatFileSize, getFileIcon } from "../lib/format";
 import { getThumbhashUrl } from "../lib/thumbhash";
 import { IconCancel, IconHourglass } from "../ui/icons";
+import { mediaUrl, useMediaViewer } from "./media/MediaViewer";
 
 /**
  * Build a style object for a container div with aspect-ratio sizing.
@@ -29,6 +30,7 @@ function containerStyle(
  * Uses a separate placeholder layer so transparent PNGs don't bleed through.
  */
 export function ImageWithPlaceholder(props: { attachment: Attachment }) {
+  const open = useMediaViewer();
   const [loaded, setLoaded] = createSignal(false);
   const thumbhashUrl = getThumbhashUrl(props.attachment);
 
@@ -49,15 +51,18 @@ export function ImageWithPlaceholder(props: { attachment: Attachment }) {
         )}
       </Show>
       <a
-        href={`/api/media/${props.attachment.storage_path}`}
+        href={mediaUrl(props.attachment)}
         target="_blank"
         rel="noopener noreferrer"
-        onClick={(e) => e.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          open?.(event, props.attachment);
+        }}
         title={props.attachment.description || undefined}
       >
         <img
-          src={`/api/media/${props.attachment.storage_path}`}
-          alt={props.attachment.filename || "Attachment"}
+          src={mediaUrl(props.attachment)}
+          alt={props.attachment.description || props.attachment.filename || "Attachment"}
           class={`max-w-full max-h-60 rounded cursor-pointer object-contain object-left-top relative transition-opacity duration-300 ${thumbhashUrl ? (loaded() ? "opacity-100 hover:opacity-90" : "opacity-0") : "hover:opacity-90"}`}
           loading="lazy"
           width={props.attachment.width || undefined}
@@ -77,7 +82,7 @@ function FileCard(props: { attachment: Attachment }) {
   const filename = () => props.attachment.filename || "Attachment";
   return (
     <a
-      href={`/api/media/${props.attachment.storage_path}`}
+      href={mediaUrl(props.attachment)}
       target="_blank"
       rel="noopener noreferrer"
       onClick={(e) => e.stopPropagation()}
@@ -139,7 +144,7 @@ export default function AttachmentPreview(props: { attachments: Attachment[]; al
                         fallback={<FileCard attachment={attachment} />}
                       >
                         <audio
-                          src={`/api/media/${attachment.storage_path}`}
+                          src={mediaUrl(attachment)}
                           controls
                           preload="metadata"
                           class="max-w-sm rounded"
@@ -155,7 +160,7 @@ export default function AttachmentPreview(props: { attachments: Attachment[]; al
                       title={attachment.description || undefined}
                     >
                       <video
-                        src={`/api/media/${attachment.storage_path}`}
+                        src={mediaUrl(attachment)}
                         controls
                         preload="metadata"
                         class="w-full h-full rounded object-contain"
