@@ -11,6 +11,8 @@ supervised by the OS so it starts at login and restarts on crash.
   [Toolchain](../operations/development.md#toolchain). The installed service
   carries its own copy of that runtime.
 - The pinned Go compiler (`mise install go`) to build the bundled Google Messages sidecar. Build with `mise exec -- tools/timeline-app/build.sh` from the repository root if mise is not activated. Go is not needed to run an installed app.
+- Xcode 26 or later to build the app and its icon. The command-line tools alone
+  are not enough.
 - A checkout to build from. It does not need to remain after installation.
 
 ## Install

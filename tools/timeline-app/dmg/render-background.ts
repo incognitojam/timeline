@@ -36,14 +36,14 @@ const ticks = Array.from({ length: Math.floor((width - 80) / 16) + 1 }, (_, i) =
 const html = `<!doctype html>
 <style>
   @font-face { font-family: Fraunces; src: ${await font("@fontsource-variable/fraunces", "fraunces-latin-wght-normal.woff2")}; font-weight: 100 900; }
-  @font-face { font-family: Plex; src: ${await font("@fontsource/ibm-plex-mono", "ibm-plex-mono-latin-500-normal.woff2")}; font-weight: 500; }
+  @font-face { font-family: Inter; src: ${await font("@fontsource-variable/inter", "inter-latin-wght-normal.woff2")}; font-weight: 100 900; }
   html, body { margin: 0; }
   body { width: ${width}px; height: ${height}px; background: ${background}; color: ${ink}; position: relative; overflow: hidden; }
   svg { position: absolute; inset: 0; }
   h1 { position: absolute; left: 40px; top: 34px; margin: 0; font: 600 34px/1 Fraunces; letter-spacing: -0.01em; }
-  p { position: absolute; margin: 0; font: 500 11px/1 Plex; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.8; }
-  .caption { left: 41px; top: 78px; }
-  .next { left: 0; right: 0; top: 296px; text-align: center; }
+  p { position: absolute; margin: 0; }
+  .caption { left: 41px; top: 76px; font: 500 14px/1.2 Inter; }
+  .next { left: 0; right: 0; top: 284px; font: 500 14px/1.6 Inter; text-align: center; }
 </style>
 <svg width="${width}" height="${height}" stroke="${ink}" fill="none">
   <line x1="40" x2="${width - 40}" y1="${iconY}" y2="${iconY}" stroke-opacity="0.45"/>
@@ -52,8 +52,8 @@ const html = `<!doctype html>
   <path d="M ${(appX + applicationsX) / 2 - 14} ${iconY} h 26 m -9 -8 l 9 8 l -9 8" stroke-width="2.5" stroke-linecap="square"/>
 </svg>
 <h1>Timeline</h1>
-<p class="caption">Drag to Applications to install</p>
-<p class="next">Then open it. Timeline lives in the menu bar.</p>`;
+<p class="caption">Drag to Applications, then open it from there</p>
+<p class="next">Look for the Timeline icon in the menu bar at the top.<br>It won’t open a window or appear in the Dock.</p>`;
 
 const browser = await chromium.launch();
 try {

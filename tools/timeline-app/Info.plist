@@ -10,6 +10,10 @@
     <string>com.incognitojam.timeline</string>
     <key>CFBundleExecutable</key>
     <string>Timeline</string>
+    <key>CFBundleIconFile</key>
+    <string>Timeline</string>
+    <key>CFBundleIconName</key>
+    <string>Timeline</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

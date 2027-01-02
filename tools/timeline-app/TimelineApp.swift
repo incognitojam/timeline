@@ -346,20 +346,26 @@ struct MenuBarIcon: View {
     @ObservedObject var service: ServiceController
     @ObservedObject var remoteAccess: RemoteAccessController
 
-    var body: some View { Image(systemName: iconName) }
+    // A template image, so macOS colours it like the other menu bar icons.
+    private static let logo: NSImage = {
+        guard let url = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "svg"),
+              let image = NSImage(contentsOf: url) else { fatalError("MenuBarIcon.svg is missing from the app") }
+        image.isTemplate = true
+        image.accessibilityDescription = "Timeline"
+        return image
+    }()
 
-    private var iconName: String {
+    var body: some View { icon }
+
+    // macOS shows when the screen is being recorded, so recording and pausing
+    // leave the logo alone.
+    private var icon: Image {
         if case .publicAccess = remoteAccess.state {
-            return "globe"
+            return Image(systemName: "globe")
         }
-        if service.status == .notResponding {
-            return "exclamationmark.triangle.fill"
+        if service.status == .notResponding || recall.status == .notCapturing {
+            return Image(systemName: "exclamationmark.triangle.fill")
         }
-
-        switch recall.status {
-        case .recording: return "eye"
-        case .notCapturing: return "exclamationmark.triangle.fill"
-        case .paused: return "eye.slash"
-        }
+        return Image(nsImage: Self.logo)
     }
 }
