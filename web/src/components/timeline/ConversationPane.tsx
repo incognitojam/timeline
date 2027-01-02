@@ -19,6 +19,7 @@ import { AllowRemoteImages } from "../Markdown";
 import { AIEventRow } from "../conversation/AIEventRow";
 import { ConversationMessage } from "../conversation/ConversationMessage";
 import { ConversationTranscript } from "../conversation/ConversationTranscript";
+import { MediaViewer } from "../media/MediaViewer";
 
 interface Props {
   pane: TimelineConversationPane;
@@ -146,6 +147,7 @@ export default function ConversationPane(props: Props) {
   const senderHeaderIds = createMemo(() => computeSenderHeaderIds(scroller.items()));
 
   return (
+    <MediaViewer events={scroller.items()}>
     <div class="relative h-full flex flex-col">
       {/* Header */}
       <div class="border-b border-border bg-card px-3 py-2 flex items-center justify-between shrink-0">
@@ -286,5 +288,6 @@ export default function ConversationPane(props: Props) {
         </button>
       </Show>
     </div>
+    </MediaViewer>
   );
 }

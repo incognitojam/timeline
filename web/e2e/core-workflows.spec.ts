@@ -720,16 +720,48 @@ function conversationMessage(index: number): TimelineEvent {
   });
 }
 
-test("scrolls a long conversation, jumps to latest, and downloads an export", async ({ page }) => {
+async function openStudyGroup(page: Page, withMedia = false) {
   const messages = Array.from({ length: 120 }, (_, index) => conversationMessage(index + 1));
   const oldest = messages[0];
   const newest = messages.at(-1);
   if (!oldest || !newest) throw new Error("Expected generated conversation messages");
 
+  const attachments = withMedia ? [60, 61].map(id => ({
+    id, event_id: messages[60].id, source: "discord", status: "stored", filename: `notes-${id}.svg`,
+    mime_type: "image/svg+xml", storage_path: `notes-${id}.svg`, width: 800, height: 500,
+  })) : [];
+  // Record a single synthetic frame so Chromium uses native video controls and fullscreen.
+  const clip = withMedia && await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    const recorder = new MediaRecorder(canvas.captureStream(), { mimeType: "video/webm" });
+    const recorded = new Promise<Blob>(resolve => { recorder.ondataavailable = event => resolve(event.data); });
+    recorder.onstart = () => recorder.stop();
+    recorder.start();
+    canvas.getContext("2d")?.fillRect(0, 0, canvas.width, canvas.height);
+    return Array.from(new Uint8Array(await (await recorded).arrayBuffer()));
+  });
+  if (clip) attachments.push({
+    ...attachments[0], id: 62, filename: "clip.webm", storage_path: "clip.webm", mime_type: "video/webm",
+  });
   const exportRequests: Record<string, unknown>[] = [];
   const unexpectedRequests = await installApiMock(page, async (route, url) => {
     const request = route.request();
 
+    if (clip && url.pathname === "/api/media/clip.webm") {
+      await route.fulfill({ contentType: "video/webm", body: Buffer.from(clip) });
+      return true;
+    }
+    if (url.pathname === "/api/conversation/media") {
+      await route.fulfill({ json: { attachments: attachments.map(file => ({ ...file, timestamp: oldest.timestamp })), nextCursor: null } });
+      return true;
+    }
+    if (attachments.some(file => url.pathname === `/api/media/${file.storage_path}`)) {
+      await route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="800" height="500" fill="white"/></svg>',
+      });
+      return true;
+    }
     if (request.method() === "GET" && url.pathname === "/api/conversations") {
       await route.fulfill({
         json: {
@@ -760,7 +792,7 @@ test("scrolls a long conversation, jumps to latest, and downloads an export", as
         json: {
           title: "Study Group",
           events: pageEvents,
-          attachments: {},
+          attachments: { [messages[60].id]: attachments },
           nextCursor: cursor === "older-page" ? null : "older-page",
           participants: {
             "discord:alice": { name: "Alice", contactId: null, avatarUrl: null },
@@ -791,7 +823,7 @@ test("scrolls a long conversation, jumps to latest, and downloads an export", as
             { identifier: "discord:alice", name: "Alice", contactId: null, count: 60 },
             { identifier: "discord:bob", name: "Bob", contactId: null, count: 60 },
           ],
-          attachmentCount: 0,
+          attachmentCount: attachments.length,
           activityByMonth: [{ month: "2025-01", count: messages.length }],
           titles: [],
           tokenUsage: null,
@@ -837,6 +869,177 @@ test("scrolls a long conversation, jumps to latest, and downloads an export", as
   }).first();
   await expect.poll(() => viewport.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
 
+  return { viewport, oldest, newest, messages, exportRequests, unexpectedRequests };
+}
+
+test("conversation media viewer keeps keys working across menu dismissal, zoom and video", async ({ page }) => {
+  await openStudyGroup(page, true);
+  const opener = page.getByRole("link", { name: "notes-60.svg" });
+  await opener.click();
+  const viewer = page.getByRole("dialog", { name: "notes-60.svg" });
+  const more = viewer.getByRole("button", { name: "More", exact: true });
+  const menu = page.getByRole("dialog", { name: "Media actions" });
+  await more.click();
+  await menu.getByRole("button", { name: "Details" }).click();
+  await expect(menu).toContainText("800 × 500");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(more).toBeFocused();
+  for (const x of [90, 640]) {
+    await more.click();
+    await expect(menu).toBeVisible();
+    await page.mouse.click(x, 380);
+    await expect(menu).toBeHidden();
+    await expect(viewer.getByRole("button", { name: "Zoom in" })).toBeVisible();
+  }
+  await viewer.getByRole("button", { name: "Next" }).click();
+  await page.mouse.move(640, 380);
+  await page.mouse.wheel(0, -120);
+  await expect(page.getByRole("button", { name: "Zoom out" })).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  const video = page.getByRole("dialog", { name: "clip.webm" });
+  await expect(video.locator("video")).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await page.getByRole("button", { name: "Zoom in" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(video).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+
+  await page.getByRole("button", { name: "Media", exact: true }).click();
+  await page.getByRole("link", { name: "clip.webm" }).click();
+  await expect(video).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("notes-61.svg");
+});
+
+test("conversation media viewer skips its abandoned entry after reload and a round trip to the list", async ({ page }) => {
+  await openStudyGroup(page, true);
+  await page.getByRole("link", { name: "notes-60.svg" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("link", { name: "notes-60.svg" })).toBeVisible();
+  const hasMarker = () => page.evaluate(() => !!history.state?.mediaViewer);
+  await expect.poll(hasMarker).toBe(false);
+  await page.goBack();
+  await expect(page).toHaveURL("/conversations");
+  await page.goForward();
+  const opener = page.getByRole("link", { name: "notes-60.svg" });
+  await opener.click();
+  await expect(page.getByRole("dialog")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL("/conversations");
+  await page.goForward();
+  await expect(page).toHaveURL("/conversation/discord/study-group");
+  await page.goForward();
+  await expect.poll(hasMarker).toBe(false);
+  await expect(page).toHaveURL("/conversation/discord/study-group");
+  await page.goBack();
+  await expect(page).toHaveURL("/conversations");
+});
+
+test.describe("conversation media viewer", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 412, height: 915 } });
+
+  test("dismissing a menu or the viewer never taps through to the layer underneath", async ({ page }) => {
+    await openStudyGroup(page, true);
+    const opener = page.getByRole("link", { name: "notes-60.svg" });
+    await opener.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await page.evaluate(() => {
+      const target = document.createElement("button");
+      target.style.cssText = "position:fixed;left:0;top:120px;width:100%;height:200px;z-index:40";
+      target.textContent = "Untouched";
+      target.onclick = () => { target.textContent = "Tapped"; };
+      document.body.append(target);
+    });
+    const viewer = page.getByRole("dialog", { name: "notes-60.svg" });
+    await opener.tap();
+    await viewer.getByRole("button", { name: "More", exact: true }).tap();
+    await page.touchscreen.tap(80, 200);
+    await expect(page.getByRole("dialog", { name: "Media actions" })).toBeHidden();
+    await expect(viewer).toBeVisible();
+    const untouched = page.getByRole("button", { name: "Untouched" });
+    const session = await page.context().newCDPSession(page);
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 80, y: 140 }] });
+    await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 80, y: 290 }] });
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(opener).toBeFocused();
+    await expect(untouched).toBeVisible();
+    for (let i = 0; i < 8; i++) {
+      await opener.tap();
+      await expect(viewer).toBeVisible();
+      await page.touchscreen.tap(80, 200);
+      await expect(untouched).toBeVisible();
+      await expect(opener).toBeFocused();
+    }
+  });
+
+  test("Back restores the reader and a swipe pans only while zoomed", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const { viewport, unexpectedRequests } = await openStudyGroup(page, true);
+    const opener = page.getByRole("link", { name: "notes-60.svg" });
+    await opener.evaluate(el => el.scrollIntoView({ block: "center" }));
+    const scrollTop = () => viewport.evaluate(el => el.scrollTop);
+    const before = await scrollTop();
+    expect(before).toBeLessThan(0);
+    await opener.tap();
+    const dialog = page.getByRole("dialog");
+    const image = dialog.getByRole("img");
+    await expect(dialog).toHaveAccessibleName("notes-60.svg");
+    const session = await page.context().newCDPSession(page);
+    const swipe = async (from = 280, to = 100) => {
+      await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from, y: 450 }] });
+      await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: to, y: 450 }] });
+      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const toggleZoom = async () => {
+      await page.touchscreen.tap(206, 450);
+      await page.touchscreen.tap(206, 450);
+    };
+    const strip = dialog.getByRole("group", { name: "Message attachments" });
+    await expect(strip).toBeVisible();
+    const pinch = (spread: number) => [{ x: 206 - spread, y: 450, id: 1 }, { x: 206 + spread, y: 450, id: 2 }];
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pinch(100) });
+    await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: pinch(102) });
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(strip).toBeVisible();
+    await toggleZoom();
+    await expect(strip).toBeHidden();
+    const left = () => image.evaluate(el => el.getBoundingClientRect().left);
+    const zoomed = await left();
+    expect(zoomed).toBeLessThan(0);
+    await swipe();
+    await expect(dialog).toHaveAccessibleName("notes-60.svg");
+    expect(await left()).toBeLessThan(zoomed);
+    await toggleZoom();
+    await expect(strip).toBeVisible();
+    await swipe();
+    await expect(dialog).toHaveAccessibleName("notes-61.svg");
+    await swipe();
+    await dialog.locator("video").evaluate(video => video.requestFullscreen());
+    await swipe(100, 280);
+    await expect(dialog).toHaveAccessibleName("clip.webm");
+    await page.evaluate(() => document.exitFullscreen());
+    await page.goBack();
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    expect(await scrollTop()).toBe(before);
+    await page.goForward();
+    await dialog.getByRole("button", { name: "Close" }).tap();
+    await expect(dialog).toHaveCount(0);
+    expect(await scrollTop()).toBe(before);
+    await page.goBack();
+    await expect(page).toHaveURL("/conversations");
+    expect(errors).toEqual([]);
+    expect(unexpectedRequests).toEqual([]);
+  });
+});
+
+test("scrolls a long conversation, jumps to latest, and downloads an export", async ({ page }) => {
+  const { viewport, oldest, newest, messages, exportRequests, unexpectedRequests } = await openStudyGroup(page);
   // Late layout in a message must keep the newest edge in view.
   const endMarker = viewport.getByText("End of conversation");
   await expect(endMarker).toBeInViewport();

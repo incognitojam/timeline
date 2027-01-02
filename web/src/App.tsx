@@ -21,6 +21,7 @@ import InboxSourceView from "./components/InboxSourceView";
 import Layout from "./components/Layout";
 import McpSessionDetailView from "./components/McpSessionDetailView";
 import McpSessionsView from "./components/McpSessionsView";
+import { watchMediaHistory } from "./components/media/MediaViewer";
 import MemoryNoteView from "./components/MemoryNoteView";
 import MemoryProjectView from "./components/MemoryProjectView";
 import MemoryView from "./components/MemoryView";
@@ -209,6 +210,7 @@ const preloadMcpSession: RoutePreloadFunc = ({ params }) => {
 };
 
 export default function App() {
+  watchMediaHistory();
   return (
     <Router root={Layout} scrollRestoration>
       <Route path={ROUTES.TIMELINE} component={TimelineView} preload={preloadTimeline} />

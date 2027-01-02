@@ -104,6 +104,7 @@ export { default as IconSearch } from "~icons/material-symbols/search-rounded";
 export { default as IconSentimentSatisfied } from "~icons/material-symbols/sentiment-satisfied-outline-rounded";
 export { default as IconSettingsBackupRestore } from "~icons/material-symbols/settings-backup-restore-rounded";
 export { default as IconSettings } from "~icons/material-symbols/settings-outline-rounded";
+export { default as IconShare } from "~icons/material-symbols/ios-share-rounded";
 export { default as IconSlideshow } from "~icons/material-symbols/slideshow-outline-rounded";
 export { default as IconSteps } from "~icons/material-symbols/steps";
 export { default as IconStorage } from "~icons/material-symbols/storage-rounded";
@@ -119,6 +120,8 @@ export { default as IconTravelExplore } from "~icons/material-symbols/travel-exp
 export { default as IconTimeline } from "~icons/material-symbols/view-timeline-outline-rounded";
 export { default as IconUndo } from "~icons/material-symbols/undo-rounded";
 export { default as IconWarning } from "~icons/material-symbols/warning-outline-rounded";
+export { default as IconZoomIn } from "~icons/material-symbols/zoom-in-rounded";
+export { default as IconZoomOut } from "~icons/material-symbols/zoom-out-rounded";
 
 // Source brand marks. They remain monochrome so source colour continues to
 // come from the shared --source-color styling rather than the SVG asset.

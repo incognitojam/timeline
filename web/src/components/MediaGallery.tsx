@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { ConversationMediaAttachment } from "../lib/api";
 import { createKeyedRecords } from "../lib/createKeyedRecords";
 import { useConversationMedia } from "../lib/queries";
+import { mediaUrl, useMediaViewer } from "./media/MediaViewer";
 import InfiniteScrollSentinel from "./media/InfiniteScrollSentinel";
 import { formatMonthKey, groupByMonth } from "./media/mediaGrouping";
 import { MediaTile, type MediaThumbItem } from "./media/MediaThumbnail";
@@ -14,10 +15,6 @@ const FILTERS: { label: string; value: MimeFilter }[] = [
   { label: "Videos", value: "video" },
   { label: "Audio", value: "audio" },
 ];
-
-function mediaUrl(attachment: ConversationMediaAttachment): string {
-  return `/api/media/${attachment.storage_path}`;
-}
 
 function toMediaItem(attachment: ConversationMediaAttachment): MediaThumbItem {
   return {
@@ -34,6 +31,7 @@ export default function MediaGallery(props: {
   source: string;
   sourceAccount?: string;
 }) {
+  const open = useMediaViewer();
   const [filter, setFilter] = createSignal<MimeFilter>("");
   const mediaQuery = useConversationMedia(() => ({
     conversationId: props.conversationId,
@@ -117,6 +115,8 @@ export default function MediaGallery(props: {
                       src={mediaUrl(att)}
                       href={mediaUrl(att)}
                       target="_blank"
+                      label={att.description || att.filename || "Attachment"}
+                      onSelect={event => open?.(event, att, monthGroupRecords().flatMap(record => record.value().items))}
                     />
                   )}
                 </For>

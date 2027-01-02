@@ -18,6 +18,7 @@ import RecordingCaller from "../platforms/call-recordings/RecordingCaller";
 import { IconChevronLeft, IconPhone } from "../ui/icons";
 import { ConversationMessage } from "./conversation/ConversationMessage";
 import { ConversationTranscript } from "./conversation/ConversationTranscript";
+import { MediaViewer } from "./media/MediaViewer";
 
 const PAGE_SIZE = 50;
 
@@ -137,6 +138,7 @@ export default function PersonConversationView() {
   };
 
   return (
+    <MediaViewer events={scroller.items().map(row => ({ ...row, attachments: attachments()[row.id] }))}>
     <div class="relative h-full flex flex-col min-w-0">
       <div class="border-b border-border bg-card px-2 py-1 md:px-4 md:py-3 flex items-center gap-1 md:gap-3">
         <Show when={contactId()}>
@@ -219,5 +221,6 @@ export default function PersonConversationView() {
         </div>
       </div>
     </div>
+    </MediaViewer>
   );
 }
