@@ -24,12 +24,10 @@ export const discordDmsSyncSource: SyncSource = {
     runFastPass({
       source: "discord-dms",
       quietReason: "No new or changed DM messages",
-      async *list(client) {
-        yield (await client.fetchDMChannels()).map((channel) => ({ channel, context: buildChannelContext(channel) }));
-      },
+      list: async (client) =>
+        (await client.fetchDMChannels()).map((channel) => ({ channel, context: buildChannelContext(channel) })),
       recheck: recheckRecentDMs,
-      update: (latest, channels) => {
-        const channelIds = channels.map(({ channel }) => channel.id);
+      update: (latest, channelIds) => {
         latest.knownDMChannelIds = [...new Set([...latest.knownDMChannelIds, ...channelIds])];
       },
     }, options),

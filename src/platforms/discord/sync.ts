@@ -301,7 +301,7 @@ function markForbiddenChannel(state: DiscordApiSyncState, channelId: string, now
   cache[channelId] = new Date(nowMs).toISOString();
 }
 
-export function markForbiddenThreadSearchParent(state: DiscordApiSyncState, channelId: string, nowMs: number): void {
+function markForbiddenThreadSearchParent(state: DiscordApiSyncState, channelId: string, nowMs: number): void {
   const cache = (state.forbiddenThreadSearchParentIds ??= {});
   cache[channelId] = new Date(nowMs).toISOString();
 }
@@ -456,7 +456,7 @@ function markGuildMeta(
   metas[guildId] = { name, at: new Date(nowMs).toISOString() };
 }
 
-export function rememberKnownGuildThread(
+function rememberKnownGuildThread(
   state: DiscordApiSyncState,
   guildId: string | undefined,
   threadId: string,
