@@ -47,6 +47,11 @@ mkdir -p "$APP/Contents/Frameworks"
 ditto "$SPARKLE_ROOT/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$SPARKLE_ROOT/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE"
 cp Info.plist "$APP/Contents/Info.plist"
+cp MenuBarIcon.svg "$APP/Contents/Resources/MenuBarIcon.svg"
+# Writes Assets.car, and Timeline.icns for macOS versions before 26.
+xcrun actool Timeline.icon --compile "$APP/Contents/Resources" --app-icon Timeline \
+  --platform macosx --minimum-deployment-target 14.0 --errors --warnings \
+  --output-partial-info-plist /dev/null
 PRODUCT_VERSION="$(bun run "$REPO_ROOT/scripts/print-product-version.ts")"
 BUNDLE_BUILD="${TIMELINE_BUILD_NUMBER:-$("$REPO_ROOT/scripts/print-build-number.sh")}"
 if [[ ! "$BUNDLE_BUILD" =~ ^[0-9]+$ ]]; then

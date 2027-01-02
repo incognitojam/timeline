@@ -67,8 +67,9 @@ in [Recall setup](../../docs/user/recall-setup.md).
 - Capture runs off the UI thread, and text recognition runs in an OCR worker
   process (see [Recall setup](../../docs/user/recall-setup.md#recording-controls)).
   Pausing or sleeping cancels the active tick, and ticks never overlap.
-- The menu icon and last-capture age reflect capture health. Permission, migration,
-  and capture failures appear in the menu.
+- The last-capture age reflects capture health, and the menu bar logo becomes a
+  warning when recording should be on but isn't working. Pausing leaves the logo
+  as it is. Permission, migration, and capture failures appear in the menu.
 - The app unregisters the previous Recall job before recording. An inert bundled
   Recall plist remains solely to let `SMAppService` unregister that identity; it
   has no schedule and its launcher does nothing.
