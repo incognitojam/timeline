@@ -15,15 +15,14 @@ function parseMetadata(metadata: unknown): unknown {
 }
 
 /**
- * A skipped run that made requests (`metadata.requests`) ran and found nothing
- * new, such as a quiet Discord DM pass; any other skip was deferred without
- * running. Both are recorded as skips so quiet runs fold hourly (see
+ * A skipped run that made requests or checked Discord locally ran and found
+ * nothing new. Other skips were deferred. Quiet runs fold hourly (see
  * recordSkippedSync).
  */
 export function foundNothingNew(skipped: boolean | number, metadata: unknown): boolean {
   if (!skipped) return false;
   const parsed = parseMetadata(metadata);
-  return isRecord(parsed) && typeof parsed.requests === "number" && parsed.requests > 0;
+  return isRecord(parsed) && (parsed.listing === "app" || (typeof parsed.requests === "number" && parsed.requests > 0));
 }
 
 /** Why a run was skipped: a guard's or source's `metadata.skipReason`, else canSync's message. */
@@ -34,7 +33,7 @@ export function skipReason(run: { error?: string | null; metadata?: unknown }): 
 
 /** foundNothingNew for a sync_log row, as SQL that is never NULL. */
 export const FOUND_NOTHING_NEW_SQL =
-  "(skipped = 1 AND COALESCE(CASE WHEN json_valid(metadata) AND json_type(metadata, '$.requests') IN ('integer', 'real') THEN json_extract(metadata, '$.requests') END > 0, 0))";
+  "(skipped = 1 AND COALESCE(CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.listing') = 'app' OR (json_type(metadata, '$.requests') IN ('integer', 'real') AND json_extract(metadata, '$.requests') > 0) END, 0))";
 
 /**
  * A run that a cancellation or restart cut short, so it neither succeeded nor

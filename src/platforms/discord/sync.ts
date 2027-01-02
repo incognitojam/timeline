@@ -456,7 +456,7 @@ function markGuildMeta(
   metas[guildId] = { name, at: new Date(nowMs).toISOString() };
 }
 
-function rememberKnownGuildThread(
+export function rememberKnownGuildThread(
   state: DiscordApiSyncState,
   guildId: string | undefined,
   threadId: string,
