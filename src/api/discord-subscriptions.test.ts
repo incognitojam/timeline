@@ -219,6 +219,31 @@ test.each([dm, group])("a hidden recipient blocks %s even when the newest row is
   }
 });
 
+test("a follow sends posts from the day before it that Timeline collected later", async () => {
+  using send = direct();
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3600000).toISOString();
+  post("already collected", thread, hoursAgo(3));
+  expect((await start()).status).toBe(200);
+  post("older", thread, hoursAgo(25));
+  post("missed", thread, hoursAgo(2));
+  await tick();
+  expect(JSON.stringify(send.batches)).toContain("missed");
+  expect(JSON.stringify(send.batches)).not.toMatch(/already collected|older/);
+});
+
+test("a DM follow leaves posts collected before it to a matching filter", async () => {
+  const sends: string[] = [];
+  using server = filterServer(sends);
+  await using session = await mcp();
+  await session.call("follow_events", { t3: address, filter: { source: "discord" } });
+  advanceFollows({ since: new Date(Date.now() - 60000).toISOString() });
+  const id = Number(post("just before", dm, new Date().toISOString()));
+  await session.call("follow_events", { t3: address, event_id: id });
+  await tick();
+  expect(sends).toHaveLength(1);
+  expect(sends[0]).toContain("just before");
+});
+
 test("the DM follow takes priority over a matching filter in the same chat", async () => {
   const sends: string[] = [];
   using server = filterServer(sends);
@@ -257,7 +282,7 @@ test("only new visible posts from the chosen thread reach T3, without files, his
   const created = await start();
   expect(created.status).toBe(200);
   expect(Buffer.from(withoutOAuthTokens(state.serialize())).includes(DISCORD_SUBSCRIPTIONS_KEY)).toBe(false);
-  post("backfill", thread, "2020-01-01T00:00:00Z");
+  post("backfill", thread, new Date(Date.now() - 25 * 3600000).toISOString());
   post("parent", channel);
   post("old export", thread, future, "alice", "inbox");
   post("first");

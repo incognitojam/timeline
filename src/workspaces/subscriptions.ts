@@ -29,6 +29,7 @@ interface Follow {
   target?: T3Target & { environmentId: string };
   pendingSession?: string;
   since: string;
+  startId?: number;
   cursor: number;
   pending: number[];
   agent?: boolean;
@@ -152,6 +153,8 @@ function sameChat(a: Follow["target"], b: GmailFollow["target"]) {
 
 const followLimit = 32;
 const atCapacity = (rows: Subscription[]) => rows.filter(row => row.source !== "gmail" && row.target).length >= followLimit;
+// Messages posted this long before a follow are new to its chat if Timeline stores them after it.
+const lookbackMs = 24 * 60 * 60_000;
 const limitError = `Timeline can follow up to ${followLimit} conversations or filters. Stop one first.`;
 
 export async function subscribe(db: QueryExecutor, conversationId: string, source: FollowSource, destination: T3Target, origin: string,
@@ -170,8 +173,8 @@ export async function subscribe(db: QueryExecutor, conversationId: string, sourc
   if (!latest) throw new Error("Cannot determine subscription start");
   const row: Follow = {
     target, source, agent: !!agent, origin,
-    id: randomUUID(), conversationId, account: check.account, since: new Date().toISOString(),
-    cursor: latest.cursor, pending: [], lastAccepted: null, problem: null,
+    id: randomUUID(), conversationId, account: check.account, since: new Date(Date.now() - lookbackMs).toISOString(),
+    startId: latest.cursor, cursor: latest.cursor, pending: [], lastAccepted: null, problem: null,
   };
   if (agent && !agent.authorized()) return { error: "Access changed. Check Timeline and T3 Code." };
   const created = change(rows => {
@@ -255,7 +258,7 @@ async function discordBatch(db: QueryExecutor, row: Follow) {
         WHERE s.source = 'discord' AND s.source_account = ? AND s.source_id = ? AND s.conversation_id <> s.source_id))
       ORDER BY p.timestamp DESC LIMIT 1) AS channel` : "NULL AS thread, m.channel";
   // Event IDs track insertion order even when sync collects late messages.
-  // The time floor separately excludes old posts backfilled after setup.
+  // The time floor separately excludes older posts backfilled after setup.
   // DMs identify the owner by account even without a linked contact.
   const posts = await db.query<Post>(`
     WITH batch AS (SELECT e.id, (${followMessageVisible}) AS visible, e.timestamp AS time, e.raw_data ->> '$.author.username' AS author,
@@ -466,7 +469,7 @@ export async function listFollows(db: QueryExecutor, scheduled: boolean): Promis
 
 function conversationCovers(c: Follow, row: FilterFollow, e: Candidate) {
   return sameChat(c.target, row.target) && (c.source ?? "discord") === e.source &&
-    c.account === e.account && c.conversationId === e.conversation && Date.parse(e.timestamp) > Date.parse(c.since) &&
+    c.account === e.account && c.conversationId === e.conversation && e.id > (c.startId ?? 0) && Date.parse(e.timestamp) > Date.parse(c.since) &&
     (e.source !== "whatsapp" || whatsappMessageTypes.includes(e.type)) &&
     (e.source !== "discord" || (e.livePost && !e.type.endsWith(":call")));
 }

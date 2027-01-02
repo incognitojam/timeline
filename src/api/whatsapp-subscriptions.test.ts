@@ -97,7 +97,7 @@ afterAll(() => {
   db.close();
 });
 
-test("Mac completion, calls and history stay out, while late texts and my own replies arrive once", async () => {
+test("Mac completion, calls and history stay out, while missed and late texts and my own replies arrive once", async () => {
   const hour = 3_600_000;
   setSystemTime(new Date(future - 2 * hour));
   backup([message(phone, "history")]);
@@ -110,7 +110,7 @@ test("Mac completion, calls and history stay out, while late texts and my own re
   expect(sends[0]?.message).toContain("Timeline update from WhatsApp");
   expect(sends[0]?.message).toContain("from Mac");
   setSystemTime(new Date(future + 8 * hour));
-  backup([message(phone, "from Mac", { timestamp: future + 1 }), message(phone, "before", { timestamp: future - 2 * hour - 1 }),
+  backup([message(phone, "from Mac", { timestamp: future + 1 }), message(phone, "before", { timestamp: future - 27 * hour }), message(phone, "missed", { timestamp: future - 3 * hour }),
     message(phone, "call", { callSeconds: 42, text: null }), message(bob, "elsewhere"),
     message(phone, "late", { timestamp: future - hour }), message(phone, "mine", { fromMe: true })]);
   expect(eventId("from Mac")).toBe(id);
@@ -119,6 +119,8 @@ test("Mac completion, calls and history stay out, while late texts and my own re
   expect(sends).toHaveLength(2);
   expect(sends[1]?.message).toContain('"sender":"You","is_self":true,"text":"mine"');
   expect(sends[1]?.message).toContain('"sender":"Unknown sender","is_self":false,"text":"late"');
+  // Sent an hour before the follow, but Timeline didn't have it then.
+  expect(sends[1]?.message).toContain('"text":"missed"');
   expect(JSON.stringify(sends)).not.toMatch(/history|before|elsewhere|447700|@|42s call/);
   expect(sends[1]?.message).not.toContain("from Mac");
   const call = eventId("0m 42s call");
