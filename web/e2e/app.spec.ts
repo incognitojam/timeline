@@ -3611,7 +3611,7 @@ test("the Discord DM follow dialog explains which names and messages reach T3", 
   await page.getByRole("button", { name: "Follow in T3 Code" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("the conversation name, Discord usernames, linked contact names, which messages are yours");
-  await expect(dialog).toContainText("No history, calls, files or reactions.");
+  await expect(dialog).toContainText("No older history, calls, files or reactions.");
   await expect(dialog).not.toContainText("server");
   expect(unexpected).toEqual([]);
 });

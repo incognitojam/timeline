@@ -74,8 +74,8 @@ function ChooseChat(props: {
       const thread = chat();
       if (selected && thread) props.approve({ project: selected, chat: thread });
     }}>
-      <p>{props.source === "discord" && !props.discordDM ? "Send new posts to an existing T3 chat after Discord syncs."
-        : "Send new messages to an existing T3 chat. Timeline can’t send texts back."} This gives the chat no additional access to Timeline.</p>
+      <p>{props.source === "discord" && !props.discordDM ? "Send new posts to an existing T3 chat after Discord syncs, including any from the past day that Timeline hasn’t collected yet."
+        : "Send new messages to an existing T3 chat, including any from the past day that Timeline hasn’t collected yet. Timeline can’t send texts back."} This gives the chat no additional access to Timeline.</p>
       <fieldset class="min-w-0 space-y-3" disabled={props.busy}>
         <Destination source={props.source} conversationId={props.conversationId} onChoose={value => { setChat(undefined); setProject(value); }} />
         <Show when={project()} keyed fallback={
@@ -86,9 +86,9 @@ function ChooseChat(props: {
       </fieldset>
       <p class="text-xs leading-relaxed text-muted-foreground">The chat and its AI provider receive {props.source === "discord"
         ? props.discordDM
-          ? "the conversation name, Discord usernames, linked contact names, which messages are yours, times and text. No history, calls, files or reactions."
-          : "server, channel and thread names, usernames, linked contact names (including which is you), times and text. No history, files or other threads."
-        : "the conversation name, sender names, which messages are yours, times and text. No history, files, reactions or quoted replies."} Each batch can use AI credits.</p>
+          ? "the conversation name, Discord usernames, linked contact names, which messages are yours, times and text. No older history, calls, files or reactions."
+          : "server, channel and thread names, usernames, linked contact names (including which is you), times and text. No older history, files or other threads."
+        : "the conversation name, sender names, which messages are yours, times and text. No older history, files, reactions or quoted replies."} Each batch can use AI credits.</p>
       <div class="flex justify-end gap-2">
         <button type="button" class={secondary} disabled={props.busy} onClick={props.cancel}>Cancel</button>
         <button class="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50" disabled={!chat() || props.busy}>Start following</button>
