@@ -674,15 +674,6 @@ describe("Discord DM pass", () => {
     expect(messageFetches(calls)).toEqual([]);
   });
 
-  test("remembers every new DM even when fetching the first one fails", async () => {
-    // The full sync needs the ids to find a DM closed before the next pass.
-    fakeDiscord({ [BUSY]: [id(3)], [QUIET]: [id(4)] }, { failAfter: "0" });
-    const run = await runSourceOnce("discord-dms", { state: { "discord-api": discordState({}) } });
-    expect(run.result).toMatchObject({ success: false, eventsAdded: 0 });
-    const state = getSyncState<DiscordApiSyncState>(getAppStateDb(), "discord-api");
-    expect(state?.knownDMChannelIds.sort()).toEqual([BUSY, QUIET].sort());
-  });
-
   test("a DM whose newest message was deleted goes quiet after one fetch", async () => {
     // The listing still names id(3), but only id(2), already stored, exists.
     const calls = fakeDiscord({ [BUSY]: [id(2), id(3)] });

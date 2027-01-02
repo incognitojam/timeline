@@ -1,16 +1,14 @@
 // The fast-pass core (back-off, paging checks, cursors, local work) is tested
 // through the DM pass in dm-pass.test.ts; these tests cover what the server pass lists.
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { randomUUID } from "crypto";
 import { deleteSyncState, getAppStateDb, getSyncState } from "../../db/app-state";
 import { wrapDatabase } from "../../db/pool";
-import * as schema from "../../db/schema";
 import { getDb, initDb } from "../../db/schema";
 import { upsertSyncSourcePatch } from "../../sync/config";
 import { runSourceOnce } from "../../sync/once";
-import { CHANNEL_TYPE, dateToSnowflake, resetDiscordRequestHoldForTests, setDiscordClientSleepForTests } from "./client";
+import { CHANNEL_TYPE, dateToSnowflake, setDiscordClientSleepForTests } from "./client";
 import { subscriptionSource } from "./refresh";
-import { resetThreadSearchesForTests } from "./server-pass";
 import { type DiscordApiSyncState, discordSyncSource } from "./sync";
 
 beforeAll(() => setDiscordClientSleepForTests(async () => {}));
@@ -64,22 +62,12 @@ function threadState(ids: string[]) {
   return state;
 }
 
-const message = (channelId: string, newest: string) => ({
-  id: newest, type: 0, content: "hi", channel_id: channelId,
-  author: { id: "u2", username: "bob", global_name: "Bob", discriminator: "0", avatar: null },
-  timestamp: "2026-06-22T12:00:00.000Z", edited_timestamp: null, tts: false, mention_everyone: false,
-  mentions: [], mention_roles: [], attachments: [], embeds: [], reactions: [], pinned: false,
-});
-
-function fakeDiscord(opts: { respond?: (url: URL) => Response | undefined; emptyHistory?: boolean; threads?: Record<string, string | number> } = {}) {
+function fakeDiscord(opts: { emptyHistory?: boolean; threads?: Record<string, string | number> } = {}) {
   const calls: string[] = [];
   const threads = opts.threads ?? {};
-  const respond = opts.respond ?? (() => undefined);
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     calls.push(url.pathname);
-    const response = respond(url);
-    if (response) return response;
     if (url.pathname.endsWith("/users/@me")) return Response.json({ id: "user-1", username: "alice" });
     const guildId = url.pathname.match(/\/guilds\/(\d+)\/channels$/)?.[1];
     if (guildId) return Response.json(LISTINGS[guildId] ?? []);
@@ -93,7 +81,12 @@ function fakeDiscord(opts: { respond?: (url: URL) => Response | undefined; empty
     const channelId = url.pathname.match(/\/channels\/(\d+)\/messages$/)?.[1];
     const newest = channelId && (threads[channelId] ?? lastMessageIds.get(channelId));
     if (channelId && newest && !opts.emptyHistory && BigInt(url.searchParams.get("after") ?? "0") < BigInt(newest)) {
-      return Response.json([message(channelId, String(newest))]);
+      return Response.json([{
+        id: newest, type: 0, content: "hi", channel_id: channelId,
+        author: { id: "u2", username: "bob", global_name: "Bob", discriminator: "0", avatar: null },
+        timestamp: "2026-06-22T12:00:00.000Z", edited_timestamp: null, tts: false, mention_everyone: false,
+        mentions: [], mention_roles: [], attachments: [], embeds: [], reactions: [], pinned: false,
+      }]);
     }
     return Response.json([]);
   }) as unknown as typeof fetch;
@@ -116,7 +109,7 @@ const originalFetch = globalThis.fetch;
 const originalToken = process.env.DISCORD_TOKEN;
 
 beforeEach(() => {
-  setSystemTime(new Date("2026-06-01T12:05:00Z"));
+  setSystemTime(new Date("2026-06-01T12:05:00Z")); // between two checks of quiet threads
   process.env.DISCORD_TOKEN = `token-${randomUUID()}`;
   const appDb = getAppStateDb();
   deleteSyncState(appDb, "discord-api");
@@ -128,8 +121,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  resetDiscordRequestHoldForTests();
-  resetThreadSearchesForTests();
   setSystemTime();
   globalThis.fetch = originalFetch;
   if (originalToken === undefined) delete process.env.DISCORD_TOKEN;
@@ -146,8 +137,7 @@ describe("Discord server pass", () => {
     });
     const calls = fakeDiscord();
 
-    // An interrupted first full sync leaves an empty thread list, which must not start searches.
-    const first = await runSourceOnce("discord-servers", { state: { "discord-api": { ...discordState(), knownGuildThreadIds: { [FREQUENT]: [] } } } });
+    const first = await runSourceOnce("discord-servers", { state: { "discord-api": discordState() } });
 
     expect(first.result).toMatchObject({ success: true, eventsAdded: 2 });
     expect(calls.filter((path) => !path.endsWith("/users/@me"))).toEqual([
@@ -191,8 +181,8 @@ describe("Discord server pass", () => {
     const first = threads[THREAD];
     calls.length = 0;
     const quiet = await runSourceOnce("discord-servers");
-    expect(quiet.result).toMatchObject({ skipped: true, metadata: { requests: 4, skipReason: "No new server messages" } });
-    expect(calls.slice(0, 2)).toEqual([`/api/v10/guilds/${FREQUENT}/channels`, `/api/v10/channels/${THREAD}`]);
+    expect(quiet.result).toMatchObject({ skipped: true, metadata: { requests: 2, skipReason: "No new server messages" } });
+    expect(calls).toEqual([`/api/v10/guilds/${FREQUENT}/channels`, `/api/v10/channels/${THREAD}`]);
     threads[THREAD] = recent(1);
     const full = await discordSyncSource.sync({ verbose: false, intervalMs: 30 * 60_000, config: { sources: { discord: config } } });
     expect(full).toMatchObject({ success: true });
@@ -203,178 +193,20 @@ describe("Discord server pass", () => {
     db.close();
   });
 
-  test("finds new and revived threads, including the opening forum post, and skips exclusions", async () => {
-    setGuilds({ [FREQUENT]: { sync: "frequent", exclude_channels: [EXCLUDED, "103"] } });
-    const state = threadState([THREAD]);
-    state.channelCursors[THREAD] = recent(5 * 1440);
-    state.forbiddenChannelIds = { "104": new Date().toISOString(), [QUIET]: new Date().toISOString() };
-    const forum = recent(10);
-    const threads = { [THREAD]: recent(1), [forum]: forum, "102": recent(2), "103": recent(3), "104": recent(4) };
-    const calls = fakeDiscord({ threads, respond(url) {
-      if (url.pathname.endsWith("/channels")) return Response.json([
-        ...LISTINGS[FREQUENT], channel("105", FREQUENT, forum, { type: CHANNEL_TYPE.GUILD_FORUM }),
-      ]);
-      const parent = url.pathname.match(/channels\/(\d+)\/threads\/search/)?.[1];
-      if (!parent) return;
-      expect(url.searchParams.get("archived")).toBe("false");
-      expect(url.searchParams.get("offset")).toBe("0");
-      expect(url.searchParams.get("sort_by")).toBe("last_message_time");
-      expect(url.searchParams.get("sort_order")).toBe("desc");
-      const ids = parent === BUSY ? [THREAD, "102", "103", "104"] : parent === "105" ? [forum] : [];
-      return Response.json({ threads: ids.map(id => channel(id, FREQUENT, threads[id], {
-        parent_id: parent, type: CHANNEL_TYPE.PUBLIC_THREAD,
-      })), has_more: true });
-    } });
-    const run = await runSourceOnce("discord-servers", { state: { "discord-api": state } });
-    expect(run.result).toMatchObject({ success: true, eventsAdded: 4 });
-    expect(calls.filter(c => c.endsWith("/threads/search"))).toHaveLength(3);
-    expect(calls.some(c => [EXCLUDED, QUIET, "103", "104"].includes(c.split("/")[4]))).toBe(false);
-    const saved = getSyncState<DiscordApiSyncState>(getAppStateDb(), "discord-api")!;
-    expect(saved.threadParents).toMatchObject({ [forum]: "105", "102": BUSY });
-    expect(saved.knownGuildThreadIds?.[FREQUENT]?.sort()).toEqual([THREAD, forum, "102"].sort());
-    using db = getDb();
-    expect(db.query("SELECT source_id FROM events WHERE conversation_id = ?").values(forum)).toEqual([[forum]]);
-    expect(db.query("SELECT raw_data ->> '$._channel.category' FROM events WHERE conversation_id = '102'").values()).toEqual([["Chat"]]);
-  });
-
-  test("does not collect a discovered thread whose history is refused", async () => {
-    setGuilds({ [FREQUENT]: { sync: "frequent", exclude_channels: [EXCLUDED, QUIET, UNCOLLECTED] } });
-    const calls = fakeDiscord({ respond(url) {
-      if (url.pathname.endsWith("/threads/search")) return Response.json({ threads: [
-        channel(THREAD, FREQUENT, recent(1), { type: CHANNEL_TYPE.PUBLIC_THREAD, parent_id: BUSY }),
-      ] });
-      if (url.pathname.endsWith(`/${THREAD}/messages`)) return new Response(null, { status: 403 });
-    } });
-    await runSourceOnce("discord-servers", { state: { "discord-api": threadState([]) } });
-    const saved = getSyncState<DiscordApiSyncState>(getAppStateDb(), "discord-api")!;
-    expect(saved.channelCursors[THREAD]).toBeUndefined();
-    expect(saved.threadParents?.[THREAD]).toBeUndefined();
-    expect(saved.knownGuildThreadIds?.[FREQUENT] ?? []).not.toContain(THREAD);
-    await runSourceOnce("discord-servers");
-    expect(calls.filter(c => c.endsWith(`/${THREAD}/messages`))).toHaveLength(1);
-  });
-
-  const searches = (calls: string[]) => calls.filter(c => c.endsWith("/threads/search")).length;
-
-  // The pass backs off once, then checks channels again without searching for half an hour.
-  async function expectSearchPause(calls: string[]) {
-    expect(searches(calls)).toBe(1);
-    expect(getSyncState(getAppStateDb(), "discord-servers")).toBeTruthy();
-    setSystemTime(new Date(Date.now() + 10 * 60_000));
-    expect((await runSourceOnce("discord-servers")).result).toMatchObject({ success: true });
-    expect(getSyncState(getAppStateDb(), "discord-servers")).toBeNull();
-    expect(searches(calls)).toBe(1);
-    setSystemTime(new Date(Date.now() + 25 * 60_000));
-    await runSourceOnce("discord-servers");
-    expect(searches(calls)).toBe(2);
-  }
-
-  test("a found thread that can't be fetched pauses searches, not channels", async () => {
-    setGuilds({ [FREQUENT]: { sync: "frequent", exclude_channels: [EXCLUDED, QUIET, UNCOLLECTED] } });
-    const calls = fakeDiscord({ respond(url) {
-      if (url.pathname.endsWith("/threads/search")) return Response.json({ threads: [
-        channel(THREAD, FREQUENT, recent(1), { type: CHANNEL_TYPE.PUBLIC_THREAD, parent_id: BUSY }),
-      ] });
-      if (url.pathname.endsWith(`/${THREAD}/messages`)) return new Response(null, { status: 400 });
-    } });
-    const run = await runSourceOnce("discord-servers", { state: { "discord-api": threadState([]) } });
-    expect(run.result).toMatchObject({ success: false, eventsAdded: 1 });
-    expect(getSyncState<DiscordApiSyncState>(getAppStateDb(), "discord-api")?.knownGuildThreadIds?.[FREQUENT]).toEqual([]);
-    await expectSearchPause(calls);
-  });
-
-  for (const status of [403, 429, 500]) {
-    test(`search HTTP ${status} leaves channel and busy thread progress intact`, async () => {
-      setGuilds({ [FREQUENT]: { sync: "frequent", exclude_channels: [EXCLUDED, QUIET, UNCOLLECTED] } });
-      const newest = recent(1);
-      const calls = fakeDiscord({ threads: { [THREAD]: newest }, respond: url => url.pathname.endsWith("/threads/search")
-        ? Response.json({ retry_after: 30 }, { status }) : undefined });
-      const run = await runSourceOnce("discord-servers", { state: { "discord-api": threadState([THREAD]) } });
-      expect(run.result).toMatchObject({ success: status === 403, eventsAdded: 2 });
-      const saved = getSyncState<DiscordApiSyncState>(getAppStateDb(), "discord-api")!;
-      expect(saved.channelCursors).toMatchObject({ [BUSY]: NEW, [THREAD]: newest });
-      expect(searches(calls)).toBe(1);
-      if (status === 403) {
-        expect(saved.forbiddenThreadSearchParentIds?.[BUSY]).toBeDefined();
-        expect(saved.forbiddenChannelIds?.[BUSY]).toBeUndefined();
-        expect((await runSourceOnce("discord-servers")).result?.metadata?.requests).toBe(2);
-        return;
-      }
-      await expectSearchPause(calls);
-    });
-  }
-
-  test("fetches a found thread whose newest message was deleted once, until someone posts", async () => {
-    setGuilds({ [FREQUENT]: { sync: "frequent", exclude_channels: [EXCLUDED, QUIET, UNCOLLECTED] } });
-    const [deleted, next] = [recent(50), recent(1)];
-    let newest = deleted;
-    const state = threadState([THREAD]);
-    state.channelCursors[THREAD] = recent(60);
-    const calls = fakeDiscord({ respond(url) {
-      if (url.pathname.endsWith("/threads/search")) return Response.json({ threads: [
-        channel(THREAD, FREQUENT, newest, { type: CHANNEL_TYPE.PUBLIC_THREAD, parent_id: BUSY }),
-      ] });
-      if (url.pathname.endsWith(`/${THREAD}/messages`)) return Response.json(newest === next ? [message(THREAD, next)] : []);
-    } });
-    const fetches = () => calls.filter(c => c.endsWith(`/${THREAD}/messages`)).length;
+  test("checks threads from the last day every ten minutes", async () => {
+    setGuilds({ [FREQUENT]: { mode: "full", sync: "frequent", exclude_channels: [EXCLUDED, UNCOLLECTED] } });
+    const [quiet, old] = ["101", "102"];
+    const state = threadState([THREAD, quiet, old]);
+    state.channelCursors[quiet] = recent(23 * 60);
+    state.channelCursors[old] = recent(25 * 60);
+    const threads: Record<string, string> = { [THREAD]: state.channelCursors[THREAD], [quiet]: recent(1), [old]: recent(1) };
+    const calls = fakeDiscord({ threads });
+    const checked = () => calls.splice(0).filter(path => /\/channels\/\d+$/.test(path)).map(path => path.split("/").at(-1));
     await runSourceOnce("discord-servers", { state: { "discord-api": state } });
-    await runSourceOnce("discord-servers");
-    expect([searches(calls), fetches()]).toEqual([2, 1]);
-    newest = next;
+    expect(checked()).toEqual([THREAD]);
+    setSystemTime(new Date(Date.now() + 6 * 60_000));
     expect((await runSourceOnce("discord-servers")).result).toMatchObject({ eventsAdded: 1 });
-    expect(fetches()).toBe(2);
-  });
-
-  test("rotates three recent parents and one quiet parent without writing on quiet passes", async () => {
-    setGuilds({ [FREQUENT]: { sync: "frequent" } });
-    const ids = ["201", "202", "203", "204", "205", "206"];
-    const state = threadState(ids);
-    for (const id of ids) {
-      state.channelCursors[id] = recent(10 * 1440);
-      state.threadParents![id] = id + "0";
-    }
-    const parents = [...ids, "207", "208"].map(id => channel(id + "0", FREQUENT, OLD));
-    // A found thread whose newest message was deleted has nothing to store either.
-    const empty = channel(THREAD, FREQUENT, recent(1), { type: CHANNEL_TYPE.PUBLIC_THREAD, parent_id: "2070" });
-    const calls = fakeDiscord({ respond: url => url.pathname.endsWith("/channels") ? Response.json(parents)
-      : url.pathname.endsWith("/2070/threads/search") ? Response.json({ threads: [empty] }) : undefined });
-    using db = getDb();
-    const version = db.query("PRAGMA data_version");
-    const before = version.get();
-    for (let i = 0; i < 2; i++) {
-      const run = await runSourceOnce("discord-servers", i ? {} : { state: { "discord-api": state } });
-      expect(run.result).toMatchObject({ skipped: true, metadata: { requests: i ? 5 : 7 } });
-      const searched = calls.splice(0).filter(c => c.endsWith("/threads/search")).map(c => c.split("/")[4]);
-      expect(searched.sort()).toEqual([...parents.slice(i * 3, i * 3 + 3), parents[6 + i]].map(p => p.id).sort());
-    }
-    expect(version.get()).toEqual(before);
-  });
-
-  test("finishes a thread longer than the page cap on a later search", async () => {
-    setGuilds({ [FREQUENT]: { sync: "frequent", exclude_channels: [EXCLUDED, QUIET, UNCOLLECTED] } });
-    // Avoid an fsync per message in the isolated test database.
-    const open = schema.getDb;
-    using fastWrites = spyOn(schema, "getDb").mockImplementation(() => {
-      const db = open();
-      db.exec("PRAGMA synchronous = OFF");
-      return db;
-    });
-    const ids = Array.from({ length: 1001 }, (_, i) => String(BigInt(OLD) + BigInt(i + 10)));
-    const thread = channel(THREAD, FREQUENT, ids[1000], { type: CHANNEL_TYPE.PUBLIC_THREAD, parent_id: BUSY });
-    fakeDiscord({ threads: { [THREAD]: ids[1000] }, respond(url) {
-      if (url.pathname.endsWith("/threads/search")) return Response.json({ threads: [thread] });
-      if (!url.pathname.endsWith(`/${THREAD}/messages`)) return;
-      const before = url.searchParams.get("before");
-      const after = url.searchParams.get("after") ?? "0";
-      const page = before ? ids.filter(id => id < before).slice(-1) : ids.filter(id => id > after).slice(0, 100);
-      return Response.json(page.reverse().map(id => message(THREAD, id)));
-    } });
-    const first = await runSourceOnce("discord-servers", { state: { "discord-api": threadState([]) } });
-    expect(first.result).toMatchObject({ success: true, eventsAdded: 1001 });
-    expect(getSyncState<DiscordApiSyncState>(getAppStateDb(), "discord-api")?.channelCursors[THREAD]).toBe(ids[999]);
-    expect((await runSourceOnce("discord-servers")).result).toMatchObject({ eventsAdded: 1 });
-    using db = getDb();
-    expect(db.query("SELECT source_id FROM events WHERE conversation_id = ? ORDER BY source_id").values(THREAD).flat()).toEqual(ids);
+    expect(checked()).toEqual([THREAD, quiet]);
   });
 
   test("skips excluded, forbidden and old threads and isolates unavailable ones", async () => {
@@ -402,7 +234,7 @@ describe("Discord server pass", () => {
     const calls = fakeDiscord({ threads: Object.fromEntries(ids.map(id => [id, state.channelCursors[id]])) });
     setGuilds({ [FREQUENT]: { mode: "full", sync: "frequent" } });
     await runSourceOnce("discord-servers", { state: { "discord-api": state } });
-    expect(calls.slice(2, 8)).toEqual(ids.slice(1).reverse().map(id => `/api/v10/channels/${id}`));
+    expect(calls.slice(2)).toEqual(ids.slice(1).reverse().map(id => `/api/v10/channels/${id}`));
     setGuilds({ [FREQUENT]: { mode: "full", sync: "frequent", skip_discovery: true } });
     expect((await runSourceOnce("discord-servers")).result).toMatchObject({ skipped: true, metadata: { requests: 1 } });
   });

@@ -39,8 +39,6 @@ export interface ListedChannel {
   channel: DiscordChannel;
   /** What its messages are stored under. */
   context: ChannelContext;
-  /** A thread found by search, which may not have a cursor yet. */
-  discovered?: boolean;
 }
 
 export interface FastPass {
@@ -48,12 +46,12 @@ export interface FastPass {
   source: string;
   /** Skip reason for a pass that found nothing new. */
   quietReason: string;
-  /** Each batch is saved before the next listing request. */
-  list(client: DiscordClient, state: DiscordApiSyncState, onForbidden: (id: string) => void): AsyncGenerator<ListedChannel[]>;
+  /** The channels to check, listed after the account check. */
+  list(client: DiscordClient, state: DiscordApiSyncState, onForbidden: (id: string) => void): Promise<ListedChannel[]>;
   /** Optional second step, after all new-message cursors have been saved. */
   recheck?(client: DiscordClient, listed: ListedChannel[], account: string, options: SyncOptions, result: SyncResult): Promise<void>;
   /** Records anything else about the fetched channels, saved with their cursors. */
-  update?(latest: DiscordApiSyncState, channels: ListedChannel[]): void;
+  update?(latest: DiscordApiSyncState, channelIds: string[]): void;
 }
 
 interface Backoff {
@@ -96,35 +94,36 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
   if (!listedState?.userId) return skipped("Waiting for the first full Discord sync");
 
   const client = new DiscordClient(token, options.signal);
-  let outcome = skipped(pass.quietReason);
-  let channelsFetched = 0;
-  let attachmentsStored = 0;
-  let attachmentsFailed = 0;
+  // Set once messages start being stored, so a failed pass still reports them.
+  let store: MessageStore | undefined;
+  let outcome: SyncResult | undefined;
   try {
     await verifyDiscordAccount(client, token, listedState);
-    let forbidden: Record<string, string> = {};
-    const batches = pass.list(client, listedState, (id) => {
+    const forbidden: Record<string, string> = {};
+    const listed = await pass.list(client, listedState, (id) => {
       forbidden[id] = new Date().toISOString();
     });
-    const saveBatch = async (listed: ListedChannel[]) => {
-      const moved = (state: DiscordApiSyncState) =>
-        listed.filter(({ channel, discovered }) =>
-          (discovered || !isThreadType(channel.type) || state.channelCursors[channel.id]) &&
-          !hasNoNewMessages(state, channel.id, channel.last_message_id) &&
-          !isForbiddenChannelCached(state, channel.id, Date.now())
-        );
-      if (moved(listedState).length + Object.keys(forbidden).length === 0) return;
-      await runLocalWork(options.localWork, options.signal, async () => {
+    const moved = (state: DiscordApiSyncState) =>
+      listed.filter(({ channel }) =>
+        (!isThreadType(channel.type) || state.channelCursors[channel.id]) &&
+        !hasNoNewMessages(state, channel.id, channel.last_message_id) &&
+        !isForbiddenChannelCached(state, channel.id, Date.now())
+      );
+    if (moved(listedState).length + Object.keys(forbidden).length === 0) {
+      outcome = skipped(pass.quietReason);
+    } else {
+      outcome = await runLocalWork(options.localWork, options.signal, async () => {
+        // Read again: a full sync may have run since the listing.
         const state = getSyncState<DiscordApiSyncState>(appDb, "discord-api");
         if (state?.userId !== listedState.userId) throw new Error("Discord sync state changed during the pass");
         const channels = moved(state);
         if (!channels.length) {
           saveChannelProgress(appDb, state, [], forbidden);
-          return;
+          return skipped(pass.quietReason);
         }
         const db = getDb();
         initDb(db);
-        const store = createMessageStore({
+        store = createMessageStore({
           db,
           client,
           userId: state.userId,
@@ -133,31 +132,26 @@ export async function runFastPass(pass: FastPass, options: SyncOptions): Promise
           signal: options.signal,
           verbose: options.verbose,
         });
-        try {
-          await storeChannels(client, db, store, state, channels, appDb, pass, forbidden, options.signal);
-        } finally {
-          outcome.eventsAdded += store.totals.added;
-          outcome.eventsUpdated += store.totals.edited + store.totals.tombstonesCleared;
-          channelsFetched += channels.length;
-          attachmentsStored += store.totals.attachments.stored;
-          attachmentsFailed += store.totals.attachments.failed;
+        await storeChannels(client, db, store, state, channels, appDb, pass, forbidden, options.signal);
+        if (store.totals.added + store.totals.edited + store.totals.tombstonesCleared === 0) {
+          return skipped(pass.quietReason);
         }
+        return result({
+          ...storedCounts(store),
+          metadata: {
+            channelsFetched: channels.length,
+            attachmentsStored: store.totals.attachments.stored,
+            attachmentsFailed: store.totals.attachments.failed,
+          },
+        });
       });
-      forbidden = {};
-      if (outcome.eventsAdded + outcome.eventsUpdated > 0) {
-        outcome.skipped = false;
-        outcome.metadata = { channelsFetched, attachmentsStored, attachmentsFailed };
-      }
-    };
-    for await (const listed of batches) {
-      await saveBatch(listed);
-      if (pass.recheck && !options.signal?.aborted) {
-        await pass.recheck(client, listed, listedState.userId, options, outcome);
-      }
     }
-    outcome.durationMs = Date.now() - startTime;
+    if (pass.recheck && !options.signal?.aborted) {
+      await pass.recheck(client, listed, listedState.userId, options, outcome);
+      outcome.durationMs = Date.now() - startTime;
+    }
   } catch (error) {
-    const { eventsAdded, eventsUpdated } = outcome;
+    const { eventsAdded, eventsUpdated } = outcome ?? storedCounts(store);
     const aborted = error instanceof DOMException && error.name === "AbortError";
     outcome = result({
       eventsAdded,
@@ -229,7 +223,7 @@ async function storeChannels(
     // Cursors moved only as far as storeBatch stored, also when a fetch failed.
     const ids = channels.map(({ channel }) => channel.id);
     finishMessageStore(db, store, () =>
-      saveChannelProgress(appDb, state, ids, forbidden, pass.update && ((latest) => pass.update?.(latest, channels)))
+      saveChannelProgress(appDb, state, ids, forbidden, pass.update && ((latest) => pass.update?.(latest, ids)))
     );
   }
 }
@@ -274,6 +268,13 @@ export function saveChannelProgress(
     if (Object.keys(forbidden).length > 0) latest.forbiddenChannelIds = { ...latest.forbiddenChannelIds, ...forbidden };
     setSyncState(appDb, "discord-api", latest);
   }).immediate();
+}
+
+function storedCounts(store: MessageStore | undefined): Pick<SyncResult, "eventsAdded" | "eventsUpdated"> {
+  return {
+    eventsAdded: store?.totals.added ?? 0,
+    eventsUpdated: store ? store.totals.edited + store.totals.tombstonesCleared : 0,
+  };
 }
 
 export function isFullSyncRunning(appDb: Database): boolean {
