@@ -1,5 +1,140 @@
 # Timeline
 
+## 0.24.0
+
+### Minor Changes
+
+- 214bdbd: Back up Timeline history to an encrypted restic repository in R2 with daily, weekly and monthly retention and automatic restore checks. Set up the repository on the host before enabling History Backup in Sync.
+- c8ac7ad: Install and update Timeline Companion through Obtainium on Android 13 or later. The upload token list now shows the companion build reported by each token’s last successful request.
+- bccf652: Choose which Discord servers appear on the day timeline. Keep every conversation, show only exchanges where you posted, or hide a server while keeping its messages searchable.
+- 135efed: Card statements imported as bank statements now keep each merchant's address, use references as IDs even when they are in quotes, and tell payments, refunds and health spending apart.
+- cdb0d72: You can now rename a bank account in Sync at any time. All of its transactions show the new name.
+- cd01a38: You can now import transactions from any bank's CSV export. Choose one or more statements in Sync, check how Timeline read them, and import them into a named account. Overlapping statements don't add transactions twice.
+- e6ab694: You can now import bank statements from PDFs as well as CSVs. Timeline checks what it read against the statement's own totals and balances, and shows a tab for each account when a PDF holds several, so you can import them one after another.
+- 5c82ae0: Expand Discord results in keyword and semantic search to see direct replies and nearby messages. Select a message to open it in the conversation. Discord pin notices no longer count as replies.
+- f34062e: When you first transcribe a call, Timeline fills in and labels spellings you corrected on earlier calls with the same contact. You can edit or clear them before sending.
+- d493e13: An empty timeline now guides you through importing Spotify listening history, Google Timeline or SMS Backup & Restore and links to the latest imported day. You can manage the saved source in Sync.
+  
+  Web uploads now protect archived files with the same name. If an import fails partway through a Google Timeline or SMS Backup & Restore file, its changes roll back together.
+- 43b91c1: Ask a T3 chat to follow a Discord channel, thread or Google Messages conversation, list its follows or stop one. Updates include a shortcut to Stop in Timeline. Direct delivery to local and linked chats replaces Discord webhook tasks. Existing webhook deliveries stop and need a new follow.
+- 7bc6baa: See your top albums in Music for the selected time range, with cover art, track plays and listening time.
+- 820c21e: Discord DM sync now picks up recent edits, reactions, poll votes and confirmed deletions in active DMs and group DMs every two minutes by default.
+- 797bb3b: Follow a Discord DM or group DM in a T3 Code chat from Messages → Info or by asking the agent in that chat.
+- 478a611: Rank a Discord server's top participants by messages or words sent, over all time, the last 12 months, or any year with activity. Show every participant rather than only the top 100, and leave bots and webhook feeds out.
+- 1525e13: Upload Google Timeline JSON exports up to 512 MiB from the first import screen or Sync. For files of 128 MiB or more on Android, choose the file in Sync instead of sharing it.
+- 9df2271: Give Timeline’s service Full Disk Access and enable WhatsApp for Mac in Sync to see new text messages between nightly backups. Timeline checks about once a minute and uses the next backup to complete each message in place.
+  
+  WhatsApp backups now match edited messages by their original ID when available, preventing duplicate texts across imports.
+- 1ae90de: Correct a word or phrase in one or more places in a call transcript and undo changes without spending transcription credits.
+- 957a83f: Settings → Backups shows the last successful backup, size and retention policy for each database job, flags failed and overdue jobs, and shows whether encrypted media uploads are enabled.
+- def607e: The Android companion can check for a new WhatsApp backup sooner when WhatsApp shows a backup notification. Turn this on with Android’s notification access setting. The usual periodic checks continue either way.
+- a5f254f: Several T3 chats can follow the same Discord, Google Messages or Gmail conversation independently. A Discord or Google Messages update opens Info at the receiving chat so you can stop just that follow.
+- 8c4825e: Messages, AI chats and Coding sessions now update automatically as new messages arrive, keeping your search, filters and place in the list.
+- 7bfc82c: Agents can request a one-time Gmail search. Review the exact query in Timeline and choose which message excerpts to share with the requesting session. In T3 Code, send your selection straight to the named chat to continue, including in projects without Timeline MCP.
+- 2acd031: Follow a Google Messages conversation in an existing T3 Code chat from the conversation’s Info panel. Only new messages are shared.
+- 23c01ad: Monzo payments on the day timeline show the contact's name and photo instead of the full name on their account, and repayments name the shared tab they were for.
+- d6398ec: After sending Gmail search results to T3 Code, follow individual conversations to share new messages and your own replies with that chat. See delivery problems and stop following in Sync → Gmail.
+- 01b1097: Follow a synced Discord server channel or thread in a T3 Code chat. New posts are batched after sync. Start or stop delivery from the conversation’s Info panel.
+- bda9b03: WhatsApp for Mac now picks up reactions, edits and deletions for messages from the last seven days. Timeline keeps earlier text for edits and messages deleted for everyone.
+- e119904: Discord posts delivered to a T3 Code chat now say which server, channel or thread they came from. Posts by people linked to a contact include the contact’s name. If your Discord account is linked to your own contact, your posts are marked as yours. Existing follows include these names from their next delivery, so the receiving chat’s AI provider now receives them, as does T3 Connect for webhooks. A webhook task keeps its original prompt, so its chat may not lead with the server and channel until you replace that prompt with the current one.
+- f6715c6: Connect Gmail in Sync to preview recent conversations you sent mail in. Search subjects, people and excerpts privately and open a thread in Gmail.
+- 401fa54: Pictures in a conversation now open full screen inside Timeline instead of in a new tab, and so do videos in its Media tab. Zoom, swipe to the next one, download, copy or share, and go back to where you were.
+- 8f8a659: Jellyfin plays on the day view show movie and episode thumbnails, with the series and episode number below the episode title. Sync saves artwork locally, starting with recent plays and filling in older ones over time.
+- 3333f3d: Add Claude and Memory projects to T3 Code from Settings on the Mac, with Timeline MCP and optional automatic setup for new projects.
+- bd42e34: Share CSV and JSON files from Android into an enabled import source. Review the selection before uploading it.
+- 58a4b8d: Scan transactions by merchant, account and amount in the day view. Open a card for statement details, notes, location and exchange rates. Transactions with only a date appear under Time unknown.
+- 2ae8349: New call transcripts use automatic speaker detection and keep even brief voices that Scribe identifies. You can set a speaker limit before transcribing or regenerating a call.
+- 6f716b0: Ask a T3 chat to follow new Timeline events by source, event type, contact or keyword with `follow_events`. The same tool replaces `follow_conversation` for Discord and Google Messages. Filter updates are batched and include a link to stop delivery.
+- d960f1f: Install Timeline from Chrome on Android to open it in its own window from the home screen.
+- bf9f392: Settings → Backups and Sync now say why a run failed or was skipped. Sync alerts also report a backup that is overdue, even if every recent run was skipped.
+- ae68572: Automatic service updates on a Mac now wait up to an hour for a running Timeline backup to finish, instead of restarting the service and cutting the backup off. The menu says when an update is waiting, and **Install Service Update…** still installs it straight away.
+- 6154f83: See and stop conversation and filter follows by receiving chat in Settings → T3 Code → Following. Links in new deliveries highlight the matching follow.
+- 4d08cf2: The Android companion uploads a phone call and its recording about two and a half minutes after the call, instead of waiting for the next 15-minute background pass. This needs call log access. Set the app’s battery usage to Unrestricted so Android doesn’t hold the upload back.
+- d438f09: Timeline for Mac now has an app icon, and its logo replaces the eye in the menu bar. The logo no longer changes when you pause recording; open the menu to see whether **Record Screen** is on. The installer window also explains where to find Timeline once it's open.
+- 10a3a9c: Hide spoilers in the text of Discord messages and reply previews. Click a spoiler in a message to reveal it. Bot cards, link embeds and search results still show theirs.
+- e93a992: Read T3 Code, Codex and Claude Code conversations with prompts in bubbles and tool activity folded between replies. Open the original thread in T3 Code when its synced environment is known.
+- 636468e: Open conversations now show edits, reactions and deletions on recent messages as they happen, including in day view.
+- 3c6c05c: See Google Health workouts and comma.ai drives together on the day map. Select a route outline to zoom in, then choose All day to see every visible journey and location pin.
+- 9acad9a: The Android companion checks WhatsApp about every 15 minutes, retries when the host is unreachable and includes WhatsApp in Upload now. Backups up to 5 MiB can travel over mobile data. The companion also shows when Timeline confirms an import. Open the updated app once to replace the old hourly schedule.
+- 5829ea8: In Recordings, the transcript follows playback and highlights the current turn as you scrub. See the recording’s local time alongside elapsed time.
+- ca9f889: Run the packaged Linux service with Docker Compose using a private local port, a persistent volume and a health check.
+- 024dfdb: Follow a WhatsApp chat or group in T3 Code from Messages → Info or by asking an agent. With only the nightly phone backup enabled, new messages arrive once a day.
+- 34a79e8: Coding projects show their T3 Code icon (Lucide icon, emoji or monogram) beside their name in the projects list, on the project page and in a conversation's AI panel. Projects without one show the monogram T3 Code would generate for them.
+- 643204a: Choose an existing T3 Code project and chat in Timeline to follow a Discord channel or thread. The chat needs no Timeline access or webhook.
+- 8ba50ec: Check search indexing, missing images and description progress in Settings → Indexing. Attachments now opens straight to the gallery.
+- 0e481b0: Approve a Gmail search once to share cleaned text from up to ten matching emails and continue the chat automatically in T3 Code. You can still review the results first and share individual messages or short excerpts.
+- 0e602af: Ask a T3 Code chat to follow a synced Discord channel or thread. Review the request in Timeline before new posts are shared, without copying a webhook URL in compatible chats.
+- e56996e: Conversation cards and Contacts now share a saved profile picture across linked accounts. Open Photo history on a contact to see earlier pictures and when Timeline first saw them.
+- dde2d6f: Recover database snapshots into a new folder and check their SQLite integrity offline, including encrypted app-state backups downloaded from R2.
+- d19e6fc: Use the waveform on a call recording to jump to keypad tones or likely ringing.
+- 602cbf1: The semantic search evaluation command now reports how often results contain the expected passage and how many other events come back with it. Evaluations that need conversation windows now stop if window search fails.
+- 402e725: T3 Code threads and grouped projects on the day timeline now show their project icon beside the title. Projects with different paths keep separate cards even when their display names match.
+- 874867a: Correct the speaker for one turn or a range of turns in a phone call transcript. You can separate a phone menu from the person who answered and restore the original speaker without transcribing again.
+- b93d4c5: Choose how AI activity appears on the day timeline. Group coding threads by project, show only top-level T3 Code threads, or choose which Claude projects to display. Project cards keep thread titles out of sight until you open them.
+
+### Patch Changes
+
+- af4b192: The example LaunchAgent for the embeddings server now unloads the model after one idle minute instead of five, so it uses memory for less of the day. The first semantic search after a quiet minute waits for the model to load again. Existing installations keep their own copy's setting until you change it.
+- 117411c: A card statement's Reference column is now used as the transaction ID when it holds the bank's own codes, so importing overlapping statements finds duplicates more reliably.
+- e9fd8f8: Importing a bank statement that gives a balance only once a day no longer warns that another statement may be missing.
+- 0d55316: Titles of unnamed WhatsApp groups now say how many other people have written, such as "Alice, Bob, Carol and 2 others", and no longer change with who wrote last.
+- 2843e9b: Call recording waveforms are analysed once and saved, so they appear at once the next time you view them, even after a restart.
+- 8ebd16f: Importing a bank statement that words its transactions differently from an earlier one no longer adds them again, when both give the balance after each transaction. Two identical purchases on one day are now both kept when their balances differ, even if they come from different files. A file dropped into the inbox folder can now stop for a review over a single transaction that looks like one you already have.
+- 9772fba: Gmail searches now show “No matching emails available to share” when Gmail returns no content instead of reporting an interrupted search.
+- 9b98848: Day timeline cards now show recent senders for untitled WhatsApp groups instead of the group ID.
+- f69c03e: Open conversations and day view panes show new messages sooner and stop checking for messages while the timeline is unchanged.
+- 8cf2934: Gmail now shows the month by name in recent mail and open threads, so dates like 12-16 read as 16 Dec.
+- 6037c76: The Next day button and the N and right arrow shortcuts now stop at today.
+- 251e6f3: Align your attachments with your messages in T3 Code, Codex and Claude Code conversations. Image-only prompts no longer show an empty bubble.
+- e0264a6: Show the T3 Code project icon beside the project name when a Discord conversation is followed in a chat.
+- 148af0b: On Mac, Timeline can check the Discord app for new activity without asking Discord each time. Frequent servers now pick up new and revived threads between full syncs while the app is connected.
+- b816a30: Google Messages checks hourly while live and every 30 minutes otherwise by default. Catch-ups wait for an unresponsive phone to recover. Run history now includes connection changes and catch-up reasons.
+- 482d1c8: Settings opens while its sections load. You can follow links or edit network settings without waiting for ElevenLabs credits or release notes.
+- 1e98aeb: Discord friends' new profile pictures now show up even if they haven't posted since changing them.
+- 0b7d992: Regenerating a transcript reuses its saved Scribe terms. Retrying uses the failed attempt’s terms. If you cleared the list, it stays empty.
+- 06b56c8: Day view now shows social chats with participant avatars and counts for messages, photos, voice notes and reactions when available. Message content stays in the conversation pane.
+- 2f373db: Play recorded calls on the timeline and in conversations. Select Open recording to read the transcript or change contacts in Recordings.
+- 990dbb8: Show an error with a way to try again when People, vitals, archive totals, map pins, the journal and other views can’t load, instead of an empty list or a stuck page. Failed changes to contacts are reported too.
+- a03c350: Discord servers set to Frequent now pick up messages in recently active threads between full syncs.
+- 3609f7a: Let Android choose the gesture bar color instead of forcing the purple launch color in both themes.
+- 6d36e36: Discord sync jobs now share cooldowns and stop the current sync on a rate limit. Bot access checks and reaction backfills share a separate cooldown. If Discord rejects either credential, Timeline stops sending requests with it.
+- 25dbaf5: History Backup refuses to upload a database with zero events and waits up to 30 seconds for each SQLite lock.
+- 2d89268: WhatsApp for Mac picks up new messages while the app is open but idle, instead of reporting it as closed.
+- a6b7221: Settings and Sync now report failed status, source and history requests instead of showing a loading message or an empty list.
+- d485ffe: Discord now picks up replies that arrive after a sparse server sync, even if you don't post again in that channel. Sparse sync also skips excluded channels and their threads, including your own posts there.
+- 78205ca: Following a conversation now also sends messages from the previous 24 hours that Timeline hadn't collected yet. They used to be skipped.
+- a4bb988: Untitled WhatsApp groups now show just the names of recent senders, separated by commas.
+- 30bb980: On Macs following edge builds, updates to JavaScript dependencies now arrive as a small service update instead of a whole new app. If updates don't install automatically on your Mac, choose **Settings → Install Service Update…** to get them.
+- ea218c8: Use the day’s filter menu to reveal hidden Discord conversations without a separate link above the timeline.
+- 2c3fc22: Stop syncing Spotify friend activity and remove friends’ listening from Music and contact pages. Existing Spotify friend activity, Steam friend activity and Google shared locations stay in the database and are hidden by default.
+- ccf5312: Monzo syncs now fetch only recent transactions, and update stored ones when they settle or change in Monzo.
+- 4dfa3f8: When an agent asks for the events around one event or a time, `get_context` now shows the nearest ones, before and after, and always includes the event itself. If the time window holds more than the limit, the reply gives separate cursors for earlier and later events. A time without a zone is read as UTC, as in the other tools.
+- cd552b8: The day timeline now shows a recorded caller’s name once, alongside the contact controls.
+- b9da0a1: Show a single inbox upload’s full filename and size once, alongside Change. Long names wrap on narrow screens.
+- 75a571a: Images that can’t be described no longer stop the rest from being described. Timeline tries them again later, and Settings → Indexing shows how many there are and why, with a button to put them back in the queue.
+- 3cc10f8: Settings → T3 Code → Following shows the phone number of a Google Messages conversation that has no name. Chats still don't receive numbers. A hidden contact in a group is no longer named when their number is stored with brackets. The list is easier to scan, with each project before its chat.
+- d98b354: The comma.ai settings say where to find the token now that jwt.comma.ai redirects, and that it lasts 90 days.
+- 5296b2c: Agents can export conversations from sources with many events without `export_conversation` timing out. The conversation export command is faster there too.
+- 459f77f: WhatsApp for Mac, Discord DMs and Discord Servers start checking again within a minute or two of an update or a settings change, instead of waiting behind every other source.
+- 1ffa206: Interrupted Discord syncs now retry unfinished sparse servers without skipping messages in the next sync.
+- ac9219e: Event filters no longer send a hidden contact's name to a T3 Code chat in the title of a Discord group DM.
+- c16fbb6: Sync now says a run was interrupted when a restart or cancellation cut it short, instead of showing a failure. Settings → Backups keeps showing the last real failure.
+- 052ef70: One-to-one WhatsApp, Google Messages and phone chats whose title is only their number now show the person's name, including in search results, contact pages and exported transcripts. Search results also name untitled WhatsApp groups.
+- 2668d8b: The day map now skips payments Monzo marks as online. They still appear in the timeline.
+- ff46ca1: Timeline now finds T3 Code on your Mac automatically and explains where to get a sign-in code. You can still enter a custom local address.
+- 2bc6c17: Google Messages waits when the phone stops responding and shows the last successful sync. Sync alerts report an overdue phone after 24 hours and clear when a full sync succeeds.
+- 435bd21: The day map now omits pins for events linked to hidden contacts or deleted at the source.
+- a3e5986: Show project icons when choosing a T3 Code chat to follow a conversation and when filtering coding sessions by project.
+- fd3587f: Day map pins now use source icons and colours. Filter pins and journeys together by selecting the sources shown on that day.
+- 512b356: Keep the event total and date range up to date after adding, editing or deleting notes, trips and journal entries.
+- a1b0ffc: Google Health workout cards now show saved route outlines automatically. Street maps still load only when you choose Show streets.
+- c16ffe1: Call recordings now show their waveform automatically when they come into view. Playback still waits for you to press Play.
+- 125c9c7: A Discord conversation’s Info panel now has a T3 Code section showing whether it’s followed, the destination chat and the last delivery, with Stop beside it. Starting a follow from Info closes the setup dialog.
+- 4b9ea7e: Semantic search, in the web app and through the `semantic_search` MCP tool, no longer reads every event's full-size vector from disk, which took many seconds on a large index. The next `embeddings` syncs add compact copies of the vectors to `embeddings.db`, about a third of the vectors' size, and searches speed up once they finish. Results can differ slightly from before among events at almost the same distance.
+- 1b60ed8: When WhatsApp learns a contact’s number, Timeline keeps their messages linked to that contact, including when you’ve hidden them. An existing contact link on the number takes precedence.
+- c0a1456: Discord’s Maintenance tab shows “Loading servers…” while it checks whether the server picker is available.
+- 96cc01b: Match the background of conversation cards to other events on the day timeline in light and dark mode.
+
 ## 0.23.0
 
 ### Minor Changes
