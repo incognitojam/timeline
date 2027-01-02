@@ -1024,7 +1024,7 @@ export class DiscordClient {
   async *searchThreads(
     channelId: string,
     archived: boolean,
-    handlers?: ChannelAccessHandlers,
+    handlers?: ChannelAccessHandlers & { newestPageOnly?: boolean },
   ): AsyncGenerator<DiscordThread[]> {
     let offset = 0;
     const pageSize = 25;
@@ -1032,7 +1032,9 @@ export class DiscordClient {
     while (true) {
       this.checkAborted();
       const url = `${API_BASE}/channels/${channelId}/threads/search?archived=${archived}&offset=${offset}`;
-      const res = await this.fetchWithRetry(url);
+      const res = handlers?.newestPageOnly
+        ? await this.fetchWithRetry(url + "&sort_by=last_message_time&sort_order=desc", 0)
+        : await this.fetchWithRetry(url);
 
       if (!res.ok) {
         if (res.status === 403) {
@@ -1051,7 +1053,7 @@ export class DiscordClient {
 
       if (!data.threads || data.threads.length === 0) break;
       yield data.threads;
-      if (!data.has_more) break;
+      if (handlers?.newestPageOnly || !data.has_more) break;
       offset += pageSize;
     }
   }
